@@ -104,7 +104,7 @@ stabilization does not remove polygonal approximation of curved interfaces.
 
 Pass `mesh_discretization="corrected"` to `MeshDiffusionEigenSolver`,
 `MeshSP3EigenSolver`, or `MeshSDP1EigenSolver` to use the fixed linear
-nonorthogonal reconstruction. The solver selects GMRES and a fixed TPFA incomplete-LU
+nonorthogonal reconstruction. The solver selects GMRES and, by default, a fixed TPFA incomplete-LU
 preconditioner, with CPU factorization and backend-resident application. CG and moment symmetrization are unsupported.
 For moment solvers use `marshak_vacuum=True` to select coupled vacuum traces.
 Existing default solves retain the two-point operator. The corrected path
@@ -125,8 +125,14 @@ production-like iteration criteria. The separate fixed-source tolerance
 otherwise retains its stricter default. Independent equation/current balance and spatial
 convergence remain necessary before interpreting a reactor comparison.
 
-The corrected path accepts `mesh_preconditioner="tpfa_ilu"` (default) or
-`"tpfa_neumann"` (two fixed Jacobi sweeps). ILU uses SciPy setup; on CuPy its
+The corrected path accepts `mesh_preconditioner="tpfa_ilu"` (default),
+`"corrected_ilu"`, or `"tpfa_neumann"` (two fixed Jacobi sweeps).
+`"corrected_ilu"` factors the actual corrected FV matrix instead of its TPFA
+approximation. It changes neither the equations nor the stopping criteria;
+convergence still requires the true residual checks. Small CPU tests cover
+scalar and moment operators; this option does not establish reactor accuracy
+or GPU validation. Its setup and factor memory can exceed the TPFA option.
+ILU uses SciPy setup; on CuPy its
 triangular factors and permutations stay on the GPU. Factorization/backend
 failures propagate. The weaker polynomial option may fail on thin high-contrast
 material layers. Measure construction/factor memory before a large model.
