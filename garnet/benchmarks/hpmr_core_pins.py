@@ -271,6 +271,46 @@ def build_hpmr2d_pins(refine: int = 16, drum_angle_deg=0.0,
     return problem, pins
 
 
+def build_hpmr3d_pins(refine: int = 8, nz: int = 20, drum_angle_deg=0.0, **kwargs):
+    """The pin-resolved core of :func:`build_hpmr2d_pins` extruded to 200 cm.
+
+    As in :func:`garnet.benchmarks.hpmr.build_hpmr3d`, the fueled length is
+    160 cm with 20 cm beryllium axial reflectors above and below: there every
+    cell of a fuel hex (pins, pin blends, the homogenized fuel slot) and the
+    central cell becomes ``be_reflector``; the radial Be ring and the drums,
+    B4C arc and its volume mixing included, run the full height. Vacuum on
+    both z faces. ``nz`` must be a multiple of 10 so that layer boundaries
+    fall on the core-reflector interfaces. Other keywords go to
+    :func:`build_hpmr2d_pins`. Returns (problem, pins).
+    """
+    from .hpmr import (AXIAL_REFLECTOR_HEIGHT, BE_REFLECTOR, CENTRAL, FUEL,
+                       TOTAL_HEIGHT)
+
+    if nz % 10 != 0:
+        raise ValueError("nz must be a multiple of 10 so layer boundaries "
+                         "align with the 20 cm axial reflectors")
+    p2d, pins = build_hpmr2d_pins(refine=refine, drum_angle_deg=drum_angle_deg,
+                                  **kwargs)
+
+    def extrude(a):
+        return None if a is None else np.repeat(np.asarray(a)[..., None], nz, axis=3)
+
+    mmap = extrude(p2d.material_map)
+    dz = TOTAL_HEIGHT / nz
+    zc = (np.arange(nz) + 0.5) * dz
+    refl = (zc < AXIAL_REFLECTOR_HEIGHT) | (zc > TOTAL_HEIGHT - AXIAL_REFLECTOR_HEIGHT)
+    fuel_hex = (mmap == FUEL) | (mmap == CENTRAL) | (mmap >= PIN_OFFSET)
+    mmap[fuel_hex & refl[None, None, None, :]] = BE_REFLECTOR
+    grid = TriGrid(shape=mmap.shape, side=p2d.grid.side, height=TOTAL_HEIGHT)
+    problem = HpmrProblem(grid=grid, materials=p2d.materials, material_map=mmap,
+                          active=mmap > 0, mask_bc="vacuum",
+                          bc=("reflective", "reflective", "vacuum"),
+                          kinetics=HPMR_KINETICS, drum_angle_deg=p2d.drum_angle_deg,
+                          mix_material=extrude(p2d.mix_material),
+                          mix_weight=extrude(p2d.mix_weight), raster=p2d.raster)
+    return problem, pins
+
+
 __all__ = ["PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
-           "build_hpmr2d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
+           "build_hpmr2d_pins", "build_hpmr3d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
            "R_FUEL"]
