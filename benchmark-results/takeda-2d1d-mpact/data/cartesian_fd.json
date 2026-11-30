@@ -1,0 +1,236 @@
+[
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 1.25,
+  "dz": 5,
+  "k": 0.9220809598802252,
+  "dk_pcm": -4031.904011977483,
+  "converged": true,
+  "seconds": 0.08679112792015076
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 1.25,
+  "dz": 2.5,
+  "k": 0.9256744362698748,
+  "dk_pcm": -3672.5563730125255,
+  "converged": true,
+  "seconds": 0.10083214100450277
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9290147740350208,
+  "dk_pcm": -3338.522596497928,
+  "converged": true,
+  "seconds": 0.129625310190022
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9302212760907427,
+  "dk_pcm": -3217.8723909257355,
+  "converged": true,
+  "seconds": 0.2837916240096092
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 1.25,
+  "dz": 0.3125,
+  "k": 0.9305558253880665,
+  "dk_pcm": -3184.4174611933563,
+  "converged": true,
+  "seconds": 0.9080054629594088
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 5,
+  "dz": 1.25,
+  "k": 0.9250924111240411,
+  "dk_pcm": -3730.7588875958972,
+  "converged": true,
+  "seconds": 0.03876593988388777
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 2.5,
+  "dz": 1.25,
+  "k": 0.9257260740997637,
+  "dk_pcm": -3667.3925900236327,
+  "converged": true,
+  "seconds": 0.05137843871489167
+ },
+ {
+  "solver": "DiffusionEigenSolver",
+  "h": 0.625,
+  "dz": 1.25,
+  "k": 0.9302848162196393,
+  "dk_pcm": -3211.518378036071,
+  "converged": true,
+  "seconds": 0.523113438859582
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 1.25,
+  "dz": 5,
+  "k": 0.9519166772583164,
+  "dk_pcm": -1048.3322741683621,
+  "converged": true,
+  "seconds": 0.16052759205922484
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 1.25,
+  "dz": 2.5,
+  "k": 0.9546171397152028,
+  "dk_pcm": -778.2860284797243,
+  "converged": true,
+  "seconds": 0.16008624900132418
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9575276731123561,
+  "dk_pcm": -487.2326887643941,
+  "converged": true,
+  "seconds": 0.2630396829918027
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9586799487742143,
+  "dk_pcm": -372.0051225785781,
+  "converged": true,
+  "seconds": 0.576452090870589
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 1.25,
+  "dz": 0.3125,
+  "k": 0.9590346358814495,
+  "dk_pcm": -336.53641185504847,
+  "converged": true,
+  "seconds": 1.7582649290561676
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 5,
+  "dz": 1.25,
+  "k": 0.9549796517251998,
+  "dk_pcm": -742.0348274800203,
+  "converged": true,
+  "seconds": 0.07630373863503337
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 2.5,
+  "dz": 1.25,
+  "k": 0.9548518770583944,
+  "dk_pcm": -754.8122941605673,
+  "converged": true,
+  "seconds": 0.11431605415418744
+ },
+ {
+  "solver": "SP3EigenSolver",
+  "h": 0.625,
+  "dz": 1.25,
+  "k": 0.9585590936348319,
+  "dk_pcm": -384.0906365168095,
+  "converged": true,
+  "seconds": 1.2573625007644296
+ },
+ {
+  "solver": "SDP1EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9574806018525612,
+  "dk_pcm": -491.9398147438803,
+  "converged": true,
+  "seconds": 0.15110467793419957
+ },
+ {
+  "solver": "SDP1EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9586194666490676,
+  "dk_pcm": -378.0533350932425,
+  "converged": true,
+  "seconds": 0.32220643013715744
+ },
+ {
+  "solver": "SP5EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9583734423369965,
+  "dk_pcm": -402.6557663003527,
+  "converged": true,
+  "seconds": 0.36366452695801854
+ },
+ {
+  "solver": "SP5EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9595067728721982,
+  "dk_pcm": -289.3227127801823,
+  "converged": true,
+  "seconds": 0.7614929960109293
+ },
+ {
+  "solver": "SDP2EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9584950123685816,
+  "dk_pcm": -390.4987631418444,
+  "converged": true,
+  "seconds": 0.5233089230023324
+ },
+ {
+  "solver": "SDP2EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9596211047664749,
+  "dk_pcm": -277.8895233525147,
+  "converged": true,
+  "seconds": 1.6652277377434075
+ },
+ {
+  "solver": "SP7EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.958455247076635,
+  "dk_pcm": -394.4752923365047,
+  "converged": true,
+  "seconds": 0.46655337093397975
+ },
+ {
+  "solver": "SP7EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9595827696429371,
+  "dk_pcm": -281.72303570629384,
+  "converged": true,
+  "seconds": 0.9996938491240144
+ },
+ {
+  "solver": "SDP3EigenSolver",
+  "h": 1.25,
+  "dz": 1.25,
+  "k": 0.9584694790860392,
+  "dk_pcm": -393.05209139608445,
+  "converged": true,
+  "seconds": 0.6995698208920658
+ },
+ {
+  "solver": "SDP3EigenSolver",
+  "h": 1.25,
+  "dz": 0.625,
+  "k": 0.9595893696607276,
+  "dk_pcm": -281.06303392724243,
+  "converged": true,
+  "seconds": 2.3061189628206193
+ }
+]

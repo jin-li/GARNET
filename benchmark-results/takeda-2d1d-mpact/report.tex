@@ -1,0 +1,447 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\UrlBreaks}{\do\/\do\_\do\.}
+
+% The node's TeX installation has no geometry/fancyhdr/booktabs packages.
+\setlength{\textwidth}{6.4in}
+\setlength{\oddsidemargin}{-0.07in}
+\setlength{\evensidemargin}{-0.07in}
+\setlength{\topmargin}{-0.55in}
+\setlength{\textheight}{9.6in}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\renewcommand{\arraystretch}{1.15}
+\graphicspath{{figures/}}
+\makeatletter
+\def\ps@takeda{\def\@oddhead{\small GARNET 2D/1D benchmark\hfil Takeda model 1}%
+  \def\@evenhead{\@oddhead}\def\@oddfoot{\hfil\thepage\hfil}\def\@evenfoot{\@oddfoot}}
+\makeatother
+\pagestyle{takeda}
+
+\newcommand{\garnet}{\texttt{GARNET}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pct}{\,\%}
+\newcommand{\SN}{S$_N$}
+\newcommand{\SPthree}{SP$_3$}
+\newcommand{\tablefile}[1]{\begin{center}\resizebox{\ifdim\width>\textwidth\textwidth\else\width\fi}{!}{\input{tables/#1}}\end{center}}
+\input{tables/numbers}
+
+\title{\textbf{2D/1D Transport with Planar \SN{} on Takeda Model 1}\\
+\large Accuracy and Cost against MPACT on Equal Terms}
+\author{\garnet{} benchmark report}
+\date{30 November 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{takeda}
+
+\begin{abstract}
+This report compares \garnet's 2D/1D transport solver with MPACT's on the one
+benchmark where MPACT's 2D/1D axial closures were compared head to head:
+Takeda model 1, a small, leaky two-group core with a rodded or voided
+channel. The comparison is made on equal terms: the same benchmark data,
+MPACT's angular quadrature, an isotropic axial leakage source in the planes,
+and the same two axial closures, diffusion and \SPthree{}. The radial solvers
+differ (planar MOC on the exact geometry against planar \SN{} on triangular
+prisms) and so do the axial discretisations (MPACT's nodal solver against
+\garnet's finite differences). Accuracy is judged against the Takeda--Ikeda
+Monte Carlo reference ($\pm 60$ pcm), with MPACT's published results as the
+comparison. Mesh-converged, \garnet{} gives $\Delta k = \kConvSP$ pcm with
+\SPthree{} axially and $\kConvDiff$ pcm with diffusion; MPACT reports
+$\kMpactSP$ and $\kMpactDiff$ pcm. The two codes agree to \gapSP{} and
+\gapDiff{} pcm, and the axial closure is worth the same to both: \closureGarnet{}
+against \closureMpact{} pcm. The cost differs. \garnet's finite-difference
+axial solve needs layers of 1~cm or less where MPACT's nodal solve uses 5~cm,
+so its finest runs take 4--8 minutes on one GH200 against MPACT's 5.5~s on
+500 processors of Titan.
+\end{abstract}
+
+\section*{Principal findings}
+
+\begin{itemize}
+\item \textbf{The eigenvalue matches MPACT's on equal terms.} After radial and
+  axial mesh extrapolation (both second order, errors additive to
+  \additivity{} pcm), \garnet's 2D/1D gives $\kConvSP$ / $\kConvDiff$ pcm
+  (\SPthree{} / diffusion) against MPACT's $\kMpactSP$ / $\kMpactDiff$ pcm,
+  inside the reference's $\pm 60$ pcm.
+\item \textbf{The closure effects are MPACT's.} \SPthree{} minus diffusion is
+  \closureGarnet{} pcm against \closureMpact{}. The remaining $-750$ pcm is the
+  isotropic axial leakage that both codes assume: MPACT's \SN{} axial solver
+  with isotropic leakage gives $-721$ pcm, and $-4$ pcm with two Fourier
+  leakage moments.
+\item \textbf{Robustness.} The voided case, which MPACT's 2D/1D did not converge,
+  converges in 7--9 outer iterations with either closure. All runs need 6--9
+  outers, against MPACT's 17--18.
+\item \textbf{The angular quadrature is converged} at MPACT's 16 azimuths and
+  4 polar angles per octant: $\le 15$ pcm from 2 $\times$ 32 to 8 $\times$ 128.
+\item \textbf{Region fluxes.} Fuel fluxes and the fast reflector flux match
+  MPACT's errors to 0.1--0.4\pct. The thermal fluxes of the rod channel and
+  reflector converge only first order in the triangle size, from the blended
+  cells at the channel's x faces and the zigzag outer faces, and agree with
+  MPACT only to about 1\pct.
+\item \textbf{The cost is the axial discretisation.} \garnet's finite-difference
+  axial solve is pre-asymptotic until $\Delta z \lesssim 1$~cm, exactly as in a
+  Cartesian 3D finite-difference solve of the same core, so it needs 10--20
+  times more layers than MPACT's nodal solve. A nodal axial solver is the
+  next step.
+\end{itemize}
+
+\section{Benchmark definition and reference hierarchy}
+
+Takeda model 1 (NEACRP-L-330~\cite{takeda1991report,takeda1991}) is a 30~cm
+cubic two-group core inside a 10~cm reflector, with vacuum outer faces. A
+$5 \times 5$~cm channel next to the core runs the full height; it is void in
+case 1 and holds a control rod over its full height in case 2
+(Figure~\ref{fig:geometry}). The cross sections are given per region as
+transport-corrected isotropic data.
+
+The hierarchy of comparisons is:
+
+\begin{enumerate}
+\item \textbf{Reference.} Takeda and Ikeda's Monte Carlo eigenvalues,
+  $k = 0.97800$ (case 1) and $0.96240$ (case 2), $\pm 60$ pcm, and the
+  case 2 region-averaged fluxes quoted by Stimpson et al.~\cite{stimpson2017}.
+\item \textbf{Comparison.} MPACT's 2D/1D results on case 2 from Stimpson,
+  Collins and Downar~\cite{stimpson2017} (Tables I--II: NEM diffusion,
+  NEM-\SPthree{}, \SN{} axially), and Young et al.~\cite{young2017} for
+  case 1, on which MPACT's 2D/1D did not converge.
+\item \textbf{Cross-checks.} \garnet's full 3D \SN{} on the same prisms, and
+  \garnet's Cartesian 3D finite-difference diffusion and SP$_N$/SDP$_N$
+  solvers on the quarter core, to separate axial discretisation from 2D/1D
+  coupling.
+\end{enumerate}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\textwidth]{geometry.pdf}
+\caption{Full-core model on triangular prisms. Left: midplane at $n = 5$
+triangle rows per 5~cm, each triangle coloured by its blend of core, channel
+and reflector. Right: the $y = 0$ plane with the 5~cm material layers.}
+\label{fig:geometry}
+\end{figure}
+
+\section{Method and equal terms}
+
+\textbf{2D/1D solver.} \code{garnet.sn\_2d1d.TriSN2D1DSolver} solves radial
+transport in every axial layer with planar \SN{} (simple corner balance, SCB)
+on a triangular lattice, all layers stacked in one planar solve. Each layer
+carries an isotropic, flat axial leakage source. The axial leakage of each
+pin column comes from a 1D solver: finite-difference diffusion, or 1D \SPthree{}
+(P$_3$) with Brantley--Larsen Marshak vacuum conditions~\cite{brantley2000},
+whose second moment is eliminated so that the leakage is a linear operator on
+the scalar flux. The axial leakage enters each group's within-group Krylov
+solve implicitly, not as a lagged source. Outer iterations are accelerated by
+a 3D CMFD whose radial faces are drift-corrected to the \SN{} currents and
+whose axial faces carry MPACT-style D-hat terms fitted to the \SPthree{}
+currents. The CMFD eigenproblem is solved by Wielandt-shifted FGMRES on the
+GPU.
+
+\textbf{Model} (\code{garnet.benchmarks.takeda}). The 2D/1D solver needs vacuum
+radial faces, so the model is the full core, $-25 < x, y, z < 25$~cm, which
+is equivalent to the benchmark's quarter core by symmetry. With $n$ triangle
+rows per 5~cm (side $10/(n\sqrt3)$~cm), every $y$ interface lies on a row
+boundary. Triangles cut by an $x$ interface get the volume-weighted blend of
+their exact area fractions. The outer $x$ faces are zigzags whose rows hold a
+centred run of triangles sized by error diffusion, so region volumes are exact
+to $< 0.01$\pct. Layers of height $\Delta z$ divide 5~cm.
+
+\begin{center}
+\small
+\begin{tabular}{|l|p{0.36\textwidth}|p{0.36\textwidth}|}
+\hline
+Item & MPACT (Stimpson et al. 2017) & \garnet{} \\
+\hline
+Radial transport & planar MOC, 0.01~cm rays, exact geometry & planar \SN{}, SCB, triangles, area-blended cells \\
+Angular quadrature & 16 azimuths $\times$ 4 polar per octant & the same (4 polar $\times$ 64 azimuths) \\
+Axial leakage in planes & isotropic, flat & isotropic, flat \\
+Axial solver & NEM diffusion, NEM-\SPthree{} & finite-difference diffusion, finite-difference \SPthree{} \\
+Axial mesh & 5~cm planes & 0.25--5~cm layers, extrapolated \\
+Acceleration & CMFD & 3D CMFD with axial D-hat, Wielandt eigensolve \\
+Cross sections & benchmark data, $D = 1/(3\Sigma_{tr})$ & the same \\
+Domain & quarter core, reflective symmetry & full core, vacuum \\
+Hardware & 500 processors, Titan & one NVIDIA GH200 \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{Experimental protocol}
+
+\begin{enumerate}
+\item Case 2 (rodded) and case 1 (void), both axial closures.
+\item Layer thicknesses 5, 2.5, 1.25, 1, 0.5 and 0.25~cm at $n = 10$; radial
+  meshes $n = 5$, 10, 20 at $\Delta z = 2.5$~cm and $n = 10$, 20 at 1 and
+  5~cm; quadratures from 2 $\times$ 32 to 8 $\times$ 128 at $n = 10$,
+  $\Delta z = 2.5$~cm.
+\item Convergence: $|\Delta k| < 10^{-7}$ and a relative flux change and
+  transport--CMFD flux difference below $10^{-6}$ ($10^{-5}$ at $n = 20$,
+  where the transport--CMFD difference stalls at $4 \times 10^{-6}$ on 5~cm
+  layers while $k$ is converged to $10^{-15}$).
+\item Every run is a single job on one GH200 120~GB node of Merlin7
+  (CuPy~13.6). Wall times are solve times after a 2--6~s setup; peak memory
+  is the CuPy pool. Outer iterations and the time split between planar
+  sweeps, current sweeps and CMFD are recorded beside the eigenvalue.
+\item Region fluxes are averaged over the benchmark's core, reflector and
+  channel regions and normalized to unit production in the quarter core.
+\end{enumerate}
+
+\section{Accuracy against the reference and MPACT}
+
+\subsection{Layer thickness}
+
+At $n = 10$ (rodded core, $\Delta k$ in pcm, outers and solve times for
+diffusion / \SPthree{}):
+\tablefile{layers.tex}
+
+Each halving of $\Delta z$ raises $k$ by 280--350 pcm down to 1.25~cm, then by
+81 and 22--23 pcm from 1 to 0.5 and 0.5 to 0.25~cm: the convergence becomes
+second order (observed order \pAxial) only below about 1~cm, with
+$\approx \tailAxial$ pcm left beyond 0.25~cm. The \SPthree{} gain over
+diffusion settles at \closureGarnet{} pcm.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.98\textwidth]{layer_convergence.pdf}
+\caption{Left: $\Delta k$ against layer thickness for both closures at
+$n = 10$ and 20, with MPACT's nodal results at 5~cm planes (green) and
+\garnet's mesh-converged values (dotted). Right: the same layer-thickness
+error, relative to the finest layer, in \garnet's 2D/1D solver and in a
+Cartesian 3D finite-difference solve of the quarter core
+(Section~\ref{sec:fd}).}
+\label{fig:layers}
+\end{figure}
+
+\subsection{Radial mesh and quadrature}
+
+\tablefile{radial.tex}
+
+From $n = 5$ to 10 to 20 at $\Delta z = 2.5$~cm, $k$ rises by about 345 and
+92 pcm (order \pRadial, $\approx \tailRadial$ pcm beyond $n = 20$). At
+$\Delta z = 1$~cm, $n = 10 \to 20$ gains 96 and 94 pcm against 93 and 91 at
+2.5~cm: the radial and axial mesh errors add to within \additivity{} pcm
+(Figure~\ref{fig:radial}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.52\textwidth]{radial_convergence.pdf}
+\caption{$\Delta k$ against the triangle side at two layer thicknesses.}
+\label{fig:radial}
+\end{figure}
+
+The quadrature is converged at MPACT's set ($n = 10$, $\Delta z = 2.5$~cm,
+\SPthree{}):
+\tablefile{quadrature.tex}
+
+\subsection{Mesh-converged eigenvalue}
+
+Two routes give the mesh limit. From the finest radial run
+($n = 20$, $\Delta z = 1$): add the axial gain from 1~cm to the axial limit,
+measured at $n = 10$, and the radial tail beyond $n = 20$. From the finest
+axial run ($n = 10$, $\Delta z = 0.25$): add its axial tail and the radial gain
+from $n = 10$ to the radial limit. The two routes differ by at most
+\routeSpread{} pcm; their mean is the value quoted. Its uncertainty, about
+$\pm 20$ pcm, is dominated by the extrapolated radial tail.
+
+\tablefile{mpact.tex}
+
+\garnet{} is \gapSP{} pcm (\SPthree{}) and \gapDiff{} pcm (diffusion)
+below MPACT once both are mesh-converged. On a finite mesh it is lower: the
+finest single runs give $\finestSP$ / $\finestDiff$ pcm.
+
+\subsection{Region fluxes}
+
+Region-averaged flux errors in \% against the Monte Carlo region fluxes:
+\tablefile{flux.tex}
+
+The fuel fluxes and the fast reflector flux reproduce MPACT's errors to
+0.1--0.4\pct{} at $n = 20$, $\Delta z = 1$~cm (Figure~\ref{fig:flux}). The thermal fluxes of the rod channel
+and the reflector do not converge as fast: the channel's thermal error is
+$+10.4$, $+5.3$ and $+2.8$\pct{} at $n = 5$, 10, 20 ($\Delta z = 2.5$~cm) and
+$+4.4$, $+2.0$\pct{} at $n = 10$, 20 ($\Delta z = 1$~cm), close to first order in
+the triangle side. Extrapolated linearly in the side, the \SPthree{} channel
+thermal error is $\approx -0.5$\pct{} and the reflector's $\approx +3$\pct,
+against MPACT's $+0.4$ and $+2.1$\pct: comparable, to about 1\pct.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.72\textwidth]{region_flux.pdf}
+\caption{Region-averaged flux errors of MPACT NEM-\SPthree{} and \garnet{}
+\SPthree{} at the two finest meshes.}
+\label{fig:flux}
+\end{figure}
+
+\section{Void channel (case 1)}
+
+\tablefile{case1.tex}
+
+MPACT's 2D/1D did not converge on case 1~\cite{young2017}: the void channel's
+isotropic axial leakage drives the planar sources negative. \garnet{}
+converges every case 1 run in 7--9 outers. The axial leakage is inside each
+group's Krylov solve rather than a lagged source, and negative planar sources
+need no splitting. The closure error is about twice that of case 2: \SPthree{}
+minus diffusion is +850 to +970 pcm, and \SPthree{} is still
+$-1871$ pcm at $n = 10$, $\Delta z = 0.5$~cm. Anisotropic axial leakage, which MPACT's \SN{}
+solver offers, is the remedy for this error.
+
+\section{Why the layers must be thin: the axial finite-difference error}
+\label{sec:fd}
+
+The 2D/1D layer sequence does not look second order above 1~cm. The same
+sequence appears in \garnet's Cartesian 3D finite-difference solvers on the
+quarter core ($h = 1.25$~cm radially, only $\Delta z$ varied; increments in
+parentheses):
+
+\tablefile{cartesian.tex}
+
+The layer-thickness error is therefore the axial finite-difference
+discretisation, not the 2D/1D coupling (Figure~\ref{fig:layers}, right). The
+reflector's thermal diffusion length is about 3.2~cm
+($\sqrt{D_2/\Sigma_{a2}} = \sqrt{0.203/0.0203}$), and a 5~cm cell cannot carry
+the thermal flux peak at the core--reflector interface or the drop towards
+the vacuum face. A nodal method carries both inside the node, which is why
+MPACT's 5~cm planes are converged.
+
+Higher angular closures on the same Cartesian check ($\Delta k$, pcm):
+
+\tablefile{closures.tex}
+
+In full 3D, SDP$_2$ is converged in angle (within 4 pcm of SP$_7$ and SDP$_3$)
+and about 90 pcm above \SPthree{}. In 2D/1D only the axial closure changes:
+diffusion to \SPthree{} is worth +509 pcm there against about +2850 in full
+3D, so \SPthree{} to SDP$_2$ axially should be worth 15--30 pcm, inside the
+reference uncertainty. It is not implemented.
+
+\section{Full 3D \SN{} on the same prisms}
+
+\code{TriSNTransportSolver}, $n = 5$, SCB with second-order axial corners,
+Wielandt CMFD:
+
+\tablefile{threed.tex}
+
+Full 3D \SN{} has no closure error, and its void-channel result is as good as
+the rodded one. It is only a cross-check: at $n = 5$ it is not radially
+converged, it has its own slow axial convergence, and 512-direction runs at
+$n = 10$ do not fit on one GPU. At $n = 5$, $\Delta z = 0.5$~cm it lies about
+730 pcm above 2D/1D \SPthree{} at the same mesh: the size of MPACT's
+isotropic-leakage error on this core.
+
+\section{Performance}
+
+\SPthree{} 2D/1D, rodded core, times in seconds on one GH200:
+
+\tablefile{cost.tex}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.72\textwidth]{cost_split.pdf}
+\caption{Solve time split between planar sweeps, current sweeps (the extra
+sweep that feeds the CMFD), the CMFD and the rest.}
+\label{fig:cost}
+\end{figure}
+
+\begin{itemize}
+\item On thin layers the planar sweeps dominate: 84\pct{} of the time at
+  0.5~cm and 90\pct{} at 0.25~cm (Figure~\ref{fig:cost}). The time grows with
+  the number of layers.
+\item On thick layers the CMFD eigensolve dominates: at 5~cm the planes take
+  5~s and the Wielandt CMFD over 40~s, with retries on the voided case.
+\item \SPthree{} costs no extra outers, but on 0.25~cm layers its inner solves
+  take 1.7 times as long as diffusion's (the diffusion preconditioner is only
+  approximate for \SPthree{}).
+\item The finest runs, $n = 20$, $\Delta z = 1$~cm (3.5~M prisms), take
+  \finestTime~s and \finestGB~GB. MPACT reports 5.5~s on 500 processors of
+  Titan, about 46 processor-minutes, at 5~cm planes. The hardware differs, so
+  these figures are not a speedup claim; what separates the codes is the
+  number of layers.
+\end{itemize}
+
+A nodal axial solver would give the accuracy of 0.25--0.5~cm layers at
+5~cm, i.e.\ about ten times fewer planes, provided the thick-layer CMFD
+eigensolve is made cheaper first.
+
+\section{Limitations and interpretation}
+
+\begin{itemize}
+\item \textbf{Different radial methods.} MOC on the exact Cartesian geometry
+  and \SN{} on blended triangles converge to the same radial limit, but at
+  different rates. The comparison is made at the mesh limit for that reason,
+  not at a nominal mesh.
+\item \textbf{Extrapolated limit.} The mesh-converged eigenvalues rest on
+  observed orders of 1.8--1.9 on three meshes in each direction and on the
+  measured additivity of the radial and axial errors. The two routes agree to
+  \routeSpread{} pcm; $\pm 20$ pcm covers the extrapolated tails.
+\item \textbf{Thermal region fluxes.} The blended cells at the channel's $x$
+  faces and the zigzag outer faces give first-order convergence of the
+  thermal fluxes there. A converged thermal comparison needs $n \ge 40$ or a
+  mesh that conforms to the $x$ interfaces.
+\item \textbf{Published comparison values.} MPACT was not rerun; its values
+  come from the publications, at MPACT's own meshes. The reference itself is
+  uncertain to $\pm 60$ pcm.
+\item \textbf{Timing portability.} \garnet's times are single-GPU solve times
+  on a shared node ($\pm 20$\pct{} between repeated runs). MPACT's are
+  500-processor times on Titan. Only the layer counts and outer iterations
+  compare directly.
+\item \textbf{Residual floor.} At $n = 20$, $\Delta z = 5$~cm the
+  transport--CMFD flux difference stalls at $4 \times 10^{-6}$ with $k$
+  converged to $10^{-15}$; those runs used a $10^{-5}$ tolerance. The cause is
+  not diagnosed.
+\end{itemize}
+
+\section{Conclusion}
+
+On Takeda model 1 with MPACT's closures and quadrature, \garnet's 2D/1D
+solver reproduces MPACT's eigenvalue errors to \gapSP{}--\gapDiff{} pcm, with
+the same \SPthree{} gain over diffusion and the same fuel and fast reflector
+flux errors. It converges the voided case on which MPACT's 2D/1D failed, in
+fewer outer iterations. The 2D/1D machinery is therefore on par with MPACT's.
+The cost is not: the finite-difference axial solve needs ten to twenty times
+more layers than a nodal solve for the same axial error, so a nodal \SPthree{}
+axial solver, with a cheaper thick-layer CMFD, is the next step.
+
+\section*{Reproducibility}
+
+From the repository root, one run of the benchmark is
+\begin{verbatim}
+PYTHONPATH=. python tools/bench_takeda.py run 2d1d case=2 n=10 dz=0.5 \
+  axial=sp3 npol=4 naz=64 out=benchmark-results/takeda-2d1d-mpact/data/2d1d
+\end{verbatim}
+(\code{run 3d} for the full 3D \SN{} cross-check). The 40 2D/1D and eight 3D
+records in \code{data/} are the outputs of GH200 jobs 348801--348804, 351252,
+358586 and 358587 (2D/1D) and the first Takeda campaign (3D). The Cartesian
+finite-difference check is reproduced on CPU in a few minutes with
+\code{cartesian\_fd\_check.py}. Run \code{make} in this directory to
+regenerate the figures, tables and this PDF from the stored data. The
+solver's derivation and verification tests are in
+\code{docs/sn\_2d1d\_solver.md}; the tri-\SN{}, 2D/1D, axial and transient
+test files pass on GH200 (326 tests).
+
+\begin{thebibliography}{9}
+\bibitem{takeda1991report}
+T.~Takeda and H.~Ikeda, \emph{3-D Neutron Transport Benchmarks},
+NEACRP-L-330, OECD/NEA, 1991.
+\url{https://www.oecd-nea.org/upload/docs/application/pdf/2020-01/neacrp-l-1990-330.pdf}
+
+\bibitem{takeda1991}
+T.~Takeda and H.~Ikeda, ``3-D neutron transport benchmarks,''
+\emph{Journal of Nuclear Science and Technology}, 28(7), 656--669, 1991.
+
+\bibitem{stimpson2017}
+S.~Stimpson, B.~Collins and T.~Downar, ``Axial transport solvers for the
+2D/1D scheme in MPACT,'' \emph{Nuclear Science and Engineering}, 185, 2017.
+\url{https://www.osti.gov/servlets/purl/1344985}
+
+\bibitem{young2017}
+Young et al., MPACT 2D/1D with NEM and P$_3$ axial solvers on Takeda model 1,
+\emph{Proc.\ M\&C 2017}, Jeju, Korea, 2017.
+
+\bibitem{brantley2000}
+P.~S.~Brantley and E.~W.~Larsen, ``The simplified P$_3$ approximation,''
+\emph{Nuclear Science and Engineering}, 134, 1--21, 2000.
+\end{thebibliography}
+
+\end{document}

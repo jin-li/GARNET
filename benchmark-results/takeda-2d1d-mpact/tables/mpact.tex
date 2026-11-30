@@ -1,0 +1,16 @@
+\begin{tabular}{|l|l|l|r|r|r|}
+\hline
+code & axial solver & mesh & $\Delta k$ (pcm) & outers & time (s) \\
+\hline
+MPACT & NEM diffusion & 5 cm planes & \ensuremath{-}1238 & 17 & 5.54 \\
+MPACT & NEM-SP$_3$ & 5 cm planes & \ensuremath{-}736 & 18 & 5.61 \\
+\garnet{} & FD diffusion & $n=10$, 0.5 cm & \ensuremath{-}1416 & 7 & 113 \\
+\garnet{} & FD SP$_3$ & $n=10$, 0.5 cm & \ensuremath{-}908 & 6 & 151 \\
+\garnet{} & FD diffusion & $n=10$, 0.25 cm & \ensuremath{-}1394 & 7 & 313 \\
+\garnet{} & FD SP$_3$ & $n=10$, 0.25 cm & \ensuremath{-}885 & 6 & 497 \\
+\garnet{} & FD diffusion & $n=20$, 1 cm & \ensuremath{-}1401 & 7 & 224 \\
+\garnet{} & FD SP$_3$ & $n=20$, 1 cm & \ensuremath{-}895 & 6 & 240 \\
+\garnet{} & FD diffusion & mesh-converged & \textbf{\ensuremath{-}1258} &  &  \\
+\garnet{} & FD SP$_3$ & mesh-converged & \textbf{\ensuremath{-}749} &  &  \\
+\hline
+\end{tabular}

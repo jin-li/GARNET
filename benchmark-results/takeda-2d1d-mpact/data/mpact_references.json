@@ -1,0 +1,17 @@
+{
+ "_source": "Stimpson, Collins and Downar, Nucl. Sci. Eng. 185 (2017), Tables I-II (rodded Takeda model 1, MPACT 2D/1D, 500 Titan processors, 16 azimuths x 4 polar angles per octant, 0.01 cm ray spacing, 5 cm planes); Young et al., M&C 2017 (MPACT NEM / P3, 5 cm planes). Region flux errors in %, (group 1, group 2), against the Takeda-Ikeda Monte Carlo region fluxes.",
+ "reference": {"k_case1": 0.97800, "k_case2": 0.96240, "sigma_pcm": 60,
+               "region_flux_case2": {"core": [4.9125e-03, 8.6921e-04],
+                                     "reflector": [5.9109e-04, 8.7897e-04],
+                                     "channel": [1.2247e-03, 2.4604e-04]}},
+ "stimpson2017": [
+  {"axial": "NEM (diffusion)", "k": 0.95002, "dk_pcm": -1238, "outers": 17, "seconds": 5.54,
+   "region_error_pct": {"core": [-1.52, 0.03], "reflector": [4.71, 4.65], "channel": [-0.02, 1.44]}},
+  {"axial": "NEM-SP3", "k": 0.95504, "dk_pcm": -736, "outers": 18, "seconds": 5.61,
+   "region_error_pct": {"core": [-0.82, -0.09], "reflector": [1.79, 2.06], "channel": [-0.24, 0.37]}},
+  {"axial": "NEM-SP5", "k": 0.95520, "dk_pcm": -720, "outers": 18, "seconds": 5.65},
+  {"axial": "S_N, isotropic leakage", "k": 0.95519, "dk_pcm": -721, "outers": 22, "seconds": 6.41},
+  {"axial": "S_N, 2 Fourier leakage moments", "k": 0.96236, "dk_pcm": -4, "outers": 22, "seconds": 10.90}
+ ],
+ "young2017": {"nem_dk_pcm": -950, "p3_dk_pcm": -445, "case1": "2D/1D did not converge"}
+}

@@ -269,7 +269,7 @@ MPACT's NEM diffusion.
 | PANX (variational nodal), 1D diffusion | C5G7 3D UR / rA / rB | −107 / −157 / −227 | top slice RMS 1.7–2.9 % | Zhang et al., NSE 186 (2017) |
 | DeCART, diffusion → NEM-S_N | C5G7 3D UR / rA / rB | −95/−74/−110 → −40/−11/−12 | — | Hursin et al., NSE 176 (2014) (abstract) |
 | **GARNET, FD diffusion / SP3, isotropic** | **HP-MR refine 4** | **≈ −90 / ≈ −100** (vs extrapolated 3D S_N) | fission rate RMS 0.41 %, max 1.5 % | this document |
-| **GARNET, FD diffusion / SP3, isotropic** | **Takeda model 1, rodded** | **≈ −1257 / ≈ −750** mesh-converged (n = 20, dz = 1 cm: −1401 / −895) | reflector flux 4.6 / 1.6 % (g1) at n = 20, dz = 1 | [Takeda section](#takeda-model-1-equal-terms-with-mpact) |
+| **GARNET, FD diffusion / SP3, isotropic** | **Takeda model 1, rodded** | **≈ −1258 / ≈ −749** mesh-converged (n = 20, dz = 1 cm: −1401 / −895) | reflector flux 4.6 / 1.6 % (g1) at n = 20, dz = 1 | [Takeda section](#takeda-model-1-equal-terms-with-mpact) |
 
 No 2D/1D-against-3D comparison for a fast or heat-pipe microreactor was found
 in the MPACT, nTRACER or PROTEUS literature.
@@ -385,6 +385,10 @@ Findings:
 
 ## Takeda model 1: equal terms with MPACT
 
+The rendered report, with figures, the stored run records and a `make`
+rebuild, is [benchmark-results/takeda-2d1d-mpact](../benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf).
+This section keeps the working record.
+
 The one benchmark on which MPACT's 2D/1D closures were compared head to head
 (Stimpson, Collins and Downar, NSE 185 (2017), Tables I–II; Young et al.,
 M&C 2017) is Takeda model 1 (NEACRP-L-330, 1991): a 30 cm two-group core
@@ -461,7 +465,7 @@ Against MPACT (Stimpson Table I–II; region flux errors in %, group 1 / 2):
 | GARNET, FD SP3, n = 10, dz = 0.25 | −885 | −0.96 / −0.07 | +2.04 / −0.77 | +0.06 / +4.15 | 6 | 497 s, 1 GH200 |
 | GARNET, FD diffusion, n = 20, dz = 1 | −1401 | −1.20 / −0.03 | +4.56 / +3.98 | +0.27 / +3.11 | 7 | 224 s, 1 GH200 |
 | GARNET, FD SP3, n = 20, dz = 1 | −895 | −0.47 / −0.16 | +1.59 / +1.37 | +0.05 / +1.96 | 6 | 240 s, 1 GH200 |
-| **GARNET, mesh-converged, diffusion / SP3** | **≈ −1257 / ≈ −750 (± 20)** | | | | | |
+| **GARNET, mesh-converged, diffusion / SP3** | **≈ −1258 / ≈ −749 (± 20)** | | | | | |
 
 Mesh-converged k (Richardson): axially at n = 10 the increments 1 → 0.5 →
 0.25 cm are +81 / +22 (diffusion) and +81 / +23 (SP3), order 1.9, ≈ +8
@@ -471,7 +475,9 @@ corrections add (above), so from n = 20, dz = 1: −1401 + 111 + 34 ≈ −1256
 (diffusion) and −895 + 112 + 34 ≈ −749 (SP3); from n = 10, dz = 0.25:
 −1394 + 8 + 127 ≈ −1259 and −885 + 8 + 125 ≈ −752. The ± 20 pcm is the
 spread of the two routes plus the uncertainty of the extrapolated tails.
-(Before these runs the estimate was −1250 / −745 ± 30.) The two largest
+(Computed exactly in the [Takeda report](../benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf):
+the two routes' mean, −1258 / −749. Before these runs the estimate was
+−1250 / −745 ± 30.) The two largest
 runs (3.5 M prisms) first crashed in a CuPy reduction past 2³¹ values,
 fixed in `tri_sn._corner_sum` ([fused sweep
 document](fused_sweep.md#setup-and-current-folds-on-large-stacked-meshes-takeda)).
@@ -550,8 +556,8 @@ error on this case (S_N axially: −721 isotropic, −4 with Fourier moments).
 ### Findings
 
 - **Accuracy on equal terms matches MPACT.** Mesh-converged, GARNET's
-  2D/1D gives −750 (SP3) and −1257 (diffusion) pcm against MPACT's −736 and
-  −1238: 14 and 19 pcm apart, inside the reference's ± 60 pcm and the
+  2D/1D gives −749 (SP3) and −1258 (diffusion) pcm against MPACT's −736 and
+  −1238: 13 and 20 pcm apart, inside the reference's ± 60 pcm and the
   ± 20 pcm of the extrapolation. The closure effect is MPACT's: SP3 −
   diffusion = +508 pcm against +502. On a finite mesh GARNET is lower: the
   finest single runs (n = 20, dz = 1) are −895 / −1401.
@@ -579,7 +585,7 @@ error on this case (S_N axially: −721 isotropic, −4 with Fourier moments).
   either: at dz = 5 the planes take 5 s and the Wielandt CMFD eigensolve
   41–52 s, with retries (case 1).
 - **What separates GARNET from MPACT is the axial discretisation, not the
-  2D/1D machinery.** Converged, the two agree to 14–19 pcm; to get there,
+  2D/1D machinery.** Converged, the two agree to 13–20 pcm; to get there,
   GARNET's FD axial solve needs ~10–20 × more layers than MPACT's nodal
   solve.
 

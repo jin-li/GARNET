@@ -95,6 +95,7 @@ tests, states the acceptance criteria, and records dated CPU results.
 | C5G7, BIBLIS, IAEA-3D, VVER-440, TWIGL, and ANL kinetics | [Reactor benchmark comparisons](docs/verification_validation.md#reactor-benchmark-comparisons) |
 | Conduction, feedback, energy balance, and coupling | [Thermal and coupling checks](docs/verification_validation.md#thermal-and-coupling-checks) |
 | Adaptive BDF, LRA-2D accuracy, and matched-error cost | [Rendered study (PDF)](benchmark-results/lra2d-adaptive-bdf-report/adaptive-bdf-lra-benchmark.pdf) · [data and reproduction](benchmark-results/lra2d-adaptive-bdf-report/) |
+| 2D/1D transport on Takeda model 1 against MPACT on equal terms | [Rendered study (PDF)](benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) · [data and reproduction](benchmark-results/takeda-2d1d-mpact/) |
 | 3-D HP-MR guarded quasi-static transients on GH200 | [Accuracy study and recorded results](benchmark-results/hpmr-iqs-gh200/) |
 | T4 GPU accuracy and performance | [3-D transient study](benchmark-results/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md) · [optimization studies](benchmark-results/transient-acceleration/) |
 | SPH equivalence for control-drum cores (HP-MR) | [SPH audit](docs/qa/sph_audit_2026-11-13.md) |
