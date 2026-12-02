@@ -200,7 +200,7 @@ to $< 0.01$\pct. Layers of height $\Delta z$ divide 5~cm.
 Item & MPACT~\cite{stimpson2017} & \garnet{} \\
 \hline
 Radial transport & planar MOC, 0.01~cm rays, exact geometry & planar \SN{}, SCB, triangles, area-blended cells \\
-Angular quadrature & 16 azimuths $\times$ 4 polar per octant & the same (4 polar $\times$ 64 azimuths) \\
+Angular quadrature & 16 Chebyshev azimuths $\times$ 4 Gauss polar per octant & the same: Gauss--Legendre $\times$ Chebyshev product set, S$_8$ in polar angle (4 polar angles per hemisphere), 64 azimuths over $2\pi$; 512 directions, 256 swept per plane \\
 Axial leakage in planes & isotropic, flat & isotropic, flat \\
 Axial solver & NEM diffusion, NEM-\SPthree{} & finite-difference diffusion, finite-difference \SPthree{} \\
 Axial mesh & nodal planes (height not stated; 5~cm in~\cite{young2017}) & 0.25--5~cm layers, extrapolated \\
@@ -274,6 +274,21 @@ $\Delta z = 1$~cm, $n = 10 \to 20$ gains 96 and 94 pcm against 93 and 91 at
 \caption{$\Delta k$ against the triangle side at two layer thicknesses.}
 \label{fig:radial}
 \end{figure}
+
+The angular quadrature is a product set, not a level-symmetric one:
+Gauss--Legendre in the polar cosine times equally spaced, equal-weight
+(Chebyshev) azimuths. The planar solve keeps the upper hemisphere and folds
+the mirror directions into its weights, since a plane with an isotropic axial
+leakage source is symmetric top to bottom. ``Polar $\times$ azimuths'' below
+counts polar angles per hemisphere and azimuths over $2\pi$, and
+``directions'' counts those swept per plane (half the sphere). MPACT's set,
+16 azimuths and 4 polar angles per octant, is therefore an S$_8$ product
+quadrature in the polar sense: 8 Gauss--Legendre levels over the sphere,
+64 azimuths over $2\pi$, 512 directions in all. Quoted as a single \SN{}
+order it is ``S$_8$ (product, 64 azimuths)''. A bare ``S$_8$'' would suggest
+level-symmetric S$_8$, which has only 80 directions; in azimuth the set
+resolves about as finely as level-symmetric S$_{20}$--S$_{22}$
+(440--528 directions).
 
 The quadrature is converged at MPACT's set ($n = 10$, $\Delta z = 2.5$~cm,
 \SPthree{}):

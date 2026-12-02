@@ -161,6 +161,17 @@ class StackedCMFD:
         self._amg = [None] * self.G
         self.iterations = dict(shifted=0, fgmres=0, group_solves=0)
         self._act = xp.asarray(np.where(act, 1.0, 0.0))
+        self._undefined = {}             # group -> last matrix() had an undefined drift
+
+    def drift_defined(self):
+        """False when the last :meth:`matrix` of some group met a face whose
+        two fluxes sum to <= 0 (or a boundary face with flux <= 0): there
+        the drift J / (phi_s + phi_n) is unbounded and the operator is not a
+        CMFD of the transport iterate. Diamond differencing gives such
+        fluxes in vacuum corners (C5G7 full core at one cell per pin,
+        2026-12-02): the matrix overflowed to NaN and FGMRES raised
+        LinAlgError. Callers reject the CMFD step instead."""
+        return not any(self._undefined.values())
 
     # ---- assembly -------------------------------------------------------------
     def matrix(self, g, p_flux, J6, axial=None, diag=None):
@@ -176,13 +187,19 @@ class StackedCMFD:
         tiny = 1e-30
         p = xp.asarray(p_flux).ravel()
         vals = [self._diag0[g] if diag is None else xp.asarray(diag)]
+        bad = []
         for k, ((jb, s_, n_), (jd, sb)) in enumerate(zip(self._dev, self._dev_bnd)):
             J = xp.asarray(J6[k]).ravel()
             Lb, Ld = self._Lv[k]
             beta = self._beta[g][k]
-            gh = (J[jb] + beta * (p[n_] - p[s_])) / xp.maximum(p[s_] + p[n_], tiny)
+            den = p[s_] + p[n_]
+            bad += [xp.any(den <= 0.0), xp.any(p[sb] <= 0.0)]
+            gh = (J[jb] + beta * (p[n_] - p[s_])) / xp.maximum(den, tiny)
             gb = J[jd] / xp.maximum(p[sb], tiny)
             vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
+        # a face whose flux sum (or boundary flux) is not positive has no
+        # drift that reproduces its current: the matrix is meaningless there
+        self._undefined[g] = bool(xp.any(xp.stack(bad))) if bad else False   # one sync
         vals.append(self._axial[g] if axial is None else xp.asarray(axial))
         return self._csr(xp.concatenate(vals))
 
@@ -329,6 +346,8 @@ class StackedCMFD:
         The flux keeps the total fission source of ``phi0``."""
         from .linalg import fgmres
         xp, G = self.xp, self.G
+        if not self.drift_defined():
+            return phi0, k0, False, 0            # see drift_defined
         solves = self.group_solvers(mats)
         sweeps = (2 if self.upscatter else 1) if self.sweeps is None else int(self.sweeps)
         X = xp.stack([xp.asarray(np.asarray(asnumpy(x), float).ravel()) for x in phi0])

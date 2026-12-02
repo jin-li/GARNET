@@ -290,9 +290,9 @@ class TriSNTransportSolver:
                     coarse operator, flux-ratio prolongation; same fixed
                     point). Needs ``cmfd_eigen="wielandt"``, forward only.
     cmfd_coarsening_z : prisms: layers per coarse CMFD cell (default 1).
-    cmfd_coarse_backend : "auto" (host below
-                    :data:`garnet._coarse_cmfd.HOST_MAX_UNKNOWNS` coarse
-                    unknowns, else the device), "host" or "device".
+    cmfd_coarse_backend : "auto" (host up to
+                    :data:`garnet._coarse_cmfd.HOST_MAX_CELLS` coarse
+                    cells, else the device), "host" or "device".
     level_cache   : SCB on prisms, levels engine: keep every group's corner-block
                     inverses ("all", default) or only the group being swept
                     ("group"; one table refilled in place on a group switch, so

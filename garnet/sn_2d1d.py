@@ -676,6 +676,8 @@ class TriSN2D1DSolver:
         self.cmfd_retries = 0
         self.cmfd_fallbacks = 0
         self.cmfd_group_solve_switches = 0
+        self.cmfd_group_solve_failures = 0     # CMFD steps rejected: a group solve diverged
+        self.cmfd_undefined_drift = 0          # CMFD steps rejected: a face flux sum <= 0
         if axial_diffusion not in ("auto", "total", "outscatter", "material"):
             raise ValueError("axial_diffusion must be 'auto', 'total', 'outscatter' "
                              "or 'material'")
@@ -1182,7 +1184,17 @@ class TriSN2D1DSolver:
                 for gf in range(G):
                     if gf != g and scat[gf][g] is not None:
                         q = q + scat[gf][g] * (phi[gf] if new[gf] is None else new[gf])
-                new[g] = facs[g](q)
+                try:
+                    new[g] = facs[g](q)
+                except RuntimeError:
+                    # an iterative group solve ("mg": BiCGStab) that does not
+                    # converge on this operator: reject the step like a
+                    # breakdown. C5G7 full core, one cell per pin: diamond
+                    # differencing leaves negative fluxes in the vacuum
+                    # corners, the drift there is unbounded and BiCGStab
+                    # diverged (residual 1.7e4), ending the whole solve.
+                    self.cmfd_group_solve_failures += 1
+                    return phi0, k0, False, it
             fiss_new = sum(nsf[g] * new[g] for g in range(G))
             tn = float(fiss_new.sum())
             if not np.isfinite(tn) or tn <= 0.0:
@@ -1292,6 +1304,13 @@ class TriSN2D1DSolver:
         p, G = self.planar, self.G
         if self.cmfd_eigen == "wielandt":
             c = self._device_cmfd()
+            if not c.drift_defined():
+                # flux sums <= 0 on some face (negative diamond-difference
+                # fluxes): no consistent CMFD operator, and the recovery chain
+                # below would only repeat the failure (job 464846: 2 min an
+                # outer on C5G7). Reject the step; the outer goes on unaccelerated.
+                self.cmfd_undefined_drift += 1
+                return phi_h, k, False
             before = c.iterations["shifted"]
             phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c, self.cmfd_shift)
             if not ok:
@@ -1360,6 +1379,7 @@ class TriSN2D1DSolver:
         converged = False
         failures = 0
         residual = np.inf
+        rel_rejected = None              # rel of the last outer if its CMFD was rejected
         negative = 0
         outer = 0
         w_drift = (1.0 if self.axial_drift_relaxation == "auto"
@@ -1534,8 +1554,17 @@ class TriSN2D1DSolver:
             if verbose:
                 print(f"  outer {outer:3d}  k = {k:.8f}  dk = {dk:.2e}  rel = {rel:.2e}"
                       f"  transport-CMFD = {residual:.2e}  neg = {negative}", flush=True)
-            if (ok and dk < tol_k and rel < tol_source and residual < tol_source
-                    and tol < max(1e-8, tol_k)):
+            # unaccelerated steps (CMFD rejected) converge on their own: two in
+            # a row, the change between them contracting by rho, and the error
+            # left by a power iteration contracting at rho, rel rho / (1 - rho),
+            # below tol_source. Without this a CMFD rejected on every outer
+            # (C5G7 full core, one cell per pin, 2026-12-02) ran to max_outer
+            # with rel = 0.
+            rho = rel / rel_rejected if not ok and rel_rejected else np.inf
+            unaccelerated_converged = rho < 1.0 and rel * rho / (1.0 - rho) < tol_source
+            rel_rejected = None if ok else rel
+            if (dk < tol_k and rel < tol_source and tol < max(1e-8, tol_k)
+                    and ((ok and residual < tol_source) or unaccelerated_converged)):
                 converged = True
                 break
             prev_rel = max(rel, dk)
