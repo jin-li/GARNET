@@ -216,3 +216,55 @@ def build_takeda1(case: int = 2, n_per_5cm: int = 5, dz: float = 5.0) -> Takeda1
     region = {"core": f_core, "channel": np.ascontiguousarray(f_chan),
               "reflector": f_refl}
     return Takeda1Problem(grid, mats, mmap, active, region, case)
+
+
+@dataclass
+class Takeda1CartesianProblem:
+    grid: object                   # garnet Grid (nx, ny, nz)
+    materials: list
+    material_map: np.ndarray       # (nx, ny, nz)
+    region_fraction: dict          # region -> (nx, ny, nz) indicator
+    case: int
+
+    def region_flux(self, flux):
+        """Region-averaged group fluxes, normalized as
+        :meth:`Takeda1Problem.region_flux` (unit production in 25^3 cm^3)."""
+        flux = np.asarray(flux)
+        V = float(np.prod(np.asarray(self.grid.size) / np.asarray(self.grid.shape)))
+        nsf = np.stack([np.array([m.nu_sigma_f[g] for m in self.materials])[self.material_map]
+                        for g in range(flux.shape[0])])
+        scale = 8.0 / float(np.sum(nsf * flux) * V)
+        out = {}
+        for region, frac in self.region_fraction.items():
+            vol = float(np.sum(frac) * V)
+            out[region] = tuple(float(np.sum(flux[g] * frac) * V / vol * scale)
+                                for g in range(flux.shape[0]))
+        return out
+
+
+def build_takeda1_cartesian(case: int = 2, cells_per_5cm: int = 4,
+                            dz: float = 5.0) -> Takeda1CartesianProblem:
+    """Full-core Takeda Model 1 on a Cartesian grid, x, y, z in (-25, 25):
+    every region boundary lies on a cell face, so the geometry is exact (no
+    blended cells, no zigzag faces). ``cells_per_5cm`` cells per 5 cm
+    radially; layers of height ``dz`` dividing 5 cm."""
+    from ..grid import Grid
+    if case not in (1, 2):
+        raise ValueError("case must be 1 (void channel) or 2 (rod inserted)")
+    if abs(5.0 / dz - round(5.0 / dz)) > 1e-9:
+        raise ValueError("dz must divide 5 cm")
+    n = 10 * int(cells_per_5cm)
+    nz = int(round(50.0 / dz))
+    h = 50.0 / n
+    xc = -25.0 + (np.arange(n) + 0.5) * h
+    zc = -25.0 + (np.arange(nz) + 0.5) * dz
+    X, Y, Z = np.meshgrid(xc, xc, zc, indexing="ij")
+    core = (np.abs(X) < 15.0) & (np.abs(Y) < 15.0) & (np.abs(Z) < 15.0)
+    chan = (np.abs(X) > 15.0) & (np.abs(X) < 20.0) & (np.abs(Y) < 5.0)
+    pure = takeda1_materials()
+    mats = [pure["core"], pure["void" if case == 1 else "rod"], pure["reflector"]]
+    mmap = np.where(core, 0, np.where(chan, 1, 2))
+    region = {"core": core.astype(float), "channel": chan.astype(float),
+              "reflector": (~core & ~chan).astype(float)}
+    return Takeda1CartesianProblem(Grid((n, n, nz), (50.0, 50.0, 50.0)), mats, mmap,
+                                   region, case)

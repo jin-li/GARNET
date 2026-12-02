@@ -57,7 +57,7 @@ comparison. Mesh-converged, \garnet{} gives $\Delta k = \kConvSP$ pcm with
 $\kMpactSP$ and $\kMpactDiff$ pcm. The two codes agree to \gapSP{} and
 \gapDiff{} pcm, and the axial closure is worth the same to both: \closureGarnet{}
 against \closureMpact{} pcm. The cost differs. \garnet's finite-difference
-axial solve needs layers of 1~cm or less where MPACT's nodal solve uses 5~cm,
+axial solve needs layers of 1~cm or less where MPACT's nodal solve uses 5~cm~\cite{young2017},
 so its finest runs take 4--8 minutes on one GH200 against MPACT's 5.5~s on
 500 processors of Titan.
 \end{abstract}
@@ -73,8 +73,9 @@ so its finest runs take 4--8 minutes on one GH200 against MPACT's 5.5~s on
 \item \textbf{The closure effects are MPACT's.} \SPthree{} minus diffusion is
   \closureGarnet{} pcm against \closureMpact{}. The remaining $-750$ pcm is the
   isotropic axial leakage that both codes assume: MPACT's \SN{} axial solver
-  with isotropic leakage gives $-721$ pcm, and $-4$ pcm with two Fourier
-  leakage moments.
+  with isotropic leakage gives $-721$ pcm, $-4$ pcm with two Fourier
+  leakage moments and 0 pcm with the explicit angular
+  leakage~\cite[Table~I]{stimpson2017}.
 \item \textbf{Robustness.} The voided case, which MPACT's 2D/1D did not converge,
   converges in 7--9 outer iterations with either closure. All runs need 6--9
   outers, against MPACT's 17--18.
@@ -108,14 +109,55 @@ The hierarchy of comparisons is:
   $k = 0.97800$ (case 1) and $0.96240$ (case 2), $\pm 60$ pcm, and the
   case 2 region-averaged fluxes quoted by Stimpson et al.~\cite{stimpson2017}.
 \item \textbf{Comparison.} MPACT's 2D/1D results on case 2 from Stimpson,
-  Collins and Downar~\cite{stimpson2017} (Tables I--II: NEM diffusion,
-  NEM-\SPthree{}, \SN{} axially), and Young et al.~\cite{young2017} for
-  case 1, on which MPACT's 2D/1D did not converge.
+  Collins and Downar~\cite{stimpson2017} (Tables I--III: NEM diffusion,
+  NEM-SP$_3$, NEM-SP$_5$ and \SN{} axially, with isotropic, Fourier-moment and
+  explicit angular transverse leakage), and Young, Collins and
+  Martin~\cite{young2017} (Table~III: NEM and P$_3$ axially on both cases;
+  MPACT's 2D/1D did not converge on case 1).
 \item \textbf{Cross-checks.} \garnet's full 3D \SN{} on the same prisms, and
   \garnet's Cartesian 3D finite-difference diffusion and SP$_N$/SDP$_N$
   solvers on the quarter core, to separate axial discretisation from 2D/1D
   coupling.
 \end{enumerate}
+
+\subsection*{Published MPACT data}
+
+Both sources are MPACT 2D/1D with planar MOC on the rodded core (case 2); only
+Young et al.\ also report case 1 ($\Delta k$ in pcm against 0.96240, outer
+iterations, run time on 500 Titan processors):
+
+\begin{center}
+\small
+\begin{tabular}{|l|l|r|r|r|}
+\hline
+Source & Axial solver / transverse leakage & $\Delta k$ & Outers & Time (s) \\
+\hline
+\cite[Table~I]{stimpson2017} & NEM diffusion, isotropic & $-1238$ & 17 & 5.54 \\
+ & NEM-SP$_3$, isotropic & $-736$ & 18 & 5.61 \\
+ & NEM-SP$_5$, isotropic & $-720$ & 18 & 5.65 \\
+ & \SN{}, isotropic & $-721$ & 22 & 6.41 \\
+ & \SN{}, flat azimuthal (MOM-0) & $-793$ & 22 & 8.21 \\
+ & \SN{}, 1 / 2 / 3 / 4 Fourier moments & $+42$ / $-4$ / 0 / $-1$ & 22 & 9.5--13.7 \\
+ & \SN{}, explicit angular leakage & 0 & 22 & 17.38 \\
+\cite[Table~III]{stimpson2017} & same, refined, 2.5 / 1.0~cm planes & $+9$ / $+11$ & -- & -- \\
+\cite[Table~III]{young2017} & NEM diffusion & $-950$ & 28 & -- \\
+ & P$_3$ & $-445$ & 20 & -- \\
+ & case 1 (void): NEM, P$_3$ & \multicolumn{3}{l|}{not converged} \\
+\hline
+\end{tabular}
+\end{center}
+
+Stimpson et al.\ use 0.01~cm ray spacing and 16 Chebyshev azimuths and 4
+Gauss polar angles per octant, and do not state the plane height of
+Tables~I--II; their Table~III refines the planes to 2.5 and 1.0~cm (with
+0.001~cm rays, 32 azimuths per octant and 8 polar angles per half-space).
+Young et al.\ use a $1/15$~cm square MOC mesh and 5~cm planes. The two
+papers differ by about 290~pcm for the same nominal closures (NEM:
+$-1238$ / $-950$; SP$_3$ / P$_3$: $-736$ / $-445$), and neither explains the
+difference. This report compares against Stimpson et al., the source with
+region fluxes and the full set of closures. Young et al.'s own 2-D/3-D method
+(a 3D \SN{} sweep on a pin-homogenised mesh coupling the MOC planes) gives
+$-73$~pcm on case 1 and $+6$~pcm on case 2.
 
 \begin{figure}[ht]
 \centering
@@ -155,13 +197,13 @@ to $< 0.01$\pct. Layers of height $\Delta z$ divide 5~cm.
 \small
 \begin{tabular}{|l|p{0.36\textwidth}|p{0.36\textwidth}|}
 \hline
-Item & MPACT (Stimpson et al. 2017) & \garnet{} \\
+Item & MPACT~\cite{stimpson2017} & \garnet{} \\
 \hline
 Radial transport & planar MOC, 0.01~cm rays, exact geometry & planar \SN{}, SCB, triangles, area-blended cells \\
 Angular quadrature & 16 azimuths $\times$ 4 polar per octant & the same (4 polar $\times$ 64 azimuths) \\
 Axial leakage in planes & isotropic, flat & isotropic, flat \\
 Axial solver & NEM diffusion, NEM-\SPthree{} & finite-difference diffusion, finite-difference \SPthree{} \\
-Axial mesh & 5~cm planes & 0.25--5~cm layers, extrapolated \\
+Axial mesh & nodal planes (height not stated; 5~cm in~\cite{young2017}) & 0.25--5~cm layers, extrapolated \\
 Acceleration & CMFD & 3D CMFD with axial D-hat, Wielandt eigensolve \\
 Cross sections & benchmark data, $D = 1/(3\Sigma_{tr})$ & the same \\
 Domain & quarter core, reflective symmetry & full core, vacuum \\
@@ -208,7 +250,7 @@ diffusion settles at \closureGarnet{} pcm.
 \centering
 \includegraphics[width=0.98\textwidth]{layer_convergence.pdf}
 \caption{Left: $\Delta k$ against layer thickness for both closures at
-$n = 10$ and 20, with MPACT's nodal results at 5~cm planes (green) and
+$n = 10$ and 20, with MPACT's nodal results~\cite{stimpson2017} (green) and
 \garnet's mesh-converged values (dotted). Right: the same layer-thickness
 error, relative to the finest layer, in \garnet's 2D/1D solver and in a
 Cartesian 3D finite-difference solve of the quarter core
@@ -279,8 +321,10 @@ against MPACT's $+0.4$ and $+2.1$\pct: comparable, to about 1\pct.
 
 \tablefile{case1.tex}
 
-MPACT's 2D/1D did not converge on case 1~\cite{young2017}: the void channel's
-isotropic axial leakage drives the planar sources negative. \garnet{}
+MPACT's 2D/1D (NEM and P$_3$ axially) did not converge on
+case 1~\cite{young2017}; Young et al.\ attribute this to the diffusion- and
+P$_N$-based axial solvers becoming ill-conditioned where the total cross
+section is small. Their 2-D/3-D method converges it at $-73$~pcm. \garnet{}
 converges every case 1 run in 7--9 outers. The axial leakage is inside each
 group's Krylov solve rather than a lagged source, and negative planar sources
 need no splitting. The closure error is about twice that of case 2: \SPthree{}
@@ -304,7 +348,8 @@ reflector's thermal diffusion length is about 3.2~cm
 ($\sqrt{D_2/\Sigma_{a2}} = \sqrt{0.203/0.0203}$), and a 5~cm cell cannot carry
 the thermal flux peak at the core--reflector interface or the drop towards
 the vacuum face. A nodal method carries both inside the node, which is why
-MPACT's 5~cm planes are converged.
+MPACT's nodal planes are converged: refining them to 2.5 and 1.0~cm moves its
+explicit-leakage $k$ by only $+9$ and $+11$~pcm~\cite[Table~III]{stimpson2017}.
 
 Higher angular closures on the same Cartesian check ($\Delta k$, pcm):
 
@@ -355,7 +400,7 @@ sweep that feeds the CMFD), the CMFD and the rest.}
   approximate for \SPthree{}).
 \item The finest runs, $n = 20$, $\Delta z = 1$~cm (3.5~M prisms), take
   \finestTime~s and \finestGB~GB. MPACT reports 5.5~s on 500 processors of
-  Titan, about 46 processor-minutes, at 5~cm planes. The hardware differs, so
+  Titan, about 46 processor-minutes, on nodal planes~\cite[Table~I]{stimpson2017}. The hardware differs, so
   these figures are not a speedup claim; what separates the codes is the
   number of layers.
 \end{itemize}
@@ -431,13 +476,17 @@ T.~Takeda and H.~Ikeda, ``3-D neutron transport benchmarks,''
 \emph{Journal of Nuclear Science and Technology}, 28(7), 656--669, 1991.
 
 \bibitem{stimpson2017}
-S.~Stimpson, B.~Collins and T.~Downar, ``Axial transport solvers for the
-2D/1D scheme in MPACT,'' \emph{Nuclear Science and Engineering}, 185, 2017.
-\url{https://www.osti.gov/servlets/purl/1344985}
+S.~Stimpson, B.~Collins and T.~Downar, ``A 2-D/1-D transverse leakage
+approximation based on azimuthal, Fourier moments,'' \emph{Nuclear Science
+and Engineering}, 185(2), 2017, doi:10.1080/00295639.2016.1272360. Accepted
+manuscript: \url{https://www.osti.gov/servlets/purl/1344985} (Takeda results:
+Section III.A, Tables I--III).
 
 \bibitem{young2017}
-Young et al., MPACT 2D/1D with NEM and P$_3$ axial solvers on Takeda model 1,
-\emph{Proc.\ M\&C 2017}, Jeju, Korea, 2017.
+M.~T.~H.~Young, B.~Collins and W.~R.~Martin, ``2-D/3-D reactor analysis using
+orthogonal-mesh S$_N$ with embedded 2-D method of characteristics,''
+\emph{Proc.\ M\&C 2017}, Jeju, Korea, April 16--20, 2017 (Takeda results:
+Table~III). \url{https://www.kns.org/files/int_paper/paper/MC2017_2017_1/P058S01-11YoungM.pdf}
 
 \bibitem{brantley2000}
 P.~S.~Brantley and E.~W.~Larsen, ``The simplified P$_3$ approximation,''

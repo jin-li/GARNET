@@ -176,17 +176,25 @@ def _wielandt_kw(args):
     return kw
 
 
+def _cmfd_kw(args):
+    """solve(cmfd=...) of the coarse-mesh CMFD (empty when off)."""
+    if not args.cmfd_blocks:
+        return {}
+    blocks = tuple(int(b) for b in args.cmfd_blocks.split(","))
+    return dict(cmfd=dict(blocks=blocks, shift=args.cmfd_shift))
+
+
 def run_steady(args, prob, layout):
     solve_kw = dict(tol_k=args.tol_k, tol_source=args.tol_source,
-                    anderson_depth=args.anderson_depth, **_wielandt_kw(args))
+                    anderson_depth=args.anderson_depth, **_wielandt_kw(args), **_cmfd_kw(args))
     s, _ = _solver(prob, args.device, args.precond_degree)
     t0 = time.perf_counter()
     # Two outers: on the Wielandt path the second is a shifted solve, so the
     # GPU warm-up also compiles the multigroup FGMRES kernels.
-    s.solve(max_outer=2, tol_k=0.0, tol_source=0.0, **_wielandt_kw(args))
+    s.solve(max_outer=2, tol_k=0.0, tol_source=0.0, **_wielandt_kw(args), **_cmfd_kw(args))
     synchronize(s.xp)
     warmup = time.perf_counter() - t0
-    best, setups, solves = None, [], []
+    best, setups, solves, cmfd_s = None, [], [], {}
     for _ in range(args.repeats):
         s, setup = _solver(prob, args.device, args.precond_degree)
         res = s.solve(**solve_kw)
@@ -196,13 +204,15 @@ def run_steady(args, prob, layout):
         solves.append(res.solve_seconds)
         if best is None or res.solve_seconds < best.solve_seconds:
             best = res
+            cmfd_s["best"] = getattr(s, "cmfd_seconds", 0.0)
     node = node_powers(prob, asnumpy(best.flux), layout)
     return dict(k=float(best.k_eff), converged=bool(best.converged),
                 counters=dict(outers=int(best.outer_iterations),
                               inners=int(best.inner_iterations),
-                              multigroup=int(best.multigroup_iterations)),
+                              multigroup=int(best.multigroup_iterations),
+                              cmfd=int(getattr(best, "cmfd_iterations", 0))),
                 timings=dict(setup=min(setups), setup_all=setups, solve=min(solves),
-                             solve_all=solves, warmup=warmup),
+                             solve_all=solves, warmup=warmup, cmfd=cmfd_s.get("best", 0.0)),
                 node_power=_json_array(node), device=best.device)
 
 
@@ -397,6 +407,10 @@ def main():
                              "initial state) with this delta_k")
     parser.add_argument("--wielandt-mode", choices=["fixed", "adaptive"],
                         default="fixed")
+    parser.add_argument("--cmfd-blocks", default="",
+                        help="coarse-mesh CMFD (Cartesian steady): bx,by,bz cells per coarse cell")
+    parser.add_argument("--cmfd-shift", type=float, default=0.03,
+                        help="coarse CMFD: relative Wielandt shift of the coarse eigensolve")
     parser.add_argument("--multigroup-restart", type=int, default=None,
                         help="Wielandt: FGMRES restart (memory: 2*restart+4 states)")
     # transient

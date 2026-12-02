@@ -1,10 +1,12 @@
 # 2D/1D transport with planar S_N: the CMFD solver
 
-Date: 27 November 2026, updated 28 November (SP3 axial, Takeda model 1).
+Date: 27 November 2026, updated 28 November (SP3 axial, Takeda model 1) and
+1 December (nodal axial solver, SDP_N closures, thick-plane CMFD).
 Status: **implemented and verified on CPU and GH200; CMFD tuned; HP-MR
 comparison with full 3D S_N done at refine 4 (3D SCB to dz = 0.83 cm,
 extrapolated); SP3 axial option; Takeda model 1 compared with MPACT on
-equal terms, mesh-converged**.
+equal terms, mesh-converged; nodal (NEM) axial solver converged at MPACT's
+5 cm planes**.
 
 This updates the [CPU prototype](sn_2d1d_prototype.md) (October 2026) to the
 current triangular S_N solver. The equations are unchanged: the *simplified*
@@ -263,9 +265,9 @@ MPACT's NEM diffusion.
 |---|---|---|---|---|
 | MPACT, diffusion / SP3, isotropic | VERA problem 3 assembly | −123 / −122 | RMS 0.28 / 0.16 %, max 0.76 / 0.43 % | Collins et al., JCP 326 (2016) |
 | MPACT, diffusion / SP3 | Watts Bar 1 core | −81 / −79 | max 3.5 / 2.9 % | Collins et al. (2016) |
-| MPACT, NEM / SP3 / S_N isotropic / S_N Fourier leakage | C5G7 3D unrodded, rodded A, rodded B | −122/−122/−178; −60/−58/−71; —; +8/+22/+26 | rodded B max 3.6 % (diffusion), 1.0 % (SP3) | Stimpson, Collins, Downar, NSE 185 (2017) |
-| MPACT, same | **Takeda model 1, rodded** (small, leaky; reference ±60 pcm) | **−1238 / −736 / −721 / −4** | reflector flux 4.7 % (diffusion) | Stimpson et al. (2017), Table I |
-| MPACT, NEM / P3, isotropic | Takeda model 1, rodded | −950 / −445 | — | Young et al., M&C 2017 |
+| MPACT, NEM / SP3 / S_N isotropic / S_N 2 Fourier moments | C5G7 3D unrodded, rodded A, rodded B (het. pins) | −122/−122/−178; −60/−58/−71; −56/−57/−71; +8/+22/+26 | rodded B max 3.55 % (diffusion), 0.95 % (SP3) | Stimpson, Collins, Downar, NSE 185(2) (2017), Tables IV, VI, VII |
+| MPACT, same | **Takeda model 1, rodded** (small, leaky; reference ±60 pcm) | **−1238 / −736 / −721 / −4** (explicit angular leakage: 0) | reflector flux 4.7 % (diffusion) | Stimpson et al. (2017), Table I |
+| MPACT, NEM / P3, isotropic | Takeda model 1, rodded; void case not converged | −950 / −445 | — | Young, Collins, Martin, M&C 2017, Table III |
 | PANX (variational nodal), 1D diffusion | C5G7 3D UR / rA / rB | −107 / −157 / −227 | top slice RMS 1.7–2.9 % | Zhang et al., NSE 186 (2017) |
 | DeCART, diffusion → NEM-S_N | C5G7 3D UR / rA / rB | −95/−74/−110 → −40/−11/−12 | — | Hursin et al., NSE 176 (2014) (abstract) |
 | **GARNET, FD diffusion / SP3, isotropic** | **HP-MR refine 4** | **≈ −90 / ≈ −100** (vs extrapolated 3D S_N) | fission rate RMS 0.41 %, max 1.5 % | this document |
@@ -390,8 +392,17 @@ rebuild, is [benchmark-results/takeda-2d1d-mpact](../benchmark-results/takeda-2d
 This section keeps the working record.
 
 The one benchmark on which MPACT's 2D/1D closures were compared head to head
-(Stimpson, Collins and Downar, NSE 185 (2017), Tables I–II; Young et al.,
-M&C 2017) is Takeda model 1 (NEACRP-L-330, 1991): a 30 cm two-group core
+is Takeda model 1. Sources: S. Stimpson, B. Collins and T. Downar, "A 2-D/1-D
+transverse leakage approximation based on azimuthal, Fourier moments",
+Nucl. Sci. Eng. 185(2) (2017), doi:10.1080/00295639.2016.1272360, accepted
+manuscript [OSTI 1344985](https://www.osti.gov/servlets/purl/1344985),
+Section III.A, Tables I–III; and M. T. H. Young, B. Collins and W. R. Martin,
+"2-D/3-D reactor analysis using orthogonal-mesh S_N with embedded 2-D method
+of characteristics", Proc. M&C 2017, Jeju, Table III
+([PDF](https://www.kns.org/files/int_paper/paper/MC2017_2017_1/P058S01-11YoungM.pdf)).
+(Earlier versions of this page and of the Takeda report gave the first paper
+a wrong title, "Axial transport solvers for the 2D/1D scheme in MPACT".)
+Takeda model 1 (NEACRP-L-330, 1991): a 30 cm two-group core
 in a 10 cm reflector, with a 5 × 5 cm channel that is void (case 1) or
 holds a control rod over its full height (case 2). References: k = 0.97800
 (case 1) and 0.96240 (case 2), ± 60 pcm (Monte Carlo); region-averaged
@@ -409,9 +420,16 @@ are exact to < 0.01 %. Layers of height dz divide 5 cm. Cross sections:
 report Appendix 3, transport-corrected, isotropic, D = 1/(3 Σ_tr) in the
 axial solver.
 
-**Equal terms.** MPACT's settings (Stimpson Table I): planar MOC, 16 azimuths
-and 4 polar angles per octant, isotropic axial leakage, NEM diffusion or
-NEM-SP3 axially, 5 cm planes. GARNET: planar S_N with the same quadrature
+**Equal terms.** MPACT's settings (Stimpson Table I): planar MOC, 0.01 cm
+rays, 16 Chebyshev azimuths and 4 Gauss polar angles per octant, isotropic
+axial leakage, NEM diffusion or NEM-SP3 axially. The plane height of
+Stimpson's Tables I–II is not stated (their Table III refines it to 2.5 and
+1.0 cm: +9 / +11 pcm with explicit leakage); Young et al. run MPACT's 2D/1D
+on the same problem with 5 cm planes and a 1/15 cm square MOC mesh and get
+−950 / −445 pcm (NEM / P3, 28 / 20 iterations), about 290 pcm above
+Stimpson's −1238 / −736 for the same nominal closures, a difference neither
+paper explains. The comparison below is against Stimpson (region fluxes and
+the full set of closures). GARNET: planar S_N with the same quadrature
 (`n_polar=4, n_azi=64`), SCB, isotropic leakage, finite-difference (FD)
 diffusion or FD SP3 axially, Wielandt CMFD, `tol_k = 1e-7`,
 `tol_source = 1e-6` (1e-5 at n = 20, below), one GH200. What differs:
@@ -455,8 +473,8 @@ Against MPACT (Stimpson Table I–II; region flux errors in %, group 1 / 2):
 
 | Code, axial solver, mesh | Δk (pcm) | fuel | reflector | rod channel | outers | time |
 |---|---|---|---|---|---|---|
-| MPACT, NEM diffusion, 5 cm planes | −1238 | −1.52 / +0.03 | +4.71 / +4.65 | −0.02 / +1.44 | 17 | 5.5 s, 500 Titan processors |
-| MPACT, NEM-SP3, 5 cm planes | −736 | −0.82 / −0.09 | +1.79 / +2.06 | −0.24 / +0.37 | 18 | 5.6 s, 500 Titan processors |
+| MPACT, NEM diffusion | −1238 | −1.52 / +0.03 | +4.71 / +4.65 | −0.02 / +1.44 | 17 | 5.5 s, 500 Titan processors |
+| MPACT, NEM-SP3 | −736 | −0.82 / −0.09 | +1.79 / +2.06 | −0.24 / +0.37 | 18 | 5.6 s, 500 Titan processors |
 | GARNET, FD diffusion, n = 10, dz = 0.5 | −1416 | −1.57 / +0.04 | +4.92 / +1.93 | +0.36 / +5.44 | 7 | 113 s, 1 GH200 |
 | GARNET, FD SP3, n = 10, dz = 0.5 | −908 | −0.87 / −0.08 | +1.98 / −0.67 | +0.12 / +4.21 | 6 | 151 s, 1 GH200 |
 | GARNET, FD diffusion, n = 20, dz = 2.5 | −1794 | +0.37 / −0.30 | +3.47 / +5.60 | +1.16 / +4.15 | 7 | 128 s, 1 GH200 |
@@ -491,8 +509,10 @@ document](fused_sweep.md#setup-and-current-folds-on-large-stacked-meshes-takeda)
 | n = 10, dz = 0.5 | −2724 | −1871 | 8 / 7 | 252 / 424 |
 | n = 5 / 10 / 20, dz = 2.5 | −3413 / −3188 / −3151 | −2521 / −2293 / −2256 | 7 | 190 (n = 20) |
 
-MPACT's 2D/1D did not converge on case 1 (Young et al. 2017; the void
-channel's isotropic axial leakage drives the planar sources negative). GARNET
+MPACT's 2D/1D (NEM and P3) did not converge on case 1 (Young et al. 2017,
+who attribute it to the diffusion- and P_N-based axial solvers becoming
+ill-conditioned where the total cross section is small; their 2-D/3-D method
+gives −73 pcm on case 1 and +6 pcm on case 2). GARNET
 converges every case 1 run in 7–9 outers: the axial leakage is inside each
 group's Krylov solve, not a lagged source (see
 [Axial coupling](#axial-coupling-why-the-leakage-is-not-lagged)), and
@@ -519,7 +539,9 @@ it is pre-asymptotic until dz ≲ 1 cm, because the reflector's thermal
 diffusion length is ~3.2 cm (√(D₂/Σa₂) = √(0.203/0.0203)) and a 5 cm cell
 cannot carry the thermal peak at the core–reflector interface or the
 vacuum end. A nodal solver (polynomial or analytic expansion within each
-node) carries it, which is why MPACT's and nTRACER's 5 cm planes suffice.
+node) carries it, which is why MPACT's nodal planes suffice (Stimpson Table
+III: refining them to 2.5 / 1.0 cm moves the explicit-leakage k by +9 / +11
+pcm).
 
 Higher axial closures, same Cartesian 3D FD check (Δk, pcm):
 
@@ -580,32 +602,278 @@ error on this case (S_N axially: −721 isotropic, −4 with Fourier moments).
 - **Cost.** The finest runs take 4 minutes (n = 20, dz = 1, 48.5 GB) to
   8 minutes (n = 10, dz = 0.25, SP3) on one GH200; 1–3 minutes at
   dz = 0.5–2.5. MPACT: 5.5 s on 500 Titan processors (≈ 46
-  processor-minutes), with 5 cm planes. At dz = 0.5, 84 % of GARNET's time is
+  processor-minutes), on nodal planes. At dz = 0.5, 84 % of GARNET's time is
   the planar sweeps of 100 layers (90 % at dz = 0.25). Thick layers are not cheap
   either: at dz = 5 the planes take 5 s and the Wielandt CMFD eigensolve
   41–52 s, with retries (case 1).
-- **What separates GARNET from MPACT is the axial discretisation, not the
+- **What separated GARNET from MPACT was the axial discretisation, not the
   2D/1D machinery.** Converged, the two agree to 13–20 pcm; to get there,
   GARNET's FD axial solve needs ~10–20 × more layers than MPACT's nodal
-  solve.
+  solve. The [nodal axial solver](#nodal-axial-solver-nem) (December 2026)
+  removes that: 5 cm planes, 26–33 s at n = 10
+  ([against MPACT](#garnet-against-mpact-on-equal-terms)).
 
-### Future work: a nodal axial solver
+### Nodal axial solver
 
-An SP3 nodal axial solver (NEM with quartic flux and quadratic transverse
-leakage, or analytic/SENM as in nTRACER) per pin column, at 5 cm layers:
+Implemented (December 2026): `axial_discretization="nodal"`, see
+[Nodal axial solver (NEM)](#nodal-axial-solver-nem) below. The FD results
+above stay as the reference for what the nodal solver replaces.
 
-- coupling as for the current SP3 option: the nodal currents enter the CMFD
-  through the axial drift bands (`_axial_drift`, MPACT's D-hat), and the
-  planar Krylov solve takes the drift-corrected FD operator as its implicit
-  axial term (exact at the fixed point);
-- expected payoff on Takeda: dz = 0.5 accuracy at dz = 5, i.e. 10 × fewer
-  planes (151 s → ~15 s, 25.6 → 2.6 GB), *if*
-- the thick-layer CMFD is fixed first: at dz = 5 the Wielandt eigensolve
-  (41–52 s) is 80 % of the run, and the drift from a nodal solve is likely larger
-  than SP3's.
+## Nodal axial solver (NEM)
 
-HP-MR would gain little in k (its axial closure is worth ~10 pcm), but the
-same 10 × fewer layers. SDP2 is a later option on top of the nodal kernel.
+`axial_discretization="nodal"` (module `garnet.axial_nodal`) replaces the
+finite-difference axial currents by those of the nodal expansion method:
+MPACT's NEM and NEM-SP3, and beyond them SP5 and the simplified double-P_N
+closures SDP1 and SDP2 (`axial_solver="sp5"`, `"sdp1"`, `"sdp2"`, nodal
+only). The FD discretization stays the default.
+
+**Kernel.** Every closure is written in the diffusive U-form of
+`garnet.spn` (Carreño et al., Ann. Nucl. Energy 207 (2024) 110675): M = N + 1
+pseudo-flux moments per group and pin column,
+`-D_i U_i'' + sum_j A_ij U_j = u_i q`, `D_i = 1/((4i-1) Sigma_{2i-1})`,
+`A = sum_m c^(m) Sigma_{2m-2}`, phi0 = v·U, with GARNET's coefficient tables
+and Marshak vacuum matrices (diffusion = SP1; SP3 is the closure of
+`axial_sp3` with U_2 = 3 phi2). In each node every U_i is a quartic Legendre
+expansion and the source is quadratic; the 5 M unknowns of a node follow
+from the weighted-residual P0, P1, P2 moments of the M equations and its 2 M
+surface values. The node problem is linear: its response (surface currents,
+average, first two phi0 moments as functions of its surface values and
+source moments) is a batched small dense solve, and continuity of U and of
+every moment current plus the boundary laws give one M × M block-tridiagonal
+system per column. On the GPU the whole nodal solve runs in CuPy (0.5–1 s
+per Takeda run at n = 10; 4–9 s on the host, where batched solves of tiny
+matrices are overhead-bound).
+
+**Fixed-source form.** The node averages are unknowns: the source comes
+from the transport fluxes of all groups (fission with the outer's k,
+in-scatter) minus the radial transverse leakage, with the within-group
+scattering implicit. A first version that imposed the transport averages and
+dropped the node balance (the "fixed-average" form) oscillated with period 2
+and diverged on a 1D bare slab: averages inconsistent with the balance
+produce exaggerated currents.
+
+**Coupling.** The drift bands (MPACT's axial D-hat, `drift_bands`) make the
+FD diffusion operator reproduce the nodal currents for the *nodal*
+averages. The CMFD takes them on its axial faces, and the within-group
+Krylov solve of the next outer takes the drift-corrected operator as its
+implicit axial term (exact at the fixed point, where nodal averages,
+transport and CMFD fluxes coincide). Fitting the drift to the transport
+flux instead converged in 111 iterations against 12 on a 1D slab at 5 cm,
+and not at all at 2.5 cm. On Takeda at 5 cm |D̂|/D̃ stays below 0.92 and no
+axial off-diagonal turns positive; the positivity-preserving drift form
+(`axial_drift_positive`) gives identical iterations and is off by default.
+
+**Radial transverse leakage.** The node-average radial leakage comes from the
+current sweep's face currents (`radial_leakage`, the radial terms of the CMFD
+operator). It is split: a positive leakage is the implicit pseudo-absorption
+TL/phi, a negative one (in-leakage, e.g. radial reflector columns) an
+explicit source. Subtracting a large positive leakage explicitly (classic
+NEM) produced negative node averages on radially leaky cores and stopped the
+solve. Its shape in the node (`nodal_transverse`):
+
+- `"quadratic"` (default; classic NEM, MPACT): an explicit lagged moment
+  correction gives the total leakage the quadratic fitted to the node and
+  its two neighbours;
+- `"flux"`: the shape of the flux (exact for a separable flux in an axially
+  uniform region).
+
+Takeda case 2, n = 10, diffusion (Δk in pcm; FD thin-layer limit ≈ −1386):
+
+| dz | quadratic | flux shape |
+|---|---|---|
+| 5 cm | −1384 | −1336 |
+| 2.5 cm | −1389 | −1372 |
+
+The quadratic shape makes 5 cm planes axially converged; the flux shape is
+second order (+50 at 5 cm). The exception is the small, extremely leaky test
+core of the tests (k = 0.30, one 5 cm reflector node per end), where the
+quadratic fit across the core/reflector interfaces overshoots (+194e-5 at
+5 cm against −13e-5, both ~1e-5 at 1.25 cm).
+
+**Source moments** are lagged: each nodal call makes `nodal_sweeps = 3`
+Gauss–Seidel passes over the groups (1 → 3 sweeps: 33 → 22 outers on the
+small core at 5 cm, diffusion; 23 → 14 with SP3; same k to 10 digits).
+`nodal_updates > 1` repeats CMFD → nodal → drift → CMFD within an outer (17
+/ 13 outers with 3 passes): not the default, since each pass costs a CMFD
+eigensolve.
+
+### Verification
+
+`tests/verification/test_axial_nodal.py` and the nodal tests of
+`test_tri_sn_2d1d.py` (CPU: 51 passed; GH200: 60 passed, job 437363,
+including GPU-against-CPU for both discretizations):
+
+| Check | Reference | Result |
+|---|---|---|
+| Quartic U_1, quadratic U_2 on non-uniform nodes (Sigma0 = 0: exact NEM solutions) | polynomial | currents, averages, U_2 to 1e-11 (diffusion and SP3) |
+| Transverse-leakage fit | quadratic, non-uniform nodes | moments to 1e-13 |
+| 1-group bare slab, Marshak ends, 40 cm | analytic | 0.017 pcm (10 cm nodes), 3e-4 pcm (5 cm); FD +898 / +227 |
+| 2-group Takeda column, reflector/core/rod/core/reflector | FD at 0.1 / 0.05 cm, Richardson | 5 cm: +2.6 (diffusion), +10.2 (SP3); FD +367 / +600; order ≈ 4 |
+| Takeda column with fuel at the vacuum end, diffusion / SP3 / SDP1 / SDP2 | GARNET's Cartesian solver of the same closure (coupled Marshak), 0.25 / 0.125 cm, Richardson | 5 cm: +2.4 / +14.6 / +18.2 / +25.1; 1.25 cm: +0.01 / +0.01 / +0.04 / +0.49; Cartesian at 5 cm: +1142 to +1267 |
+| 2D/1D small Takeda-data core, 6 / 12 / 24 layers | FD to 384 layers, Richardson | flux shape −12.5 / −3.7 / −1.4e-5 (diffusion), −13.4 / −3.6 / −1.2e-5 (SP3); quadratic +6.7 / −0.7 and +9.6 / −0.2 at 12 / 24; FD at 12 layers −178 / −141e-5 |
+| Fixed point | itself | nodal averages = flux (1e-7), drift operator = nodal leakage (1e-6), positivity drift form: same k (1e-9) |
+| z-invariant layers, reflective ends | 2D solver | k within 2e-9 |
+
+Negative controls (scratch, recorded in the test docstrings): a dropped term
+in the balance row (2e-2 in J); the 2 phi2 term of the SP3 surface rows
+(2.3); per-moment Robin ends instead of the coupled Marshak matrix (−133 /
+−196 / −147 pcm at 1.25 cm, tolerance 2); the SP_N family's Marshak matrix
+with the SDP_N tables (−69 / −6.5); the SP_N tables with the SDP_N matrix
+(−150 / −47); the TL fit (0.075); the radial leakage left out of the nodal
+source (+261 / +191e-5, averages off the flux by 2.1); zero drift (the FD
+answer).
+
+### Takeda model 1 at 5 cm planes
+
+Triangular prisms. GH200, SCB, 4 × 64 directions, Wielandt CMFD (V-cycle
+group solves; restart 60 / 400 after the first stall, see [Thick planes:
+stalled shifted solves](#thick-planes-stalled-shifted-solves)), quadratic
+transverse leakage, `tol_k = 1e-7`, `tol_source = 1e-6`. Δk in pcm against
+the benchmark reference.
+
+| case | n | dz | axial | Δk | outers | solve (s) | CMFD (s) | planes (s) | GB |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 | 10 | 5 | diffusion | −1383.6 | 9 | 30.6–33.1 | 18.5–19.1 | 6.3–6.5 | 2.9 |
+| 2 | 10 | 5 | SP3 | −880.7 | 9 | 32.7–36.1 | 20.5–22.6 | 6.0–6.2 | 3.2 |
+| 2 | 10 | 2.5 | diffusion / SP3 | −1389.2 / −879.4 | 10 | 49 / 60 | 20 | 14 | 5 |
+| 2 | 20 | 5 | diffusion | −1287.7 | 10 | 142 (82 with BiCGStab group solves) | 96 | 26 | 11.7 |
+| 2 | 20 | 5 | SP3 | −786.3 | 9 | 112–117 | 74 | 22–23 | 12.6 |
+| 1 | 10 | 5 | diffusion | −2665.7 | 11 | 47.8 | 31 | 11 | 2.9 |
+| 1 | 10 | 5 | SP3 | −1823.3 | 25 (before the automatic drift relaxation) | 125 | 96 | 20 | 3.2 |
+
+(Ranges: repeated runs with the final code.) Region fluxes at
+n = 10, dz = 5 (SP3): fuel −0.97 / −0.07 %, reflector +2.05 / −0.66 %,
+rod channel +0.09 / +4.11 % (groups 1 / 2), as the thin-layer FD runs.
+
+### GARNET against MPACT on equal terms
+
+Takeda case 2; all with 5 cm planes, isotropic axial leakage, NEM axial
+solves and MPACT's 4 × 16-per-octant quadrature. The Cartesian rows use the
+[Cartesian planes](#cartesian-planes-cartsn2d1dsolver) (exact geometry), the
+triangle rows the blended triangular mesh.
+
+| Code, radial mesh | Δk diffusion / SP3 (pcm) | outers | solve time | hardware | memory |
+|---|---|---|---|---|---|
+| MPACT (Stimpson et al. 2017), MOC | −1238 / −736 | 17 / 18 | 5.5 / 5.6 s | 500 Titan processes (≈ 46 processor-min) | |
+| **GARNET, Cartesian 1.25 cm** | **−1250.6 / −749.5** | 10 | **7.3 / 8.8 s** | 1 GH200 | 0.2 GB |
+| GARNET, Cartesian 0.625 cm | −1234.3 / −733.2 | 10 / 9 | 15.8 / 16.9 s | 1 GH200 | 0.6 GB |
+| GARNET, Cartesian 0.3125 cm | −1230.2 / −729.1 | 10 / 9 | 43 / 37 s | 1 GH200 | 2.1 GB |
+| GARNET, Cartesian limit (order 2.0) | ≈ −1228.8 / ≈ −727.7 | | | | |
+| GARNET, triangles n = 10 | −1384 / −881 | 9 | 31 / 33 s | 1 GH200 | 3 GB |
+| GARNET, triangles n = 20 | −1288 / −786 | 10 / 9 | 142 / 117 s | 1 GH200 | 12 GB |
+| GARNET before the nodal solver, triangles, finest | −1401 / −885 (FD, 1 / 0.25 cm planes) | 6–7 | 224–497 s | 1 GH200 | 48 GB |
+
+Region-averaged flux errors (%, groups 1 / 2), SP3:
+
+| | fuel | reflector | rod channel |
+|---|---|---|---|
+| MPACT | −0.82 / −0.09 | +1.79 / +2.06 | −0.24 / +0.37 |
+| GARNET, Cartesian 0.625 cm | −0.84 / −0.09 | +1.88 / +2.26 | −0.18 / +0.39 |
+| GARNET, Cartesian 1.25 cm | −0.85 / −0.09 | +2.04 / +2.39 | +0.03 / +0.65 |
+| GARNET, triangles n = 20 | −0.89 / −0.08 | +1.88 / +1.05 | −0.16 / +1.66 |
+
+- **Accuracy**: converged in the mesh, GARNET's Cartesian 2D/1D is 9 pcm
+  (diffusion) and 8 pcm (SP3) above MPACT, and its region-flux errors match
+  MPACT's to 0.1–0.2 %. The nodal solve is converged at 5 cm planes
+  (triangles, n = 10: −1384 against the thin-layer FD limit ≈ −1386;
+  Cartesian: *[pending: FD at 5 / 2.5 / 1.25 / 0.625 cm planes, jobs
+  439055–8]*).
+- **Time**: at 1.25 cm cells -- 13 pcm from the converged answer -- 7–9 s on
+  one GH200, against MPACT's 5.5 s on 500 processes; 16–17 s at 0.625 cm.
+  Outers: 9–10 against 17–18.
+- **The triangular mesh was the bottleneck**: blended cells along the x
+  interfaces and zigzag outer faces make its region fluxes converge to first
+  order; at n = 20 (12 GB, 117 s) it is still 58 pcm from the Cartesian limit.
+  Its Richardson estimate (−1258 / −749 ± 20) was 21–29 pcm low.
+- **Void channel** (case 1): MPACT's 2D/1D did not converge; GARNET's
+  converges with every closure *[pending: final values, jobs 439047–54,
+  439059]* (Cartesian 1.25 cm: diffusion −2625 pcm, 10 outers, 8.9 s).
+
+### Higher axial closures: SDP1, SP5, SDP2
+
+Takeda, n = 10, dz = 5, Δk (pcm):
+
+| case | SP3 | SDP1 | SP5 | SDP2 |
+|---|---|---|---|---|
+| 2 (rodded) | −880.7 | −862.6 (+18.1) | −875.9 (+4.8) | −879.1 (+1.6) |
+| outers / solve (s) | 9 / 33 | 9 / 36 | 10 / 42 | 13 / 58 |
+| 1 (void), before the automatic relaxation | −1823.3 (25 outers) | −1753.8 (147 outers, 891 s) | not converged | not converged |
+| 1 (void), Cartesian 0.625 cm, automatic relaxation | *[pending: jobs 439051–4]* | | | |
+
+On the rodded core the closure barely matters beyond SP3: the three-moment
+closures (SP5, SDP2) are within 2–5 pcm of SP3, SDP1 15 pcm above them; region
+fluxes change by ≤ 0.2 %. In 2D/1D only the axial angular closure changes,
+the planes being transport radially; on a 1D rodded column with fuel at the
+vacuum end the same closures differ by +218 (SDP1) and +265 (SDP2) pcm, and on
+the small test core (24 layers) by +15 / +10 / +11e-5. On the void core the
+higher closures lost the outer convergence: SDP1 contracted only ~0.97 per
+outer; SP5 and SDP2 stalled at a flux change of ~3 % per outer with k
+wandering in the fourth digit (and 40–160 pcm off).
+
+**Diagnosis.** The outer k alternates in sign from outer to outer: a period-2
+instability of the lagged nodal drift, with an iteration eigenvalue of about
+−0.65 for SP3 and below −1 for SP5 (case 1, n = 5 on CPU: SP3's alternation
+decays, SP5's grows ×1.4 per outer). Instrumented (case 1, n = 10, SP5, GPU,
+job 438292), the mismatch between nodal averages and transport flux sits
+only in the 640 void columns, in the thermal group, and grows (10 % → 40 % of
+the maximum over 12 outers; < 1e-3 elsewhere); no axial drift exceeds 0.17
+D̃ and no off-diagonal turns positive. In a void column the thermal removal is
+1.3e-3 /cm: the fixed-source nodal problem is nearly singular, so a small
+change of the transport's radial leakage moves the nodal flux a lot and the
+lagged drift overshoots. Remedies tried on that case (40 outers): CMFD-nodal
+passes (`nodal_updates=2`), the positivity drift form, the flux-shape
+leakage, 10 source sweeps -- none converges; drift relaxation 0.5 does (18
+outers, k 40 pcm from the unconverged values). Relaxation maps the
+eigenvalue λ to 1 − w + wλ; Cartesian 1.25 cm scan (outers):
+
+| case / closure | w = 1 | 0.8 | 0.65 | 0.5 | auto |
+|---|---|---|---|---|---|
+| 2, SP3 / SP5 | 10 / 10 | 12 / 12 | 14 / 14 | 18 / 18 | 10 / 10 |
+| 1, SP3 | 19 | 12 | 14 | 18 | 12 |
+| 1, SP5 | no convergence (−1757 at 60, converged −1594) | no conv. | 14 | 18 | 22 |
+
+**Fix**: `axial_drift_relaxation="auto"` (default): unrelaxed until the
+outer k change alternates in sign on two consecutive outers without
+contracting by 3, then w = 0.65 for the rest of the solve
+(`solver.drift_relaxation_switches`). The fixed point is unchanged; the
+rodded core keeps its 10 outers. `test_auto_drift_relaxation_converges_the_void_channel`
+(unrelaxed: no convergence in 40 outers).
+
+## Cartesian planes (`CartSN2D1DSolver`)
+
+`garnet.cart_2d1d.CartSN2D1DSolver` is the same 2D/1D solver on a Cartesian
+`Grid` (nx, ny, nz): it inherits the whole outer iteration (implicit axial
+coupling with the 3D-diffusion DSA, FD or nodal axial solvers with every
+closure, Wielandt 3D CMFD, drift fits) and replaces only the geometry --
+`TriSN2D1DSolver` now has five hooks for it (`_check_grid`, `_layer_height`,
+`_plane_layout`, `_make_planar`, `_face_families`). The planes are swept by
+`CartesianPlanes`: the diamond-difference wavefront of `garnet.sn`, batched
+over all planes (one array update per anti-diagonal over 4 quadrants ×
+M/4 directions × planes × diagonal cells, NumPy or CuPy); its currents
+enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
+Isotropic scattering, vacuum sides, implicit coupling; no new kernel.
+
+Rectangular cores are represented exactly: on Takeda every region boundary
+lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),
+where the triangles need area-blended cells and zigzag faces.
+
+Verification (`tests/verification/test_cart_2d1d.py`, 6 cases):
+
+| Check | Reference | Result |
+|---|---|---|
+| Batched sweep, every plane, random sources, plane-dependent materials | `garnet.sn` single-plane wavefront sweep | flux and the four current families to 1e-13 |
+| z-invariant layers, reflective ends, Wielandt and power CMFD, FD and nodal | `garnet.sn.SNTransportSolver` 2D k | 3e-11 |
+| Nodal SP3 / diffusion at 2.5 cm layers, leaky small core | FD to 128 layers, Richardson | +9.1 / +7.1 pcm (FD at 2.5 cm −194 / −245) |
+| Auto drift relaxation, Takeda void channel, SP5 | fixed relaxation 0.65 | same k; unrelaxed: no convergence |
+| GPU against CPU | CPU | (GH200) |
+
+Negative controls: the y streaming term replaced by the x one (sweep test
+off by 0.65), the −x current sign flipped (2.7), group transfer dropped
+(78,000 pcm), nodal drift zeroed (the FD answer, −194 pcm).
+
+Takeda (above): at 1.25 cm cells the Cartesian solve is within 13 pcm of its
+mesh limit in 7–9 s on one GH200 (20 s on 16 CPU threads of the login node),
+with 16,000 cells against 173,000 triangular prisms at n = 10.
 
 ## The CMFD eigensolve
 
@@ -719,6 +987,68 @@ planar sweeps (305 s) dominate. Drum worth in 2D/1D at refine 8, step,
 nz = 20: 9896 pcm (3D SCB at this mesh: 9474 pcm, [fused sweep
 document](fused_sweep.md#full-3d-pin-resolved-hp-mr)).
 
+### Thick planes: stalled shifted solves
+
+With the nodal solver on Takeda at 5 cm planes (n = 10) the Wielandt CMFD took
+51 of 67 s. With `GARNET_CMFD_DEBUG` the cause showed: from the fifth outer
+on, every shift-0.03 eigensolve converged to a wrong pair -- k 7 pcm low
+(0.948975 against 0.949042), its own production/loss ratio 1e-5 off -- while
+the source change was 7e-8. The shifted FGMRES solves ran into their cap
+(~188 of 200 steps): a capped solve leaves the same error at every step, so
+the iteration settles on a biased fixed point. The consistency check caught
+the k error and the 10 × shift retry recovered, at twice the cost. When the
+error stayed within the acceptance band it froze the transport–CMFD residual
+instead: 7.9e-6 (SP3, n = 10) and 2e-5 (n = 20), the outer iteration running to
+`max_outer` with k converged to 1e-15 -- also the cause of the "residual
+floor" seen with FD at n = 20, dz = 5.
+
+Two changes:
+
+- `StackedCMFD.eigensolve` refuses a step whose FGMRES reached its cap and
+  raises the shift ×4 (`iterations["stalls"]`).
+  `test_wielandt_cmfd_escalates_the_shift_when_shifted_solves_stall` forces
+  capped, biased solves (a fixed additive error) and requires the
+  power-iteration eigenpair (1.6e-12); without the check no consistent pair
+  comes back.
+- The 2D/1D solver's default FGMRES restart and cap are 60 / 400 (were 20 /
+  200; `cmfd_options` overrides). The 3D solver keeps its own.
+
+n = 10, dz = 5, diffusion (the first rows with the flux-shape leakage, −1335.8
+pcm; the others quadratic, −1383.6; identical k within each set):
+
+| CMFD | total (s) | CMFD (s) | FGMRES | note |
+|---|---|---|---|---|
+| shift 0.03, restart 20 / 200, V-cycle (old) | 67 | 51 | 16107 | 6 inconsistent pairs |
+| same, positivity drift form | 67 | 52 | 16107 | identical iterations |
+| shift 0.1 / 0.3 | 48 / 45 | 32 / 30 | 9379 / 9340 | |
+| stall escalation | 52 | 37 | 11741 | 14 stalls |
+| restart 60 / 400 | 38 | 23 | 5582 | |
+| restart 60 / 400, BiCGStab group solves | 34 | 19 | 518 | |
+| escalation, restart 40 / 300 | 36 | 25 | 7373 | quadratic TL |
+| escalation, restart 60 / 400 | 30 | 19 | 4682 | quadratic TL |
+| escalation, 20 / 200 → 60 / 400 at the first stall (**default**) | 33 | 19 | 5077 | quadratic TL |
+| escalation, restart 60 / 400, BiCGStab | 26 | 15 | 456 | quadratic TL |
+
+BiCGStab group solves gain 3 s here but were slower on HP-MR in the tuning
+above, so the default keeps the V-cycle. n = 20 diffusion with restart 60 /
+400 and BiCGStab converges in 10 outers (82 s) with the transport–CMFD
+residual falling ×3–4 per outer to 3.4e-7.
+
+A fixed restart 60 / 400 does not pay on HP-MR (single runs; identical k):
+
+| HP-MR | 20 / 200: solve / CMFD (s) | fixed 60 / 400 | adaptive (default) | GB 20/200 → 60/400 |
+|---|---|---|---|---|
+| refine 4, step, nz = 20 | 54.8 / 41.3 | 50.8 / 36.7 | | 2.5 → 4.0 |
+| refine 4, SCB, nz = 40 | 101.4 / 36.9 | 96.7 / 32.6 | | 11.3 → 14.3 |
+| refine 8, step, nz = 20, drums in | 132.0 / 95.5 | 150.4 / 114.0 | 133.0 / 96.1 | 7.3 → 13.1 |
+| refine 8, step, nz = 20, drums out | 133.9 / 97.4 | 137.8 / 98.9 | 129.5 / 93.8 | 7.3 → 13.1 |
+
+So the default keeps 20 / 200 and `StackedCMFD` upgrades to 60 / 400 for the
+rest of the run at the first stalled shifted solve
+(`iterations["krylov_upgrades"]`): Takeda triangles n = 10 33–36 s, n = 20
+SP3 112 s; HP-MR back to its tuned times (one stall at refine 8, so its
+memory is that of the larger space). The Cartesian Takeda runs never stall.
+
 ### Against full 3D on the same prisms (refine 8, nz = 20)
 
 With the [fused sweep](fused_sweep.md) and the step currents folded on the
@@ -786,6 +1116,23 @@ assert result.converged
 flux = result.flux                       # (G, nr, nc, 2, nz)
 ```
 
+Nodal axial solve on thick planes (MPACT's 2D/1D setup), here on Takeda
+model 1 with 5 cm layers:
+
+```python
+from garnet.benchmarks.takeda import build_takeda1
+
+p = build_takeda1(case=2, n_per_5cm=10, dz=5.0)
+solver = TriSN2D1DSolver(p.grid, p.materials, p.material_map, active=p.active,
+                         axial_bc="vacuum", n_polar=4, n_azi=64, scheme="scb",
+                         device="gpu", cmfd_solver="mg", sweep="fused",
+                         axial_solver="sp3", axial_discretization="nodal")
+result = solver.solve(tol_k=1e-7, tol_source=1e-6)
+```
+
+`tools/bench_takeda.py` (`disc=nodal`, `axial=sp3|sdp1|...`) runs the Takeda
+cases.
+
 `tools/bench_2d1d_hpmr.py` runs the HP-MR comparison and
 `tools/moc_vs_sn_sweep_bench.py` the sweep-cost comparison with MOC
 ([assessment](sn_2d1d_moc_assessment.md)).
@@ -794,18 +1141,21 @@ flux = result.flux                       # (G, nr, nc, 2, nz)
 
 - Radial boundary vacuum only (the separator rows rely on it); constant
   active footprint in z; uniform layers.
-- The axial closure is diffusion or SP3 with an isotropic leakage source.
+- The axial closure is diffusion, SP3 (FD or nodal), or SP5, SDP1, SDP2
+  (nodal), with an isotropic leakage source. On the void-channel Takeda
+  core the three-moment closures do not converge yet, and SDP1 needs ~150
+  outers ([Higher axial closures](#higher-axial-closures-sdp1-sp5-sdp2)).
   Axial refinement converges to the 2D/1D solution, not to 3D transport;
   near strong axial absorbers, void channels and in the axial reflectors the
   closure error has to be measured against 3D S_N (HP-MR and Takeda above).
-- The axial solvers are finite-difference: on leaky cores they need layers
-  ≲ 1 cm (Takeda: 1 cm is still ~80 pcm short), where nodal solvers use
-  5 cm. A nodal axial solver is future work
-  ([Takeda](#future-work-a-nodal-axial-solver)).
-- A transport–CMFD residual floor of ~4e-6 appeared at n = 20, dz = 5 on
-  Takeda (k converged to 1e-15, flux change 4e-8 per outer, 1372 cells with
-  negative planar sources). Not diagnosed; those runs used
-  `tol_source = 1e-5`.
+- The FD axial solvers need layers ≲ 1 cm on leaky cores (Takeda: 1 cm is
+  still ~80 pcm short); the nodal one (`axial_discretization="nodal"`) is
+  converged at 5 cm there. In 2D/1D its order is set by the intra-node
+  shape of the radial leakage: ~4 with the quadratic shape on Takeda, ~2 with
+  the flux shape.
+- The transport–CMFD residual floor seen at n = 20, dz = 5 on Takeda (FD,
+  ~4e-6) was the CMFD's shifted solves stalling at their iteration cap
+  ([Thick planes](#thick-planes-stalled-shifted-solves)); fixed.
 - Steady state only, forward only. The transient (`t_*`) and adjoint paths of
   the planar solver are not wired through.
 - With anisotropic scattering the within-group Krylov vector holds all flux

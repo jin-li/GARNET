@@ -1,4 +1,4 @@
-# GARNET♦️: A GPU-native Advanced Reactor NEutronics Toolkit
+# GARNET♦️: A GPU-native Advanced Reactor NEeutronics Toolkit
 
 **GARNET**️ is a Python-based reactor physics solver for multigroup neutron diffusion and simplified transport (SPN/SDPN). It is a GPU-focused code; the employed methods are meant to simplify GPU implementation and optimise performance. The code is written with CuPy (CUDA Python) for GPU with an automatic numpy fallback for testing on CPU. The main application is homogenized full-core transient analysis.
 
@@ -119,7 +119,7 @@ Optional tests require CUDA, preCICE, or external reference files. See the
 [V&V report](docs/verification_validation.md#reproducing-the-checks) for setup
 and the [test layout](tests/README.md) for the verification/validation split.
 
-Licensed under the [Apache v2.0](LICENSE).
+Licensed under the [Apache v2.0 license](LICENSE).
 
 ## References
 

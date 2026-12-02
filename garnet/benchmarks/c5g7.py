@@ -297,3 +297,163 @@ def pin_powers(problem: C5G7Problem, flux) -> np.ndarray:
     fuel = problem.pin_map < 4                                         # UO2 and the 3 MOX
     pins = np.where(fuel, pins, 0.0)
     return pins / pins[fuel].mean()
+
+
+# ---- 3D extension (NEA/NSC/DOC(2005)16): Unrodded, Rodded A, Rodded B ---------
+# Geometry as in OpenMOC's sample-input/benchmarks/c5g7/c5g7-3d-{unrodded,
+# rodded-A,rodded-B}.py, lattices.py and surfaces.py: a 64.26 cm cube, quarter
+# core; reflective on the two radial symmetry planes and the bottom, vacuum on
+# the two outer faces and the top. Bottom to top: three 14.28 cm fuel slices,
+# then a 21.42 cm water reflector. Above the four fuel assemblies the reflector
+# keeps the 17 x 17 lattice: water pins, control rods in the guide-tube
+# positions, the fission chamber in the centre ("Reflector Rodded Assembly",
+# in every configuration). Rods in the fuel: Rodded A, the inner UO2 assembly
+# in the top slice; Rodded B, the inner UO2 in the top two slices and both
+# MOX assemblies in the top slice. Stimpson, Collins and Downar, NSE 185(2)
+# (2017) describe Rodded B the same way (rod 28.56 cm into the inner UO2,
+# 14.28 cm into both MOX).
+
+C5G7_3D_HEIGHT = 64.26               # cm
+C5G7_3D_SLICE = 14.28                # cm, fuel slice (pin-power planes)
+C5G7_3D_FUEL = 3 * C5G7_3D_SLICE     # 42.84 cm
+C5G7_3D_CONFIGS = ("unrodded", "rodded-A", "rodded-B")
+
+#: Rodded assemblies per fuel slice (bottom, middle, top), as (row, col) of
+#: CORE_LAYOUT: (0, 0) inner UO2, (0, 1) and (1, 0) MOX, (1, 1) outer UO2.
+C5G7_3D_RODS = {
+    "unrodded": ((), (), ()),
+    "rodded-A": ((), (), ((0, 0),)),
+    "rodded-B": ((), ((0, 0),), ((0, 0), (0, 1), (1, 0))),
+}
+
+#: Reference eigenvalues. Heterogeneous pins (the benchmark): MCNP, as quoted
+#: by Stimpson et al. (2017), Tables IV, VI, VII (+/- 6 pcm). Volume-homogenized
+#: pin cells (this builder's pins): Shift, Stimpson et al. Tables VIII-X
+#: (+/- 0.5, 0.5, 0.6 pcm).
+C5G7_3D_K_REFERENCE = {
+    "heterogeneous": {"unrodded": 1.14308, "rodded-A": 1.12806, "rodded-B": 1.07777},
+    "homogenized": {"unrodded": 1.14554, "rodded-A": 1.12934, "rodded-B": 1.07468},
+}
+
+
+@dataclass
+class C5G73DProblem:
+    grid: Grid
+    materials: list
+    material_map: np.ndarray         # (nx, ny, nz)
+    bc: tuple
+    fission_xs: np.ndarray           # (n_materials, G)
+    config: str
+    cells_per_pin: int
+    full_core: bool
+    pin_maps: list                   # per layer: (n, n) pin-level material map (quarter)
+    k_reference: float               # Shift, homogenized pins
+
+    @property
+    def nz(self):
+        return self.grid.shape[2]
+
+
+def build_c5g7_3d(config: str = "unrodded", cells_per_pin: int = 2, dz: float = 3.57,
+                  full_core: bool = True) -> C5G73DProblem:
+    """The C5G7 3D extension with volume-homogenized pin cells (the variant
+    of Stimpson et al. 2017, Tables VIII-X, whose Shift reference is
+    :data:`C5G7_3D_K_REFERENCE` ["homogenized"]) on a Cartesian grid.
+
+    ``cells_per_pin`` cells per 1.26 cm pin side; ``dz`` layer height, which
+    must divide 7.14 cm (so layers align with the slices and the reflector).
+    ``full_core``: unfold the quarter core across both symmetry planes
+    (vacuum all round, the same solution by symmetry) for solvers with vacuum
+    radial sides only; False keeps the quarter with ``bc`` reflective on x-
+    and y-low. The axial ``bc`` is reflective at the bottom, vacuum at the top.
+    """
+    if config not in C5G7_3D_CONFIGS:
+        raise ValueError(f"config must be one of {C5G7_3D_CONFIGS}")
+    nper = 7.14 / dz
+    if dz <= 0 or abs(nper - round(nper)) > 1e-9:
+        raise ValueError("dz must divide 7.14 cm")
+    chars = ["U", "m", "o", "x", "G", "F", "C"]
+    xs_name = dict(PIN_XS_NAME, C="Control Rod")
+    materials, fission = [], []
+    wat = {k: np.asarray(v) for k, v in C5G7_XS["Water"].items()}
+    for c in chars:
+        pin = {k: np.asarray(v) for k, v in C5G7_XS[xs_name[c]].items()}
+        f = FUEL_FRACTION
+        mix = lambda key: f * pin[key] + (1.0 - f) * wat[key]   # noqa: E731
+        materials.append(_material_from_xs(
+            name=f"{xs_name[c]} pin cell", total=mix("total"), nu_fission=mix("nu_fission"),
+            chi=pin["chi"], scatter=mix("scatter")))
+        fission.append(mix("fission"))
+    materials.append(_material_from_xs("Water", wat["total"], wat["nu_fission"],
+                                       wat["chi"], wat["scatter"]))
+    fission.append(np.asarray(wat["fission"]))
+    idx = {c: i for i, c in enumerate(chars)}
+    W = len(chars)                                           # water
+    n = N_PIN * len(CORE_LAYOUT)
+    lattices = {"U": UO2_LATTICE, "M": MOX_LATTICE}
+
+    def layer(rodded, reflector):
+        pm = np.full((n, n), W, dtype=np.int64)
+        for bj, row in enumerate(CORE_LAYOUT):
+            for bi, block in enumerate(row):
+                if block == ".":
+                    continue
+                for pj, prow in enumerate(lattices[block]):
+                    for pi, c in enumerate(prow):
+                        if reflector:                        # water pins, rods, chamber
+                            c = {"G": "C", "F": "F"}.get(c, None)
+                        elif c == "G" and (bj, bi) in rodded:
+                            c = "C"
+                        pm[bj * N_PIN + pj, bi * N_PIN + pi] = W if c is None else idx[c]
+        return pm
+
+    slices = [layer(rods, False) for rods in C5G7_3D_RODS[config]]
+    refl = layer((), True)
+    per_slice = int(round(C5G7_3D_SLICE / dz))
+    n_refl = int(round((C5G7_3D_HEIGHT - C5G7_3D_FUEL) / dz))
+    pin_maps = [s for s in slices for _ in range(per_slice)] + [refl] * n_refl
+    s = int(cells_per_pin)
+
+    def to_grid(pm):
+        if full_core:                                        # mirror rows and columns
+            pm = np.concatenate([pm[::-1], pm], axis=0)
+            pm = np.concatenate([pm[:, ::-1], pm], axis=1)
+        return np.kron(pm, np.ones((s, s), dtype=np.int64)).T    # [x=col, y=row]
+
+    mmap = np.stack([to_grid(pm) for pm in pin_maps], axis=2)
+    L = n * PIN_PITCH * (2 if full_core else 1)
+    grid = Grid(shape=mmap.shape, size=(L, L, C5G7_3D_HEIGHT))
+    radial = "vacuum" if full_core else ("reflective", "vacuum")
+    bc = (radial, radial, ("reflective", "vacuum"))
+    return C5G73DProblem(grid=grid, materials=materials, material_map=mmap, bc=bc,
+                         fission_xs=np.array(fission), config=config, cells_per_pin=s,
+                         full_core=full_core, pin_maps=pin_maps,
+                         k_reference=C5G7_3D_K_REFERENCE["homogenized"][config])
+
+
+def c5g7_3d_pin_powers(problem: C5G73DProblem, flux) -> np.ndarray:
+    """Pin fission rates of the quarter core's 34 x 34 fuel pins per 14.28 cm
+    fuel slice (bottom, middle, top), [slice, row, col] with row 0 / col 0 on
+    the symmetry planes, normalized to a mean of 1 over the fuel pins (the
+    benchmark's 34 x 34 x 3 layout). A full-core flux is folded (the four
+    quadrants averaged)."""
+    flux = np.asarray(flux)
+    G = flux.shape[0]
+    fis = np.zeros(flux.shape[1:])
+    for g in range(G):
+        fis += problem.fission_xs[problem.material_map, g] * flux[g]
+    s = problem.cells_per_pin
+    nx, ny, nz = fis.shape
+    per = fis.reshape(nx // s, s, ny // s, s, nz).sum(axis=(1, 3))    # [x pin, y pin, z]
+    if problem.full_core:
+        h = per.shape[0] // 2
+        per = 0.25 * (per[h:, h:] + per[h - 1::-1, h:] + per[h:, h - 1::-1]
+                      + per[h - 1::-1, h - 1::-1])
+    per_slice = int(round(nz * C5G7_3D_SLICE / C5G7_3D_HEIGHT))
+    out = np.stack([per[:, :, i * per_slice:(i + 1) * per_slice].sum(axis=2) for i in range(3)])
+    out = out.transpose(0, 2, 1)[:, :2 * N_PIN, :2 * N_PIN]               # [slice, row, col]
+    # fuel pins: UO2 and the three MOX (material indices 0-3); guide tubes,
+    # rods and the fission chamber are not fuel
+    fuel = np.stack([problem.pin_maps[i * per_slice][:2 * N_PIN, :2 * N_PIN] < 4
+                     for i in range(3)])
+    return np.where(fuel, out / out[fuel].mean(), 0.0)

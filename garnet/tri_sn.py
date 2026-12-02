@@ -282,6 +282,17 @@ class TriSNTransportSolver:
                     retried with a 10 times larger shift).
     cmfd_shift, cmfd_precond ("auto", "amg", "lu"), cmfd_options : see
                     ``cmfd_eigen="wielandt"``.
+    cmfd_coarsening : b (default 1): the eigenvalue CMFD on blocks of b x b
+                    rhombi (2 b^2 triangles, partial at the footprint edge)
+                    instead of one CMFD cell per transport cell
+                    (:class:`garnet._coarse_cmfd.CoarseMeshCMFD`: flux-weighted
+                    restriction, area-averaged face currents, drift-corrected
+                    coarse operator, flux-ratio prolongation; same fixed
+                    point). Needs ``cmfd_eigen="wielandt"``, forward only.
+    cmfd_coarsening_z : prisms: layers per coarse CMFD cell (default 1).
+    cmfd_coarse_backend : "auto" (host below
+                    :data:`garnet._coarse_cmfd.HOST_MAX_UNKNOWNS` coarse
+                    unknowns, else the device), "host" or "device".
     level_cache   : SCB on prisms, levels engine: keep every group's corner-block
                     inverses ("all", default) or only the group being swept
                     ("group"; one table refilled in place on a group switch, so
@@ -366,7 +377,9 @@ class TriSNTransportSolver:
                  axial_corners: int = 2, level_cache: str = "all",
                  cmfd_reuse: int = 0, sweep: str = "levels",
                  cmfd_eigen: str = "power", cmfd_shift: float = 0.03,
-                 cmfd_precond: str = "auto", cmfd_options: dict | None = None):
+                 cmfd_precond: str = "auto", cmfd_options: dict | None = None,
+                 cmfd_coarsening: int = 1, cmfd_coarsening_z: int = 1,
+                 cmfd_coarse_backend: str = "auto"):
         if len(grid.shape) not in (3, 4) or grid.shape[2] != 2:
             raise ValueError("tri-S_N grid shape must be (nr, nc, 2) or "
                              "(nr, nc, 2, nz) for extruded prisms")
@@ -422,6 +435,20 @@ class TriSNTransportSolver:
         self.cmfd_precond, self.cmfd_options = cmfd_precond, dict(cmfd_options or {})
         self._wl_cmfd = None
         self.cmfd_retries = 0
+        self.cmfd_iterations = 0
+        b, bz = int(cmfd_coarsening), int(cmfd_coarsening_z)
+        if b < 1 or bz < 1:
+            raise ValueError("cmfd_coarsening and cmfd_coarsening_z must be >= 1")
+        if bz > 1 and len(grid.shape) != 4:
+            raise ValueError("cmfd_coarsening_z needs an extruded (prism) grid")
+        if (b > 1 or bz > 1) and (outer_acceleration != "cmfd" or cmfd_eigen != "wielandt"):
+            raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd' and "
+                             "cmfd_eigen='wielandt'")
+        if cmfd_coarse_backend not in ("auto", "host", "device"):
+            raise ValueError("cmfd_coarse_backend must be 'auto', 'host' or 'device'")
+        self.cmfd_coarsening, self.cmfd_coarsening_z = b, bz
+        self.cmfd_coarse_backend = cmfd_coarse_backend
+        self._ccmfd = None
         self.acceleration = acceleration
         self.outer_acceleration = outer_acceleration
         self.max_inner = max_inner
@@ -1646,6 +1673,27 @@ class TriSNTransportSolver:
                   for g in range(G)] for gf in range(G)],
                 precond=self.cmfd_precond, families=fam, **self.cmfd_options)
         return self._wl_cmfd
+
+    def _coarse_cmfd(self):
+        """The coarse-mesh CMFD of ``cmfd_coarsening`` > 1 (built on first
+        use): b x b rhombus blocks (cells (i, j, t) with the same (i // b,
+        j // b)), on prisms also ``cmfd_coarsening_z`` layers."""
+        if self._ccmfd is None:
+            if self.adjoint:
+                raise ValueError("cmfd_coarsening > 1 is forward-only")
+            from ._cmfd_2d1d import prism_families, triangle_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            shape = self.grid.shape
+            idx = np.indices(shape)
+            b, bz = self.cmfd_coarsening, self.cmfd_coarsening_z
+            coarse = (idx[0] // b) * -(-shape[1] // b) + idx[1] // b
+            if self.is3d:
+                coarse = coarse * -(-shape[3] // bz) + idx[3] // bz
+            fmap = np.where(np.asarray(self._act_flat).reshape(shape), coarse, -1)
+            fam = list(prism_families(self) if self.is3d else triangle_families(self))
+            self._ccmfd = CoarseMeshCMFD(self, self, fmap.ravel(), fam,
+                                         backend=self.cmfd_coarse_backend)
+        return self._ccmfd
 
     def _run_fused(self, g):
         """The fused sweep (garnet._fused_sweep): one block per direction walks
@@ -4073,6 +4121,7 @@ class TriSNTransportSolver:
                         if gf != g and scat[gf][g] is not None:
                             q = q + scat[gf][g] * phi_new[gf]
                     wl = self.cmfd_eigen == "wielandt"
+                    coarse = self.cmfd_coarsening > 1 or self.cmfd_coarsening_z > 1
                     if aniso and self.is3d:
                         t_a = time.perf_counter()
                         ang = self._expand(self._moment_source(g, mom_new,
@@ -4082,8 +4131,8 @@ class TriSNTransportSolver:
                         t_b = time.perf_counter()
                         ps, cur = cur_fn(g, ss[g] * phi_new[g] + q, ang)
                         t_c = time.perf_counter()
-                        facs[g] = (self._wielandt_cmfd().matrix(g, ps, cur) if wl
-                                   else self._cmfd_factor_3d(g, ps, cur))
+                        facs[g] = (cur if coarse else self._wielandt_cmfd().matrix(g, ps, cur)
+                                   if wl else self._cmfd_factor_3d(g, ps, cur))
                         t_d = time.perf_counter()
                         tm = self.__dict__.setdefault("t_cmfd_parts", {})
                         for key, dt in (("ang_source", t_b - t_a), ("current_sweep", t_c - t_b),
@@ -4094,22 +4143,27 @@ class TriSNTransportSolver:
                                                                exclude_self=False))
                         ps, J6, _ = self._sweep_currents_aniso(
                             g, ss[g] * phi_new[g] + q, ang)
-                        facs[g] = (self._wielandt_cmfd().matrix(g, ps, J6) if wl
-                                   else self._cmfd_factor(g, ps, J6))
+                        facs[g] = (J6 if coarse else self._wielandt_cmfd().matrix(g, ps, J6)
+                                   if wl else self._cmfd_factor(g, ps, J6))
                     elif self.is3d:
                         cur_fn = (self._sweep_currents_scb_3d if self.scheme == "scb"
                                   else self._sweep_currents_3d)
                         ps, cur = cur_fn(g, ss[g] * phi_new[g] + q)
-                        facs[g] = (self._wielandt_cmfd().matrix(g, ps, cur) if wl
-                                   else self._cmfd_factor_3d(g, ps, cur))
+                        facs[g] = (cur if coarse else self._wielandt_cmfd().matrix(g, ps, cur)
+                                   if wl else self._cmfd_factor_3d(g, ps, cur))
                     else:
                         ps, J6 = self._sweep_currents(g, ss[g] * phi_new[g] + q)
-                        facs[g] = (self._wielandt_cmfd().matrix(g, ps, J6) if wl
-                                   else self._cmfd_factor(g, ps, J6))
+                        facs[g] = (J6 if coarse else self._wielandt_cmfd().matrix(g, ps, J6)
+                                   if wl else self._cmfd_factor(g, ps, J6))
                     phi_h[g] = ps
                 self._sync()
                 tp = time.perf_counter()
-                if self.cmfd_eigen == "wielandt":
+                if coarse:
+                    # coarse-mesh CMFD: facs holds each group's face currents
+                    tol_c = min(1e-4, max(1e-10, 0.01 * prev_rel))
+                    phi_c, k_c, cmfd_ok = self._coarse_cmfd().update(
+                        phi_h, facs, k, tol_c, self.cmfd_shift)
+                elif self.cmfd_eigen == "wielandt":
                     # inexact CMFD: tolerance tied to the outer residual
                     tol_c = min(1e-4, max(1e-10, 0.01 * prev_rel))
                     c = self._wielandt_cmfd()

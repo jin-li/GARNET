@@ -9,11 +9,14 @@ METHOD is ``2d1d`` (:class:`garnet.sn_2d1d.TriSN2D1DSolver`) or ``3d``
 (:class:`garnet.tri_sn.TriSNTransportSolver` on the prisms). Keys (defaults):
 refine=8 nz=20 angle=0 scheme=step npol=2 naz=16 order=2 device=gpu
 cmfd=mg tol_k=1e-7 tol_source=1e-6 coupling=implicit relax=1 corners=2 axd=auto ceig=wielandt shift=0.03 cprec=auto gsolve=vcycle gsweeps=1 sweep=levels
-ceig3=power axial=diffusion
+ceig3=power axial=diffusion disc=fd restart= maxiter= coarse=1 cback=auto
 out=bench_2d1d_out (corners: SCB axial corners of the 3D solve; 2 is corner
 balance in z, 1 is step in z; axd: the 2D/1D ``axial_diffusion`` rule;
 sweep: levels or fused (both methods); ceig3: the 3D solver's CMFD, power or
-wielandt); axial: the 2D/1D axial solver, diffusion or sp3).
+wielandt); axial: the 2D/1D axial solver (diffusion, sp3, sp5, sdp1, sdp2);
+disc: its discretization, fd or nodal; restart, maxiter: the Wielandt CMFD's
+FGMRES restart and cap (empty: the solver defaults, 60 / 400 since
+2026-12-01; 20 / 200 before)).
 
 ``npol`` is the planar polar order; the 3D solve uses 2*npol polar nodes, the
 same absolute polar cosines (``quadrature_2d(p, a)`` takes the positive nodes
@@ -43,7 +46,8 @@ def _opts(argv):
              coupling="implicit", relax="1", out="bench_2d1d_out", max_outer="300",
              corners="2", axd="auto", ceig="wielandt", shift="0.03", cprec="auto",
              gsolve="vcycle", gsweeps="", sweep="levels", ceig3="power",
-             axial="diffusion")
+             axial="diffusion", disc="fd", restart="", maxiter="", coarse="1",
+             cback="auto", inner="auto", isweeps="1")
     for a in argv:
         k, v = a.split("=", 1)
         if k not in o:
@@ -61,6 +65,14 @@ def _tag(method, o):
         tag += f"_D{o['axd']}"
     if method == "2d1d" and o["axial"] != "diffusion":
         tag += f"_{o['axial']}"
+    if method == "2d1d" and o["coarse"] != "1":
+        tag += f"_cc{o['coarse']}" + (f"{o['cback']}" if o["cback"] != "auto" else "")
+    if method == "2d1d" and o["disc"] != "fd":
+        tag += f"_{o['disc']}"
+    if method == "2d1d" and (o["restart"] or o["maxiter"]):
+        tag += f"_rs{o['restart']}mi{o['maxiter']}"
+    if method == "2d1d" and o["inner"] == "sweep":
+        tag += f"_isw{o['isweeps']}"
     if method == "2d1d":
         tag += (f"_{o['ceig']}" + (f"{o['shift']}" if o["ceig"] == "wielandt" else "")
                 + (f"_{o['cprec']}" if o["cprec"] != "auto" else "")
@@ -104,8 +116,14 @@ def run(method, o):
                                  axial_diffusion=o["axd"], cmfd_eigen=o["ceig"],
                                  sweep=o["sweep"], axial_solver=o["axial"],
                                  cmfd_shift=float(o["shift"]), cmfd_precond=o["cprec"],
+                                 axial_discretization=o["disc"],
+                                 cmfd_coarsening=int(o["coarse"]),
+                                 cmfd_coarse_backend=o["cback"],
+                                 inner=o["inner"], inner_sweeps=int(o["isweeps"]),
                                  cmfd_options=dict(group_solve=o["gsolve"],
-                                                   sweeps=int(o["gsweeps"]) if o["gsweeps"] else 1),
+                                                   sweeps=int(o["gsweeps"]) if o["gsweeps"] else 1,
+                                                   **({"restart": int(o["restart"])} if o["restart"] else {}),
+                                                   **({"maxiter": int(o["maxiter"])} if o["maxiter"] else {})),
                                  **common)
         t_setup = time.perf_counter() - t1
         kw = {} if o["coupling"] == "implicit" else {"relaxation": float(o["relax"])}
@@ -114,8 +132,14 @@ def run(method, o):
         nsf = solver.from_stacked(solver.planar.nsf.reshape(solver.G, -1))
         extra = dict(timings=r.timings, inner_iterations=solver.inner_iterations,
                      cmfd_iterations=solver.cmfd_iterations,
-                     cmfd_detail=(solver._stacked_cmfd.iterations
+                     drift_relaxation_switches=solver.drift_relaxation_switches,
+                     k_history=list(r.k_history),
+                     cmfd_detail=(solver._coarse.cmfd.iterations
+                                  if getattr(solver, "_coarse", None) is not None
+                                  else solver._stacked_cmfd.iterations
                                   if solver._stacked_cmfd is not None else None),
+                     cmfd_cells=(solver._coarse.Nc if getattr(solver, "_coarse", None)
+                                 is not None else int(solver.planar._act_flat.sum())),
                      cmfd_precond=solver.cmfd_precond,
                      cmfd_retries=solver.cmfd_retries,
                      cmfd_fallbacks=solver.cmfd_fallbacks,
@@ -150,7 +174,8 @@ def run(method, o):
                                                    "cmfd", "coupling", "relax",
                                                    "corners", "axd", "ceig", "shift",
                                                    "cprec", "gsolve", "gsweeps", "sweep",
-                                                   "ceig3", "axial")},
+                                                   "ceig3", "axial", "disc", "restart",
+                                                   "maxiter", "coarse", "inner", "isweeps")},
                k=float(r.k_eff), converged=bool(r.converged), outers=int(r.outer_iterations),
                sweeps=int(r.n_sweeps), directions=int(directions),
                active_prisms=int(p.active.sum()), build_s=t_build, setup_s=t_setup,

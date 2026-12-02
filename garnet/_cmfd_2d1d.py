@@ -56,6 +56,7 @@ def _scatter_add(xp, out, index, values):
 
 
 class StackedCMFD:
+    _jacobi_kernel = None
     """CMFD operator assembly and eigensolve on the stacked planes.
 
     ``planar``: the 2D/1D solver's planar ``TriSNTransportSolver``;
@@ -66,7 +67,7 @@ class StackedCMFD:
 
     def __init__(self, planar, axial, nsf, chi, scat, *, precond="lu",
                  inner_rtol=0.1, inner_maxiter=50, restart=20, maxiter=200,
-                 group_solve="vcycle", sweeps=1, families=None):
+                 group_solve="vcycle", sweeps=1, families=None, restart_max=60):
         p = planar
         self.p = p
         self.xp = xp = p.xp
@@ -74,6 +75,8 @@ class StackedCMFD:
         self.precond = precond
         self.inner_rtol, self.inner_maxiter = float(inner_rtol), int(inner_maxiter)
         self.restart, self.maxiter = int(restart), int(maxiter)
+        self.restart_max = int(restart_max)      # Krylov upgrade on a stall
+        self._ws = None
         if group_solve not in ("bicgstab", "vcycle"):
             raise ValueError("group_solve must be 'bicgstab' or 'vcycle'")
         self.group_solve, self.sweeps = group_solve, sweeps
@@ -87,9 +90,13 @@ class StackedCMFD:
         self._both, self._bnd, self._Lv, self._beta_fn, self._hd = [], [], [], [], []
         self._dist = []
         self._shapes = []
+        # Per-face geometry: ``Lv`` (face area / cell volume), ``hd`` (damping
+        # length), ``dist`` (centroid-to-face distance, Marshak start) are
+        # scalars on a uniform mesh or arrays over the family (an aggregated
+        # coarse mesh, see garnet._coarse_cmfd); ``beta_fn`` is a callable
+        # beta(D_src, D_nbr) or an array g (per face) for beta = harm(D) g.
         for (src, src_act, nbr, nbr_act, Lv, beta_fn, hd, dist) in families:
             self._shapes.append(src.shape)
-            self._dist.append(float(dist))
             both = src_act & nbr_act
             bnd = src_act & ~both
             jb = np.flatnonzero(both.ravel())
@@ -97,9 +104,15 @@ class StackedCMFD:
             s_, n_, sb = src.ravel()[jb], nbr.ravel()[jb], src.ravel()[jd]
             self._both.append((jb, s_, n_))
             self._bnd.append((jd, sb))
-            self._Lv.append(float(Lv))
-            self._beta_fn.append(beta_fn)
-            self._hd.append(float(hd))
+            Lv = np.broadcast_to(np.asarray(Lv, float), src.shape).ravel()
+            self._Lv.append((Lv[jb], Lv[jd]))
+            self._dist.append(np.broadcast_to(np.asarray(dist, float), src.shape).ravel()[jd])
+            if callable(beta_fn):
+                self._beta_fn.append(beta_fn)
+            else:
+                geom = np.broadcast_to(np.asarray(beta_fn, float), src.shape).ravel()[jb]
+                self._beta_fn.append(lambda Ds, Dn, geom=geom: harmonic_mean(Ds, Dn) * geom)
+            self._hd.append(np.broadcast_to(np.asarray(hd, float), src.shape).ravel()[jb])
             rows += [s_, s_, sb]
             cols += [s_, n_, sb]
         ax = [a.tocoo() for a in axial]
@@ -137,6 +150,7 @@ class StackedCMFD:
             self._beta.append(betas)
             self._axial.append(xp.asarray(ax[g].data))
         self._dev = [(xp.asarray(jb), xp.asarray(s_), xp.asarray(n_)) for jb, s_, n_ in self._both]
+        self._Lv = [(xp.asarray(lb), xp.asarray(ld)) for lb, ld in self._Lv]
         self._dev_bnd = [(xp.asarray(jd), xp.asarray(sb)) for jd, sb in self._bnd]
         self.nsf = [xp.asarray(x) for x in nsf]
         self.chi = [xp.asarray(x) for x in chi]
@@ -149,24 +163,26 @@ class StackedCMFD:
         self._act = xp.asarray(np.where(act, 1.0, 0.0))
 
     # ---- assembly -------------------------------------------------------------
-    def matrix(self, g, p_flux, J6, axial=None):
+    def matrix(self, g, p_flux, J6, axial=None, diag=None):
         """Group-g CMFD matrix (backend CSR) for the transport flux ``p_flux``
         (N,) and the face currents ``J6``, one array per face family (2-D:
         ``(6, nr, nc)``, equal to ``planar._cmfd_matrix(g, p_flux, J6) +
         axial[g]``; prisms: the list of ``_sweep_currents_3d``, equal to
         ``_cmfd_matrix_3d``). ``axial``: replacement values of the axial
-        matrix in its CSR data order (same pattern), e.g. drift-corrected."""
+        matrix in its CSR data order (same pattern), e.g. drift-corrected.
+        ``diag``: replacement removal diagonal (Sigma_t - Sigma_s,gg) per
+        cell, e.g. flux-weighted on a coarse mesh."""
         xp = self.xp
         tiny = 1e-30
         p = xp.asarray(p_flux).ravel()
-        vals = [self._diag0[g]]
+        vals = [self._diag0[g] if diag is None else xp.asarray(diag)]
         for k, ((jb, s_, n_), (jd, sb)) in enumerate(zip(self._dev, self._dev_bnd)):
             J = xp.asarray(J6[k]).ravel()
-            Lv = self._Lv[k]
+            Lb, Ld = self._Lv[k]
             beta = self._beta[g][k]
             gh = (J[jb] + beta * (p[n_] - p[s_])) / xp.maximum(p[s_] + p[n_], tiny)
             gb = J[jd] / xp.maximum(p[sb], tiny)
-            vals += [Lv * (beta + gh), Lv * (-beta + gh), Lv * gb]
+            vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
         vals.append(self._axial[g] if axial is None else xp.asarray(axial))
         return self._csr(xp.concatenate(vals))
 
@@ -227,15 +243,30 @@ class StackedCMFD:
         levels, coarse = self._amg_hierarchy(g)
         xp, w = self.xp, 0.7
 
+        if xp is np:
+            def jacobi(x, b, Ax, Dinv):
+                return x + w * Dinv * (b - Ax)
+        else:
+            # one fused kernel per damped-Jacobi update instead of four
+            # (the V-cycle on a small CMFD is launch-latency bound)
+            if StackedCMFD._jacobi_kernel is None:
+                StackedCMFD._jacobi_kernel = xp.ElementwiseKernel(
+                    "float64 x, float64 b, float64 Ax, float64 Dinv, float64 w",
+                    "float64 y", "y = x + w * Dinv * (b - Ax)", "garnet_cmfd_jacobi")
+            kern = StackedCMFD._jacobi_kernel
+
+            def jacobi(x, b, Ax, Dinv):
+                return kern(x, b, Ax, Dinv, w)
+
         def cycle(b, i=0):
             if i == len(levels):
                 return coarse @ b
             La, Dinv, P, R = levels[i]
             x = w * Dinv * b
-            x = x + w * Dinv * (b - La @ x)
+            x = jacobi(x, b, La @ x, Dinv)
             x = x + P @ cycle(R @ (b - La @ x), i + 1)
             for _ in range(2):
-                x = x + w * Dinv * (b - La @ x)
+                x = jacobi(x, b, La @ x, Dinv)
             return x
         return cycle
 
@@ -375,10 +406,40 @@ class StackedCMFD:
             # shifted system already (exactly so for the eigenvector), so a
             # loose relative tolerance would return it unchanged and fake a
             # fixed point; from zero the tolerance bounds the solution's error
+            # persistent Arnoldi basis: one host synchronisation per step
+            # (batched projections) instead of one per stored vector
+            if self._ws is None or self._ws.restart < self.restart:
+                from .linalg import FGMRESWorkspace
+                self._ws = FGMRESWorkspace.like(X, restart=max(self.restart, self.restart_max))
             Y, n = fgmres(apply, b, xp.zeros_like(X), None, xp, rtol=rtol, restart=self.restart,
-                          maxiter=self.maxiter, precond=precondition, raise_on_fail=False)
+                          maxiter=self.maxiter, precond=precondition, raise_on_fail=False,
+                          workspace=self._ws)
+            Y = Y.copy()                         # the workspace buffer is reused
             Y = Y * self._act[None, :]          # exact zeros off the active cells
             self.iterations["fgmres"] += n
+            if n >= self.maxiter and shift_eff < 1.0:
+                # the shifted solve stalled at its cap: the step is biased, and
+                # stalled steps repeat the same bias, so the iteration settles
+                # on a wrong pair with a tiny source change (Takeda model 1,
+                # 2D/1D nodal, 5 cm planes: k 7 pcm low, flux off ~1e-5, a
+                # frozen transport-CMFD residual). Do not take it: a larger
+                # shift makes the shifted system better conditioned.
+                escalations += 1
+                if escalations > 5:
+                    return phi0, k0, False, it
+                shift_eff = min(4.0 * shift_eff, 1.0)
+                k_s = max(k, k_r if np.isfinite(k_r) else k) * (1.0 + shift_eff)
+                self.iterations["stalls"] = self.iterations.get("stalls", 0) + 1
+                # and, for the rest of the run, a larger Krylov space: restart
+                # 60, cap 400 (Takeda at 5 cm planes: CMFD 51 -> 19 s, the
+                # n = 20 floor gone). Not the default: on HP-MR it gains
+                # nothing and costs up to 80 % more device memory.
+                if self.restart < self.restart_max:
+                    self.restart = max(self.restart, self.restart_max)
+                    self.maxiter = max(self.maxiter, 2 * self.restart_max + 280)
+                    self.iterations["krylov_upgrades"] = (
+                        self.iterations.get("krylov_upgrades", 0) + 1)
+                continue
             fs_new = self._production(Y)
             total, total_new = float(fs.sum()), float(fs_new.sum())
             if not np.isfinite(total_new) or total_new <= 0.0:

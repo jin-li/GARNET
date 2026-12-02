@@ -26,8 +26,13 @@ Inputs and generated assets:
 - `data/3d/*.json`: eight full 3D S_N records (`tools/bench_takeda.py run 3d`);
 - `data/cartesian_fd.json`: the Cartesian finite-difference check, written by
   `cartesian_fd_check.py` (CPU, a few minutes);
-- `data/mpact_references.json`: the published MPACT values (Stimpson et al.
-  2017, Tables I–II; Young et al. 2017) and the benchmark reference;
+- `data/mpact_references.json`: the published MPACT values and the benchmark
+  reference: Stimpson, Collins and Downar, "A 2-D/1-D transverse leakage
+  approximation based on azimuthal, Fourier moments", NSE 185(2) (2017),
+  Tables I–III ([OSTI 1344985](https://www.osti.gov/servlets/purl/1344985));
+  Young, Collins and Martin, "2-D/3-D reactor analysis using orthogonal-mesh
+  S_N with embedded 2-D method of characteristics", M&C 2017, Table III. Both
+  checked against the full texts on 2026-12-02;
 - `make_figures.py`: figures, tables and the number macros used in the text,
   including the mesh extrapolation;
 - `report.tex`: LaTeX source;

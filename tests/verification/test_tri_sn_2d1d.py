@@ -289,9 +289,10 @@ def test_rejects_unsupported_configurations():
         TriSN2D1DSolver(grid, mats, material_map, active=changing)
 
 
+@pytest.mark.parametrize("disc", ["fd", "nodal"])
 @pytest.mark.parametrize("order", [0, 2])
 @pytest.mark.parametrize("axial", ["diffusion", "sp3"])
-def test_gpu_levels_engine_matches_cpu(order, axial):
+def test_gpu_levels_engine_matches_cpu(order, axial, disc):
     cp = pytest.importorskip("cupy")
     try:
         cp.cuda.runtime.getDeviceCount()
@@ -300,7 +301,8 @@ def test_gpu_levels_engine_matches_cpu(order, axial):
     mats = p2_materials() if order else isotropic_materials()
     grid, material_map, active = small_problem(nz=4)
     kw = dict(active=active, n_polar=1, n_azi=4, scattering_order=order,
-              quadrature_check="warn", axial_bc="vacuum", axial_solver=axial)
+              quadrature_check="warn", axial_bc="vacuum", axial_solver=axial,
+              axial_discretization=disc)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         cpu = TriSN2D1DSolver(grid, mats, material_map, engine="levels", **kw).solve(
@@ -378,6 +380,55 @@ def test_wielandt_cmfd_eigenpair_equals_power_iteration(break_scatter):
     assert its < 30
     assert k_w == pytest.approx(k_p, rel=1e-10)
     np.testing.assert_allclose(np.stack(phi_w), np.stack(phi_p), rtol=1e-8, atol=1e-14)
+
+
+@pytest.mark.parametrize("escalate", [True, False])
+def test_wielandt_cmfd_escalates_the_shift_when_shifted_solves_stall(escalate, monkeypatch):
+    """A shifted FGMRES that stops at its iteration cap returns a biased
+    step, and the same bias every step: the iteration settles on a wrong pair
+    with a tiny source change (Takeda model 1, 2D/1D nodal, 5 cm planes: k
+    7 pcm low, a frozen transport-CMFD residual of 8e-6). Here every shifted
+    solve with a shift below 0.1 'stalls' (cap reached, a fixed additive
+    error of 1e-3 of its maximum); the eigensolve must refuse those steps, escalate the
+    shift and return the power-iteration eigenpair (k within 1.6e-12).
+    Negative controls: escalate=False (the biased steps end one short of the
+    cap, invisible to the stall check) and, in scratch, the stall check
+    removed from StackedCMFD: no consistent pair (ok False; the pair returned
+    is off by 85 %)."""
+    import sys
+    import garnet.linalg as linalg
+    grid, mats, mm, active = _c5g7_rodded()
+    solver = TriSN2D1DSolver(grid, mats, mm, active=active, n_polar=1, n_azi=4,
+                             axial_bc=("reflective", "vacuum"))
+    p, cmfd, G = solver.planar, solver._device_cmfd(), solver.G
+    ones = np.where(p._act_flat, 1.0, 0.0)
+    A = [cmfd.matrix(g, ones, cmfd.marshak_currents(g)) for g in range(G)]
+    nsf, chi, scat = _cmfd_inputs(solver)
+    from scipy.sparse.linalg import factorized
+    _, k_p, ok_p, _ = solver._cmfd_eigen([factorized(a.tocsc()) for a in A], nsf, chi,
+                                         scat, [ones] * G, 0.05, 1e-12)
+    real = linalg.fgmres
+    # a fixed additive error, as a capped Krylov solve leaves (it does not
+    # scale with the solution); positive, on the active cells
+    pattern = (1.0 + np.cos(np.arange(G * p.N))).reshape(G, p.N) * ones
+
+    def stalling(apply_A, b, x0, inv_diag, xp, **kw):
+        x, n = real(apply_A, b, x0, inv_diag, xp, **kw)
+        if sys._getframe(1).f_locals.get("shift_eff", 1.0) < 0.1:
+            # biased; at the cap, or (negative control) one short of it,
+            # which the stall check cannot see -- the behaviour before it
+            return (x + 1e-3 * float(abs(x).max()) * pattern,
+                    kw["maxiter"] - (0 if escalate else 1))
+        return x, n
+    monkeypatch.setattr(linalg, "fgmres", stalling)
+    _, k_w, ok_w, _ = cmfd.eigensolve(A, [ones] * G, 0.05, 1e-10)
+    assert ok_p
+    if not escalate:
+        assert not ok_w or abs(k_w - k_p) > 1e-7 * k_p
+        return
+    assert ok_w and cmfd.iterations.get("stalls", 0) >= 1
+    assert cmfd.iterations.get("krylov_upgrades", 0) == 1 and cmfd.restart == 60
+    assert k_w == pytest.approx(k_p, rel=1e-9)
 
 
 def test_wielandt_and_power_cmfd_give_the_same_2d1d_solution():
@@ -715,3 +766,196 @@ def test_wielandt_cmfd_failures_recover_to_the_same_solution(failing, monkeypatc
     assert result.k_eff == pytest.approx(ref.k_eff, abs=1e-9)
     assert solver.cmfd_group_solve_switches == 1
     assert (solver.cmfd_fallbacks > 0) == (failing == "always")
+
+
+# ---- nodal axial solver (axial_discretization="nodal") --------------------------
+
+def _takeda_data_core(nz):
+    """Small 2D/1D core on Takeda model 1 data: 4 x 4 rhombi of side 4 cm,
+    30 cm high, 5 cm reflectors top and bottom and a reflector row, a rod in
+    one triangle over the upper half; vacuum everywhere (k ~ 0.30, radially
+    leaky). Material interfaces at 5, 15, 25 cm, i.e. on node faces for
+    nz = 6, 12, 24."""
+    from garnet.benchmarks.takeda import _DATA
+    mats = []
+    for name in ("core", "reflector", "rod"):
+        st, sa, nsf, ss = (np.array(x) for x in _DATA[name])
+        mats.append(Material(diffusion=1 / (3 * st), sigma_a=st - ss.sum(axis=1),
+                             nu_sigma_f=nsf, sigma_s=ss, total=st, chi=np.array([1.0, 0.0])))
+    grid = TriGrid((4, 4, 2, nz), 4.0, height=30.0)
+    zc = (np.arange(nz) + 0.5) * 30.0 / nz
+    mm = np.zeros(grid.shape, int)
+    mm[..., (zc < 5) | (zc > 25)] = 1
+    mm[0] = 1
+    mm[1, 1, 0, zc > 15] = 2
+    return grid, mats, mm
+
+
+# FD reference: nz = 96 / 192 / 384, second order (increment ratio 3.9 / 3.8),
+# Richardson; scratch 2026-12-01, n_polar=1, n_azi=4, tol_k 1e-11.
+_TAKEDA_CORE_REF = {"diffusion": 0.302001183, "sp3": 0.304914580}
+
+
+def _nodal_solver(nz, axial, **kw):
+    grid, mats, mm = _takeda_data_core(nz)
+    return TriSN2D1DSolver(grid, mats, mm, n_polar=1, n_azi=4, axial_bc="vacuum",
+                           axial_solver=axial, cmfd_eigen=kw.pop("cmfd_eigen", "power"), **kw)
+
+
+@pytest.mark.parametrize("shape", ["quadratic", "flux"])
+@pytest.mark.parametrize("axial", ["diffusion", "sp3"])
+def test_nodal_axial_converges_to_the_fine_fd_limit_with_thick_layers(axial, shape):
+    """The nodal 2D/1D solution converges to the same limit as the FD one
+    (FD to 384 layers, Richardson), and is far closer at thick layers.
+    Error in k (1e-5) at 6 / 12 / 24 layers, transverse-leakage shape "flux":
+    -12.5 / -3.7 / -1.4 (diffusion), -13.4 / -3.6 / -1.2 (SP3); "quadratic"
+    (default): +194 / +6.7 / -0.7 and +181 / +9.6 / -0.2 -- on this extremely
+    leaky core the quadratic fit overshoots at 6 layers (one reflector node
+    per end), so 6 layers are checked for the flux shape only. FD at 12
+    layers (2.5 cm): -178 / -141.
+    Negative controls (scratch negctl.py, 2026-12-01), at 12 layers against
+    the tolerance 12 (either shape): radial transverse leakage left out of the nodal source
+    +261 / +191; nodal currents replaced by the FD diffusion ones (zero
+    drift) -178 / -470."""
+    ref = _TAKEDA_CORE_REF[axial]
+    err = {}
+    for nz in ((6, 12, 24) if shape == "flux" else (12, 24)):
+        r = _nodal_solver(nz, axial, axial_discretization="nodal",
+                          nodal_transverse=shape).solve(tol_k=1e-10, tol_source=1e-8)
+        assert r.converged
+        err[nz] = (r.k_eff - ref) * 1e5
+    assert abs(err[12]) < 12.0 and abs(err[24]) < 2.0 and abs(err[24]) < abs(err[12])
+    if shape == "flux":
+        assert abs(err[12]) < abs(err[6]) < 15.0
+    fd = _nodal_solver(12, axial).solve(tol_k=1e-10, tol_source=1e-8)
+    assert abs(fd.k_eff - ref) * 1e5 > 100.0           # the feature matters
+
+
+@pytest.mark.parametrize("axial", ["diffusion", "sp3"])
+def test_nodal_fixed_point_is_consistent(axial):
+    """At convergence the nodal node averages equal the transport flux, and
+    the drift-corrected axial operator applied to that flux gives the nodal
+    leakage; the positivity-preserving drift form changes the path, not the
+    answer. Negative control: radial transverse leakage left out of the
+    nodal source -> node averages off the flux by 2.1 (relative to its
+    maximum; tolerance 1e-7)."""
+    solver = _nodal_solver(6, axial, axial_discretization="nodal")
+    r = solver.solve(tol_k=1e-11, tol_source=1e-10)
+    assert r.converged
+    flux = np.stack([solver.to_stacked(f) for f in r.flux])          # (G, N)
+    cols = solver._cols
+    nod = solver.axial_nodal
+    np.testing.assert_allclose(nod.average, flux[:, cols], rtol=1e-7,
+                               atol=1e-7 * np.abs(flux).max())
+    # drift-corrected FD operator on the converged flux == nodal leakage
+    leak = solver.axial_leakage(list(flux))[:, cols]
+    np.testing.assert_allclose(leak, nod.leakage(nod.last_currents),
+                               rtol=1e-6, atol=1e-7 * np.abs(leak).max())
+    pos = _nodal_solver(6, axial, axial_discretization="nodal",
+                        axial_drift_positive=True).solve(tol_k=1e-11, tol_source=1e-10)
+    assert pos.converged
+    assert pos.k_eff == pytest.approx(r.k_eff, abs=1e-9)
+
+
+def test_nodal_z_invariant_reflective_layers_recover_the_2d_solver():
+    """Identical layers, reflective ends: the nodal axial currents vanish and
+    every plane is the 2D problem. Negative control: vacuum (Marshak) laws
+    at the nodal ends -> no convergence (the CMFD keeps reflective ends)."""
+    mats = isotropic_materials()
+    nr, nc, nz = 3, 4, 3
+    radial = np.zeros((nr, nc, 2), int)
+    radial[1, 2] = 1
+    active = np.ones((nr, nc, 2), bool)
+    active[2, 0] = False
+    kw = dict(n_polar=2, n_azi=8, scheme="scb")
+    k2 = TriSNTransportSolver(TriGrid((nr, nc, 2), 1.7), mats, radial, active=active,
+                              **kw).solve(tol_k=1e-10, tol_source=1e-9).k_eff
+    for axial in ("diffusion", "sp3"):
+        solver = TriSN2D1DSolver(TriGrid((nr, nc, 2, nz), 1.7, height=15.0), mats,
+                                 np.repeat(radial[..., None], nz, axis=3), active=active,
+                                 axial_bc="reflective", axial_solver=axial,
+                                 axial_discretization="nodal", **kw)
+        result = solver.solve(tol_k=1e-11, tol_source=1e-9)
+        assert result.converged
+        assert result.k_eff == pytest.approx(k2, abs=2e-9)
+
+
+# ---- inner="sweep": one (or a few) sweeps per group and outer (MPACT) --------
+# Negative controls (scratch patches, 2026-12-02), each failing its tests by
+# far more than the tolerance: the swept moments replaced by zeros (P2 test:
+# k off by > 1e-3, the anisotropy dropped); the implicit axial in-flow left out
+# of the sweep source (implicit tests: k off, the axial coupling dropped).
+# See results/coarse-relax/negative_control_sweep.py.
+
+
+@pytest.mark.parametrize("engine", ["lu", "levels"])
+@pytest.mark.parametrize("coupling", ["implicit", "lagged"])
+def test_sweep_inner_matches_dense_angular_eigenproblem(engine, coupling):
+    """One sweep per group and outer, no within-group solve: the same fixed
+    point as the dense angular eigenproblem (independent reference)."""
+    mats = isotropic_materials()
+    grid, material_map, active = small_problem()
+    axial_bc = ("reflective", "vacuum")
+    solver = TriSN2D1DSolver(grid, mats, material_map, active=active, n_polar=1, n_azi=4,
+                             engine=engine, axial_bc=axial_bc, axial_coupling=coupling,
+                             inner="sweep")
+    result = solver.solve(tol_k=1e-11, tol_source=1e-9, max_outer=400,
+                          **({"relaxation": 0.7} if coupling == "lagged" else {}))
+    assert result.converged
+    assert solver.inner_iterations == 0                 # no within-group solve ran
+    p = solver.planar
+    k_ref, flux_ref, _ = dense_step_reference(
+        grid, mats, material_map, active, np.zeros((2,) + grid.shape),
+        p.mu, p.eta, p.w, axial_bc, eigenvalue=True)
+    assert result.k_eff == pytest.approx(k_ref, abs=1e-9)
+    np.testing.assert_allclose(unit_production(result.flux, mats, material_map, active),
+                               unit_production(flux_ref, mats, material_map, active),
+                               rtol=1e-7, atol=1e-12)
+
+
+@pytest.mark.parametrize("engine", ["lu", "levels"])
+def test_sweep_inner_with_p2_scattering_matches_dense_legendre_eigenproblem(engine):
+    """The swept moments carry the anisotropic source from outer to outer."""
+    mats = p2_materials()
+    grid, material_map, active = small_problem()
+    axial_bc = ("vacuum", "vacuum")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        solver = TriSN2D1DSolver(grid, mats, material_map, active=active, n_polar=1,
+                                 n_azi=4, engine=engine, axial_bc=axial_bc,
+                                 scattering_order=2, quadrature_check="warn", inner="sweep")
+    result = solver.solve(tol_k=1e-11, tol_source=1e-9, max_outer=400)
+    assert result.converged
+    p = solver.planar
+    k_ref, flux_ref = dense_legendre_reference(
+        grid, mats, material_map, active, p.mu, p.eta, p.w, axial_bc, order=2,
+        axial_d=lambda m: 1 / (3 * (m.total - m.sigma_s_moments[1].sum(axis=1))))
+    assert result.k_eff == pytest.approx(k_ref, abs=1e-9)
+    np.testing.assert_allclose(unit_production(result.flux, mats, material_map, active),
+                               unit_production(flux_ref, mats, material_map, active),
+                               rtol=1e-7, atol=1e-12)
+
+
+@pytest.mark.parametrize("sweeps", [1, 2])
+def test_sweep_inner_seven_groups_with_upscatter_matches_the_krylov_inner(sweeps):
+    """C5G7 data (7 groups, upscatter), rodded extrusion, nodal SP3: the
+    sweep inner reaches the Krylov inner's fixed point."""
+    grid, mats, mm, active = _c5g7_rodded(nz=4)
+    kw = dict(active=active, axial_bc="vacuum", n_polar=2, n_azi=8, scheme="scb",
+              axial_solver="sp3", axial_discretization="nodal")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ref = TriSN2D1DSolver(grid, mats, mm, **kw).solve(tol_k=1e-10, tol_source=1e-9)
+        s = TriSN2D1DSolver(grid, mats, mm, inner="sweep", inner_sweeps=sweeps, **kw)
+        r = s.solve(tol_k=1e-10, tol_source=1e-9, max_outer=400)
+    assert ref.converged and r.converged
+    assert r.k_eff == pytest.approx(ref.k_eff, abs=1e-9)
+    np.testing.assert_allclose(r.flux / r.flux.max(), ref.flux / ref.flux.max(), atol=1e-7)
+
+
+def test_sweep_inner_rejects_bad_settings():
+    grid, mats, mm, active = _c5g7_rodded(nz=4)
+    with pytest.raises(ValueError):
+        TriSN2D1DSolver(grid, mats, mm, active=active, inner="sweep", inner_sweeps=0)
+    with pytest.raises(ValueError):
+        TriSN2D1DSolver(grid, mats, mm, active=active, inner="si")   # implicit needs krylov/sweep

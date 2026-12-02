@@ -148,9 +148,9 @@ def flux_cells(err):
     return [s2(err[r][g]) for r in REGIONS for g in (0, 1)]
 
 
-rows = [["MPACT", "NEM diffusion", "5 cm planes", s0(M_DIFF["dk_pcm"]), f"{M_DIFF['outers']}",
+rows = [["MPACT", "NEM diffusion", "nodal planes", s0(M_DIFF["dk_pcm"]), f"{M_DIFF['outers']}",
          f"{M_DIFF['seconds']}"],
-        ["MPACT", "NEM-SP$_3$", "5 cm planes", s0(M_SP3["dk_pcm"]), f"{M_SP3['outers']}",
+        ["MPACT", "NEM-SP$_3$", "nodal planes", s0(M_SP3["dk_pcm"]), f"{M_SP3['outers']}",
          f"{M_SP3['seconds']}"]]
 for n, dz in ((10, 0.5), (10, 0.25), (20, 1)):
     for a in AX:
@@ -163,8 +163,8 @@ for a in AX:
 write("mpact.tex", tabular("|l|l|l|r|r|r|", ["code", "axial solver", "mesh", "$\\Delta k$ (pcm)",
                                             "outers", "time (s)"], rows))
 
-rows = [["MPACT NEM diffusion, 5 cm", *flux_cells(M_DIFF["region_error_pct"])],
-        ["MPACT NEM-SP$_3$, 5 cm", *flux_cells(M_SP3["region_error_pct"])]]
+rows = [["MPACT NEM diffusion", *flux_cells(M_DIFF["region_error_pct"])],
+        ["MPACT NEM-SP$_3$", *flux_cells(M_SP3["region_error_pct"])]]
 for n, dz in ((10, 0.25), (20, 1)):
     for a in AX:
         rows.append([f"\\garnet{{}} {LABEL[a]}, $n={n}$, {dz:g} cm",
@@ -310,7 +310,7 @@ for a, c in zip(AX, (C_DIFF, C_SP3)):
     d20 = (5, 2.5, 1)
     ax.plot(d20, [dk(2, 20, d, a) for d in d20], "s--", color=c, mfc="white", label=f"{LABEL[a]}, $n=20$")
     ax.axhline(CONV[a]["value"], color=c, lw=0.8, ls=":")
-ax.axhline(M_DIFF["dk_pcm"], color=C_MPACT, lw=1.2, label="MPACT, 5 cm planes")
+ax.axhline(M_DIFF["dk_pcm"], color=C_MPACT, lw=1.2, label="MPACT (Stimpson et al. 2017)")
 ax.axhline(M_SP3["dk_pcm"], color=C_MPACT, lw=1.2)
 ax.axhspan(-60, 60, color=C_REF, alpha=0.25, label="reference $\\pm$60 pcm")
 ax.set(xscale="log", xlabel="layer thickness $\\Delta z$ (cm)", ylabel="$\\Delta k$ (pcm)",

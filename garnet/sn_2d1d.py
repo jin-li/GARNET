@@ -570,7 +570,7 @@ class TriSN2D1DSolver:
                       "material": the materials' own diffusion coefficients.
                       Mixed cells blend Sigma_t and Sigma_s1 linearly (as the
                       transport solver does), "material" D harmonically.
-    axial_solver    : "diffusion" (default) or "sp3". "sp3" replaces the axial
+    axial_solver    : "diffusion" (default), "sp3", "sp5", "sdp1" or "sdp2". "sp3" replaces the axial
                       diffusion leakage by the leakage of the 1D SP3 (= P3)
                       axial solution of each column's scalar flux
                       (:class:`~garnet.axial_sp3.AxialSP3Operator`; D1 from
@@ -582,6 +582,32 @@ class TriSN2D1DSolver:
                       currents of the transport flux; the within-group solve
                       takes the SP3 leakage implicitly, preconditioned by
                       the diffusion DSA.
+                      "sp5", "sdp1", "sdp2": the U-form SP5 and simplified
+                      double-P_N closures of :mod:`garnet.spn` (Carreno et
+                      al. 2024), with ``axial_discretization="nodal"`` only.
+    axial_discretization : "fd" (default; two-point finite differences, needs
+                      layers ~1 cm on leaky cores) or "nodal": the NEM of
+                      :mod:`garnet.axial_nodal` (quartic, fixed-source per
+                      column, quadratic transverse leakage), coupled through
+                      axial drift (D-hat) terms in the CMFD and the
+                      within-group operator; 5 cm planes suffice (Takeda).
+    nodal_sweeps    : Gauss-Seidel passes over the groups per nodal solve (3).
+    nodal_updates   : CMFD -> nodal -> CMFD passes per outer (1).
+    nodal_transverse : "quadratic" (default) or "flux": intra-node shape of
+                      the radial transverse leakage.
+    axial_drift_positive : one-sided drift where |Dhat| > D~ (keeps the axial
+                      CMFD operator an M-matrix; same fixed point).
+    inner           : within-group solve per outer. "auto" (default): "krylov"
+                      for implicit axial coupling, "si" for lagged. "krylov":
+                      FGMRES on all layers with the axial operator implicit,
+                      to a tolerance tied to the outer residual. "sweep": no
+                      within-group solve (MPACT's choice): ``inner_sweeps``
+                      transport sweeps per group and outer with the
+                      within-group scattering and the axial in-flow
+                      (implicit coupling) or leakage (lagged) of the current
+                      flux, groups Gauss-Seidel; the last sweep is the
+                      CMFD's current sweep. Same fixed point.
+    inner_sweeps    : sweeps per group and outer with ``inner="sweep"`` (1).
     cmfd_solver     : "lu" (default) or "mg", passed to the planar solver's
                       CMFD solver factory (the CMFD is 3D here).
     sweep           : "levels" (default) or "fused", the planar solver's
@@ -598,16 +624,20 @@ class TriSN2D1DSolver:
                  device: str = "cpu", acceleration: str = "dsa",
                  max_inner: int = 800, scattering_order: int = 0,
                  axial_diffusion: str = "auto", axial_coupling: str = "implicit",
-                 inner: str = "auto", cmfd_solver: str = "lu",
+                 inner: str = "auto", inner_sweeps: int = 1, cmfd_solver: str = "lu",
                  cmfd_eigen: str = "wielandt", cmfd_shift: float = 0.03,
                  cmfd_precond: str = "auto", cmfd_options: dict | None = None,
                  sweep: str = "levels", axial_solver: str = "diffusion",
-                 axial_drift_relaxation: float = 1.0,
+                 axial_drift_relaxation: float | str = "auto",
+                 axial_discretization: str = "fd", nodal_sweeps: int = 3,
+                 nodal_updates: int = 1, nodal_transverse: str = "quadratic",
+                 axial_drift_positive: bool = False, cmfd_coarsening: int = 1,
+                 cmfd_coarse_backend: str = "auto",
                  mix_material=None, mix_weight=None, lu_cache: str = "all",
                  graphs: bool = True, quadrature_check: str = "raise",
                  dsa_rtol: float = 1e-4, dsa_maxiter: int = 100):
-        if not isinstance(grid, TriGrid) or len(grid.shape) != 4:
-            raise ValueError("2D/1D needs an extruded TriGrid with shape (nr, nc, 2, nz)")
+        self._check_grid(grid)
+        self._axial_bc = axial_bc
         if axial_coupling not in ("implicit", "lagged"):
             raise ValueError("axial_coupling must be 'implicit' or 'lagged'")
         self.axial_coupling = axial_coupling
@@ -625,14 +655,22 @@ class TriSN2D1DSolver:
             except ImportError:
                 cmfd_precond = "lu"
         self.cmfd_precond = cmfd_precond
+        # StackedCMFD keeps FGMRES restart 20 / cap 200 and upgrades to 60 /
+        # 400 for the rest of the run after the first stalled shifted solve
+        # (Takeda at 5 cm planes); a fixed 60 / 400 was neutral to 14 % slower
+        # on HP-MR and took up to 80 % more device memory.
         self.cmfd_options = dict(cmfd_options or {})
-        if inner not in ("auto", "krylov", "si"):
-            raise ValueError("inner must be 'auto', 'krylov' or 'si'")
+        if inner not in ("auto", "krylov", "si", "sweep"):
+            raise ValueError("inner must be 'auto', 'krylov', 'si' or 'sweep'")
         self.inner = ("krylov" if axial_coupling == "implicit" else "si") \
             if inner == "auto" else inner
-        if axial_coupling == "implicit" and self.inner != "krylov":
+        if axial_coupling == "implicit" and self.inner == "si":
             raise ValueError("axial_coupling='implicit' couples the layers inside "
-                             "the within-group solve, which needs inner='krylov'")
+                             "the within-group solve, which needs inner='krylov' "
+                             "(or 'sweep': no within-group solve)")
+        if int(inner_sweeps) < 1:
+            raise ValueError("inner_sweeps must be at least 1")
+        self.inner_sweeps = int(inner_sweeps)
         self.inner_iterations = 0
         self.cmfd_iterations = 0
         self.cmfd_retries = 0
@@ -641,15 +679,37 @@ class TriSN2D1DSolver:
         if axial_diffusion not in ("auto", "total", "outscatter", "material"):
             raise ValueError("axial_diffusion must be 'auto', 'total', 'outscatter' "
                              "or 'material'")
-        if axial_solver not in ("diffusion", "sp3"):
-            raise ValueError("axial_solver must be 'diffusion' or 'sp3'")
+        if axial_solver not in ("diffusion", "sp3", "sp5", "sdp1", "sdp2"):
+            raise ValueError("axial_solver must be 'diffusion', 'sp3', 'sp5', 'sdp1' "
+                             "or 'sdp2'")
         self.axial_solver = axial_solver
-        if not 0.0 < axial_drift_relaxation <= 1.0:
-            raise ValueError("axial_drift_relaxation must be in (0, 1]")
-        self.axial_drift_relaxation = float(axial_drift_relaxation)
+        if axial_discretization not in ("fd", "nodal"):
+            raise ValueError("axial_discretization must be 'fd' or 'nodal'")
+        if axial_discretization == "fd" and axial_solver not in ("diffusion", "sp3"):
+            raise ValueError(f"axial_solver={axial_solver!r} needs "
+                             "axial_discretization='nodal'")
+        self.axial_discretization = axial_discretization
+        if int(nodal_sweeps) < 1:
+            raise ValueError("nodal_sweeps must be at least 1")
+        self.nodal_sweeps = int(nodal_sweeps)
+        if int(nodal_updates) < 1:
+            raise ValueError("nodal_updates must be at least 1")
+        self.nodal_updates = int(nodal_updates)
+        if nodal_transverse not in ("flux", "quadratic"):
+            raise ValueError("nodal_transverse must be 'flux' or 'quadratic'")
+        self.nodal_transverse = nodal_transverse
+        self.axial_drift_positive = bool(axial_drift_positive)
+        # "auto": unrelaxed until the outer k alternates without contracting
+        # (the lagged nodal drift's period-2 instability in void columns),
+        # then 0.65 for the rest of the solve; a number fixes it throughout
+        if axial_drift_relaxation != "auto" and not 0.0 < float(axial_drift_relaxation) <= 1.0:
+            raise ValueError("axial_drift_relaxation must be 'auto' or in (0, 1]")
+        self.axial_drift_relaxation = axial_drift_relaxation
+        self.drift_relaxation_switches = 0
         self.grid = grid
-        self.radial_shape = tuple(grid.shape[:3])
-        self.nz = grid.nz
+        self.radial_shape = tuple(grid.shape[:-1])
+        self.nz = grid.shape[-1]
+        self.dz = self._layer_height(grid)
         if active is None:
             footprint = np.ones(self.radial_shape, bool)
         else:
@@ -671,7 +731,7 @@ class TriSN2D1DSolver:
                 else np.asarray(material_map).reshape(grid.shape))
 
         # ---- stacked planar problem -------------------------------------
-        stacked_shape, index = stacked_plane_layout(self.radial_shape, self.nz)
+        stacked_shape, index = self._plane_layout()
         self.stacked_shape = stacked_shape
         self._index = index
         self._cols = index[footprint]                     # (ncol, nz) stacked cells
@@ -718,14 +778,16 @@ class TriSN2D1DSolver:
                                  "is not positive in some cell")
             D = 1.0 / (3.0 * sigma_tr)
         removal = np.stack([np.asarray(fields.removal[g])[footprint] for g in range(G)])
-        self.axial = AxialDiffusionOperator(D, np.maximum(removal, 0.0), grid.dz, axial_bc)
+        self.axial = AxialDiffusionOperator(D, np.maximum(removal, 0.0), self.dz, axial_bc)
         self.axial_sp3 = None
-        if axial_solver == "sp3":
-            # Sigma_l = Sigma_t - sum_g' Sigma_s,l[g -> g'] for l = 2, 3: the
-            # out-scatter rule of D1 carried to the higher moments when the
-            # data have them (and the D rule is "outscatter"), else Sigma_t.
+        order = {"diffusion": 0, "sp3": 1, "sdp1": 1, "sp5": 2, "sdp2": 2}[axial_solver]
+        sigma_l = {}
+        if order:
+            # Sigma_l = Sigma_t - sum_g' Sigma_s,l[g -> g'] for l = 2 .. 2N + 1:
+            # the out-scatter rule of D1 carried to the higher moments when
+            # the data have them (and the D rule is "outscatter"), else Sigma_t.
             sig = []
-            for l in (2, 3):
+            for l in range(2, 2 * order + 2):
                 corr = np.zeros((len(mats), G))
                 if axial_diffusion == "outscatter":
                     for i, m in enumerate(mats):
@@ -739,22 +801,20 @@ class TriSN2D1DSolver:
                                               for g in range(G)]))
                 else:
                     sig.append(st)
+                sigma_l[l] = sig[-1]
             from .axial_sp3 import AxialSP3Operator
-            self.axial_sp3 = AxialSP3Operator(D, sig[0], sig[1], grid.dz, axial_bc)
+            if axial_discretization == "fd":
+                self.axial_sp3 = AxialSP3Operator(D, sig[0], sig[1], self.dz, axial_bc)
 
         # ---- stacked planar problem -------------------------------------
-        plane_grid = TriGrid(stacked_shape, grid.side, height=grid.dz)
-        self.planar = TriSNTransportSolver(
-            plane_grid, mats, material_map=s_map, active=s_active,
-            n_polar=n_polar, n_azi=n_azi, bc="vacuum", scheme=scheme,
-            require_fissile=False, mix_material=s_mix, mix_weight=s_weight,
-            acceleration=acceleration, max_inner=max_inner, engine=engine,
-            device=device, lu_cache=lu_cache, cmfd_solver=cmfd_solver,
-            graphs=graphs, scattering_order=scattering_order,
-            quadrature_check=quadrature_check, dsa_rtol=dsa_rtol,
-            dsa_maxiter=dsa_maxiter,
-            sweep=sweep if (engine or ("levels" if device != "cpu" else "lu")) == "levels"
-            else "levels")
+        self.planar = self._make_planar(
+            mats, s_map, s_active, s_mix, s_weight,
+            dict(n_polar=n_polar, n_azi=n_azi, scheme=scheme,
+                 acceleration=acceleration, max_inner=max_inner, engine=engine,
+                 device=device, lu_cache=lu_cache, cmfd_solver=cmfd_solver,
+                 graphs=graphs, scattering_order=scattering_order,
+                 quadrature_check=quadrature_check, dsa_rtol=dsa_rtol,
+                 dsa_maxiter=dsa_maxiter, sweep=sweep))
         p = self.planar
         if not np.any(p.nsf[:, s_active]):
             raise ValueError("no active fissile material: k-eigenvalue is undefined")
@@ -763,6 +823,79 @@ class TriSN2D1DSolver:
         self._stacked_cmfd = None
         self._dsa3d = [None] * self.G
         self._drift_prev = [None] * self.G
+        # ---- nodal axial solver (NEM), on the planar solver's cell data ------
+        self.axial_nodal = None
+        self._drift_cur = [None] * self.G            # drift in the Krylov operator
+        if axial_discretization == "nodal":
+            from .axial_nodal import AxialNodalSolver
+            cols = self._cols
+
+            def col(field):
+                return np.asarray(field).reshape(-1)[cols]
+            self.axial_nodal = AxialNodalSolver(
+                D, np.stack([col(p.st[g] - p.ss_self[g]) for g in range(G)]), self.dz,
+                axial_bc, nsf=np.stack([col(p.nsf[g]) for g in range(G)]),
+                chi=np.stack([col(p.chi[g]) for g in range(G)]),
+                scatter=[[None if p.scatter[gf][gt] is None else col(p.scatter[gf][gt])
+                          for gt in range(G)] for gf in range(G)],
+                closure=axial_solver, sigma_l=sigma_l,
+                xp=p.xp if p.engine == "levels" else np)
+            self._radial_families = [(np.asarray(src)[src_act], src_act, float(Lv))
+                                     for (src, src_act, _n, _na, Lv, *_r)
+                                     in self._face_families()]
+        # ---- coarse-mesh CMFD (garnet._coarse_cmfd) ----------------------------
+        r = int(cmfd_coarsening)
+        if r < 1:
+            raise ValueError("cmfd_coarsening must be >= 1")
+        self.cmfd_coarsening = r
+        self._coarse = None
+        if r > 1:
+            if cmfd_eigen != "wielandt":
+                raise ValueError("cmfd_coarsening > 1 needs cmfd_eigen='wielandt'")
+            if self.axial_coupling != "implicit":
+                raise ValueError("cmfd_coarsening > 1 needs axial_coupling='implicit'")
+            from ._coarse_cmfd import AggregatedCMFD
+            self._coarse = AggregatedCMFD(self, self._coarse_aggregation(r),
+                                          backend=cmfd_coarse_backend)
+
+    # ---- geometry hooks (triangular here; garnet.cart_2d1d for Cartesian) -----
+    @staticmethod
+    def _check_grid(grid):
+        if not isinstance(grid, TriGrid) or len(grid.shape) != 4:
+            raise ValueError("2D/1D needs an extruded TriGrid with shape (nr, nc, 2, nz)")
+
+    @staticmethod
+    def _layer_height(grid):
+        return grid.dz
+
+    def _plane_layout(self):
+        """(stacked planar shape, index (radial..., nz) -> stacked flat cell)."""
+        return stacked_plane_layout(self.radial_shape, self.nz)
+
+    def _make_planar(self, mats, s_map, s_active, s_mix, s_weight, kw):
+        """The planar transport solver on the stacked planes."""
+        engine, device, sweep = kw.pop("engine"), kw["device"], kw.pop("sweep")
+        plane_grid = TriGrid(self.stacked_shape, self.grid.side, height=self.dz)
+        return TriSNTransportSolver(
+            plane_grid, mats, material_map=s_map, active=s_active, bc="vacuum",
+            require_fissile=False, mix_material=s_mix, mix_weight=s_weight,
+            engine=engine,
+            sweep=sweep if (engine or ("levels" if device != "cpu" else "lu")) == "levels"
+            else "levels", **kw)
+
+    def _coarse_aggregation(self, b):
+        """Coarse column of every active radial column for a coarse-mesh CMFD:
+        blocks of b x b rhombi (the triangle pair (i, j, 0), (i, j, 1)), i.e.
+        lattice parallelograms of 2 b^2 triangles; partial at the footprint
+        edge."""
+        i, j, _t = np.nonzero(self.footprint)
+        nb = -(-self.radial_shape[1] // b)
+        return (i // b) * nb + (j // b)
+
+    def _face_families(self):
+        """CMFD radial face families of the planar solver (StackedCMFD)."""
+        from ._cmfd_2d1d import triangle_families
+        return list(triangle_families(self.planar))
 
     # ---- layout helpers -----------------------------------------------------
     def to_stacked(self, field):
@@ -782,6 +915,10 @@ class TriSN2D1DSolver:
     def axial_leakage(self, phi):
         """Axial leakage per volume (diffusion or SP3) of stacked group fluxes
         (G, N)."""
+        if self.axial_nodal is not None:
+            # the drift-corrected FD operator of the last nodal solve
+            return np.stack([self._axial_matrix(g, self._drift_cur[g]) @ np.asarray(phi[g])
+                             for g in range(self.G)])
         cols = np.stack([np.asarray(p)[self._cols] for p in phi])
         leak = (self.axial.leakage(cols) if self.axial_sp3 is None
                 else self.axial_sp3.leakage(cols))
@@ -957,14 +1094,54 @@ class TriSN2D1DSolver:
                 out[cols] = -sp3.leakage(x[cols], sel=g)
                 return out
             return couple
-        if self._neighbour[g] is None or self._neighbour[g][0] is not xp:
-            A = -self._axial_matrix(g)
+        drift = self._drift_cur[g]
+        if (self._neighbour[g] is None or self._neighbour[g][0] is not xp
+                or self._neighbour[g][1] is not drift):
+            # nodal axial solver: the FD operator with the drift of the last
+            # nodal solve (exact at the fixed point), rebuilt when it changes
+            A = -self._axial_matrix(g, drift)
             if xp is not np:
                 import cupyx.scipy.sparse as csp
                 A = csp.csr_matrix(A)
-            self._neighbour[g] = (xp, A)
-        A = self._neighbour[g][1]
+            self._neighbour[g] = (xp, drift, A)
+        A = self._neighbour[g][2]
         return lambda x: A @ x
+
+    def radial_leakage(self, J6):
+        """Net radial outflow per unit volume of every stacked cell, from the
+        face currents ``J6`` of a current-accumulating sweep (one array per
+        face family; the radial terms of the CMFD operator reproduce them)."""
+        from .backend import asnumpy
+        out = np.zeros(self.planar.N)
+        for (src, src_act, Lv), J in zip(self._radial_families, J6):
+            np.add.at(out, src, Lv * asnumpy(J)[src_act])
+        return out
+
+    def _nodal_drifts(self, fluxes, currents, k):
+        """Nodal axial solve for the transport fluxes ``fluxes`` (G stacked
+        host arrays) and radial currents ``currents`` (G lists of face-family
+        arrays) at eigenvalue ``k``: per group the axial drift bands with
+        which the FD diffusion operator reproduces the nodal currents for the
+        nodal node averages (MPACT's axial D-hat). Fitting the drift to the
+        nodal averages rather than to the transport flux keeps each
+        (current, flux) pair consistent: on 1D columns that converged in 12
+        CMFD-nodal iterations where the transport-flux fit took 111 or
+        diverged (5 and 2.5 cm nodes)."""
+        from .axial_nodal import drift_bands
+        cols = self._cols
+        phi = np.stack([np.asarray(f)[cols] for f in fluxes])
+        tl = np.stack([self.radial_leakage(J6)[cols] for J6 in currents])
+        nod = self.axial_nodal
+        from .backend import asnumpy
+        J = asnumpy(nod.currents(phi, k, tl, self.nodal_sweeps,
+                                 tl_shape=self.nodal_transverse))
+        avg = asnumpy(nod.average)
+        self._last_nodal = (J, avg)            # for a coarse-mesh CMFD
+        Jfd = self.axial.currents(avg)
+        cond = self.axial.face_conductance
+        return [drift_bands(J[g], Jfd[g], avg[g], self.axial.widths,
+                            cond[g] if self.axial_drift_positive else None)
+                for g in range(self.G)]
 
     def _cmfd_solver(self, A):
         """CMFD group solve that returns exact zeros off the active cells (the
@@ -1045,11 +1222,13 @@ class TriSN2D1DSolver:
                 [p.chi[g].reshape(-1) for g in range(G)],
                 [[None if p.scatter[gf][g] is None else p.scatter[gf][g].reshape(-1)
                   for g in range(G)] for gf in range(G)],
-                precond=self.cmfd_precond, **self.cmfd_options)
+                precond=self.cmfd_precond, families=self._face_families(),
+                **self.cmfd_options)
         return self._stacked_cmfd
 
     def _diffusion_start(self):
-        """Fine-mesh 3D diffusion eigenpair used to start the outer iteration:
+        """3D diffusion eigenpair used to start the outer iteration (on the
+        coarse CMFD mesh when ``cmfd_coarsening`` > 1, prolonged flat):
         the CMFD operator with no drift -- radial interior faces carry the
         flat-flux current zero, radial vacuum faces the Marshak current
         phi / (2 + d / D) with d the centroid-to-edge distance and
@@ -1057,6 +1236,8 @@ class TriSN2D1DSolver:
         would hand the first sweeps the huge axial leakage of a flat flux at
         a vacuum end, i.e. strongly negative sources and drift coefficients
         fitted to negative fluxes."""
+        if self._coarse is not None:
+            return self._coarse.start()
         p = self.planar
         G, N = self.G, p.N
         ones = np.where(p._act_flat, 1.0, 0.0)
@@ -1089,6 +1270,60 @@ class TriSN2D1DSolver:
             return [ones.copy() for _ in range(G)], 1.0
         return [np.asarray(x) for x in phi], float(k)
 
+    def _assemble_cmfd(self, g, ps, J6, drift):
+        """Group-g CMFD operator (Wielandt: backend matrix; power: group
+        solver) for the transport flux ``ps``, radial currents ``J6`` and
+        axial drift bands ``drift`` (None: none)."""
+        if self._coarse is not None:
+            return None                         # the coarse CMFD assembles its own
+        if self.cmfd_eigen == "wielandt":
+            return self._device_cmfd().matrix(
+                g, ps, J6, axial=None if drift is None
+                else self._axial_matrix(g, drift).data)
+        p = self.planar
+        return self._cmfd_solver(p._cmfd_matrix(g, ps, J6) + self._axial_matrix(g, drift))
+
+    def _cmfd_step(self, facs, phi_h, k, tol_c, cmfd_inputs, nsf, chi, scat):
+        """One CMFD eigensolve with the Wielandt recovery chain (larger
+        shift, BiCGStab group solves, host power iteration). Returns
+        (phi, k, ok)."""
+        if self._coarse is not None:
+            return self._coarse.update(phi_h, cmfd_inputs, k, tol_c, self.cmfd_shift)
+        p, G = self.planar, self.G
+        if self.cmfd_eigen == "wielandt":
+            c = self._device_cmfd()
+            before = c.iterations["shifted"]
+            phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c, self.cmfd_shift)
+            if not ok:
+                # a small shift can land below the CMFD eigenvalue when the
+                # outer's k lags it (early outers): the shifted operator is
+                # then indefinite. Retry once with a 10 times larger shift.
+                self.cmfd_retries += 1
+                phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c,
+                                                 10.0 * self.cmfd_shift)
+            if not ok and c.group_solve == "vcycle":
+                # one V-cycle of the no-drift AMG is too weak against
+                # strong drift terms (Takeda model 1 at 5 cm layers: the
+                # shifted FGMRES stalls, the eigenpair comes back
+                # inconsistent): from now on BiCGStab group solves on the
+                # actual matrices, V-cycle preconditioned
+                c.group_solve = "bicgstab"
+                self.cmfd_group_solve_switches += 1
+                phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c, self.cmfd_shift)
+            self.cmfd_iterations += c.iterations["shifted"] - before
+            if not ok:
+                # still no consistent eigenpair: this outer's CMFD by the
+                # power iteration on exact group solves (same operator)
+                self.cmfd_fallbacks += 1
+                hfacs = [self._cmfd_solver(p._cmfd_matrix(g, *cmfd_inputs[g][:2])
+                                           + self._axial_matrix(g, cmfd_inputs[g][2]))
+                         for g in range(G)]
+                phi_c, k_c, ok, _ = self._cmfd_eigen(hfacs, nsf, chi, scat, phi_h, k,
+                                                     tol_c)
+        else:
+            phi_c, k_c, ok, _ = self._cmfd_eigen(facs, nsf, chi, scat, phi_h, k, tol_c)
+        return phi_c, k_c, ok
+
     # ---- eigenvalue iteration -----------------------------------------------
     def solve(self, tol_k: float = 1e-7, tol_source: float = 1e-6,
               max_outer: int = 500, verbose: bool = False,
@@ -1106,7 +1341,7 @@ class TriSN2D1DSolver:
         act = p._act_flat
         sweeps0 = p._sweep_count
         timing = dict(planes=0.0, current_sweeps=0.0, cmfd_assembly=0.0,
-                      cmfd_power=0.0, axial_leakage=0.0)
+                      cmfd_power=0.0, axial_leakage=0.0, nodal=0.0)
         ts = time.perf_counter()
         phi, k = self._diffusion_start()
         timing["diffusion_start"] = time.perf_counter() - ts
@@ -1127,6 +1362,9 @@ class TriSN2D1DSolver:
         residual = np.inf
         negative = 0
         outer = 0
+        w_drift = (1.0 if self.axial_drift_relaxation == "auto"
+                   else float(self.axial_drift_relaxation))
+        n_alt = 0
         for outer in range(1, max_outer + 1):
             fs = fiss / k
             tol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-10))
@@ -1143,7 +1381,8 @@ class TriSN2D1DSolver:
             mom_new = [None] * G
             q_used = [None] * G
             tg = time.perf_counter()
-            for g in range(G):
+            single = self.inner == "sweep"
+            for g in range(G if not single else 0):
                 q = chi[g] * fs - leak[g]
                 for gf in range(G):
                     if gf != g and scat[gf][g] is not None:
@@ -1166,84 +1405,93 @@ class TriSN2D1DSolver:
             p._sync()
             timing["planes"] += time.perf_counter() - tg
             # consistent (flux, radial current) pairs from the converged
-            # within-group sources, then the 3D CMFD eigenproblem
+            # within-group sources, then the 3D CMFD eigenproblem.
+            # inner="sweep": these sweeps ARE the transport update, from the
+            # current flux (CMFD flux of the last outer), groups Gauss-Seidel:
+            # phi_new[gf] holds the swept flux of the groups already done
+            if single:
+                phi_new = [x for x in phi]
+                if aniso:
+                    mom_new = [x for x in mom]
             phi_h, facs = [None] * G, [None] * G
             cmfd_inputs = [None] * G
             negative_mask = np.zeros(N, bool)
             for g in range(G):
-                q = chi[g] * fs - leak[g]
-                for gf in range(G):
-                    if gf != g and scat[gf][g] is not None:
-                        q = q + scat[gf][g] * phi_new[gf]
-                src = ss[g] * phi_new[g] + q
-                if self.axial_coupling == "implicit":
-                    src = src + self._neighbour_coupling(g, np)(phi_new[g])
-                negative_mask |= act & (src < 0.0)
-                tc = time.perf_counter()
-                if aniso:
-                    ang = p._expand(p._moment_source(g, mom_new, exclude_self=False))
-                    ps, J6, _ = p._sweep_currents_aniso(g, src, ang)
-                else:
-                    ps, J6 = p._sweep_currents(g, src)
-                ps = np.asarray(ps)
+                for rep in range(self.inner_sweeps if single else 1):
+                    q = chi[g] * fs - leak[g]
+                    for gf in range(G):
+                        if gf != g and scat[gf][g] is not None:
+                            q = q + scat[gf][g] * phi_new[gf]
+                    src = ss[g] * phi_new[g] + q
+                    if self.axial_coupling == "implicit":
+                        src = src + self._neighbour_coupling(g, np)(phi_new[g])
+                    negative_mask |= act & (src < 0.0)
+                    tc = time.perf_counter()
+                    if aniso:
+                        ang = p._expand(p._moment_source(g, mom_new, exclude_self=False))
+                        ps, J6, mo = p._sweep_currents_aniso(g, src, ang)
+                    else:
+                        ps, J6 = p._sweep_currents(g, src)
+                    ps = np.asarray(ps)
+                    timing["current_sweeps"] += time.perf_counter() - tc
+                    if single:
+                        phi_new[g] = ps
+                        if aniso:
+                            mom_new[g] = np.asarray(mo)
+                cmfd_inputs[g] = (ps, J6, None)
+                phi_h[g] = ps
+            if self.axial_nodal is not None:
+                tn = time.perf_counter()
+                nodal_drift = self._nodal_drifts(phi_h, [c[1] for c in cmfd_inputs], k)
+                timing["nodal"] += time.perf_counter() - tn
+            for g in range(G):
+                ps, J6, _ = cmfd_inputs[g]
                 td = time.perf_counter()
-                drift = self._axial_drift(g, ps)
-                if drift is not None and self.axial_drift_relaxation < 1.0:
+                drift = (nodal_drift[g] if self.axial_nodal is not None
+                         else self._axial_drift(g, ps))
+                if drift is not None:
                     # under-relaxed drift (same fixed point): the drift fit
-                    # oscillates with period 2 on optically thick layers
+                    # oscillates with period 2 on optically thick layers and,
+                    # nodal, in void columns (near-singular column problems)
                     prev = self._drift_prev[g]
-                    if prev is not None:
-                        w = self.axial_drift_relaxation
-                        drift = tuple(a + w * (b - a) for a, b in zip(prev, drift))
+                    if prev is not None and w_drift < 1.0:
+                        drift = tuple(a + w_drift * (b - a) for a, b in zip(prev, drift))
                     self._drift_prev[g] = drift
                 cmfd_inputs[g] = (ps, J6, drift)
-                if self.cmfd_eigen == "wielandt":
-                    facs[g] = self._device_cmfd().matrix(
-                        g, ps, J6, axial=None if drift is None
-                        else self._axial_matrix(g, drift).data)
-                else:
-                    A = p._cmfd_matrix(g, ps, J6) + self._axial_matrix(g, drift)
-                    facs[g] = self._cmfd_solver(A)
-                te = time.perf_counter()
-                timing["current_sweeps"] += td - tc
-                timing["cmfd_assembly"] += te - td
-                phi_h[g] = ps
+                if self.axial_nodal is not None:
+                    self._drift_cur[g] = drift     # next outer's Krylov operator
+                facs[g] = self._assemble_cmfd(g, ps, J6, drift)
+                timing["cmfd_assembly"] += time.perf_counter() - td
             negative = int(negative_mask.sum())
             tp = time.perf_counter()
             # CMFD tolerance tied to the outer residual (inexact CMFD)
             tol_c = min(1e-4, max(1e-10, 0.01 * min(prev_rel, residual)))
-            if self.cmfd_eigen == "wielandt":
-                c = self._device_cmfd()
-                before = c.iterations["shifted"]
-                phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c, self.cmfd_shift)
-                if not ok:
-                    # a small shift can land below the CMFD eigenvalue when the
-                    # outer's k lags it (early outers): the shifted operator is
-                    # then indefinite. Retry once with a 10 times larger shift.
-                    self.cmfd_retries += 1
-                    phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c,
-                                                     10.0 * self.cmfd_shift)
-                if not ok and c.group_solve == "vcycle":
-                    # one V-cycle of the no-drift AMG is too weak against
-                    # strong drift terms (Takeda model 1 at 5 cm layers: the
-                    # shifted FGMRES stalls, the eigenpair comes back
-                    # inconsistent): from now on BiCGStab group solves on the
-                    # actual matrices, V-cycle preconditioned
-                    c.group_solve = "bicgstab"
-                    self.cmfd_group_solve_switches += 1
-                    phi_c, k_c, ok, _ = c.eigensolve(facs, phi_h, k, tol_c, self.cmfd_shift)
-                self.cmfd_iterations += c.iterations["shifted"] - before
-                if not ok:
-                    # still no consistent eigenpair: this outer's CMFD by the
-                    # power iteration on exact group solves (same operator)
-                    self.cmfd_fallbacks += 1
-                    hfacs = [self._cmfd_solver(p._cmfd_matrix(g, *cmfd_inputs[g][:2])
-                                               + self._axial_matrix(g, cmfd_inputs[g][2]))
-                             for g in range(G)]
-                    phi_c, k_c, ok, _ = self._cmfd_eigen(hfacs, nsf, chi, scat, phi_h, k,
-                                                         tol_c)
-            else:
-                phi_c, k_c, ok, _ = self._cmfd_eigen(facs, nsf, chi, scat, phi_h, k, tol_c)
+            self._coarse_drift_w = w_drift          # the coarse CMFD relaxes its own drift
+            phi_c, k_c, ok = self._cmfd_step(facs, phi_h, k, tol_c, cmfd_inputs,
+                                             nsf, chi, scat)
+            self._coarse_drift_w = None             # extra nodal passes: unrelaxed
+            if ok and self.axial_nodal is not None and self.nodal_updates > 1:
+                # CMFD-nodal passes on this outer's radial currents: the nodal
+                # solve driven by the CMFD flux and k, its drift, the CMFD again
+                from .backend import asnumpy
+                Js = [ci[1] for ci in cmfd_inputs]
+                phi_c = [asnumpy(x) for x in phi_c]
+                for _ in range(self.nodal_updates - 1):
+                    tn = time.perf_counter()
+                    nodal_drift = self._nodal_drifts(phi_c, Js, k_c)
+                    timing["nodal"] += time.perf_counter() - tn
+                    td = time.perf_counter()
+                    for g in range(G):
+                        ps, J6, _ = cmfd_inputs[g]
+                        cmfd_inputs[g] = (ps, J6, nodal_drift[g])
+                        self._drift_cur[g] = nodal_drift[g]
+                        facs[g] = self._assemble_cmfd(g, ps, J6, nodal_drift[g])
+                    timing["cmfd_assembly"] += time.perf_counter() - td
+                    phi_n, k_n, ok_n = self._cmfd_step(facs, phi_c, k_c, tol_c, cmfd_inputs,
+                                                       nsf, chi, scat)
+                    if not ok_n:
+                        break
+                    phi_c, k_c = phi_n, k_n
             timing["cmfd_power"] += time.perf_counter() - tp
             if ok:
                 phi_c = [np.asarray(x) for x in phi_c]
@@ -1272,6 +1520,17 @@ class TriSN2D1DSolver:
                 mom = mom_new
             fiss, total = fiss_new, fiss_new.sum()
             k_hist.append(float(k))
+            if (self.axial_drift_relaxation == "auto" and w_drift == 1.0
+                    and len(k_hist) >= 3):
+                d1, d0 = k_hist[-1] - k_hist[-2], k_hist[-2] - k_hist[-3]
+                alternating = d1 * d0 < 0.0 and abs(d1) > 1.0 / 3.0 * abs(d0)
+                n_alt = n_alt + 1 if alternating else 0
+                if n_alt >= 2:
+                    # Takeda void channel, nodal SP5: no convergence unrelaxed
+                    # (k 163 pcm off after 60 outers), 14 outers at 0.65; the
+                    # rodded core never triggers it (10 outers either way)
+                    w_drift = 0.65
+                    self.drift_relaxation_switches += 1
             if verbose:
                 print(f"  outer {outer:3d}  k = {k:.8f}  dk = {dk:.2e}  rel = {rel:.2e}"
                       f"  transport-CMFD = {residual:.2e}  neg = {negative}", flush=True)

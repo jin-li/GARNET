@@ -1,17 +1,298 @@
 {
- "_source": "Stimpson, Collins and Downar, Nucl. Sci. Eng. 185 (2017), Tables I-II (rodded Takeda model 1, MPACT 2D/1D, 500 Titan processors, 16 azimuths x 4 polar angles per octant, 0.01 cm ray spacing, 5 cm planes); Young et al., M&C 2017 (MPACT NEM / P3, 5 cm planes). Region flux errors in %, (group 1, group 2), against the Takeda-Ikeda Monte Carlo region fluxes.",
- "reference": {"k_case1": 0.97800, "k_case2": 0.96240, "sigma_pcm": 60,
-               "region_flux_case2": {"core": [4.9125e-03, 8.6921e-04],
-                                     "reflector": [5.9109e-04, 8.7897e-04],
-                                     "channel": [1.2247e-03, 2.4604e-04]}},
+ "_source": "stimpson2017: S. Stimpson, B. Collins and T. Downar, 'A 2-D/1-D transverse leakage approximation based on azimuthal, Fourier moments', Nucl. Sci. Eng. 185(2) (2017), DOI 10.1080/00295639.2016.1272360, accepted manuscript OSTI 1344985 (https://www.osti.gov/servlets/purl/1344985), section III.A, Tables I-III (rodded Takeda model 1, MPACT 2D/1D, Titan 500 processors, 0.01 cm ray spacing, 16 Chebyshev azimuths and 4 Gauss polar angles per octant; the base axial plane height of Tables I-II is not stated, Table III refines it to 2.5 and 1.0 cm). young2017: M. T. H. Young, B. Collins and W. R. Martin, '2-D/3-D reactor analysis using orthogonal-mesh SN with embedded 2-D method of characteristics', Proc. M&C 2017, Jeju, Korea, April 16-20, 2017, Table III (MPACT 2D/1D NEM and P3, 1/15 cm square MOC mesh, 5 cm planes). Region flux errors in %, (group 1, group 2), against the Takeda-Ikeda Monte Carlo region fluxes. Checked against both full texts on 2026-12-02.",
+ "reference": {
+  "k_case1": 0.978,
+  "k_case2": 0.9624,
+  "sigma_pcm": 60,
+  "region_flux_case2": {
+   "core": [
+    0.0049125,
+    0.00086921
+   ],
+   "reflector": [
+    0.00059109,
+    0.00087897
+   ],
+   "channel": [
+    0.0012247,
+    0.00024604
+   ]
+  }
+ },
  "stimpson2017": [
-  {"axial": "NEM (diffusion)", "k": 0.95002, "dk_pcm": -1238, "outers": 17, "seconds": 5.54,
-   "region_error_pct": {"core": [-1.52, 0.03], "reflector": [4.71, 4.65], "channel": [-0.02, 1.44]}},
-  {"axial": "NEM-SP3", "k": 0.95504, "dk_pcm": -736, "outers": 18, "seconds": 5.61,
-   "region_error_pct": {"core": [-0.82, -0.09], "reflector": [1.79, 2.06], "channel": [-0.24, 0.37]}},
-  {"axial": "NEM-SP5", "k": 0.95520, "dk_pcm": -720, "outers": 18, "seconds": 5.65},
-  {"axial": "S_N, isotropic leakage", "k": 0.95519, "dk_pcm": -721, "outers": 22, "seconds": 6.41},
-  {"axial": "S_N, 2 Fourier leakage moments", "k": 0.96236, "dk_pcm": -4, "outers": 22, "seconds": 10.90}
+  {
+   "axial": "NEM (diffusion)",
+   "k": 0.95002,
+   "dk_pcm": -1238,
+   "outers": 17,
+   "seconds": 5.54,
+   "region_error_pct": {
+    "core": [
+     -1.52,
+     0.03
+    ],
+    "reflector": [
+     4.71,
+     4.65
+    ],
+    "channel": [
+     -0.02,
+     1.44
+    ]
+   }
+  },
+  {
+   "axial": "NEM-SP3",
+   "k": 0.95504,
+   "dk_pcm": -736,
+   "outers": 18,
+   "seconds": 5.61,
+   "region_error_pct": {
+    "core": [
+     -0.82,
+     -0.09
+    ],
+    "reflector": [
+     1.79,
+     2.06
+    ],
+    "channel": [
+     -0.24,
+     0.37
+    ]
+   }
+  },
+  {
+   "axial": "NEM-SP5",
+   "k": 0.9552,
+   "dk_pcm": -720,
+   "outers": 18,
+   "seconds": 5.65,
+   "region_error_pct": {
+    "core": [
+     -0.68,
+     -0.12
+    ],
+    "reflector": [
+     1.52,
+     1.88
+    ],
+    "channel": [
+     -0.28,
+     0.26
+    ]
+   }
+  },
+  {
+   "axial": "S_N, isotropic leakage",
+   "k": 0.95519,
+   "dk_pcm": -721,
+   "outers": 22,
+   "seconds": 6.41,
+   "region_error_pct": {
+    "core": [
+     -0.72,
+     -0.11
+    ],
+    "reflector": [
+     1.58,
+     1.86
+    ],
+    "channel": [
+     -0.31,
+     0.23
+    ]
+   },
+   "label_paper": "SN ISO"
+  },
+  {
+   "axial": "S_N, 2 Fourier leakage moments",
+   "k": 0.96236,
+   "dk_pcm": -4,
+   "outers": 22,
+   "seconds": 10.9,
+   "region_error_pct": {
+    "core": [
+     -0.42,
+     -0.17
+    ],
+    "reflector": [
+     -0.05,
+     0.22
+    ],
+    "channel": [
+     0.06,
+     -0.18
+    ]
+   },
+   "label_paper": "SN MOM-2"
+  },
+  {
+   "axial": "S_N, flat azimuthal leakage (MOM-0)",
+   "label_paper": "SN MOM-0",
+   "k": 0.95447,
+   "dk_pcm": -793,
+   "outers": 22,
+   "seconds": 8.21,
+   "region_error_pct": {
+    "core": [
+     -0.81,
+     -0.1
+    ],
+    "reflector": [
+     1.93,
+     2.18
+    ],
+    "channel": [
+     0.29,
+     1.16
+    ]
+   }
+  },
+  {
+   "axial": "S_N, 1 Fourier leakage moment",
+   "label_paper": "SN MOM-1",
+   "k": 0.96282,
+   "dk_pcm": 42,
+   "outers": 22,
+   "seconds": 9.48,
+   "region_error_pct": {
+    "core": [
+     -0.36,
+     -0.18
+    ],
+    "reflector": [
+     -0.26,
+     0.03
+    ],
+    "channel": [
+     -0.03,
+     -0.4
+    ]
+   }
+  },
+  {
+   "axial": "S_N, 3 Fourier leakage moments",
+   "label_paper": "SN MOM-3",
+   "k": 0.9624,
+   "dk_pcm": 0,
+   "outers": 22,
+   "seconds": 12.2,
+   "region_error_pct": {
+    "core": [
+     -0.41,
+     -0.17
+    ],
+    "reflector": [
+     -0.08,
+     0.2
+    ],
+    "channel": [
+     0.04,
+     -0.22
+    ]
+   }
+  },
+  {
+   "axial": "S_N, 4 Fourier leakage moments",
+   "label_paper": "SN MOM-4",
+   "k": 0.96239,
+   "dk_pcm": -1,
+   "outers": 22,
+   "seconds": 13.69,
+   "region_error_pct": {
+    "core": [
+     -0.41,
+     -0.17
+    ],
+    "reflector": [
+     -0.07,
+     0.2
+    ],
+    "channel": [
+     0.05,
+     -0.21
+    ]
+   }
+  },
+  {
+   "axial": "S_N, explicit angular leakage",
+   "label_paper": "SN EXP",
+   "k": 0.9624,
+   "dk_pcm": 0,
+   "outers": 22,
+   "seconds": 17.38,
+   "region_error_pct": {
+    "core": [
+     -0.41,
+     -0.17
+    ],
+    "reflector": [
+     -0.07,
+     0.2
+    ],
+    "channel": [
+     0.05,
+     -0.21
+    ]
+   }
+  }
  ],
- "young2017": {"nem_dk_pcm": -950, "p3_dk_pcm": -445, "case1": "2D/1D did not converge"}
+ "young2017": {
+  "nem_dk_pcm": -950,
+  "p3_dk_pcm": -445,
+  "case1": "2D/1D NEM and P3 did not converge (attributed to the axial solvers becoming ill-conditioned where the total cross section is small)",
+  "nem_k": 0.95325,
+  "p3_k": 0.95812,
+  "nem_iterations": 28,
+  "p3_iterations": 20,
+  "plane_cm": 5.0,
+  "moc_mesh_cm": 0.06666666666666667,
+  "two_d_three_d": {
+   "case1_k": 0.97728,
+   "case1_dk_pcm": -73,
+   "case2_k": 0.96245,
+   "case2_dk_pcm": 6,
+   "case2_iterations": 8
+  }
+ },
+ "stimpson2017_refined": {
+  "_note": "Table III: SN EXP with 0.001 cm rays, 32 azimuths per octant, 8 polar angles per half-space",
+  "planes_2.5cm": {
+   "k": 0.96249,
+   "dk_pcm": 9,
+   "region_error_pct": {
+    "core": [
+     -0.32,
+     -0.18
+    ],
+    "reflector": [
+     -0.17,
+     0.2
+    ],
+    "channel": [
+     -0.06,
+     -0.17
+    ]
+   }
+  },
+  "planes_1.0cm": {
+   "k": 0.96251,
+   "dk_pcm": 11,
+   "region_error_pct": {
+    "core": [
+     -0.31,
+     -0.19
+    ],
+    "reflector": [
+     -0.19,
+     0.19
+    ],
+    "channel": [
+     0.06,
+     0.13
+    ]
+   }
+  }
+ }
 }
