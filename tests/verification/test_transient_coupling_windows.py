@@ -42,6 +42,15 @@ ratios 1.78-2.00; final |dT| 0.22 / 0.11 / 0.054 / 0.027 K, ratios 2.00-2.04;
 at the end of the 0.04 s run still 0.045 in power. Broken restore: the
 neutronics runs to t = 8 s instead of 0.08 s.
 
+Diffusion through the TransientSolver itself (DiffusionTransientStepper,
+results/diffusion-refactor/coupled_diffusion_margins.py): fixed windows as
+above (P gap ratios 2.00 / 1.78 / 1.80, T 2.04 / 2.01 / 2.00); adaptive FTM2
+inside every window (427 / 704 / 1142 / 1768 internal steps over the run):
+max |dP| 0.39 / 0.24 / 0.10 / 0.052, ratios 1.67 / 2.31 / 1.95; final |dT|
+0.21 / 0.10 / 0.052 / 0.026 K, ratios 2.06 / 2.00 / 1.97 -- the adaptive
+steps resolve the neutronics, the coupling error stays first order in the
+window.
+
 Set GARNET_TEST_DEVICE=gpu to run the solves on the device (Slurm GPU job).
 """
 
@@ -180,6 +189,13 @@ def test_broken_rollback_in_the_implicit_coupling_is_not_the_implicit_solution(m
             super().__post_init__()
             self.controller.restore = lambda label="window": None
     w, t0 = WINDOWS[0], steady_temperature(method)
+    if method in VARIANTS:
+        # adaptive windows: the march runs past the coupled run's horizon,
+        # which the stepper refuses -- the same failure, caught earlier
+        with pytest.raises(ValueError, match="beyond the horizon"):
+            coupled_transient(t0, "implicit", w, t_end=2 * w, adapter_cls=NoRestore,
+                              method=method)
+        return
     broken = coupled_transient(t0, "implicit", w, t_end=2 * w, adapter_cls=NoRestore,
                                method=method)
     good = coupled_transient(t0, "implicit", w, t_end=2 * w, method=method)

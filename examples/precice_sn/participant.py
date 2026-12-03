@@ -32,7 +32,7 @@ import sys
 import numpy as np
 import precice
 
-from garnet.benchmarks import sn_thermal_toy as toy
+import garnet.benchmarks.sn_thermal_toy as toy
 from garnet.coupling_backends import PreciceAdapter
 from garnet.steady_steppers import power_density_field, temperature_field
 
