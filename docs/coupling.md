@@ -647,7 +647,15 @@ replay.
 ### Verification (`tests/verification/test_sn_rollback.py`)
 
 Exact rollback on three engines, with a negative control for each ingredient
-(engine re-sync, scheme history, engine-held moments). Serialized restart of
+(engine re-sync, scheme history, engine-held moments). Implicit coupling
+inside every step -- each Picard iteration restored to the step's checkpoint
+and solved with new cross sections from the partner's temperature -- equal
+to a plain march fed the accepted iterations' inputs: bit-identical on the
+Cartesian and tri LU engines, 1.4e-13 on the levels engine (in-place
+material reload); negative controls for the precursor history, the time
+scheme's angular-flux history and the clock (6.6e-3 to 0.23 off). The
+fission source, scalar flux and P_L moments are only warm starts: not
+restoring them costs exactness, not accuracy (3e-10). Serialized restart of
 a fresh stepper (negative control: precursors dropped). Variable-width BDF2
 at second order (negative control: fixed-width coefficients -> first order).
 The preCICE adapter against an in-process fake serial-implicit participant,
@@ -679,8 +687,14 @@ host-serialized bytes).
   (section 2) on the S_N cell layout is the next output to add.
 - **Other solvers.** The diffusion `TransientSolver` and the 2D/1D solver
   are not `Steppable` yet. The protocol is solver-agnostic.
-- **Checkpoint cost.** A checkpoint copies the angular flux (groups x
-  directions x cells or SCB corners) at least twice: the carried history
-  and the current iterate. On large cores that is the dominant memory cost
-  of rollback, and MOOSE backups also move it to the host. Not yet measured
-  on the production core.
+- **Checkpoint cost.** The angular flux psi (groups x directions x cells
+  or SCB corners, 8 B each) dominates. Measured (arrays shared between the
+  iterate and the scheme history counted once,
+  results/sn-stepper/checkpoint_memory.py): backward Euler 1.15 psi, BDF2
+  3.2 psi, BDF3 4.2 psi -- BDF-q keeps q + 1 levels, the extra one for the
+  adaptive-step error estimate. For the 2-D HP-MR S_N recipe (11 groups,
+  4 x 16 quadrature, SCB, refine 16: 169,362 triangles) psi is 2.9 GB, so a
+  checkpoint is ~3.3 GB (BE) or ~9 GB (BDF2), on the device; a restore
+  briefly allocates one more copy (deep copy of the snapshot). Possible
+  savings, not done: restore by copying into the live arrays (no extra
+  copy), and not keeping the error-estimate level at a fixed step width.

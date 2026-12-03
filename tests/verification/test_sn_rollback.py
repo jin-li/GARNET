@@ -18,6 +18,19 @@ results/sn-stepper/measure_margins.py):
   0.16; the engine-held P_L moments kept by reference -> 2.2e-13 instead of
   exactly 0 (they are the within-step iterate's warm start, so only exactness
   is lost);
+* implicit coupling inside every step (2026-12-03,
+  results/sn-stepper/coupled_margins.py): 4 steps x 4 Picard iterations,
+  each iteration restored to the step's checkpoint and solved with cross
+  sections from the partner's latest temperature, against a plain march (no
+  checkpoint) fed the accepted iterations' inputs. Cartesian BDF2 with a
+  temperature field and tri LU BDF2 with a lumped fuel temperature:
+  bit-identical; tri levels P2 (materials reloaded in place at every
+  iteration): 1.4e-13. The iterations matter: the first iteration's inputs
+  instead -> 1.2e-2 / 0.21 / 0.19. Broken (one entry not restored): precursor
+  history -> 1.6e-6 / 6.8e-3 / 6.6e-3; the time scheme's angular-flux
+  history -> 0.23 (LU) or the step does not converge; clock (t, n) -> 1.2e-2
+  / 0.12 / 0.12. The fission source, scalar flux and P_L moments are warm
+  starts: not restoring them costs only exactness (2.9e-10..5e-10);
 * serialized checkpoints (bytes, as MOOSE stores them) restore into a FRESH
   stepper and continue bit-identically. Broken (precursors zeroed in the
   bytes) -> 6.5e-2;
@@ -179,11 +192,13 @@ def _march(make, dt, n):
 
 
 def _distance(a, b):
-    """Largest difference of power trace, flux and precursors (0.0 = bit-identical)."""
+    """Largest difference of step times, power trace, flux and precursors
+    (0.0 = bit-identical)."""
     ra, rb = a.result(), b.result()
     if len(ra.power) != len(rb.power):
         return np.inf
-    return max(float(np.max(np.abs(ra.power - rb.power))),
+    return max(float(np.max(np.abs(ra.times - rb.times))),
+               float(np.max(np.abs(ra.power - rb.power))),
                float(np.max(np.abs(asnumpy(ra.flux) - asnumpy(rb.flux)))),
                float(np.max(np.abs(asnumpy(ra.precursors) - asnumpy(rb.precursors)))))
 
@@ -273,6 +288,134 @@ def test_broken_serialization_without_precursors_misses():
 
 
 # ---- variable widths -------------------------------------------------------------------
+# ---- implicit coupling inside every step ---------------------------------------------
+# What a thermal partner does to the S_N step: each coupling iteration of a
+# step starts from the step's checkpoint and solves it with cross sections from
+# the partner's latest temperature, so every iteration is a DIFFERENT time
+# step solution. The accepted iteration must not remember the rejected ones:
+# the coupled march has to equal a plain march (no checkpoint, no rollback)
+# fed directly with the inputs of each accepted iteration.
+FUEL_T0, ALPHA_F, HEAT_A, COOL_B = 900.0, 5e-5, 2e3, 5.0
+
+
+def _tri_feedback_problem(t, inputs):
+    """Fuel nu Sigma_f from a lumped fuel temperature (new material objects at
+    every call, so the engine reloads them at every coupling iteration)."""
+    tf = float(inputs["fuel_temperature"][0]) if "fuel_temperature" in inputs else FUEL_T0
+    f = 1.0 - ALPHA_F * (tf - FUEL_T0)
+    nsf = [0.008, 0.20] if t <= 0 else [0.008, 0.2008]
+    fuel = _mat("fuel", [0.5, 1.2], FUEL_S0, FUEL_S1, [x * f for x in nsf])
+    return [fuel, REFL, ABS], MMAP
+
+
+def _tri_lumped_thermal(st, t_prev, dt):
+    """Backward Euler of dT/dt = a (P - 1) - b (T - T0), on the whole-core power."""
+    tf = (t_prev[0] / dt + HEAT_A * (st.power - 1.0) + COOL_B * FUEL_T0) / (1.0 / dt + COOL_B)
+    return np.array([tf])
+
+
+SLAB_MAP = CellFieldMap.from_grid(SLAB)
+
+
+def _slab_thermal(st, t_prev, dt):
+    return _thermal(SLAB_MAP.gather(st.fission_rate_density()), t_prev, dt)
+
+
+# name: (stepper factory, dt, input name, start value, partner, scatter to the
+#        solver's input layout, tolerance of the identity)
+COUPLED = {
+    "cart-bdf2-temperature-field": (
+        lambda: _slab_stepper("bdf2"), 1e-3, "temperature", np.full(SLAB_MAP.n, T0),
+        _slab_thermal, SLAB_MAP.scatter, 0.0),
+    "tri-lu-bdf2-fuel-temperature": (
+        lambda: _tri_stepper(engine="lu", scheme="step", order=0, time_scheme="bdf2",
+                             problem=_tri_feedback_problem),
+        0.01, "fuel_temperature", np.array([FUEL_T0]), _tri_lumped_thermal, lambda x: x, 0.0),
+    "tri-levels-p2-fuel-temperature": (
+        lambda: _tri_stepper(problem=_tri_feedback_problem),
+        0.01, "fuel_temperature", np.array([FUEL_T0]), _tri_lumped_thermal, lambda x: x, 1e-12),
+}
+
+
+def _coupled_march(case, n_steps=4, its=4, restore=None):
+    """Picard coupling inside each step: checkpoint at the step start, then
+    ``its`` iterations of (restore, inputs from the partner's latest
+    temperature, advance, partner update). Returns the stepper and the inputs
+    of each step's accepted (last) iteration. ``restore``: replaces
+    ``st.restore_state`` (negative controls)."""
+    make, dt, name, x0, partner, to_input, _ = COUPLED[case]
+    st = make()
+    st.initialize(dt)
+    restore = restore or (lambda s, snap: s.restore_state(snap))
+    t_start, accepted = x0, []
+    for _ in range(n_steps):
+        snap = st.save_state()
+        x = t_start
+        for k in range(its):
+            if k:
+                restore(st, snap)
+            used = x
+            st.set_input(name, to_input(x))
+            st.advance(dt)
+            x = partner(st, t_start, dt)
+        accepted.append(used)
+        t_start = x
+    return st, accepted
+
+
+def _plain_march_with_inputs(case, inputs):
+    make, dt, name, _, _, to_input, _ = COUPLED[case]
+    st = make()
+    st.initialize(dt)
+    for x in inputs:
+        st.set_input(name, to_input(x))
+        st.advance(dt)
+    return st
+
+
+@pytest.mark.parametrize("case", sorted(COUPLED))
+def test_implicit_coupling_in_every_step_equals_a_plain_march_with_the_accepted_inputs(case):
+    tol = COUPLED[case][-1]
+    coupled, accepted = _coupled_march(case)
+    plain = _plain_march_with_inputs(case, accepted)
+    assert _distance(coupled, plain) <= tol
+    # the iterations did change the cross sections, and that changes the
+    # step: the same march with the first iteration's inputs is far off
+    first, _ = _coupled_march(case, its=1)
+    assert _distance(first, plain) > 1e-6
+
+
+def _restore_but(*keys):
+    """A restore that leaves ``keys`` at the rejected iteration's values."""
+    def restore(st, snap):
+        kept = {k: getattr(st, k) for k in keys}
+        st.restore_state(snap)
+        for k, v in kept.items():
+            setattr(st, k, v)
+        st.scheme = st._sch_psi
+    return restore
+
+
+@pytest.mark.parametrize("keys", [("_C_hist",), ("_sch_psi",), ("_t", "_n")])
+def test_broken_restore_of_a_solution_state_entry_misses_the_plain_march(keys):
+    """The entries that define the step: precursor history, the carried
+    angular-flux history of the time scheme, the clock."""
+    case = "tri-lu-bdf2-fuel-temperature"
+    coupled, accepted = _coupled_march(case, restore=_restore_but(*keys))
+    plain = _plain_march_with_inputs(case, accepted)
+    assert _distance(coupled, plain) > 1e-4
+
+
+def test_broken_restore_of_the_warm_starts_loses_only_exactness():
+    """Fission source, scalar flux and the engine state (P_L moments) are the
+    iterations' starting points: not restoring them moves the answer only
+    within the step tolerance, but the rollback is no longer bit-exact."""
+    case = "cart-bdf2-temperature-field"
+    coupled, accepted = _coupled_march(case, restore=_restore_but("_S", "_S_prev", "_phi"))
+    d = _distance(coupled, _plain_march_with_inputs(case, accepted))
+    assert 0.0 < d < 1e-8
+
+
 PATTERN = np.array([1.0, 1.6, 0.7, 1.3])        # non-uniform, repeated
 
 
