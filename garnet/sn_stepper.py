@@ -47,6 +47,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .backend import asnumpy, synchronize
+from .rollback import to_backend as _to_backend, to_host as _to_host
 
 
 @dataclass
@@ -588,92 +589,3 @@ class SNTransientStepper:
             solve_seconds=time.perf_counter() - self._t_start, device=self.solver.device,
             step_iterations=list(self._step_its),
         )
-
-
-# ---- host <-> backend conversion of nested checkpoint structures -------------------
-def _is_device_array(x):
-    return type(x).__module__.split(".")[0] == "cupy"
-
-
-class _DeviceArray:
-    """A device array copied to the host for serialization. Tagged so that
-    :func:`_to_backend` puts it back on the device and leaves the arrays the
-    engine itself keeps on the host (e.g. the Cartesian sweep's incoming
-    boundary fluxes) as NumPy arrays."""
-    __slots__ = ("host",)
-
-    def __init__(self, host):
-        self.host = host
-
-    def __getstate__(self):
-        return self.host
-
-    def __setstate__(self, host):
-        self.host = host
-
-
-def _to_host(obj, memo=None):
-    """Deep copy with every CuPy array replaced by a tagged NumPy copy."""
-    memo = {} if memo is None else memo
-    if id(obj) in memo:
-        return memo[id(obj)]
-    if _is_device_array(obj):
-        out = _DeviceArray(asnumpy(obj))
-    elif isinstance(obj, np.ndarray):
-        out = obj.copy()
-    elif isinstance(obj, dict):
-        out = {}
-        memo[id(obj)] = out
-        for k, v in obj.items():
-            out[k] = _to_host(v, memo)
-        return out
-    elif isinstance(obj, list):
-        out = []
-        memo[id(obj)] = out
-        out.extend(_to_host(v, memo) for v in obj)
-        return out
-    elif isinstance(obj, tuple):
-        out = tuple(_to_host(v, memo) for v in obj)
-    elif hasattr(obj, "__dict__") and not isinstance(obj, type):
-        out = copy.copy(obj)
-        memo[id(obj)] = out
-        out.__dict__.update({k: _to_host(v, memo) for k, v in vars(obj).items()})
-        return out
-    else:
-        out = obj
-    memo[id(obj)] = out
-    return out
-
-
-def _to_backend(obj, xp, memo=None):
-    """Inverse of :func:`_to_host`: tagged arrays go to backend ``xp`` (NumPy
-    on a CPU solver), every other array stays where it was saved."""
-    memo = {} if memo is None else memo
-    if id(obj) in memo:
-        return memo[id(obj)]
-    if isinstance(obj, _DeviceArray):
-        out = xp.asarray(obj.host)
-    elif isinstance(obj, np.ndarray):
-        out = obj
-    elif isinstance(obj, dict):
-        out = {}
-        memo[id(obj)] = out
-        for k, v in obj.items():
-            out[k] = _to_backend(v, xp, memo)
-        return out
-    elif isinstance(obj, list):
-        out = []
-        memo[id(obj)] = out
-        out.extend(_to_backend(v, xp, memo) for v in obj)
-        return out
-    elif isinstance(obj, tuple):
-        out = tuple(_to_backend(v, xp, memo) for v in obj)
-    elif hasattr(obj, "__dict__") and not isinstance(obj, type):
-        out = copy.copy(obj)
-        memo[id(obj)] = out
-        out.__dict__.update({k: _to_backend(v, xp, memo) for k, v in vars(obj).items()})
-        return out
-    else:
-        out = obj
-    memo[id(obj)] = out
-    return out

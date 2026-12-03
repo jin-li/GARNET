@@ -71,9 +71,10 @@ except ModuleNotFoundError as exc:
     if exc.name != "garnet.multigroup":
         raise
 
-from .rollback import Checkpointable, RollbackController, Steppable
+from .rollback import Checkpointable, RollbackController, StateCheckpointMixin, Steppable
 from .coupling_backends import (CellFieldMap, MooseExternalApp, PreciceAdapter,
                                 moose_reference_loop)
+from .steady_steppers import ConductionStepper, SNEigenStepper
 
 __version__ = "0.1.0"
 
@@ -121,6 +122,9 @@ __all__ = [
     "Checkpointable",
     "Steppable",
     "RollbackController",
+    "StateCheckpointMixin",
+    "SNEigenStepper",
+    "ConductionStepper",
     "CellFieldMap",
     "PreciceAdapter",
     "MooseExternalApp",

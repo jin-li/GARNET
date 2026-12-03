@@ -644,6 +644,45 @@ and on failure restore, cut dt and finish the original step with the
 remainder. It is the executable specification the wrapper's own tests should
 replay.
 
+### Steady state: pseudo-time steppers (`garnet.steady_steppers`)
+
+A steady coupled state is run in *pseudo time*: each "step" is one solve of
+the steady problem with the partner's latest field. `SNEigenStepper` (the
+S_N k-eigenvalue solve, cross sections from `problem_at(inputs)`, W/cm^3
+output) and `ConductionStepper` (steady `ConductionSolver`) implement the
+same `Steppable` protocol as the transient, through the shared
+`rollback.StateCheckpointMixin`, so the same `PreciceAdapter` and
+`MooseExternalApp` drive them. Two ways to reach the coupled state:
+
+- **tight**: one `serial-implicit` window iterated to convergence; both
+  participants are rolled back to the window start before every repeated
+  iteration;
+- **loose**: many `serial-explicit` windows, one solve each, no rollback.
+
+Without acceleration they are the same Picard iteration, iterate by
+iterate. The checkpoint holds the clock, the inputs and the solution; the
+*starting guess* of the next solve (the latest flux / temperature) is
+deliberately carried across a restore, because a steady solution does not
+depend on it and restoring it would restart every iteration cold. So in a
+steady coupling the rollback only governs the window bookkeeping -- a
+broken restore leaves the fields unchanged and runs the clock on -- while in
+a transient the step solution depends on the rolled-back state.
+
+`TriSNTransportSolver.solve(phi0=...)` takes the warm-start flux (the flux
+only, k still starts at 1, as for the diffusion warm start above).
+
+Verified on `garnet.benchmarks.sn_thermal_toy` (2-D triangular S_N, P1, SCB,
+four fuel zones with temperature feedback, conduction with a volumetric
+sink; Picard contraction 0.30), in process
+(`tests/verification/test_steady_coupling_rollback.py`) and through real
+preCICE 3.5 (`examples/precice_sn/`,
+`tests/validation/test_precice_sn_steady.py`): one implicit window of 22
+iterations is bit-identical, every temperature iterate and every k, to 22
+explicit windows; with constant relaxation 0.5 (a different iteration: 3 K
+apart at the second iterate) the implicit window reaches the explicit fixed
+point to 4e-9 K and 1e-12..1e-9 in k; the MOOSE loop with byte backups
+reaches it too.
+
 ### Verification (`tests/verification/test_sn_rollback.py`)
 
 Exact rollback on three engines, with a negative control for each ingredient
@@ -672,8 +711,9 @@ host-serialized bytes).
 - **The MOOSE wrapper** (C++ `ExternalProblem`, Python embedding, transfers
   to MOOSE variables). Not possible without MOOSE/Cardinal at hand. The
   Python contract above is what it will call.
-- **A real preCICE run of the transient.** The adapter is tested against a
-  fake participant that implements the serial-implicit protocol. The
+- **A real preCICE run of the transient.** The steady coupling runs through
+  real preCICE (above); the transient adapter is tested against a fake
+  participant that implements the serial-implicit protocol. The
   conda-forge pyprecice environment of section 5 should run it unchanged,
   with a transient configuration (several windows, `max-iterations`,
   acceleration on Temperature).

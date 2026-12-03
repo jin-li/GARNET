@@ -38,9 +38,16 @@ in-place material updates and multistep (BDF) history.
 
 from __future__ import annotations
 
+import copy
+import io
+import pickle
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
+
+import numpy as np
+
+from .backend import asnumpy
 
 
 @runtime_checkable
@@ -239,3 +246,119 @@ class RollbackController:
         if self._window is None:
             raise RuntimeError("no open window: call begin_window(dt) first")
         return self._window
+
+class StateCheckpointMixin:
+    """:class:`Checkpointable` for a solver whose march state is a fixed set
+    of attributes, ``_STATE_KEYS``: deep-copied in one call (aliasing inside
+    the state survives the copy), restored by a second copy (so one snapshot
+    serves any number of retries), serialized with device arrays tagged for
+    the way back. The class sets ``xp`` (its array backend)."""
+
+    _STATE_KEYS: tuple = ()
+
+    def save_state(self) -> dict:
+        return copy.deepcopy({k: getattr(self, k) for k in self._STATE_KEYS})
+
+    def restore_state(self, snapshot: dict) -> None:
+        snap = copy.deepcopy(snapshot)
+        for k in self._STATE_KEYS:
+            setattr(self, k, snap[k])
+
+    def state_to_bytes(self, snapshot: dict | None = None) -> bytes:
+        """Only load bytes you wrote: the format is a pickle."""
+        snap = self.save_state() if snapshot is None else snapshot
+        buf = io.BytesIO()
+        pickle.dump(to_host(snap), buf, protocol=pickle.HIGHEST_PROTOCOL)
+        return buf.getvalue()
+
+    def state_from_bytes(self, data: bytes) -> dict:
+        return to_backend(pickle.loads(data), getattr(self, "xp", np))
+
+
+# ---- host <-> backend conversion of nested checkpoint structures -------------------
+def _is_device_array(x):
+    return type(x).__module__.split(".")[0] == "cupy"
+
+
+class _DeviceArray:
+    """A device array copied to the host for serialization. Tagged so that
+    :func:`to_backend` puts it back on the device and leaves the arrays the
+    engine itself keeps on the host (e.g. the Cartesian sweep's incoming
+    boundary fluxes) as NumPy arrays."""
+    __slots__ = ("host",)
+
+    def __init__(self, host):
+        self.host = host
+
+    def __getstate__(self):
+        return self.host
+
+    def __setstate__(self, host):
+        self.host = host
+
+
+def to_host(obj, memo=None):
+    """Deep copy with every CuPy array replaced by a tagged NumPy copy."""
+    memo = {} if memo is None else memo
+    if id(obj) in memo:
+        return memo[id(obj)]
+    if _is_device_array(obj):
+        out = _DeviceArray(asnumpy(obj))
+    elif isinstance(obj, np.ndarray):
+        out = obj.copy()
+    elif isinstance(obj, dict):
+        out = {}
+        memo[id(obj)] = out
+        for k, v in obj.items():
+            out[k] = to_host(v, memo)
+        return out
+    elif isinstance(obj, list):
+        out = []
+        memo[id(obj)] = out
+        out.extend(to_host(v, memo) for v in obj)
+        return out
+    elif isinstance(obj, tuple):
+        out = tuple(to_host(v, memo) for v in obj)
+    elif hasattr(obj, "__dict__") and not isinstance(obj, type):
+        out = copy.copy(obj)
+        memo[id(obj)] = out
+        out.__dict__.update({k: to_host(v, memo) for k, v in vars(obj).items()})
+        return out
+    else:
+        out = obj
+    memo[id(obj)] = out
+    return out
+
+
+def to_backend(obj, xp, memo=None):
+    """Inverse of :func:`to_host`: tagged arrays go to backend ``xp`` (NumPy
+    on a CPU solver), every other array stays where it was saved."""
+    memo = {} if memo is None else memo
+    if id(obj) in memo:
+        return memo[id(obj)]
+    if isinstance(obj, _DeviceArray):
+        out = xp.asarray(obj.host)
+    elif isinstance(obj, np.ndarray):
+        out = obj
+    elif isinstance(obj, dict):
+        out = {}
+        memo[id(obj)] = out
+        for k, v in obj.items():
+            out[k] = to_backend(v, xp, memo)
+        return out
+    elif isinstance(obj, list):
+        out = []
+        memo[id(obj)] = out
+        out.extend(to_backend(v, xp, memo) for v in obj)
+        return out
+    elif isinstance(obj, tuple):
+        out = tuple(to_backend(v, xp, memo) for v in obj)
+    elif hasattr(obj, "__dict__") and not isinstance(obj, type):
+        out = copy.copy(obj)
+        memo[id(obj)] = out
+        out.__dict__.update({k: to_backend(v, xp, memo) for k, v in vars(obj).items()})
+        return out
+    else:
+        out = obj
+    memo[id(obj)] = out
+    return out
