@@ -50,20 +50,26 @@ class SteadyStepInfo:
     seconds: float
 
 
-class SNEigenStepper(StateCheckpointMixin):
-    """The S_N k-eigenvalue problem with external inputs, one solve per step.
+class EigenStepper(StateCheckpointMixin):
+    """A k-eigenvalue problem with external inputs, one solve per step --
+    S_N, diffusion, SPN / SDPN alike.
 
     problem_at(inputs) -> (materials, material_map): the cross sections at the
         current inputs (e.g. ``{"temperature": T}``); called at every step.
-    make_solver(materials, material_map) -> an S_N eigen solver whose
-        ``solve(**eigen_kwargs, phi0=...)`` returns an ``SNResult`` (e.g. a
-        :class:`~garnet.tri_sn.TriSNTransportSolver` factory). Rebuilt every
-        step: the operators copy their coefficients at construction.
+    make_solver(materials, material_map) -> an eigen solver whose ``solve``
+        returns a result with ``k_eff``, ``flux`` (G, *grid.shape),
+        ``converged`` and ``outer_iterations`` (e.g. a
+        :class:`~garnet.tri_sn.TriSNTransportSolver`, a
+        :class:`~garnet.solver.DiffusionEigenSolver` or SPN eigen solver
+        factory). Rebuilt every step: the operators copy their coefficients at
+        construction.
     total_power, cell_volume, active : the power normalization of
         :func:`garnet.power.power_density` (W/cm^3 output, integrating to
         ``total_power`` over ``cell_volume``).
-    warm_start : start each solve from the latest flux (not rolled back; see
-        the module docstring).
+    warm_start : start each solve from the latest solution (not rolled back;
+        see the module docstring) -- through ``state0=solver.state`` when the
+        solver keeps a state (diffusion, SPN: the flux moments), else
+        ``phi0=flux`` (S_N). Only the flux: k starts at its default.
     """
 
     _STATE_KEYS = ("_t", "_n", "inputs", "_k", "_flux", "_materials", "_material_map",
@@ -82,7 +88,7 @@ class SNEigenStepper(StateCheckpointMixin):
         self._k = self._flux = self._materials = self._material_map = None
         self.k_history: list = []
         self.outer_history: list = []
-        self._guess = None                       # not checkpointed (warm start)
+        self._guess = None                       # (keyword, value); not checkpointed
         #: every solve's k, rolled-back iterations included (not checkpointed;
         #: k_history is, so it holds the accepted solves only)
         self.solve_log: list = []
@@ -105,14 +111,17 @@ class SNEigenStepper(StateCheckpointMixin):
         solver = self.make_solver(mats, mmap)
         kw = dict(self.eigen_kwargs)
         if self.warm_start and self._guess is not None:
-            kw["phi0"] = self._guess
+            kw[self._guess[0]] = self._guess[1]
         res = solver.solve(**kw)
         if not res.converged:
-            raise RuntimeError(f"S_N eigenvalue solve did not converge at pseudo time "
+            raise RuntimeError(f"eigenvalue solve did not converge at pseudo time "
                                f"{self._t + dt:g}: {res}")
         self._k, self._flux = float(res.k_eff), np.asarray(asnumpy(res.flux))
         self._materials, self._material_map = mats, mmap
-        self._guess = self._flux
+        if self.warm_start:
+            held = getattr(solver, "state", None)
+            self._guess = (("state0", [x.copy() for x in held]) if held is not None
+                           else ("phi0", self._flux))
         self._t += float(dt)
         self._n += 1
         self.k_history.append(self._k)
@@ -187,11 +196,65 @@ class ConductionStepper(StateCheckpointMixin):
         return SteadyStepInfo(self._t, float(dt), None, its, time.perf_counter() - t0)
 
 
-def temperature_field(stepper: ConductionStepper):
+class ConductionTransientStepper(StateCheckpointMixin):
+    """Transient conduction (backward Euler, ``rho cp dT/dt``) with the power
+    density as input, one step per call. Unlike the steady steppers the step
+    starts from the previous temperature, so the temperature IS march state:
+    it is checkpointed and rolled back.
+
+    make_solver(dt) -> a :class:`~garnet.thermal.ConductionSolver` built with
+    ``time_step=dt`` (cached per width: the capacity term is assembled at
+    construction)."""
+
+    _STATE_KEYS = ("_t", "_n", "inputs", "_T", "iteration_history")
+
+    def __init__(self, make_solver: Callable, initial_temperature, *, rtol: float = 1e-12):
+        self.make_solver, self.rtol = make_solver, rtol
+        self._solvers: dict = {}
+        self.xp = np
+        self._t, self._n = 0.0, 0
+        self.inputs: dict = {}
+        self._T = np.array(asnumpy(initial_temperature), dtype=float, copy=True)
+        self.iteration_history: list = []
+
+    @property
+    def time(self) -> float:
+        return self._t
+
+    @property
+    def step_count(self) -> int:
+        return self._n
+
+    @property
+    def temperature(self) -> np.ndarray:
+        return self._T
+
+    def set_input(self, name: str, values) -> None:
+        self.inputs[name] = np.array(asnumpy(values), dtype=float, copy=True)
+
+    def advance(self, dt: float) -> SteadyStepInfo:
+        t0 = time.perf_counter()
+        key = float(dt)
+        if key not in self._solvers:
+            self._solvers[key] = self.make_solver(key)
+        res = self._solvers[key].step(self.inputs["power"], self._T, rtol=self.rtol)
+        self._T = np.asarray(asnumpy(res.temperature), dtype=float)
+        self._t += key
+        self._n += 1
+        its = int(getattr(res, "iterations", 0) or 0)
+        self.iteration_history.append(its)
+        return SteadyStepInfo(self._t, key, None, its, time.perf_counter() - t0)
+
+
+def temperature_field(stepper):
     """Writer for the coupling adapters: the conduction temperature."""
     return stepper.temperature
 
 
-def power_density_field(stepper: SNEigenStepper):
+#: the S_N name it was introduced under
+SNEigenStepper = EigenStepper
+
+
+def power_density_field(stepper: EigenStepper):
     """Writer for the coupling adapters: W/cm^3 from the S_N solve."""
     return stepper.power_density()

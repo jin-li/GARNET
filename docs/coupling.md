@@ -683,6 +683,35 @@ apart at the second iterate) the implicit window reaches the explicit fixed
 point to 4e-9 K and 1e-12..1e-9 in k; the MOOSE loop with byte backups
 reaches it too.
 
+### Coupled transient: implicit vs explicit windows
+
+The same toy problem from its coupled steady state, with a +1.5 % nu Sigma_f
+step in one fuel zone: the S_N transient (`SNTransientStepper`, one
+backward-Euler step per window) and transient conduction
+(`ConductionTransientStepper`, heat capacity 1 J/(cm^3 K); its temperature
+is march state, so it is checkpointed and rolled back). Implicit windows are
+iterated to a fixed point (plain Picard, both solvers rolled back before each
+repeated iteration); explicit windows exchange once, so the neutronics sees
+the previous window's temperature. At equal window width the time
+discretization is the same, so the explicit-implicit gap is the coupling
+error alone (`tests/verification/test_transient_coupling_windows.py`, GH200
+and CPU; real preCICE: `tests/validation/test_precice_sn_transient.py`):
+
+| window (s) | implicit iterations / window | max explicit-implicit gap in power | final gap in temperature |
+|---|---|---|---|
+| 0.04 | 22 | 0.41 | 0.26 K |
+| 0.02 | 11.4 | 0.21 | 0.13 K |
+| 0.01 | 7.7 | 0.12 | 0.064 K |
+| 0.005 | 5.7 | 0.065 | 0.032 K |
+
+The power jumps to 1.77 and the feedback pulls it back to 1.11 by 0.2 s. The
+explicit coupling drifts: the lagged feedback lets its power overshoot
+during the excursion, and it stays on a different trajectory afterwards. The
+gap is first order in the window (ratios 1.8-1.9 in power, 2.0 in
+temperature per halving), so short enough windows make the explicit
+coupling converge to the implicit one -- at the price of the window count,
+while the implicit windows pay in iterations.
+
 ### Verification (`tests/verification/test_sn_rollback.py`)
 
 Exact rollback on three engines, with a negative control for each ingredient

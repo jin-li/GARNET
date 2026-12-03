@@ -28,3 +28,4 @@ precice-profiling/
 precice-*-iterations.log
 precice-*-convergence.log
 
+envs/

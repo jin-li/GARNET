@@ -24,3 +24,15 @@ pyprecice numpy scipy pytest`). The comparison is
 preCICE 3.5 notes: a relative convergence limit must be in [1e-12-ish, 1]
 (1e-14 is rejected) and an absolute one positive; to force a fixed number of
 iterations set `min-iterations` = `max-iterations`.
+
+## Transient
+
+`make_config.py OUT.xml {implicit|explicit} WINDOW N_WINDOWS [TOL]` writes the
+configuration; the participants take `transient WINDOW` after their usual
+arguments (see `tests/validation/test_precice_sn_transient.py`). From the
+coupled steady state, a reactivity insertion in one fuel zone with transient
+conduction: the explicit coupling drifts from the implicit one by an error
+that halves with the window.
+
+On the cluster, `envs/precice` (from `tools/cluster/install_precice_env.sh`,
+x86_64: login and merlin7 CPU nodes) has pyprecice, numpy, scipy and pytest.
