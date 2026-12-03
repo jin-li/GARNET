@@ -206,6 +206,9 @@ class _DiffusionMarch:
     capture: object
     restore: object
     set_target: object
+    set_horizon: object
+    restart_now: object
+    adaptive: bool
     result: object
     step_count: object
     time: object
@@ -1609,8 +1612,11 @@ class TransientSolver:
                 self.on_step(t, accepted_flux_copy(), power[-1])
 
         def next_stop(after):
-            """The next stop (event, alignment time or t_end) beyond ``after``."""
+            """The next stop (event, alignment time, a stepper's window end or
+            t_end) beyond ``after``."""
             limit = float(t_end)
+            if external_horizon is not None and external_horizon > after + 1e-14:
+                limit = min(limit, external_horizon)
             future_events = stop_times[stop_times > after + 1e-14]
             if future_events.size:
                 limit = min(limit, float(future_events[0]))
@@ -1618,6 +1624,7 @@ class TransientSolver:
 
         n = 1
         external_target = None
+        external_horizon = None              # adaptive stepper: the window end
         # The march loop's body is step_once (one pass: one accepted step, or a
         # rejected / half-step trial). It runs in solve's scope -- every name it
         # binds is solve's (nonlocal), exactly as when it was the loop body.
@@ -2385,6 +2392,9 @@ class TransientSolver:
             return copy.deepcopy(dict(
                 phi=[p.copy() for p in phi],
                 step_source_weight=self.step_source_weight,
+                # the accepted step's feedback hook: the adaptive startup
+                # predictor evaluates it (functions keep their identity)
+                last_upd=last_upd,
                 n=n,
                 fission_source=fission_source,
                 precursors=precursors,
@@ -2444,7 +2454,7 @@ class TransientSolver:
             nonlocal ftm_estimator_diagnostics, rejected_ftm_estimator_diagnostics
             nonlocal source_weights, frequencies, frequency_refinements
             nonlocal frequency_log_defects, ftm_fallback_reasons
-            nonlocal precursor_productions, flux_scheme, last_upd, monolithic_step
+            nonlocal precursor_productions, flux_scheme, last_upd, last, monolithic_step
             snap = copy.deepcopy(snapshot)
             for g in range(G):
                 phi[g][...] = snap["phi"][g]
@@ -2491,12 +2501,29 @@ class TransientSolver:
             ftm_fallback_reasons = snap['ftm_fallback_reasons']
             precursor_productions = snap['precursor_productions']
             flux_scheme = scheme                # the alias the flux recursion uses
-            last_upd = object()                 # rebuild fields + operators next step
+            last_upd = snap["last_upd"]
+            # rebuild fields + operators next step: the held ones may belong
+            # to a discarded attempt (the spec key never matches a sentinel)
+            last = tuple(object() for _ in range(5))
             monolithic_step = None
 
         def set_target(t_target, width):
             nonlocal external_target
             external_target = (float(t_target), float(width))
+
+        def restart_now():
+            """The adaptive event restart, at the current time: a coupling
+            window whose cross sections jump (partner fields held per window)
+            restarts the multistep history like a discontinuity event."""
+            nonlocal ftm_history
+            restart_history()
+            ftm_history = None
+
+        def set_horizon(t_window_end):
+            """Adaptive stepping through a stepper: the window end is one more
+            stop for the controller (like an alignment time)."""
+            nonlocal external_horizon
+            external_horizon = float(t_window_end)
 
         def result():
             synchronize(xp)
@@ -2557,7 +2584,9 @@ class TransientSolver:
             )
 
         march = _DiffusionMarch(step_once=step_once, running=running, capture=capture,
-                                restore=restore, set_target=set_target, result=result,
+                                restore=restore, set_target=set_target,
+                                set_horizon=set_horizon, restart_now=restart_now,
+                                adaptive=adaptive, result=result,
                                 step_count=lambda: n, time=lambda: times[-1],
                                 power=lambda: power[-1], flux=lambda: phi,
                                 fission_source=lambda: fission_source, scheme=lambda: scheme)

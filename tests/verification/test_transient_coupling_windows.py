@@ -64,16 +64,29 @@ _T0 = {}
 
 
 def steady_temperature(method="sn"):
+    method = VARIANTS.get(method, (method, {}))[0]
     if method not in _T0:
         _T0[method] = problem(method)[0].steady_temperature()
     return _T0[method]
 
 
+#: transient-only variants: the diffusion TransientSolver with adaptive FTM2
+#: inside every window (the controller lands on each window end). Not
+#: adaptive BDF: on this toy's insertion (nu Sigma_f stepped in both groups,
+#: fast-group relaxation ~1e-7 s) it cannot start at t = 0 -- 20 consecutive
+#: rejections even with min_dt = 1e-11 -- while FTM2's first steps are ~2e-9 s.
+VARIANTS = {"diffusion-adaptive": ("diffusion", dict(
+    t_end=T_END, time_scheme="ftm2", step_solver="monolithic",
+    adaptive_ftm=dict(rtol=1e-5, min_dt=1e-11)))}
+TRANSIENT_METHODS = tuple(METHODS) + tuple(VARIANTS)
+
+
 def coupled_transient(t_start, scheme, window, *, t_end=T_END, tol=TOL, omega=None,
                       adapter_cls=PreciceAdapter, method="sn"):
     """Returns (neutronics, thermal, fake participant)."""
+    method, options = VARIANTS.get(method, (method, {}))
     prob, fmap = problem(method)
-    sn = prob.transient_stepper(t_start)
+    sn = prob.transient_stepper(t_start, **options)
     sn.initialize(window)
     th = prob.conduction_transient_stepper(t_start)
     fake = FakeSerialParticipant(th, scheme=scheme, n_windows=int(round(t_end / window)),
@@ -83,10 +96,20 @@ def coupled_transient(t_start, scheme, window, *, t_end=T_END, tol=TOL, omega=No
     return sn, th, fake
 
 
+def window_power(result, window):
+    """P at the window ends (adaptive marches take their own steps in between)."""
+    ends = np.arange(int(round(result.times[-1] / window)) + 1) * window
+    idx = [int(np.argmin(np.abs(result.times - e))) for e in ends]
+    assert np.allclose(result.times[idx], ends, rtol=0, atol=1e-12)
+    return result.power[idx]
+
+
 def coupling_error(implicit, explicit):
     """(max over the window ends of |P_explicit - P_implicit|, final max |dT| in K,
-    the |dP| trace)."""
-    pi, pe = implicit[0].result().power, explicit[0].result().power
+    the |dP| trace at the window ends)."""
+    window = implicit[2].window
+    pi = window_power(implicit[0].result(), window)
+    pe = window_power(explicit[0].result(), window)
     assert len(pi) == len(pe)
     dp = np.abs(pe - pi)
     return float(dp.max()), float(np.max(np.abs(explicit[1].temperature
@@ -106,13 +129,13 @@ def runs_for(method):
     return _RUNS[method]
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", TRANSIENT_METHODS)
 def test_the_transient_is_a_coupled_one(method):
     """The insertion raises the power and the feedback acts: every fuel zone
     heats up (on the S_N core the perturbed zone most; on the off-centre
     Cartesian core the hottest zone stays the hottest) and the implicit
     windows need several iterations."""
-    prob = problem(method)[0]
+    prob = problem(VARIANTS.get(method, (method, {}))[0])[0]
     runs = runs_for(method)
     imp = runs[WINDOWS[-1]][0]
     assert imp[0].result().power.max() > 1.2
@@ -123,11 +146,12 @@ def test_the_transient_is_a_coupled_one(method):
         assert np.argmax(heat) == toy.INSERT_ZONE
     assert min(imp[2].window_iterations) >= 3
     for (implicit, explicit) in runs.values():
-        assert implicit[0].time == pytest.approx(T_END) == explicit[0].time
+        assert implicit[0].time == pytest.approx(T_END, abs=1e-12)
+        assert explicit[0].time == pytest.approx(T_END, abs=1e-12)
         assert set(explicit[2].window_iterations) == {1}
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", TRANSIENT_METHODS)
 def test_the_explicit_coupling_drifts_onto_another_trajectory(method):
     """At the widest window the lagged feedback lets the explicit power
     overshoot during the excursion, and the explicit transient does not come
@@ -138,7 +162,7 @@ def test_the_explicit_coupling_drifts_onto_another_trajectory(method):
     assert dp[-1] > 0.02 and et > 0.1       # and still at the end
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", TRANSIENT_METHODS)
 def test_the_explicit_coupling_converges_at_first_order(method):
     runs = runs_for(method)
     errs = [coupling_error(*runs[w]) for w in WINDOWS]
@@ -147,7 +171,7 @@ def test_the_explicit_coupling_converges_at_first_order(method):
         assert 1.6 < et / ft < 2.5
 
 
-@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("method", TRANSIENT_METHODS)
 def test_broken_rollback_in_the_implicit_coupling_is_not_the_implicit_solution(method):
     """The neutronics stepper's restore a no-op: every coupling iteration
     marches it a window further -- far from both couplings."""

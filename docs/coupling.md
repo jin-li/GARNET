@@ -712,6 +712,55 @@ temperature per halving), so short enough windows make the explicit
 coupling converge to the implicit one -- at the price of the window count,
 while the implicit windows pay in iterations.
 
+### Diffusion and SPN transients
+
+The same protocol for the other kinetics solvers, on a shared skeleton
+(`garnet.kinetics_stepper.KineticsStepper`: clock and anchoring, inputs,
+traces, checkpoint keys):
+
+- `SDPNTransientStepper` (`garnet/spn_stepper.py`): SPN / SDPN, including SP1
+  = P1 / diffusion kinetics; `TransientSDPNSolver.solve` delegates to it
+  (bit-identical on 20 configurations); any backward-Euler width.
+- `DiffusionTransientStepper` (`garnet/diffusion_stepper.py`): the full
+  diffusion `TransientSolver`. Its 1700-line `solve` runs its march as
+  closures over one shared state -- `step_once` (one pass of the former
+  loop body), `capture` / `restore` (the march state: flux restored in
+  place, precursor and time-scheme histories, controller state, traces),
+  `set_target` / `set_horizon` -- and `solve` itself loops over `step_once`,
+  so the stepper and `solve` are one code path (a 44-configuration snapshot
+  of every feature stayed bit-identical through the refactor).
+  - fixed steps: every time scheme (BE, BDF at any width, theta /
+    Crank-Nicolson at constant width, FTM / FTM2 / FTM-BDF2), both step
+    solvers (fixed point; monolithic with implicit feedback);
+  - adaptive BDF / adaptive FTM (with the coupled run's horizon `t_end`):
+    `advance(dt)` is a coupling window; the controller picks the steps
+    inside it (rejections included) and lands on the window end, which it
+    treats as one more stop. The controller state (proposed width,
+    rejection streak, order) is checkpointed, so an implicit iteration
+    restarts with the window's own step sequence.
+  - **Adaptive BDF restarts its history at each window start** (default
+    `restart_windows`): partner fields are held per window (preCICE
+    waveform degree 0), so the cross sections jump at window starts, and a
+    BDF error estimate across a jump fails at any width. It restarts as at a
+    discontinuity event (first steps of each window at low order, the
+    controller ramps back up). Adaptive FTM's step doubling needs no
+    restart. The better long-term remedy is time-continuous coupling data
+    (waveform interpolation of the partner field inside the window), which
+    needs time-dependent stepper inputs -- not done.
+- Steady: `EigenStepper` (S_N, diffusion, SPN eigen solvers alike).
+
+Coupling tests for all three methods (S_N on the triangular toy, diffusion
+and SP3 on a Cartesian variant with the fuel block off-centre): the steady
+implicit window equals the explicit windows iterate by iterate, and the
+coupled transient's explicit-implicit gap is first order in the window
+(`tests/verification/test_steady_coupling_rollback.py`,
+`test_transient_coupling_windows.py`, `test_spn_rollback.py`,
+`test_diffusion_rollback.py`, `test_diffusion_adaptive_stepper.py`).
+
+**Not yet:** the window-averaged power for the partner (the adapters send the
+end-of-window power density; heat deposition wants the window integral --
+the per-step source quadrature weights exist); time-continuous inputs.
+
 ### Verification (`tests/verification/test_sn_rollback.py`)
 
 Exact rollback on three engines, with a negative control for each ingredient

@@ -8,14 +8,28 @@ the march state, ``set_target`` = the end of the next step); ``solve`` loops
 over ``step_once`` itself, so the stepper and ``solve`` are the same code path
 (a fixed-width march through the stepper is bit-identical to ``solve``).
 
-Supported here (stage 2 of the diffusion refactor): fixed-step marches with
-every time scheme -- backward Euler, BDF (any width: variable coefficients),
-the theta-method / Crank-Nicolson (constant width), FTM / FTM2 / FTM-BDF2 --
-both step solvers (fixed point, monolithic with implicit feedback), batching,
-meshes. Adaptive BDF / adaptive FTM (accept / reject controllers), graded
-startup, scheduled restarts and step alignment drive the step widths
-themselves; they stay with ``solve`` until the controller layer is built on
-the stepper.
+Two modes:
+
+* fixed steps (the default): one step per :meth:`advance`, every time scheme
+  -- backward Euler, BDF (any width: variable coefficients), the
+  theta-method / Crank-Nicolson (constant width), FTM / FTM2 / FTM-BDF2 --
+  both step solvers (fixed point, monolithic with implicit feedback),
+  batching, meshes;
+* adaptive (``adaptive_bdf`` or ``adaptive_ftm``, with the coupled run's
+  horizon ``t_end``): :meth:`advance` is a coupling WINDOW -- the controller
+  chooses the steps inside it (rejections included) and lands exactly on
+  the window end, which it treats as one more stop like an alignment time.
+  So a windowed march equals ``solve`` with ``step_alignment_times`` at the
+  window ends -- or, with ``restart_windows`` (the default for adaptive BDF),
+  with ``bdf_restart_times`` there: partner fields held per window make the
+  cross sections jump at window starts, and a BDF error estimate across a
+  jump fails at any width, so the history restarts there like at an event
+  (adaptive FTM's step doubling needs no restart). Restarts and alignment
+  times inside (0, t_end) work as in ``solve``. The controller state
+  (proposed width, rejection streak, order) is part of the checkpoint.
+
+Graded startup drives the widths itself and stays with ``solve``; fixed-step
+restarts / alignment (indexed on a precomputed schedule) too.
 
 March state (checkpointed, :meth:`save_state`): the step count, the flux (restored
 in place: it aliases the batch stack and the Krylov workspaces), fission
@@ -37,7 +51,7 @@ import numpy as np
 from .backend import asnumpy
 from .rollback import to_backend, to_host
 
-_REFUSED = ("adaptive_bdf", "adaptive_ftm", "bdf_restart_times", "step_alignment_times")
+_FIXED_ONLY_REFUSED = ("bdf_restart_times", "step_alignment_times")
 
 
 class DiffusionTransientStepper:
@@ -50,14 +64,27 @@ class DiffusionTransientStepper:
         step_alignment_times, a graded bdf_startup), refused here.
     """
 
-    def __init__(self, solver, **solve_options):
-        for key in _REFUSED:
-            if solve_options.get(key) is not None:
-                raise NotImplementedError(f"{key} is not supported by the stepper yet "
-                                          f"(use TransientSolver.solve)")
+    def __init__(self, solver, *, t_end: float | None = None,
+                 restart_windows: bool | None = None, **solve_options):
+        self.adaptive = (solve_options.get("adaptive_bdf") is not None
+                         or solve_options.get("adaptive_ftm") is not None)
+        if self.adaptive and t_end is None:
+            raise ValueError("adaptive stepping needs the coupled run's horizon t_end")
+        if not self.adaptive:
+            for key in _FIXED_ONLY_REFUSED:
+                if solve_options.get(key) is not None:
+                    raise NotImplementedError(f"{key} with fixed steps is not supported "
+                                              f"by the stepper (use solve, or adaptive)")
         if solve_options.get("bdf_startup", "uniform") != "uniform":
             raise NotImplementedError("a graded bdf_startup drives the widths: use solve")
         self.solver = solver
+        self.t_end = None if t_end is None else float(t_end)
+        #: adaptive BDF: restart the history at every window start (default):
+        #: with partner fields held per window the cross sections jump there,
+        #: and a BDF error estimate across a jump cannot pass at any width.
+        #: Adaptive FTM (step doubling) needs no restart.
+        self.restart_windows = (solve_options.get("adaptive_bdf") is not None
+                                if restart_windows is None else bool(restart_windows))
         self.options = solve_options
         self.xp = solver.xp
         self.inputs: dict = {}
@@ -83,8 +110,10 @@ class DiffusionTransientStepper:
         """Steady state at t = 0 (critically adjusted, P(0) = 1, precursors at
         equilibrium) and the step operators for the first width ``dt``."""
         dt = float(dt)
-        self._march = self.solver.solve(t_end=dt, dt=dt, _march_only=True, **self.options)
+        t_end = self.t_end if self.adaptive else dt
+        self._march = self.solver.solve(t_end=t_end, dt=dt, _march_only=True, **self.options)
         self._t_anchor, self._n_anchor, self._dt_anchor = 0.0, 0, dt
+        self._windows = 0
 
     @property
     def time(self) -> float:
@@ -108,9 +137,13 @@ class DiffusionTransientStepper:
         return self._march.fission_source()
 
     def _target_time(self, dt):
+        """End of the next step (fixed) or window (adaptive): anchor + m dt at
+        a constant width (a fixed march hits n dt exactly, as solve does); a
+        width change re-anchors at the current time."""
+        count = self._windows if self.adaptive else self.step_count
         if dt != self._dt_anchor:
             return self.time + dt, True
-        return self._t_anchor + (self.step_count - self._n_anchor + 1) * dt, False
+        return self._t_anchor + (count - self._n_anchor + 1) * dt, False
 
     def advance(self, dt: float):
         """One step of width ``dt`` to ``time + dt``. Backward Euler, BDF and
@@ -121,6 +154,8 @@ class DiffusionTransientStepper:
         dt = float(dt)
         if not np.isfinite(dt) or dt <= 0.0:
             raise ValueError("dt must be finite and positive")
+        if self.adaptive:
+            return self._advance_window(dt)
         if dt != self._dt_anchor and isinstance(self._march.scheme(), ThetaMethod):
             raise ValueError("the theta-method carries F^n of its width: no width change")
         t, reanchor = self._target_time(dt)
@@ -132,17 +167,34 @@ class DiffusionTransientStepper:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         return self.time
 
+    def _advance_window(self, dt):
+        """Adaptive: march to the window end ``time + dt`` (anchored like the
+        fixed steps), the controller choosing the steps inside."""
+        end, reanchor = self._target_time(dt)
+        if end > self.t_end * (1 + 1e-12) + 1e-14:
+            raise ValueError(f"window end {end:g} beyond the horizon t_end = {self.t_end:g}")
+        t_before, n_before = self.time, self._windows
+        if self.restart_windows and self._windows > 0:
+            self._march.restart_now()
+        self._march.set_horizon(end)
+        while self.time < end - 1e-14 * max(1.0, abs(end)):
+            self._march.step_once()
+        self._windows += 1
+        if reanchor:
+            self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
+        return self.time
+
     # ---- checkpoints ------------------------------------------------------------------
     def save_state(self) -> dict:
         if self._march is None:
             raise RuntimeError("call initialize() first")
         return dict(march=self._march.capture(), inputs=copy.deepcopy(self.inputs),
-                    clock=(self._t_anchor, self._n_anchor, self._dt_anchor))
+                    clock=(self._t_anchor, self._n_anchor, self._dt_anchor, self._windows))
 
     def restore_state(self, snapshot: dict) -> None:
         self._march.restore(snapshot["march"])
         self.inputs = copy.deepcopy(snapshot["inputs"])
-        self._t_anchor, self._n_anchor, self._dt_anchor = snapshot["clock"]
+        self._t_anchor, self._n_anchor, self._dt_anchor, self._windows = snapshot["clock"]
 
     def state_to_bytes(self, snapshot: dict | None = None) -> bytes:
         snapshot = self.save_state() if snapshot is None else snapshot

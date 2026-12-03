@@ -241,7 +241,9 @@ def test_theta_refuses_a_width_change():
 
 def test_schedule_driving_options_are_refused():
     s, _ = _solver()
-    for kw in (dict(adaptive_bdf={}), dict(bdf_restart_times=[0.01]),
+    for kw in (dict(bdf_restart_times=[0.01]), dict(step_alignment_times=[0.01]),
                dict(bdf_startup="graded")):
         with pytest.raises(NotImplementedError):
             DiffusionTransientStepper(s, **kw)
+    with pytest.raises(ValueError, match="t_end"):          # adaptive: needs the horizon
+        DiffusionTransientStepper(s, adaptive_bdf={})

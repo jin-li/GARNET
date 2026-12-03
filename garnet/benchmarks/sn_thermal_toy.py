@@ -165,16 +165,27 @@ class ToyCoupledProblem:
             mats[INSERT_ZONE] = fuel_at(tz[INSERT_ZONE], INSERT_ZONE, INSERT)
         return mats, mmap
 
-    def transient_stepper(self, temperature, *, tol_step: float = 1e-10):
+    def transient_stepper(self, temperature, *, tol_step: float = 1e-10, **options):
         """The transient of ``method``, initialized (by the caller) at
-        ``temperature``: the S_N stepper, or the SPN-family stepper (SP1 for
-        "diffusion", SP3 for "spn")."""
+        ``temperature``: the S_N stepper; for "diffusion" the diffusion
+        TransientSolver through DiffusionTransientStepper (``options``: its
+        solve options, e.g. ``t_end`` + ``adaptive_bdf`` for adaptive
+        windows); for "spn" the SP3 stepper."""
         if self.method == "sn":
             return self.sn_transient_stepper(temperature, tol_step=tol_step)
+        if self.method == "diffusion":
+            from ..diffusion_stepper import DiffusionTransientStepper
+            from ..transient import TransientSolver
+            solver = TransientSolver(self.grid, None, KINETICS, bc=CARTESIAN_BC,
+                                     device=self.device)
+            st = DiffusionTransientStepper(solver, tol_step=tol_step,
+                                           steady_kwargs=self.eigen_kwargs, **options)
+            st.set_problem(self.transient_problem_at, with_inputs=True)
+            st.set_input("temperature", temperature)
+            return st
         from ..spn_stepper import SDPNTransientStepper
         from ..transient import TransientSPNSolver
-        solver = TransientSPNSolver(self.grid, None, KINETICS,
-                                    order=0 if self.method == "diffusion" else 1,
+        solver = TransientSPNSolver(self.grid, None, KINETICS, order=1,
                                     bc=CARTESIAN_BC, device=self.device)
         st = SDPNTransientStepper(solver, tol_step=tol_step, steady_kwargs=self.eigen_kwargs)
         st.set_problem(self.transient_problem_at, with_inputs=True)

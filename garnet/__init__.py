@@ -78,6 +78,7 @@ from .steady_steppers import (ConductionStepper, ConductionTransientStepper, Eig
                               SNEigenStepper)
 from .kinetics_stepper import KineticsStepper
 from .spn_stepper import SDPNTransientStepper
+from .diffusion_stepper import DiffusionTransientStepper
 
 __version__ = "0.1.0"
 
@@ -131,6 +132,7 @@ __all__ = [
     "ConductionTransientStepper",
     "KineticsStepper",
     "SDPNTransientStepper",
+    "DiffusionTransientStepper",
     "ConductionStepper",
     "CellFieldMap",
     "PreciceAdapter",
