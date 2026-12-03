@@ -39,28 +39,15 @@ state before the next step (see :meth:`_sync_engine`).
 from __future__ import annotations
 
 import copy
-import io
-import pickle
 import time
-from dataclasses import dataclass
 
 import numpy as np
 
 from .backend import asnumpy, synchronize
-from .rollback import to_backend as _to_backend, to_host as _to_host
+from .kinetics_stepper import KineticsStepper, StepInfo  # noqa: F401 (StepInfo re-exported)
 
 
-@dataclass
-class StepInfo:
-    """What one :meth:`SNTransientStepper.advance` did."""
-    time: float              # end of the step
-    dt: float
-    power: float             # total fission source, P(0) = 1
-    sweeps: int              # within-step fixed-point iterations
-    seconds: float
-
-
-class SNTransientStepper:
+class SNTransientStepper(KineticsStepper):
     """One S_N transient, advanced step by step, with checkpoints.
 
     Parameters
@@ -81,16 +68,17 @@ class SNTransientStepper:
         F^n / theta_n in its recursion and has no variable-width form here.
     """
 
+    _MARCH_KEYS = ("_phi", "_psi", "_S", "_S_prev", "_C_hist", "_state", "_sch_psi",
+                   "_sch_phi")
+    _WIDTH_HINT = "only backward Euler, or BDF with variable_dt=True, accept variable widths"
+
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
                  time_scheme: str = "backward-euler", time_weight: float | None = None,
                  verbose: int = 0, rebalance: bool = False,
                  update_in_place: bool = True, variable_dt: bool = False):
         from .timescheme import BDF, FrequencyTransform, TimeScheme, make_time_scheme
-        self.solver = solver
-        self.xp = solver.xp
-        self.problem_at = solver.problem_at
-        self._with_inputs = False
+        super().__init__(solver)
         self.tol_step = tol_step
         self.max_sweeps = max_sweeps
         self.anderson_depth = anderson_depth
@@ -118,48 +106,19 @@ class SNTransientStepper:
         # width changes: backward Euler always, BDF with variable_dt, else never
         self._be = type(scheme) is TimeScheme
         self._bdf = isinstance(scheme, BDF)
-        self.inputs: dict = {}
-        self._initialized = False
+
+    def _accepts_width(self, dt) -> bool:
+        return self._be or (self._bdf and self.variable_dt)
 
     # ---- properties ---------------------------------------------------------
-    @property
-    def time(self) -> float:
-        return self._t
-
-    @property
-    def step_count(self) -> int:
-        return self._n
-
-    @property
-    def power(self) -> float:
-        return self._power[-1]
-
     @property
     def flux(self):
         """Scalar flux per group (backend arrays, the engine's cell layout)."""
         return list(self._phi)
 
     # ---- external fields ----------------------------------------------------
-    def set_problem(self, problem_at, *, with_inputs: bool = False) -> None:
-        """Replace the problem provider. ``with_inputs``: it is called as
-        ``problem_at(t, inputs)`` with the external fields of
-        :meth:`set_input` (a coupled run: cross sections from a temperature),
-        else as ``problem_at(t)``. It returns (materials, material_map[,
-        mix_material, mix_weight]) as for TransientSNSolver; return the SAME
-        objects while nothing changed, or the engine is updated every step."""
-        self.problem_at = problem_at
-        self._with_inputs = bool(with_inputs)
-
-    def set_input(self, name: str, values) -> None:
-        """Store an external field (e.g. a temperature from the CFD side) for
-        the problem provider (:meth:`set_problem` with ``with_inputs``). The
-        values are copied to the host. Inputs are part of a checkpoint."""
-        self.inputs[name] = np.array(asnumpy(values), dtype=float, copy=True)
-
     def _problem_spec(self, t):
-        if self._with_inputs:
-            return self.solver._problem(self.problem_at(t, self.inputs))
-        return self.solver._problem(self.problem_at(t))
+        return self.solver._problem(self._raw_problem(t))
 
     def fission_rate_density(self):
         """sum_g nu Sigma_f,g phi_g / k0 per cell (backend array, engine cell
@@ -235,11 +194,7 @@ class SNTransientStepper:
         # inner-iteration count of the march only (the former loop started it
         # here, after the steady solve and the seeding sweeps)
         self._sweeps_done, self._sweeps0 = 0, self._eng._sweep_count
-        self._initialized = True
-        self._t, self._n = 0.0, 0
-        self._t_anchor, self._n_anchor = 0.0, 0
-        if dt is None:
-            self._dt_anchor = None
+        self._start_clock(dt)
         if s.on_step is not None:
             s.on_step(0.0, self._phi, 1.0)
         # equilibrium precursors
@@ -335,27 +290,10 @@ class SNTransientStepper:
             return self._t + dt, True
         return self._t_anchor + (self._n - self._n_anchor + 1) * dt, False
 
-    def advance(self, dt: float) -> StepInfo:
-        """Advance one step of width ``dt`` to ``time + dt``.
-
-        On failure (the within-step fixed point does not converge) a
-        RuntimeError is raised and the stepper's state is undefined: restore a
-        checkpoint (the coupling controllers do) before stepping again."""
-        if not self._initialized:
-            raise RuntimeError("call initialize() first")
-        dt = float(dt)
-        if not np.isfinite(dt) or dt <= 0.0:
-            raise ValueError("dt must be finite and positive")
+    def _step(self, t, n, dt):
+        """One step of width ``dt`` to time ``t`` (step index ``n``)."""
         s, xp, G = self.solver, self.xp, self.G
         scheme = self.scheme
-        width_change = self._dt_anchor is not None and dt != self._dt_anchor
-        if width_change and not (self._be or (self._bdf and self.variable_dt)):
-            raise ValueError(
-                f"step width changed ({self._dt_anchor:g} -> {dt:g}): only backward "
-                f"Euler, or BDF with variable_dt=True, accept variable widths")
-        t, reanchor = self._target_time(dt)
-        n = self._n + 1
-        step_t0 = time.perf_counter()
         s._cmfd_events = []
         if self._bdf and self.variable_dt:
             self._sch_psi.prepare_step(n, dt)
@@ -506,14 +444,10 @@ class SNTransientStepper:
         self._S = S
         self._sch_psi.push(self._psi)
         self._sch_phi.push(self._phi)
+        return float(xp.sum(S)), sweep
 
-        if reanchor:
-            self._t_anchor, self._n_anchor, self._dt_anchor = self._t, self._n, dt
-        self._t, self._n = t, n
-        P = float(xp.sum(S))
-        self._times.append(t)
-        self._power.append(P)
-        self._step_its.append(sweep)
+    def _after_step(self, t, P, sweep, step_t0):
+        s, xp = self.solver, self.xp
         if s.on_step is not None:
             s.on_step(t, self._phi, P)
         if self.verbose:
@@ -526,53 +460,10 @@ class SNTransientStepper:
                       f" / {kinds.count('negative')} negative, last {s._cmfd_events[-1]}")
             print(f"  t = {t:8.4f} s   P/P0 = {P:.6f}   ({sweep} sweeps, "
                   f"{time.perf_counter() - step_t0:.1f} s{ev})", flush=True)
-        return StepInfo(time=t, dt=dt, power=P, sweeps=sweep,
-                        seconds=time.perf_counter() - step_t0)
 
     # ---- checkpoints -------------------------------------------------------------
-    _STATE_KEYS = ("_t", "_n", "_t_anchor", "_n_anchor", "_dt_anchor", "_phi", "_psi",
-                   "_S", "_S_prev", "_C_hist", "_state", "_sch_psi", "_sch_phi",
-                   "inputs", "_times", "_power", "_step_its")
-
-    def save_state(self) -> dict:
-        """An in-memory checkpoint of the march state (deep copy: device
-        arrays are copied on the device). Restorable any number of times."""
-        if not self._initialized:
-            raise RuntimeError("call initialize() first")
-        # one deepcopy call: aliasing inside the state (the P_L registry is
-        # one dict shared by every group's entry) is preserved in the copy
-        snap = copy.deepcopy({k: getattr(self, k) for k in self._STATE_KEYS})
-        snap["_scheme_is_psi"] = True           # self.scheme is _sch_psi
-        return snap
-
-    def restore_state(self, snap: dict) -> None:
-        """Return to a checkpoint. The snapshot itself is not consumed (it is
-        copied again), so one checkpoint serves every coupling iteration. The
-        engine is re-synchronized lazily: the next :meth:`advance` reloads
-        the materials and the shift it needs."""
-        if not self._initialized:
-            raise RuntimeError("call initialize() first")
-        snap = copy.deepcopy(snap)
-        snap.pop("_scheme_is_psi", None)
-        for k in self._STATE_KEYS:
-            setattr(self, k, snap[k])
+    def _after_restore(self):
         self.scheme = self._sch_psi             # precursors use the psi scheme
-
-    def state_to_bytes(self, snap: dict | None = None) -> bytes:
-        """Serialize a checkpoint (default: the current state) to bytes, for a
-        host that stores opaque backups (MOOSE ``Backup``, restart files).
-        Device arrays are brought to the host. Only load bytes you wrote:
-        the format is a pickle."""
-        snap = self.save_state() if snap is None else snap
-        host = _to_host(snap)
-        buf = io.BytesIO()
-        pickle.dump(host, buf, protocol=pickle.HIGHEST_PROTOCOL)
-        return buf.getvalue()
-
-    def state_from_bytes(self, data: bytes) -> dict:
-        """Inverse of :meth:`state_to_bytes`: a checkpoint on this stepper's
-        backend, ready for :meth:`restore_state`."""
-        return _to_backend(pickle.loads(data), self.xp)
 
     # ---- results ---------------------------------------------------------------------
     def result(self):

@@ -74,7 +74,10 @@ except ModuleNotFoundError as exc:
 from .rollback import Checkpointable, RollbackController, StateCheckpointMixin, Steppable
 from .coupling_backends import (CellFieldMap, MooseExternalApp, PreciceAdapter,
                                 moose_reference_loop)
-from .steady_steppers import ConductionStepper, SNEigenStepper
+from .steady_steppers import (ConductionStepper, ConductionTransientStepper, EigenStepper,
+                              SNEigenStepper)
+from .kinetics_stepper import KineticsStepper
+from .spn_stepper import SDPNTransientStepper
 
 __version__ = "0.1.0"
 
@@ -124,6 +127,10 @@ __all__ = [
     "RollbackController",
     "StateCheckpointMixin",
     "SNEigenStepper",
+    "EigenStepper",
+    "ConductionTransientStepper",
+    "KineticsStepper",
+    "SDPNTransientStepper",
     "ConductionStepper",
     "CellFieldMap",
     "PreciceAdapter",
