@@ -37,7 +37,11 @@ EXAMPLE = os.path.join(REPO, "examples", "precice_sn")
 def _couple(tmp_path, config):
     out = tmp_path / config
     out.mkdir()
-    env = dict(os.environ, PYTHONPATH=REPO)
+    # one thread per participant: the toy is far too small for threaded BLAS /
+    # OpenMP, and two participants x the node's cores oversubscribe it (a CPU
+    # run took 1211 s with OMP_NUM_THREADS=16, 435 s with 1)
+    env = dict(os.environ, PYTHONPATH=REPO, OMP_NUM_THREADS="1",
+               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     procs = [subprocess.Popen([sys.executable, os.path.join(EXAMPLE, "participant.py"), role,
                                os.path.join(EXAMPLE, f"precice-config-{config}.xml"),
                                str(out / f"{role}.npz")],

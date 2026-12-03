@@ -27,6 +27,7 @@ pseudo / physical time and step count (after the rollbacks), the iterations
 of each window, and for the transient neutronics the power trace.
 """
 
+import os
 import sys
 
 import numpy as np
@@ -38,7 +39,8 @@ from garnet.steady_steppers import power_density_field, temperature_field
 
 role, config, out = sys.argv[1], sys.argv[2], sys.argv[3]
 transient = len(sys.argv) > 4 and sys.argv[4] == "transient"
-problem = toy.build()
+#: GARNET_TEST_DEVICE=gpu: the solves on the device (as the in-process tests)
+problem = toy.build(device=os.environ.get("GARNET_TEST_DEVICE", "cpu"))
 fmap = problem.field_map()
 
 if transient:

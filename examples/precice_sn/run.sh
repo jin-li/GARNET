@@ -16,6 +16,8 @@ out="$(cd "$out" && pwd)"
 cd "$out"
 rm -rf precice-run precice-profiling
 export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+# one thread each: the problem is small and the two participants share the node
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 python "$here/participant.py" neutronics "$config" "$out/neutronics.npz" > neutronics.log 2>&1 &
 n=$!
 python "$here/participant.py" thermal "$config" "$out/thermal.npz" > thermal.log 2>&1 &

@@ -34,5 +34,28 @@ coupled steady state, a reactivity insertion in one fuel zone with transient
 conduction: the explicit coupling drifts from the implicit one by an error
 that halves with the window.
 
-On the cluster, `envs/precice` (from `tools/cluster/install_precice_env.sh`,
-x86_64: login and merlin7 CPU nodes) has pyprecice, numpy, scipy and pytest.
+## preCICE on the cluster
+
+Two project environments (gitignored, one-time installs, re-used by every run):
+
+| nodes | environment | made by | contents |
+|---|---|---|---|
+| login, merlin7 CPU (x86_64) | `envs/precice` | `tools/cluster/install_precice_env.sh` (conda-forge, ~5 min) | preCICE 3.5, pyprecice, numpy, scipy, pytest |
+| gmerlin7 GH200 (aarch64) | `envs/precice-aarch64` | `tools/cluster/build_precice_aarch64.sh`, **on a GH200 node** (~25 min) | the same, preCICE built from source (conda-forge has no aarch64 preCICE), + cupy 13.6 / CUDA 12.6 |
+
+The participants solve on the GPU with `GARNET_TEST_DEVICE=gpu` (default
+`cpu`); the validation tests pass it through:
+
+```bash
+# merlin7 CPU node
+PYTHONPATH=. GARNET_TEST_DEVICE=cpu envs/precice/bin/python -m pytest tests/validation/test_precice_sn_*.py
+# GH200 node
+PYTHONPATH=. GARNET_TEST_DEVICE=gpu envs/precice-aarch64/bin/python -m pytest tests/validation/test_precice_sn_*.py
+```
+
+Both pass (2026-12-03): 5 tests in ~7 min on a CPU node, ~20 min on a GH200 —
+the toy (12x12 mesh) is pure overhead on the GPU (a CUDA context and kernel
+compilation per participant process, launch latency per tiny solve); the GPU
+run shows the coupling works there, not that it is faster. The tests and
+`run.sh` give each participant one thread (OMP / OpenBLAS / MKL): with the
+node's default (16) the two participants oversubscribe it (CPU: 1211 s vs 435 s).

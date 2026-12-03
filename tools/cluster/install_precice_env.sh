@@ -2,8 +2,10 @@
 # Install micromamba and a conda-forge preCICE environment inside the project:
 #   envs/micromamba          the micromamba binary (static, x86_64)
 #   envs/precice             python 3.12, pyprecice (libprecice 3.x), numpy, scipy, pytest
-# x86_64 only: use it on the login node and the merlin7 CPU nodes (the GH200
-# nodes are aarch64). Re-running is harmless (it skips what exists).
+# x86_64 only: use it on the login node and the merlin7 CPU nodes. The GH200
+# nodes (aarch64) have no conda-forge preCICE: tools/cluster/build_precice_aarch64.sh
+# builds envs/precice-aarch64 from source there. Re-running is harmless (it
+# skips what exists).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/envs"
 mkdir -p "$root"
