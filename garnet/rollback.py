@@ -1,0 +1,241 @@
+"""Generic time rollback: checkpoint interface and controller for coupled runs.
+
+A partitioned multiphysics coupling repeats time. Two hosts are planned for
+GARNET's transport solvers, and both need the same two operations from the
+neutronics side, *save the state at the start of a time window* and *go back
+to it*:
+
+* **preCICE, implicit coupling** (``serial-implicit`` / ``parallel-implicit``):
+  every time window is iterated to a fixed point between the participants.
+  preCICE tells each participant when to write a checkpoint
+  (``requires_writing_checkpoint``, first step of a window) and when to read
+  it (``requires_reading_checkpoint``, after a non-converged iteration). The
+  participant owns its state; preCICE only signals.
+* **MOOSE / Cardinal** (GARNET as a MultiApp sub-application next to NekRS):
+  fixed-point (Picard) iterations between the parent and its sub-apps, and a
+  failed time step that the parent retries with a smaller dt. MOOSE calls
+  ``backup()`` at the start of the parent time step and ``restore()`` before
+  every repeated fixed-point iteration and after a failed solve; the backup is
+  an opaque byte stream it stores itself (``Backup`` / restartable data).
+
+Both reduce to :class:`Checkpointable` -- in-memory snapshots for the fast,
+same-process case (preCICE) and byte serialization for the host-stored case
+(MOOSE backups, restart files) -- and to :class:`RollbackController`, which
+keeps named checkpoints and the *time window* state machine on top of it. The
+adapters in :mod:`garnet.coupling_backends` talk to the solver only through
+the controller, so a new solver (diffusion, 2D/1D) joins both couplings by
+implementing the protocol, and a new host (another coupling library) by
+driving the controller.
+
+The S_N transient implements the protocol in
+:class:`garnet.sn_stepper.SNTransientStepper`.
+
+Invariant the tests check: advancing, rolling back and advancing again gives
+the *bit-identical* state of never having advanced the discarded steps --
+for in-memory and for serialized checkpoints, across engine rebuilds,
+in-place material updates and multistep (BDF) history.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class Checkpointable(Protocol):
+    """What a solver offers a coupling host.
+
+    ``save_state`` returns an opaque snapshot that ``restore_state`` can
+    return to any number of times (it must not be consumed or aliased by
+    later steps). ``state_to_bytes`` / ``state_from_bytes`` serialize a
+    snapshot for hosts that store it themselves."""
+
+    @property
+    def time(self) -> float: ...
+
+    def save_state(self) -> Any: ...
+
+    def restore_state(self, snapshot: Any) -> None: ...
+
+    def state_to_bytes(self, snapshot: Any = None) -> bytes: ...
+
+    def state_from_bytes(self, data: bytes) -> Any: ...
+
+
+@runtime_checkable
+class Steppable(Checkpointable, Protocol):
+    """A Checkpointable solver that marches in time, one step per call."""
+
+    def advance(self, dt: float) -> Any: ...
+
+
+@dataclass
+class Checkpoint:
+    label: str
+    time: float
+    snapshot: Any
+
+
+@dataclass
+class WindowRecord:
+    """One completed time window (the controller's history)."""
+    t_start: float
+    t_end: float
+    iterations: int          # passes over the window (1 = no rollback)
+    steps: int               # solver steps in the accepted pass
+
+
+@dataclass
+class RollbackStats:
+    saves: int = 0
+    restores: int = 0
+    save_seconds: float = 0.0
+    restore_seconds: float = 0.0
+    bytes_exported: int = 0
+    windows: list = field(default_factory=list)
+
+    @property
+    def rollbacks(self) -> int:
+        return self.restores
+
+
+class RollbackController:
+    """Named checkpoints and time windows for a :class:`Steppable` solver.
+
+    Low level -- what the preCICE adapter maps its signals onto::
+
+        ctl.save("window")        # requires_writing_checkpoint
+        ctl.restore("window")     # requires_reading_checkpoint
+        ctl.discard("window")     # window converged
+
+    Window level -- what a host that iterates windows itself uses::
+
+        ctl.begin_window(dt)      # checkpoint at t0, target t0 + dt
+        ctl.advance_window()      # step to t0 + dt (sub-steps of max_step)
+        ctl.retry_window()        # back to t0 for the next iteration
+        ctl.accept_window()       # done: drop the checkpoint, record it
+
+    Serialized -- what the MOOSE adapter hands to MOOSE::
+
+        data = ctl.export_bytes() # the current state as bytes
+        ctl.import_bytes(data)    # and back
+
+    ``max_step``: the solver's own step limit inside a window (sub-cycling);
+    None takes the whole window as one step.
+    """
+
+    WINDOW = "window"
+
+    def __init__(self, solver: Steppable, *, max_step: float | None = None):
+        if not isinstance(solver, Steppable):
+            raise TypeError(f"{type(solver).__name__} does not implement "
+                            f"garnet.rollback.Steppable")
+        self.solver = solver
+        self.max_step = max_step
+        self._checkpoints: dict[str, Checkpoint] = {}
+        self._window: dict | None = None
+        self.stats = RollbackStats()
+
+    # ---- named checkpoints ----------------------------------------------------
+    def save(self, label: str = WINDOW) -> Checkpoint:
+        t0 = time.perf_counter()
+        cp = Checkpoint(label, self.solver.time, self.solver.save_state())
+        self._checkpoints[label] = cp
+        self.stats.saves += 1
+        self.stats.save_seconds += time.perf_counter() - t0
+        return cp
+
+    def restore(self, label: str = WINDOW) -> Checkpoint:
+        if label not in self._checkpoints:
+            raise KeyError(f"no checkpoint {label!r} to restore")
+        t0 = time.perf_counter()
+        cp = self._checkpoints[label]
+        self.solver.restore_state(cp.snapshot)
+        self.stats.restores += 1
+        self.stats.restore_seconds += time.perf_counter() - t0
+        return cp
+
+    def discard(self, label: str = WINDOW) -> None:
+        self._checkpoints.pop(label, None)
+
+    def has(self, label: str = WINDOW) -> bool:
+        return label in self._checkpoints
+
+    # ---- serialized state (host-stored backups) ------------------------------
+    def export_bytes(self) -> bytes:
+        """The solver's current state as bytes (MOOSE ``backup``)."""
+        data = self.solver.state_to_bytes()
+        self.stats.bytes_exported += len(data)
+        return data
+
+    def import_bytes(self, data: bytes) -> None:
+        """Return to a state exported by :meth:`export_bytes` (MOOSE
+        ``restore``), possibly by another instance of the same solver set-up
+        (a restart)."""
+        t0 = time.perf_counter()
+        self.solver.restore_state(self.solver.state_from_bytes(data))
+        self.stats.restores += 1
+        self.stats.restore_seconds += time.perf_counter() - t0
+
+    # ---- time windows -----------------------------------------------------------
+    def begin_window(self, dt: float) -> None:
+        if self._window is not None:
+            raise RuntimeError("a window is already open: accept or abort it first")
+        if not dt > 0.0:
+            raise ValueError("window width must be positive")
+        t0 = self.solver.time
+        self.save(self.WINDOW)
+        self._window = dict(t_start=t0, t_end=t0 + dt, dt=dt, iterations=0, steps=0)
+
+    def advance_window(self) -> list:
+        """Step the solver from the window start to its end (sub-cycled by
+        ``max_step``); returns the solver's per-step results."""
+        w = self._require_window()
+        if abs(self.solver.time - w["t_start"]) > 1e-12 * max(1.0, abs(w["t_end"])):
+            raise RuntimeError(
+                f"the solver is at t = {self.solver.time!r}, not at the window start "
+                f"{w['t_start']!r}: call retry_window() before advancing it again")
+        w["iterations"] += 1
+        out = []
+        for dt in self.substeps(w["dt"]):
+            out.append(self.solver.advance(dt))
+        w["steps"] = len(out)
+        return out
+
+    def substeps(self, width: float) -> list:
+        """Step widths covering ``width``: equal steps no wider than
+        ``max_step`` (equal, so a constant-width multistep scheme stays on
+        its fixed-width path within a window)."""
+        if self.max_step is None or width <= self.max_step:
+            return [width]
+        import math
+        n = math.ceil(width / self.max_step * (1.0 - 1e-12))
+        return [width / n] * n
+
+    def retry_window(self) -> None:
+        """Back to the window start for another coupling iteration."""
+        self._require_window()
+        self.restore(self.WINDOW)
+
+    def accept_window(self) -> WindowRecord:
+        w = self._require_window()
+        rec = WindowRecord(w["t_start"], w["t_end"], w["iterations"], w["steps"])
+        self.stats.windows.append(rec)
+        self.discard(self.WINDOW)
+        self._window = None
+        return rec
+
+    def abort_window(self) -> None:
+        """Back to the window start and close it (a failed window the host
+        will retry with another width)."""
+        self._require_window()
+        self.restore(self.WINDOW)
+        self.discard(self.WINDOW)
+        self._window = None
+
+    def _require_window(self) -> dict:
+        if self._window is None:
+            raise RuntimeError("no open window: call begin_window(dt) first")
+        return self._window

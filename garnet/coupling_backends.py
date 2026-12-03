@@ -1,0 +1,337 @@
+"""Coupling hosts for a checkpointable transport solver: preCICE and MOOSE.
+
+Both adapters drive a :class:`~garnet.rollback.Steppable` solver (today the
+S_N transient, :class:`~garnet.sn_stepper.SNTransientStepper`) only through a
+:class:`~garnet.rollback.RollbackController` and exchange cell fields through
+a :class:`CellFieldMap`. They differ in who owns the time loop:
+
+* :class:`PreciceAdapter` -- *GARNET owns the loop* (preCICE is a library the
+  participant calls). The adapter runs the canonical participant loop and
+  maps ``requires_writing_checkpoint`` / ``requires_reading_checkpoint`` onto
+  the controller's save / restore. The participant object is passed in, so
+  preCICE is imported only by the caller; any object with the preCICE v3
+  ``Participant`` methods used here works (the tests use an in-process fake
+  that implements serial-implicit coupling).
+
+* :class:`MooseExternalApp` -- *MOOSE owns the loop* (GARNET is a MultiApp
+  sub-application, e.g. next to Cardinal's NekRS). This is the Python face a
+  MOOSE ``ExternalProblem`` will wrap: ``initial_setup``, ``external_solve``
+  (advance to a target time with sub-steps), ``sync_to_app`` /
+  ``sync_from_app`` (the ``syncSolutions`` transfers), ``backup`` /
+  ``restore`` (opaque bytes, for MOOSE's ``Backup`` / restartable data).
+  :func:`moose_reference_loop` reproduces the calls MOOSE makes on a
+  sub-application -- backup at the start of a parent step, restore before
+  each repeated fixed-point iteration and after a failed solve, dt cut and
+  retry -- so the adapter is testable before the MOOSE wrapper exists. When
+  the wrapper is written, its tests should replay the same scenarios.
+
+Fields cross as values on the active cells, in the order of
+:func:`garnet.coupling.coupling_vertices` / :func:`~garnet.coupling.cell_centroids`
+(the preCICE vertex list, or the MOOSE element order the wrapper maps to).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from .backend import asnumpy
+from .rollback import RollbackController, Steppable
+
+
+# ---- cell fields --------------------------------------------------------------
+class CellFieldMap:
+    """Active cells of a mesh as a coupling vertex set.
+
+    ``coords``: (n, dim) vertex coordinates of the active cells; ``flat_idx``:
+    their indices into the C-ordered cell array of ``shape``. Use
+    ``CellFieldMap.from_problem(problem)`` (same vertex set as the existing
+    preCICE coupling) or ``CellFieldMap.from_grid(grid)`` (every cell)."""
+
+    def __init__(self, coords, flat_idx, shape, fill: float = 0.0):
+        self.coords = np.ascontiguousarray(coords, dtype=float)
+        self.flat_idx = np.asarray(flat_idx, dtype=np.int64)
+        self.shape = tuple(int(n) for n in shape)
+        self.fill = float(fill)
+        if len(self.coords) != len(self.flat_idx):
+            raise ValueError("one coordinate per active cell")
+
+    @classmethod
+    def from_problem(cls, problem, fill: float = 0.0):
+        from .coupling import coupling_vertices
+        coords, idx = coupling_vertices(problem)
+        return cls(coords, idx, problem.grid.shape, fill)
+
+    @classmethod
+    def from_grid(cls, grid, raster=None, fill: float = 0.0):
+        from .coupling import cell_centroids
+        coords = cell_centroids(grid, raster)
+        return cls(coords, np.arange(len(coords)), grid.shape, fill)
+
+    @property
+    def n(self) -> int:
+        return len(self.flat_idx)
+
+    @property
+    def dim(self) -> int:
+        return self.coords.shape[1]
+
+    def gather(self, field) -> np.ndarray:
+        """A full cell field (any layout with prod(shape) entries, host or
+        device) -> the vertex values."""
+        flat = np.asarray(asnumpy(field), dtype=float).reshape(-1)
+        if flat.size != int(np.prod(self.shape)):
+            raise ValueError(f"field has {flat.size} cells, the map {int(np.prod(self.shape))}")
+        return np.ascontiguousarray(flat[self.flat_idx])
+
+    def scatter(self, values) -> np.ndarray:
+        """Vertex values -> a full cell field (``fill`` off the active cells)."""
+        values = np.asarray(values, dtype=float).reshape(-1)
+        if values.size != self.n:
+            raise ValueError(f"{values.size} values for {self.n} vertices")
+        out = np.full(int(np.prod(self.shape)), self.fill)
+        out[self.flat_idx] = values
+        return out.reshape(self.shape)
+
+
+def fission_rate_density(stepper):
+    """Default output: the stepper's fission source per cell (P(0) = 1)."""
+    return stepper.fission_rate_density()
+
+
+# ---- preCICE -------------------------------------------------------------------
+@dataclass
+class PreciceAdapter:
+    """GARNET as a preCICE participant with implicit-coupling rollback.
+
+    participant : a ``precice.Participant`` (v3 API), constructed by the
+        caller with the participant name and the configuration file.
+    stepper : the Steppable solver, already :meth:`initialize`-d at t = 0.
+    mesh : the participant's mesh name in the preCICE configuration.
+    field_map : the vertex set (:class:`CellFieldMap`); its coordinates are
+        registered with ``set_mesh_vertices``.
+    reads : {preCICE data name: solver input name}, e.g.
+        ``{"Temperature": "temperature"}`` (passed to ``stepper.set_input``).
+    writes : {preCICE data name: callable(stepper) -> cell field}, e.g.
+        ``{"Power": fission_rate_density}``; scaled by ``write_scale``.
+    max_step : the solver's own step limit (sub-cycling inside a window).
+    """
+
+    participant: object
+    stepper: Steppable
+    mesh: str
+    field_map: CellFieldMap
+    reads: dict = field(default_factory=dict)
+    writes: dict = field(default_factory=lambda: {"Power": fission_rate_density})
+    write_scale: float = 1.0
+    max_step: float | None = None
+    on_window: Callable | None = None       # callback(record) per converged window
+
+    def __post_init__(self):
+        self.controller = RollbackController(self.stepper, max_step=self.max_step)
+        self.iterations = 0                 # solver advances, all iterations
+        self._window_iterations = 0
+
+    def _write(self):
+        for name, fn in self.writes.items():
+            self.participant.write_data(self.mesh, name, self.vertex_ids,
+                                        self.write_scale * self.field_map.gather(fn(self.stepper)))
+
+    def _read(self, dt):
+        for name, key in self.reads.items():
+            values = self.participant.read_data(self.mesh, name, self.vertex_ids, dt)
+            self.stepper.set_input(key, self.field_map.scatter(values))
+
+    def run(self):
+        """The participant loop, to the end of the coupling. Returns the
+        controller's window history."""
+        p, ctl = self.participant, self.controller
+        dims = p.get_mesh_dimensions(self.mesh)
+        if dims != self.field_map.dim:
+            raise ValueError(f"mesh {self.mesh!r} is {dims}-D in the preCICE "
+                             f"configuration, the vertices {self.field_map.dim}-D")
+        self.vertex_ids = p.set_mesh_vertices(self.mesh, self.field_map.coords)
+        if p.requires_initial_data():
+            self._write()
+        p.initialize()
+        t_window = self.stepper.time
+        while p.is_coupling_ongoing():
+            if p.requires_writing_checkpoint():
+                ctl.save(RollbackController.WINDOW)
+                t_window = self.stepper.time
+                self._window_iterations = 0
+            dt = p.get_max_time_step_size()
+            if self.max_step is not None:
+                dt = min(dt, self.max_step)
+            self._read(dt)
+            self.stepper.advance(dt)
+            self.iterations += 1
+            self._write()
+            p.advance(dt)
+            if p.requires_reading_checkpoint():
+                ctl.restore(RollbackController.WINDOW)
+                self._window_iterations += 1
+            elif p.is_time_window_complete():
+                from .rollback import WindowRecord
+                rec = WindowRecord(t_window, self.stepper.time,
+                                   self._window_iterations + 1, 0)
+                ctl.stats.windows.append(rec)
+                ctl.discard(RollbackController.WINDOW)
+                if self.on_window is not None:
+                    self.on_window(rec)
+        p.finalize()
+        return ctl.stats.windows
+
+
+# ---- MOOSE -------------------------------------------------------------------------
+class SolveFailed(RuntimeError):
+    """``external_solve`` did not converge: MOOSE marks the step failed,
+    restores the backup and retries with a smaller dt."""
+
+
+class MooseExternalApp:
+    """The interface a MOOSE ``ExternalProblem`` wrapper calls (push model).
+
+    The C++ side (to be written, e.g. a ``GarnetSNProblem : ExternalProblem``
+    embedding Python) maps:
+
+    ==================================  =========================================
+    MOOSE                               this class
+    ==================================  =========================================
+    ``initialSetup()``                  :meth:`initial_setup`
+    ``syncSolutions(TO_EXTERNAL_APP)``  :meth:`sync_to_app` per transferred field
+    ``externalSolve()``                 :meth:`external_solve` (to time + dt)
+    ``syncSolutions(FROM_EXTERNAL_APP)`` :meth:`sync_from_app` per field
+    backup (restartable data store)     :meth:`backup` -> bytes
+    restore (restartable data load)     :meth:`restore` (bytes)
+    ==================================  =========================================
+
+    ``fields_in``: {MOOSE variable name: solver input name};
+    ``fields_out``: {MOOSE variable name: callable(stepper) -> cell field},
+    both on ``field_map``'s active cells in its order. ``max_step``: the
+    solver's step limit inside one MOOSE step (sub-cycling)."""
+
+    def __init__(self, stepper: Steppable, field_map: CellFieldMap, *,
+                 fields_in: dict | None = None, fields_out: dict | None = None,
+                 out_scale: float = 1.0, max_step: float | None = None):
+        self.stepper = stepper
+        self.field_map = field_map
+        self.fields_in = dict(fields_in or {})
+        self.fields_out = dict(fields_out or {"power_density": fission_rate_density})
+        self.out_scale = float(out_scale)
+        self.controller = RollbackController(stepper, max_step=max_step)
+        self.solves = 0
+
+    @property
+    def time(self) -> float:
+        return self.stepper.time
+
+    def initial_setup(self) -> None:
+        if not getattr(self.stepper, "_initialized", True):
+            self.stepper.initialize()
+
+    def sync_to_app(self, name: str, values) -> None:
+        self.stepper.set_input(self.fields_in[name], self.field_map.scatter(values))
+
+    def sync_from_app(self, name: str) -> np.ndarray:
+        return self.out_scale * self.field_map.gather(self.fields_out[name](self.stepper))
+
+    def external_solve(self, dt: float) -> None:
+        """Advance from :attr:`time` to :attr:`time` + dt (sub-stepped by
+        ``max_step``). Raises :class:`SolveFailed` if a step does not
+        converge; the state is then undefined until :meth:`restore`."""
+        self.solves += 1
+        try:
+            for h in self.controller.substeps(dt):
+                self.stepper.advance(h)
+        except RuntimeError as err:
+            if isinstance(err, SolveFailed):
+                raise
+            raise SolveFailed(str(err)) from err
+
+    def backup(self) -> bytes:
+        return self.controller.export_bytes()
+
+    def restore(self, data: bytes) -> None:
+        self.controller.import_bytes(data)
+
+
+@dataclass
+class MooseStepRecord:
+    t_start: float
+    dt: float
+    iterations: int
+    failures: int
+
+
+def moose_reference_loop(app: MooseExternalApp, partner: Callable, dts, *,
+                         to_app: dict, from_app: dict, partner_state=None,
+                         fixed_point_max_its: int = 30, fixed_point_tol: float = 1e-10,
+                         dtmin: float = 0.0, cutback: float = 0.5):
+    """What a MOOSE parent app does to a sub-application, in Python.
+
+    The parent marches with widths ``dts``; each step is a fixed-point loop
+    between the sub-app (``app``) and the parent's own physics (``partner``):
+
+    1. ``app.backup()`` at the start of the step (MOOSE: MultiApp backup when
+       the step may be repeated);
+    2. iteration k: ``app.restore(backup)`` for k > 1; transfers to the app
+       (``to_app``: {app field: partner field}); ``app.external_solve(dt)``;
+       transfers back (``from_app``: {partner field: app field});
+       ``partner(fields, state, dt) -> (new fields, new state)`` (the parent's
+       solve from its own step-start state ``partner_state``);
+    3. converged when the relative change of every partner field is below
+       ``fixed_point_tol``;
+    4. a :class:`SolveFailed` (or no fixed-point convergence) fails the step:
+       restore, dt *= ``cutback``, retry (MOOSE's TimeStepper cut-back).
+
+    Returns (records, partner fields, partner state). The partner's fields at
+    the start are ``partner_state["fields"]``."""
+    records = []
+    state = dict(partner_state or {})
+    fields = dict(state.pop("fields", {}))
+    queue = [float(d) for d in dts]
+    while queue:
+        dt = queue.pop(0)
+        backup = app.backup()
+        t0 = app.time
+        failures = 0
+        while True:
+            ok, its = False, 0
+            new_fields, new_state = fields, state
+            try:
+                for its in range(1, fixed_point_max_its + 1):
+                    if its > 1:
+                        app.restore(backup)
+                    for app_name, partner_name in to_app.items():
+                        app.sync_to_app(app_name, new_fields[partner_name])
+                    app.external_solve(dt)
+                    received = {pn: app.sync_from_app(an) for pn, an in from_app.items()}
+                    trial = dict(new_fields, **received)
+                    out_fields, out_state = partner(trial, state, dt)
+                    change = max(
+                        float(np.max(np.abs(out_fields[k] - new_fields[k])))
+                        / max(float(np.max(np.abs(out_fields[k]))), 1e-300)
+                        for k in out_fields)
+                    new_fields, new_state = dict(trial, **out_fields), out_state
+                    if change < fixed_point_tol:
+                        ok = True
+                        break
+            except SolveFailed:
+                ok = False
+            if ok:
+                fields, state = new_fields, new_state
+                records.append(MooseStepRecord(t0, dt, its, failures))
+                break
+            # failed step: back to its start, cut the width, and keep the
+            # rest of the original step for afterwards (same end time)
+            failures += 1
+            app.restore(backup)
+            cut = dt * cutback
+            if cut < dtmin or cut <= 0.0:
+                raise RuntimeError("time step cut below dtmin")
+            queue.insert(0, dt - cut)
+            dt = cut
+    return records, fields, state

@@ -522,3 +522,165 @@ amplitude-free residual of the transposed eigenproblem at every correction and
 refresh sooner only when that residual is exceeded. Full-diffusion fallback
 always refreshes the adjoint regardless of either setting. Results expose
 `.adjoint_residual_times`, `.adjoint_residual`, and corresponding counters.
+
+---
+
+## 8. Time rollback for external coupling (preCICE, MOOSE)
+
+Sections 5 and 7 couple GARNET's *diffusion* solvers. The first planned
+external coupling is the **S_N transient** with a CFD/LES code (NekRS, through
+Cardinal), and two hosts are kept open for it: preCICE, and MOOSE with GARNET
+as a MultiApp sub-application. Both need one thing that a monolithic
+`solve(t_end, dt)` cannot offer: **repeating time**. An implicit coupling
+iterates each window to a fixed point and returns to its start every
+iteration, and a MOOSE parent restores its sub-apps before every repeated
+fixed-point iteration and after a failed step it cuts back. The pieces:
+
+```
+                 garnet.rollback                  garnet.coupling_backends
+  solver  <-->  Checkpointable / Steppable  <-->  PreciceAdapter  (GARNET owns the loop)
+  (S_N)         RollbackController                MooseExternalApp (MOOSE owns the loop)
+                                                  CellFieldMap    (cell fields <-> vertices)
+```
+
+### The solver side: `SNTransientStepper`
+
+`garnet.sn_stepper.SNTransientStepper` is the time loop of
+`TransientSNSolver` turned inside out: `initialize()` (steady state at
+t = 0), `advance(dt)` (one step), `save_state()` / `restore_state(snap)`
+(in-memory checkpoints, deep copies on the solver's device) and
+`state_to_bytes()` / `state_from_bytes()` (host-serialized, for hosts that
+store backups themselves). `TransientSNSolver.solve` runs on the stepper,
+so there is one implementation of the march; the refactor reproduced the
+former loop bit for bit on twelve configurations (Cartesian and triangular
+engines, BE/BDF2/BDF3/Crank-Nicolson, CMFD, P2, in-place material updates,
+rebalance).
+
+A checkpoint holds the march state: time and step counters, scalar and
+angular fluxes, fission source, precursor history, the time scheme's
+carried-field history, the engine-held boundary/moment state, the external
+input fields and the output traces. It does **not** hold the transport
+engine (operators, sweep schedules, factorizations): those follow from the
+materials and the time-step shift, and the stepper compares the next step's
+needs with what the engine *actually holds*, not with the restored step's
+problem. After a rollback the engine still holds the discarded iteration's
+materials; comparing with the restored problem would skip the reload (the
+negative control misses by a factor 2 in power).
+
+Exactness: advancing, restoring and advancing again is **bit-identical** to
+never having taken the discarded steps, for in-memory and serialized
+checkpoints, on engines that are rebuilt on a material change. The 2-D levels
+engine updates its sweep tables in place, and a table refreshed in place
+differs from a freshly built one in round-off, so there the identity holds to
+~1e-13 when the discarded iteration changed the materials. Forcing a rebuild
+on every restore would buy the last bits with a sweep-schedule rebuild per
+coupling iteration.
+
+Coupled inputs: `set_problem(fn, with_inputs=True)` makes the provider
+`fn(t, inputs)`, with `inputs` the fields set by `set_input(name, values)`,
+e.g. a cell temperature from the CFD side mapped to cross sections. Return
+the same material objects while nothing changed, or the engine is updated
+every step. The default output is `fission_rate_density()` (the fission
+source per cell, P(0) = 1); absolute power normalization is a scale on the
+adapters (`write_scale`, `out_scale`).
+
+Step widths: a host may change dt (MOOSE cut-backs, preCICE window ends).
+Backward Euler accepts any width. BDF needs `variable_dt=True`
+(variable-coefficient BDF; second order measured on a non-uniform width
+pattern, error ratio 4.1 on halving). Off by default, because the fixed-width
+tables and the variable formula agree only to round-off and the default keeps
+`solve` bit-identical to its history. The theta-method has no variable-width
+form here and refuses a width change.
+
+### The generic layer: `RollbackController`
+
+Named checkpoints (`save` / `restore` / `discard`), serialized export and
+import (`export_bytes` / `import_bytes`), and a time-window state machine
+(`begin_window(dt)` -> `advance_window()` -> `retry_window()` ... ->
+`accept_window()`, or `abort_window()`), with sub-cycling by `max_step` into
+equal sub-steps. A new solver joins both couplings by implementing the
+`Steppable` protocol (`time`, `advance`, `save_state`, `restore_state`,
+`state_to_bytes`, `state_from_bytes`). A new host only has to drive the
+controller.
+
+### preCICE: `PreciceAdapter`
+
+The participant loop with implicit-coupling rollback:
+`requires_writing_checkpoint` -> `controller.save`,
+`requires_reading_checkpoint` -> `controller.restore`, window complete ->
+`discard`. The `precice.Participant` is constructed by the caller and passed
+in, so `garnet` itself never imports preCICE. Reads go through `set_input`,
+writes through output callables, on the vertex set of `CellFieldMap`. That is
+the same `coupling_vertices` order as section 5, so two participants built
+from one problem still map exactly. Sub-cycling: the solver takes steps of at
+most `max_step` inside a window (preCICE's `get_max_time_step_size` bounds
+them from above). The existing steady preCICE example keeps working
+unchanged; it has no state to roll back.
+
+### MOOSE: `MooseExternalApp`
+
+Under MOOSE the parent owns the time loop, so the adapter is the Python face
+of a future C++ `ExternalProblem` (planned name `GarnetSNProblem`):
+
+| MOOSE | `MooseExternalApp` |
+|---|---|
+| `initialSetup()` | `initial_setup()` |
+| `syncSolutions(TO_EXTERNAL_APP)` | `sync_to_app(name, values)` |
+| `externalSolve()` | `external_solve(dt)`, sub-stepped by `max_step`; `SolveFailed` on non-convergence |
+| `syncSolutions(FROM_EXTERNAL_APP)` | `sync_from_app(name)` |
+| backup (restartable data store) | `backup() -> bytes` |
+| restore (restartable data load) | `restore(bytes)` |
+
+The wrapper will store the bytes as restartable data (a `dataStore` /
+`dataLoad` pair around a `std::string`), so MOOSE's own backup/restore of a
+MultiApp, and its checkpoint files, carry GARNET's state with no special
+casing. A failed `external_solve` leaves the stepper's state undefined, and
+MOOSE restores before retrying, which is what the reference loop does.
+
+Until the wrapper exists, `moose_reference_loop` reproduces in Python what a
+MOOSE parent does to a sub-app: back up at the start of the step, restore
+before each repeated fixed-point iteration, transfer, solve, transfer back,
+and on failure restore, cut dt and finish the original step with the
+remainder. It is the executable specification the wrapper's own tests should
+replay.
+
+### Verification (`tests/verification/test_sn_rollback.py`)
+
+Exact rollback on three engines, with a negative control for each ingredient
+(engine re-sync, scheme history, engine-held moments). Serialized restart of
+a fresh stepper (negative control: precursors dropped). Variable-width BDF2
+at second order (negative control: fixed-width coefficients -> first order).
+The preCICE adapter against an in-process fake serial-implicit participant,
+bit-identical to a hand-written implicit loop (negative control:
+read-checkpoint ignored). The MOOSE reference loop reaching the same coupled
+solution as the preCICE path (2e-11 apart; plain Picard needs 7-8 iterations
+per window against 26-29 with constant relaxation 0.5). A failed-and-cut step
+equal to a clean run with the cut widths (negative control: restore a
+no-op). The same identities on the GPU (device checkpoints,
+host-serialized bytes).
+
+### Not done yet (the groundwork stops here)
+
+- **The MOOSE wrapper** (C++ `ExternalProblem`, Python embedding, transfers
+  to MOOSE variables). Not possible without MOOSE/Cardinal at hand. The
+  Python contract above is what it will call.
+- **A real preCICE run of the transient.** The adapter is tested against a
+  fake participant that implements the serial-implicit protocol. The
+  conda-forge pyprecice environment of section 5 should run it unchanged,
+  with a transient configuration (several windows, `max-iterations`,
+  acceleration on Temperature).
+- **Feedback for NekRS.** The temperature -> cross-section provider is the
+  user's (`set_problem`). For the heat-pipe microreactor it should come
+  from the tabulated cross sections of section 3. Density feedback from the
+  fluid, and the CFD mesh -> transport mesh mapping (Cardinal's
+  transfers), are open.
+- **Absolute power.** Outputs are the relative fission source times a
+  scale. A `kappa * Sigma_f`-weighted, volume-normalized power density
+  (section 2) on the S_N cell layout is the next output to add.
+- **Other solvers.** The diffusion `TransientSolver` and the 2D/1D solver
+  are not `Steppable` yet. The protocol is solver-agnostic.
+- **Checkpoint cost.** A checkpoint copies the angular flux (groups x
+  directions x cells or SCB corners) at least twice: the carried history
+  and the current iterate. On large cores that is the dominant memory cost
+  of rollback, and MOOSE backups also move it to the host. Not yet measured
+  on the production core.
