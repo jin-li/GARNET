@@ -29,3 +29,4 @@ precice-*-iterations.log
 precice-*-convergence.log
 
 envs/
+benchmark-results/*/build_log.txt
