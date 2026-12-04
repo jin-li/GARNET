@@ -1,0 +1,547 @@
+# Model API expansion plan
+
+Audit date: 4 December 2026, on `main`. The audit reads the high-level API
+(`garnet/model.py`, `garnet/_model_support.py`) against the low-level solver
+surface, all 58 top-level examples plus `examples/precice/`, the feature tests,
+and the five user docs. It also accounts for the 13 commits on
+`time-rollback-coupling`. Small CPU probes confirmed the behaviour reported in
+§2.
+
+The [diffusion API audit](api_audit.md) (23 October 2026) already fixed the
+following, and they are not repeated here:
+
+- `steady`/`run` parity;
+- `with_materials` and `Material.replace`;
+- `power_density` and `material_summary`;
+- `solver_kwargs` conflict checks;
+- the named thermal configuration;
+- `from_grid` and `CylindricalModel`;
+- event schedules and `on_step`.
+
+Its two open items are revisited in D4 (MeshModel exposure) and P5 (checkpoint and restart).
+
+## 0. Summary
+
+- **The high-level API covers 1 of 3 transport families.** It covers diffusion
+  and SPN/SDPN for steady solves, but only diffusion for transients. S_N,
+  hybrid S_N/diffusion, SPN/SDPN/S_N transients, noise, perturbation, effective
+  kinetics, pin power and the SPH/homogenization loop all require building
+  solver classes from model internals.
+- **Only 14 of 58 examples use the model API, and only 9 use it exclusively.**
+  The main cause is that the benchmark builders (`build_hpmr2d/3d`, C5G7,
+  TWIGL) return plain dataclasses with no bridge to `TriReactor` or `Model`.
+  About 30 files unpack `p.grid, p.materials, p.material_map, active=…,
+  mask_bc=…, mix_*=…` by hand.
+- **Several low-level capabilities are complete but have no front end.** The
+  mesh transient and adjoint work (`MeshDiffusionEigenSolver`,
+  `test_mesh_transient.py`), but `MeshModel` stays steady-only. SPN/SDPN
+  transients exist but `transient()` hard-codes diffusion.
+- **Docs contradict each other on scope.** For example, user_guide says SPN is
+  tri-grid only and coupling is Cartesian/tri only; both are wrong. There is no
+  user-facing doc for noise, perturbation, ADF, hybrid S_N or the transport
+  transients.
+- **The branch widens the gap.** It adds 2D/1D, Checkpointable steppers and
+  preCICE/MOOSE adapters (about 27k lines). None of it touches `model.py`, and
+  `sn_2d1d`/`cart_2d1d` are not even exported.
+
+## 1. Capability-coverage matrix
+
+The four entries in each matrix row (`a / b / c / d`) are for **Model / CylindricalModel / MeshModel / HexLattice→TriReactor**.
+
+- **full**: one public call on the model.
+- **partial**: reachable only through `solver_kwargs`/`**solve_kw`, or a
+  geometry or option subset is missing.
+- **none**: only reachable by building low-level objects.
+- **n/a**: the solver does not support that geometry.
+
+### 1a. Steady solvers and geometry
+
+| Capability | Low-level entry point | Model / Cyl / Mesh / Tri | Notes |
+|---|---|---|---|
+| Diffusion k-eigen | `DiffusionEigenSolver` solver.py:946; `UnstructuredDiffusionSolver` mesh.py:985; `TriDiffusionEigenSolver` tri.py:663 | full / full / full / full | model.py:952, 1197, 1422 |
+| SP1–7, SDP1–3 | `_STRUCTURED`/`_TRI` model.py:58-65; `SDPNEigenSolver` solver.py:1116 | full / full / none / full | Mesh `run` has no `method` (model.py:1197). r-z has no Marshak vacuum (spn.py:481) |
+| Adjoint steady | `solve(adjoint=True)` solver.py:615; `MeshDiffusionEigenSolver` mesh.py:947 | full / full / none / full | The mesh adjoint exists but is not wired |
+| Cartesian S_N (2-D) | `SNTransportSolver` sn.py:423 | none / n/a / n/a / n/a | nz==1 only (sn.py:484). bc limited to vacuum/reflective |
+| Triangular / prism S_N | `TriSNTransportSolver` tri_sn.py:200 | n/a / n/a / n/a / none | bc limited to vacuum/periodic (tri_sn.py:322). Has `adjoint=` in its constructor |
+| Spherical 1-D S_N | `SphereSNSolver` sphere_sn.py:149 (not exported) | no builder | Used only by the Godiva tests |
+| Hybrid S_N/diffusion | `HybridSNDiffusionSolver` hybrid_sn.py:59; `HybridTriSNDiffusionSolver` hybrid_tri_sn.py:92 | none / n/a / n/a / none | `sn_mask` arrays are built by hand |
+| Hybrid SPN mask | `hybrid_mask=` solver.py:480 | partial / partial / n/a / partial | Only via `solver_kwargs`; hpmr_hybrid.py:39 bypasses the model |
+| 2D/1D transport | branch: `TriSN2D1DSolver`, `CartSN2D1DSolver` (sn_2d1d.py, cart_2d1d.py) | none (branch only) | Not exported, even on the branch |
+| Wielandt shift | `solve(wielandt_shift, wielandt_mode)` solver.py:615-621 | partial / partial / none / partial | Only via undocumented `**solve_kw` (test_wielandt.py:127-129) |
+| S_N acceleration (DSA/CMFD) | `acceleration`, `outer_acceleration`, `cmfd_*` sn.py:473; tri_sn.py:294-305 | none | Only exists with S_N |
+| Precision, preconditioner, linear solver | `dtype`, `precond_degree`, `linear_solver` | partial (all four) | Untyped `solver_kwargs` |
+| Volume-mixed cells (drums, C5G7 pins) | `mix_material`/`mix_weight` in `Fields` | none / none / none / full | `from_grid` has no mix arguments (model.py:787). c5g7_td.py:33 and c5g7_meshconv.py:58 bypass |
+| Drum-band refined mesh | `refine_drum_band` drum_mesh.py:89 | – / – / none / partial | `build_mesh` returns `TriMeshProblem`, not a `MeshModel` (model.py:1836) |
+| Cartesian ADF / tri DF / bcf | `adf=` solver.py:957; `df=, bcf=` tri.py:678; `bcf` mesh.py:1033 | partial / none / partial / partial | Only via `solver_kwargs` with hand-built face arrays (`assembly_face_factors` adf.py:20) |
+| Benchmark problems | `build_hpmr2d/3d` benchmarks/hpmr.py:468, 748; c5g7, twigl | partial (`from_grid`, no mix) / – / none / none | `HpmrProblem` fields equal `TriReactor.__init__` args (hpmr.py:450) |
+
+### 1b. Transients, coupling and analysis
+
+| Capability | Low-level entry point | Model / Cyl / Mesh / Tri | Notes |
+|---|---|---|---|
+| Diffusion transient | `TransientSolver` transient.py:395 | full / full / none / full | The mesh path works through `MeshGrid` (test_mesh_transient.py:69-80) |
+| BDF / θ / FTM / adaptive | `solve(time_scheme, adaptive_bdf, adaptive_ftm, ftm_kwargs, …)` transient.py:628-648 | partial (all) | Untyped `**solve_kwargs`, missing from the `transient()` signature (model.py:505) |
+| SPN/SDPN transient | `TransientSDP1Solver` transient.py:2321; `TransientSDPNSolver`/`TransientSPNSolver` :2531/:2847 | none (all) | model.py:554 hard-codes `TransientSolver`; `_initial_steady` rejects non-diffusion (model.py:480) |
+| S_N transient | `TransientSNSolver` transient.py:2859 | none / n/a / n/a / none | Global kinetics only |
+| Neutron-only IQS / point kinetics | `project_effective_kinetics` quasistatic.py:241; `integrate_point_kinetics` :533 | none (all) | `quasistatic_transient` requires `configure_thermal` (model.py:680) |
+| Coupled steady / transient / IQS | `CouplingContext` coupling.py:126; `coupled_transient` :474; quasistatic.py:1677 | full / full / none / full | `ConductionSolver` has no `MeshGrid` support (thermal.py:153) |
+| Critical drum-angle search | `criticality_search` coupling.py:958 | – / – / – / none | Takes a `rebuild(angle) -> CouplingContext` closure |
+| Drum worth curve / adiabatic PK | `adiabatic_point_kinetics` quasistatic.py:1716; `sn_effective_kinetics` tri_sn.py:3886 | – / – / – / partial | A `set_drum_angle` + `build` loop by hand (hpmr_hexlattice.py) |
+| First-order perturbation | `first_order_reactivity(ref_solver, fwd, adj, pert_solver)` perturbation.py:38 | none (all) | Needs solver objects, which the model discards |
+| Noise (frequency domain) | `NoiseSolver` noise.py:198; `NoiseSource` :104 | none / none / n/a / none | Supports `Grid` and `TriGrid`; eight examples bypass the model |
+| External coupling (preCICE) | `neutronics_step`/`thermal_step` coupling.py:243/331; branch `PreciceAdapter`, `MooseExternalApp` | partial (via `coupling_context`) / partial / none / partial | precice/neutronics.py:64-76 uses `ctx._state, ctx._k` |
+| Checkpoint / rollback | branch `Checkpointable`, `RollbackController` rollback.py; steppers | none | api_audit open item 2 |
+
+### 1c. Outputs and data
+
+| Capability | Low-level entry point | Model / Cyl / Mesh / Tri | Notes |
+|---|---|---|---|
+| Power density, balance, material summary | `ReactorResult` model.py:150-232 | full (all) | – |
+| Pin-power reconstruction | `reconstruct_pin_powers` pin_power.py:125; `sample_power_shape` :90 (module not exported) | – / – / none / none | test_pin_power_3d.py:19-63 uses `core.raster`, `core.material_map` and `core.active` |
+| Homogenization / SPH | `flux_weighted_homogenize` sph.py:120; `sph_correct` :619; `SphDfTable` equivalence.py:621 | partial (all) | Only the hand-off (`with_materials`) is public. The loop is hand-written (hpmr_sph_*.py, test_sph.py:495 uses `model._full_bc()`) |
+| Equivalence zones | `drum_core_zones(lattice, model)` equivalence.py:425 | – / – / – / partial | – |
+| XS readers (Griffin, FEMFFUSION, GenFoam) | griffin_xs.py:146/225; femffusion.py:83/164; genfoam.py:248 | full (all) | They return `Material` objects, which the models accept |
+| Telemetry and profiling | `result.raw`; coupled `phase_seconds`; profiling.py | partial (all) | Examples read `hyb.sn._sweep_count` (hpmr_sn_accel_benchmark.py:70) |
+
+## 2. Deficiencies, ranked by user impact
+
+### D1. No bridge from benchmark problems to models (highest impact)
+
+- `HpmrProblem` (benchmarks/hpmr.py:450) has exactly the `TriReactor.__init__`
+  fields. Even so, about 30 examples and tests unpack it by hand. Examples:
+  - hpmr_2d.py:34-36
+  - hpmr_eigen_scaling.py:35-38
+  - noise_hpmr_localization.py:68-70
+  - hpmr_sph_sn_reference.py:70-87
+- C5G7, TWIGL and the reflected slab are in the same position.
+- `Model.from_grid` has no `mix_material`/`mix_weight`, so C5G7 cannot enter
+  `Model` at all (c5g7_td.py:33-36, c5g7_meshconv.py:58, sdpn_c5g7.py:41).
+- `HexLattice.build_mesh` returns a `TriMeshProblem`, not a `MeshModel`.
+
+### D2. Missing solver families in `steady`/`transient`
+
+- **No `method="sn"` or hybrid method:**
+  - hpmr_tri_sn.py:56
+  - hpmr_3d_sn.py:44
+  - hybrid_tri_sn_hpmr.py:49-54
+  - hybrid_sn_hpmr.py:60-65
+  - sn_dsa_benchmark.py
+- **`transient()` has no `method`.** Trying one fails late, as a `TypeError`
+  in `solve`. SPN/SDPN/S_N transients bypass the model:
+  - sdpn_brantley_larsen_transient.py:105-107
+  - transient_sn_pk_benchmark.py:63
+- **Neutron-only quasi-static needs a dummy thermal configuration**
+  (model.py:742 → `coupling_context` raises at :680-681).
+
+### D3. Analysis workflows need solver objects or internal arrays
+
+- **Perturbation and effective kinetics need the solver.**
+  `first_order_reactivity` and `project_effective_kinetics` take *solvers*,
+  but `steady()` discards its solver. Result objects keep only `raw`.
+  Examples: noise_transfer_function.py:41-43 (`ns.eig`), test_perturbation.
+- **Noise.** Sources and detectors are raw `grid.shape` arrays:
+  - noise_hpmr_heatpipe.py:88-102
+  - noise_hpmr_localization*.py:60-100
+  - the `_3d` variants call `np.repeat(rasterize_hex_sites(...))` by hand
+- **Pin, assembly and axial powers are computed by hand:**
+  - c5g7_2d.py:21-27
+  - hpmr_3d.py:50-56
+  - hpmr_sph_assembly_zones.py:75-80
+  - bernal_adf_benchmark.py:119-125
+- **SPH loop.** Users write `coarse_solve` closures and use
+  `region = material_map` and `p.grid.cell_volume` (hpmr_sph_*.py,
+  test_sph.py:463-495 via the private `model._full_bc()`).
+- **Drum trajectories** are hand-built `(materials, map, mix, weight)` tuples
+  (hpmr_bdf_cpu_benchmark.py:29-66, hpmr_quasistatic_benchmark.py:87-110),
+  even though `set_drum_angle` + `state_at` exists. There is no drum-worth or
+  critical-angle helper.
+
+### D4. MeshModel lags its own solver
+
+- **Missing methods.** `MeshModel` has no `set_kinetics`, `transient`,
+  adjoint, `method`, `from_problem` or thermal support (model.py:1097-1219).
+  Mesh transient and adjoint are verified at low level
+  (test_mesh_transient.py, 2026-11-19). The premise of api_audit item 1 is
+  therefore out of date for the neutronics part.
+- **Signature trap.** `MeshModel.run(device, tol_k, …)` takes `device` first,
+  so `mm.run("sp3")` treats `"sp3"` as a device. `Model.run` and
+  `TriReactor.steady` take `method` first (model.py:952, 1197, 1422).
+- **Boundary.** It accepts a single albedo only (model.py:1170). There are no
+  per-tag boundary conditions.
+
+### D5. Inconsistent signatures and naming across model classes
+
+| Item | Model / Cyl | MeshModel | HexLattice | TriReactor |
+|---|---|---|---|---|
+| Steady call | `run(method, device, adjoint, tol_k, tol_source, *, solver_kwargs)` | `run(device, tol_k, tol_source, *, solver_kwargs)` | `run(method, …, samples, **solve_kw)` | `steady(method, …, solver_kwargs=None)` (not keyword-only) |
+| Result back-reference | `ModelResult.model` | `ReactorResult.model` (set ad hoc, :1215) | – | `ReactorResult.reactor` (no `.model`, probe-confirmed) |
+| `set_kinetics` | `(velocities, beta, decay, chi_delayed, *, kinetics)` | missing | `(kinetics=None, **components)`, no group check until `build` | `(kinetics=None, *, velocities, …)` |
+| `set_boundary` | `(spec, *, x, y, z)` / `(spec, *, r, z)` | `(spec)`, validated | `(spec)`, **not validated** | none (constructor `bc`/`mask_bc`) |
+| `materials`, `material_map` | read-only copies, squeezed shape | read-only copies | – | mutable public attributes, full shape |
+| Boundary accessor | private `_full_bc()` (used by test_sph.py:495) | `_bc` | `_bc` | `bc`, `mask_bc` |
+| Material list | index 0 = fill | index 0 = fill | void inserted at index 0 (probe: `['void', 'fuel', 'refl']`) | as given |
+
+Other inconsistencies:
+
+- **Result types.** Coupled results (`CoupledResult`,
+  `CoupledTransientResult`, `QuasiStaticResult`) have no `summary()` or
+  `power_density`, unlike `ReactorResult` and `TransientModelResult`.
+- **`step_widths` type.** It is a list attribute on `CoupledTransientResult`
+  but a NumPy property on `TransientModelResult`.
+
+### D6. Settings reachable only through untyped dicts or `**kwargs`
+
+- **Transient time control.** `time_scheme`, `adaptive_bdf`, `adaptive_ftm`,
+  `ftm_kwargs`, `step_solver`, `multigroup_kwargs`, `bdf_restart_times` and
+  `transient_kwargs` all go through `**kwargs` (cylindrical_transient.py:33-40,
+  hpmr_adaptive_coupled_benchmark.py:51-70,
+  exponential_transient_benchmark.py:66-72, hpmr_bdf_cpu_benchmark.py:78-88).
+- **Steady acceleration.** `wielandt_shift`/`wielandt_mode`,
+  `anderson_depth` and `multigroup_kwargs` are absent from the signatures.
+- **Construction settings.** `hybrid_mask`, `adf`, `df`/`bcf`,
+  `marshak_vacuum`, `dtype` and `precond_dtype` are only reachable through
+  `solver_kwargs`.
+- **Coupling context mutated after creation.**
+  - hpmr_bulk_insertion.py:106-107 sets `ctx.dtype` and `ctx.kinetics`.
+  - hpmr_adaptive_coupled_benchmark.py:41 calls
+    `replace(ctx, thermal_materials=…, _thermal=None)`.
+  - precice/neutronics.py:64-76 uses the private `ctx._state, ctx._k`.
+
+### D7. Missing validation and errors
+
+- `HexLattice.set_boundary("garbage")` is accepted. Both `set_boundary` and
+  `build` succeed, and the call fails only in `steady` with
+  `could not convert string to float` (probe; model.py:1711).
+- `TriReactor.steady(method="sn")` gives the generic list-of-methods error. It
+  does not point to `TriSNTransportSolver`.
+- `transient(method=…)` (or any typo in a kwarg) only fails inside
+  `TransientSolver.solve`.
+- `HexLattice.run` swallows `samples`, which is documented as "ignored"
+  (model.py:1721).
+- A user material named `"void"` collides with the inserted void, so named
+  `with_materials` raises "ambiguous".
+- `HexLattice.set_kinetics` does not check the group count until `build`.
+
+### D8. Doc drift (from a grep-verified review of 5 docs)
+
+1. **user_guide.md:27** says SPN/SDPN run "on the tri-grid" only. `Model` and
+   `CylindricalModel` accept all 8 methods.
+2. **user_guide.md:32** says coupling is "Cartesian and triangular". r-z is
+   supported, which transient_api.md:319 and user_guide.md:938 both state.
+3. **Coupling defaults differ.** coupling.md never mentions the model-level
+   `configure_thermal`/`coupled_*`. The `CouplingContext` defaults
+   (`thermal_mask_bc=1e-3`, 400 K, `tol_k=1e-10`; coupling.py:145-155) differ
+   silently from `configure_thermal` (`"adiabatic"`, 300 K, 1e-9;
+   model.py:639-673).
+4. **model_api.md:305-366** omits `event_times`, `adaptive_ftm` and direct
+   `on_step`. It implies `precond_*` and `on_step` live only in
+   `solver_kwargs`.
+5. **Stale docstrings.** model.py:8, :957-959 and :1586 still say
+   "diffusion or SP3" and omit `CylindricalModel`.
+6. **"All three model types"** (model_api.md:184 and :228,
+   user_guide.md:140) leaves out `CylindricalModel`.
+7. **Undocumented features.** No user doc covers `NoiseSolver`,
+   `first_order_reactivity`, ADF, hybrid S_N, the S_N/SPN/SDPN transients,
+   `HexDiffusionEigenSolver`, Griffin `read_velocity`/`read_kinetics`, or pin
+   power outside model_api's drum section. user_guide.md:36 points to
+   "advanced solver interfaces" without a link.
+8. **README under-reports features.** It describes S_N only as "on
+   triangular/prism meshes", but Cartesian, sphere, hybrid and transient S_N
+   also exist. Noise, perturbation, pin power and ADF are not listed. "More
+   than 1,500 tests" is unverified: there are 1,020 `def test_` functions
+   before parametrization.
+9. **API listings are incomplete.** `hex_ring`/`hex_disk`,
+   `TriReactor.shape/is_3d/raster` and `HexLattice.drum_specs/build_mesh` are
+   missing from the API lists (user_guide.md:904-952).
+10. **Two features have no example:** `Model.quasistatic_transient` and
+    `Model.from_grid`. Wielandt, `build_mesh`, the mesh transient,
+    `sample_power_shape`, `ConductionSolver` and the tri S_N transient have
+    none either.
+
+## 3. Expansion plan
+
+### Design rules
+
+- **Additive only.** Every existing call, `solver_kwargs`, `result.raw`, and
+  the raw classes keep working.
+- **New entry points wrap existing, verified solvers.** No new numerics in
+  this plan. Each new entry gets an *equivalence test*: the high-level call
+  equals the hand-built low-level call to round-off (k and flux).
+- **Repo convention: break every new test on purpose.** Record the
+  deliberately broken variant and the size of its failure in the test
+  docstring before trusting it, as in test_mesh_transient.py.
+- **One vocabulary across classes:**
+  - `steady(method=…)` and `transient(method=…)`;
+  - `result.model` on every result;
+  - typed option objects that also accept plain dicts.
+
+### Target API sketch
+
+```python
+# P1: bridges
+core = garnet.TriReactor.from_problem(build_hpmr2d(refine=4, drum_angle_deg=30))
+cart = garnet.Model.from_grid(p.grid, p.materials, p.material_map,
+                              mix_material=p.mix_material, mix_weight=p.mix_weight)
+mesh = lattice.build_mesh(levels=1, as_model=True)          # -> MeshModel
+
+# P2: transport methods
+r = core.steady(method="sn", transport=garnet.SN(n_polar=3, n_azi=12, scheme="scb",
+                                                 acceleration="dsa", outer="cmfd"))
+h = core.steady(method="hybrid-sn", transport_region=["drum absorber"])  # names or a mask
+a = core.steady(method="sn", adjoint=True)
+
+# P3: analysis on results and reactors
+fwd, adj = core.steady(keep_solver=True), core.steady(adjoint=True, keep_solver=True)
+drho = core.reactivity_worth(rotated_core, forward=fwd, adjoint=adj)     # first order
+ek = fwd.effective_kinetics(adj, core.kinetics)                          # beta_eff, Lambda
+pins = fwd.pin_powers(pin_xy=pins_xy, form=form, layer=None)            # uses raster/mix
+hom = fwd.homogenize(regions=zones)              # flux_weighted_homogenize -> materials
+sph = coarse.sph(reference=fwd, regions=zones)   # SphResult; sph.reactor ready to run
+nz = core.noise(omega=2*np.pi, source={"fuel": garnet.NoiseSource(d_sigma_a=…)},
+                detectors={"det A": mask_a})
+curve = lattice.drum_worth(angles=range(0, 181, 15), method="diffusion")
+angle, state = core_builder.critical_angle(bracket=(0, 180))   # wraps criticality_search
+
+# P4: transient breadth
+tr = core.transient(t_end, dt, method="sdp3", materials_at=…)
+tr = core.transient(t_end, dt, method="sn", transport=garnet.SN(...))
+tr = core.transient(t_end, dt, time=garnet.TimeControl(scheme="bdf2", adaptive=dict(rtol=1e-4)))
+qs = core.quasistatic_transient(t_end, dt, shape_dt=0.5)        # thermal no longer required
+mtr = mesh.set_kinetics(kin).transient(1.0, 0.01, materials_at=…)
+
+# P5: branch alignment
+st = core.stepper(t_end, dt, method="sn")          # Checkpointable stepper
+ck = st.checkpoint(); st.advance(dt); st.restore(ck)
+core.precice_participant("precice-config.xml", mesh_name="neutronics")
+r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
+```
+
+### Phases (ordered by value/effort)
+
+| Phase | Scope | Touches | Effort |
+|---|---|---|---|
+| **P0 Hygiene** | Fix D7 validation and D8 drift; align D5 names; public boundary accessor | model.py docstrings, `set_boundary`, `run`; 5 docs; README | S |
+| **P1 Bridges** | `TriReactor.from_problem`, `Model.from_grid(mix_*)`, `MeshModel.from_problem`, `build_mesh(as_model=True)`, optional `keep_solver` | model.py, benchmarks/hpmr.py, c5g7.py, twigl.py | S–M |
+| **P2 Steady transport** | `method="sn"`, `"hybrid-sn"`; typed `SN` options; adjoint S_N; `ReactorResult` for `SNResult` | model.py (+ a new `_model_transport.py`), sn.py/tri_sn.py adapters | M |
+| **P3 Analysis** | `reactivity_worth`, `effective_kinetics`, `pin_powers`, `homogenize`/`sph`, `noise`, `drum_worth`, `critical_angle` | model.py results; thin wrappers over perturbation, quasistatic, pin_power, sph, noise and coupling | M |
+| **P4 Transient breadth** | `transient(method=…)` for SPN/SDPN/S_N; `TimeControl`; neutron-only IQS; MeshModel kinetics, transient and adjoint | `_CoupledModel.transient`, `_initial_steady`, quasistatic.py entry, MeshModel | M–L |
+| **P5 Branch alignment** | Steppers and rollback, preCICE/MOOSE adapters, 2D/1D, checkpoint/restart | model.py and the branch modules, after merge | L |
+
+#### P0 Hygiene (do first; no new physics)
+
+1. **Validation and clearer errors:**
+   - `HexLattice.set_boundary` validates with `normalize_bc`.
+   - `HexLattice.set_kinetics` validates the group count.
+   - `transient()` rejects unknown keywords before construction: whitelist
+     the `TransientSolver.solve` parameters and raise a `TypeError` naming the
+     bad key.
+   - `steady(method="sn")` gets an error that points to the P2 route.
+   - Warn or raise on a user material named `"void"` in `HexLattice`.
+2. **MeshModel signature.** Add `method="diffusion"` as the first positional
+   argument of `MeshModel.run`. Legacy positional `device` strings (`auto`,
+   `cpu`, `gpu`, `cuda`) are still accepted with a `DeprecationWarning`.
+3. **Consistent results and accessors:**
+   - Every steady result gets both `.model` and `.reactor`.
+   - Add a `TriReactor.set_boundary(bc=None, *, mask_bc=None)` that returns
+     a copy.
+   - Add a public `Model.boundary_conditions` property to replace
+     `_full_bc()` in tests.
+4. **Docs.** Fix D8 items 1–6 and 9. Document the `CouplingContext` vs
+   `configure_thermal` defaults, or pick one canonical set (Q5). Add a
+   "low-level solvers" section to user_guide with links to the examples per
+   family.
+5. **Tests:**
+   - extend `test_model_api_audit.py` with the bad-boundary/void/kwarg cases;
+   - add a MeshModel positional-device deprecation test.
+   - Broken-on-purpose check: remove the validation and confirm that the
+     failure surfaces only at solve time.
+
+#### P1 Bridges
+
+1. **`TriReactor.from_problem(problem, *, name=None)`.** Accepts any object
+   with `grid`, `materials`, `material_map`, `active`, `mask_bc`, `bc`,
+   `kinetics`, `mix_*` and `raster`. Keep the builders' return types
+   unchanged (Q3) and add a `.to_reactor()` convenience on `HpmrProblem`.
+2. **`Model.from_grid(..., mix_material=None, mix_weight=None)`.** Thread the
+   mix arrays through:
+   - `_coupling_geometry`
+   - `ModelResult`, which already accepts them via `problem`
+   - `_initial_steady`
+   - `with_materials`
+   - `_state_problem`
+3. **`MeshModel.from_problem(TriMeshProblem)` and
+   `HexLattice.build_mesh(as_model=True)`.** Keep `TriMeshProblem` as the
+   default return value.
+4. **`steady(..., keep_solver=False)`.** When `True`, the result holds the
+   solver as `result.solver`. Default off to avoid holding GPU memory
+   (Q2). P3 depends on this.
+5. **Migration.** Migrate 3–4 representative examples:
+   - hpmr_2d.py
+   - hpmr_eigen_scaling.py
+   - noise_hpmr_localization.py (after P3)
+   - c5g7_meshconv.py
+
+   Keep the raw variant only where the example compares paths deliberately,
+   as reflected_slab.py does.
+6. **Tests.**
+   - New file `test_model_bridges.py`: `from_problem` k and flux equal the
+     hand-built `TriDiffusionEigenSolver` to 1e-12 (HP-MR refine=2, 2-D and
+     3-D). C5G7 `from_grid(mix)` matches `DiffusionEigenSolver(mix_*)`.
+   - Broken on purpose: dropping `mix_weight` in the bridge shifts k by a
+     recorded number of pcm, and the test must catch it.
+
+#### P2 Steady transport methods
+
+1. **`steady(method="sn", transport=SN(...))` on `Model` (2-D only) and
+   `TriReactor`.** `SN` is a frozen dataclass that also accepts a dict, and it
+   maps directly to the engine kwargs.
+   - **Boundary mapping:** model `bc`/`mask_bc` → S_N laws. Tri S_N has only
+     vacuum and periodic, Cartesian S_N only vacuum and reflective.
+     Unsupported combinations raise with a clear message rather than
+     silently changing physics (Q1).
+   - **Results:** the `SNResult` is wrapped into `ReactorResult`, with the
+     flux reshaped to `(G, *grid.shape)`. `inner_iterations` is reported as
+     sweeps.
+2. **`method="hybrid-sn"`** with `transport_region=` given as material names
+   or a boolean mask. This builds `sn_mask` and dispatches to
+   `Hybrid(Tri)SNDiffusionSolver`. Also expose `transport_region` for the
+   SPN `hybrid_mask`.
+3. **`adjoint=True` with `method="sn"`.** Tri S_N passes `adjoint=` to its
+   constructor; Cartesian S_N raises `NotImplementedError` if it is
+   unsupported.
+4. **Telemetry.** Expose sweep counts publicly (`result.sweeps`) so examples
+   stop reading `_sweep_count`.
+5. **Tests.** New file `test_model_transport_api.py`:
+   - The high-level result equals the hand-built call for S_N, hybrid and
+     adjoint S_N (k and flux to 1e-10 on a small HP-MR raster).
+   - The mapped `bc` produces the same k as the explicit engine `bc`.
+   - Broken on purpose: map `mask_bc` "vacuum" to "periodic"; the test must
+     fail by more than 100 pcm.
+6. **Docs.** Add a "Transport methods" section to model_api.md, and add
+   S_N/hybrid rows to the user_guide capability table.
+
+#### P3 Analysis workflows
+
+| New call | Wraps | Required test (equivalence + broken on purpose) |
+|---|---|---|
+| `reactor.reactivity_worth(perturbed, forward=, adjoint=, exact=False)` | `first_order_reactivity` perturbation.py:38 | Equals the raw call; small perturbation agrees with the k difference to O(δ²). Broken: swap forward/adjoint |
+| `result.effective_kinetics(adjoint, kinetics)` | `project_effective_kinetics` / `sn_effective_kinetics` | β_eff and Λ equal the raw values. Broken: unweighted adjoint |
+| `result.pin_powers(pin_xy, form, layer=None)` | `reconstruct_pin_powers` / `sample_power_shape` | Equals the raw values for 2-D and 3-D. Broken: drop the mix arrays |
+| `result.homogenize(regions)` / `reactor.sph(reference, regions, **opts)` | `flux_weighted_homogenize`, `sph_correct*` | Reproduces hpmr_sph_reference_families numbers. Broken: volume weights off |
+| `reactor.noise(omega, source, detectors=None, angular="diffusion")` | `NoiseSolver`, `NoiseSource` | Equals the raw values. Material-name sources are expanded correctly. Broken: source on the wrong material |
+| `lattice.drum_worth(angles, method=…)` | `set_drum_angle` + `build` + `steady` loop | Monotone and equals the per-angle raw values. Broken: stale `build` cache |
+| `critical_angle(rebuild_lattice, bracket, total_power=…)` | `criticality_search` coupling.py:958 | Equals the raw values within tol |
+
+- **Prerequisite.** P3 needs `keep_solver` (P1.4), or a cheap
+  `reactor._solver(method)` rebuild. Decide between them in Q2.
+- **Exports.** Export `pin_power` helpers from `__init__` if
+  `result.pin_powers` lands.
+- **Docs.** Add analysis sections to model_api.md and user_guide.md, and
+  rewrite examples: noise_hpmr_localization, hpmr_assembly_reference,
+  hpmr_sph_reference_families.
+
+#### P4 Transient breadth
+
+1. **`transient(method=…)`.**
+   - **Dispatch:**
+     - `"diffusion"` → `TransientSolver` (the default; unchanged);
+     - `"sdp1"` → `TransientSDP1Solver`;
+     - `"sp3"`/`"spN"` → `TransientSPNSolver`;
+     - `"sdp2"`/`"sdp3"` → `TransientSDPNSolver(order=…)`;
+     - `"sn"` → `TransientSNSolver`.
+   - **Initial steady.** Extend `_initial_steady` to accept a matching
+     method instead of the diffusion-only check at model.py:480.
+   - **Kinetics.** Reject per-material kinetics up front, which are
+     diffusion-only (transient.py `_require_global_kinetics`).
+   - **Tri grids.** Confirm SPN-transient support on `TriGrid`
+     (transient.py:2620-2640 builds `SDPNGroupOperator` directly), or raise.
+2. **`time=TimeControl(...)`.** A typed container for `time_scheme`,
+   `time_weight`, `adaptive_bdf`, `adaptive_ftm`, `ftm_kwargs`,
+   `bdf_startup` and `step_solver`. The old keywords still work; supplying
+   both raises.
+3. **Neutron-only `quasistatic_transient`.** Build a thermal-free context
+   when `configure_thermal` was not called, or add `transient(...,
+   quasistatic=QS(shape_dt=…))`. Needs a maintainer decision (Q6).
+4. **MeshModel kinetics, transient and adjoint.** Add `set_kinetics`,
+   `transient` and `steady(adjoint=True)` through `MeshGrid` +
+   `MeshDiffusionEigenSolver` + `TransientSolver(group_operator=
+   MeshGroupOperator)`, as test_mesh_transient.py already does. Use GMRES
+   automatically on non-orthogonal meshes.
+5. **Sequencing.** Land P4 **after** `time-rollback-coupling` merges. The
+   branch rewrites transient.py (1,258 lines changed) and adds
+   `DiffusionTransientStepper`/`SDPNTransientStepper`, which may be the
+   better dispatch target.
+6. **Tests:**
+   - Extend `test_transient_model_api.py`:
+     - unperturbed SPN/SDPN/S_N transients hold P=1 through the model;
+     - histories equal the raw solver runs to 1e-10;
+     - `TimeControl` is equivalent to the kwargs path;
+     - mesh transient equals the levels=0 raster transient (reuse the
+       test_mesh_transient fixture).
+   - Broken on purpose: pass a diffusion initial steady to an SP3 transient
+     and confirm that it is rejected; feed per-material kinetics to S_N.
+   - Docs: transient_api.md gets "Transport transients" and "Mesh
+     transients" sections.
+
+#### P5 Branch alignment (after merge)
+
+1. **`reactor.stepper(t_end, dt, method=…)`.** Returns the branch's
+   `Checkpointable` steppers.
+2. **Public restart API.** `stepper.save(path)` / `load` via
+   `StateCheckpointMixin` serialization. This closes api_audit item 2. Test
+   bit-identity after save, load and advance, matching the branch invariant.
+3. **`reactor.precice_participant(...)` / `reactor.moose_app(...)`.** Wrap
+   `PreciceAdapter`/`MooseExternalApp` with a `CellFieldMap` built from the
+   reactor.
+4. **Public warm start.** Replace `ctx._state, ctx._k` in
+   examples/precice/neutronics.py with a public `ctx.warm_state()` /
+   `ctx.restore_warm_state()`.
+5. **2D/1D.** Export `TriSN2D1DSolver`/`CartSN2D1DSolver` and add
+   `steady(method="2d1d", transport=SN2D1D(axial="sp3"|"diffusion"|"nodal"))`
+   on extruded `TriReactor` and 3-D `Model`. Equivalence test against the
+   branch Takeda and C5G7-3D runs.
+6. **Docs.** Merge the branch's coupling.md additions with the P0 model-level
+   section.
+
+### Backwards compatibility
+
+- **No removals.** Run, `solver_kwargs`, raw classes, `HpmrProblem` fields
+  and `TriMeshProblem` returns all stay.
+- **`MeshModel.run` positional `device`.** Deprecated with a warning for at
+  least one release, then a `TypeError`.
+- **Stricter validation (P0) can break scripts that passed invalid input**
+  (bad lattice boundaries, misspelled transient kwargs). These failed later
+  anyway; list them in the changelog.
+- **Default behaviour is unchanged.** `transient()` defaults to
+  `method="diffusion"`, and `steady(method=…)` keeps its existing strings.
+- **`keep_solver` defaults to `False`,** so result memory is unchanged.
+
+## 4. Open questions for the maintainer
+
+1. **S_N entry point.** Should S_N be a `steady(method="sn")` string, or a
+   separate `transport()` call? Its boundary laws differ: tri S_N has no
+   reflective law, and Cartesian S_N is 2-D only. Should unsupported `bc`
+   combinations raise, or be mapped (e.g. a reflective outer rectangle under
+   an active mask)?
+2. **Solver handle on results.** Should results keep the solver
+   (`keep_solver`, which holds GPU memory), or should P3 helpers rebuild
+   solvers on demand from the result's frozen materials and maps?
+3. **Benchmark builders.** Should they keep returning dataclasses plus
+   `.to_reactor()`, or return a `TriReactor` subclass directly? The
+   attribute names already match except `drum_angle_deg`.
+4. **MeshModel thermal.** Extending `ConductionSolver` to `MeshGrid` is new
+   numerics. Should `MeshModel` stay neutronics-only?
+5. **Canonical coupling defaults.** Which defaults are canonical, the
+   `CouplingContext` ones (1e-3 mask sink, 400 K, `tol_k=1e-10`) or the
+   `configure_thermal` ones ("adiabatic", 300 K, `tol_k=1e-9`)?
+6. **Neutron-only IQS.** Should it be a `quasistatic_transient` without
+   thermal, or a `transient(..., quasistatic=…)` option?
+7. **Merge timing.** When will `time-rollback-coupling` merge? P4 and P5
+   should follow it. Should the transient dispatch target the new steppers
+   rather than the legacy solvers?
+8. **Option style.** Typed option dataclasses (`SN`, `TimeControl`) or plain
+   dicts, which the codebase uses today?
+9. **Out of scope?** Are per-tag boundary conditions for `MeshModel` and a
+   `SphericalModel` for `SphereSNSolver` (Godiva) wanted, or out of scope?
+10. **2D/1D export.** Should 2D/1D be exported from `garnet` on merge? It is
+    not exported even on the branch.
