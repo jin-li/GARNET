@@ -4,7 +4,7 @@
 \input{tables/numbers}
 
 \title{\textbf{BIBLIS-2D and IAEA-3D Diffusion Benchmarks}\\
-\large Eigenvalue and power distribution against FEMFFUSION and the published reference}
+\large Eigenvalue and power distribution against the published references and FEMFFUSION}
 \author{\garnet{} V\&V report}
 \date{4 December 2026}
 
@@ -16,12 +16,23 @@
 \section*{Summary}
 
 \begin{itemize}
-\item \textbf{BIBLIS-2D}: $k$ converges at second order from above (observed
-  \bOrder{} up to 16 cells per assembly) to the FEMFFUSION FE3 diffusion limit 1.025258 ($\pm0.5$ pcm):
-  \bEightErr{} pcm at 8 cells per assembly, \bFinestErr{} pcm at
-  \bFinestR{} (order \bOrderLast{} on the last step, where the error is
-  at the $\pm0.5$ pcm reference uncertainty). Assembly powers at 8 cells per assembly are within
-  \bPowEight\pct{} of the finest mesh.
+\item \textbf{BIBLIS-2D}, with the published cross sections: $k$ converges at
+  second order from above (observed \bOrder{} up to 16 cells per assembly) to
+  the published $k = 1.02511$ (PANIC nodal): \bEightErr{} pcm at 8 cells per
+  assembly, \bFinestErr{} pcm at \bFinestR{} (the size of the $\pm0.5$ pcm
+  rounding of the reference value). Assembly powers converge onto the
+  published PANIC map: \bPowEight\pct{} max at 8 cells per assembly,
+  \bPowFinestMax\pct{} max and \bPowFinestRms\pct{} RMS at \bFinestR{}, the
+  size of the map's own 3-decimal rounding ($\le 0.09$\pct{}).
+\item \textbf{BIBLIS data correction (2026-12-04).} \garnet's BIBLIS data
+  were transcribed from FEMFFUSION's \code{biblis.xsec}, whose material-1
+  $\Sigma_{a2}$ is 0.0750058~cm$^{-1}$; the published specification (M\"uller
+  \& Weiss 1991, tabulated in the FEMFFUSION Validation Report 2022, Table 4)
+  is 0.0750580 (two digits swapped). The default is now the published value;
+  the FEMFFUSION value, kept as \code{build\_biblis(xs="femffusion")}, raises
+  $k$ by \bDataShift{} pcm and explains FEMFFUSION's 1.025258 against the
+  published 1.02511. The previous version of this report compared the
+  FEMFFUSION data against 1.025258 and had no power reference.
 \item \textbf{IAEA-3D}: against the FEMFFUSION FE3 limit (\iFF), $k$ is
   \iFinestErr{} pcm at $r=\iFinestR$ cells per node side, with node powers
   within \iFinestMax\pct{} (max) and \iFinestRms\pct{} (RMS). The node powers
@@ -44,8 +55,8 @@
 \hline
 Core & 17$\times$17 lattice of 23.1226~cm assemblies, octagonal, 8 two-group compositions & 17$\times$17$\times$19 lattice of 20~cm nodes, 5 compositions, partially inserted rods \\
 Boundary & vacuum (Marshak) & albedo 0.4695 on all faces \\
-$k$ reference & FEMFFUSION FE3 diffusion, refinements 0--2, Richardson limit 1.025258 $\pm 0.5$ pcm & FEMFFUSION FE3 limit 1.0290729 $\pm 0.1$ pcm; published 1.02903 (ANL-7416 Suppl.~2) \\
-Power reference & \garnet's own finest mesh ($r=32$); no reference assembly powers are stored in the repository & FEMFFUSION FE3 node power map (\code{garnet-vs-femffusion/data/reference/iaea3d.json}) \\
+$k$ reference & published 1.02511 (PANIC analytic nodal, $4\times4$ nodes per assembly; Cherezov et al., Ann.\ Nucl.\ Energy 206 (2024) 110575, Sec.~3.1.1). With FEMFFUSION's data: FEMFFUSION FE3 Richardson limit 1.025258 $\pm 0.5$ pcm & FEMFFUSION FE3 limit 1.0290729 $\pm 0.1$ pcm; published 1.02903 (ANL-7416 Suppl.~2) \\
+Power reference & published PANIC assembly powers, 193 fuel assemblies, 3 decimals (Cherezov et al.\ 2024, Fig.~2; \code{biblis.ASSEMBLY\_POWER\_PUBLISHED}) & FEMFFUSION FE3 node power map (\code{garnet-vs-femffusion/data/reference/iaea3d.json}) \\
 Mesh & $r\times r$ square cells per assembly & $r^3$ cubes per node \\
 \hline
 \end{tabular}
@@ -62,7 +73,20 @@ $\code{tol\_source}=10^{-8}$, one thread.
 and RMS (dashed) power error; the dotted line marks 1\%.}{fig:conv}
 
 \subsection*{BIBLIS-2D (CPU, this run)}
+Published cross sections (the default); $\Delta k$ against 1.02511, power
+errors against the published PANIC map.
+
 \tablefile{biblis.tex}
+
+With FEMFFUSION's material-1 $\Sigma_{a2} = 0.0750058$
+(\code{xs="femffusion"}): $k$, its shift from the published-data $k$
+(``shift''), its error against FEMFFUSION's own FE3 limit 1.025258, and the
+power errors against the published map. These data converge onto
+FEMFFUSION's limit as the published data converge onto 1.02511
+(\bFFSixteenErr{} and 2.5 pcm at 16 cells per assembly), and their power
+errors are larger: the 15 pcm is a data difference, not a discretization one.
+
+\tablefile{biblis_ff.tex}
 
 \subsection*{IAEA-3D (CPU, this run)}
 \tablefile{iaea_cpu.tex}
@@ -72,9 +96,9 @@ and RMS (dashed) power error; the dotted line marks 1\%.}{fig:conv}
 
 \section{Power maps}
 
-\fig{biblis_maps.pdf}{0.98}{BIBLIS-2D, lower-right quadrant: assembly power at
-the finest mesh and the error of the 2 and 8 cells-per-assembly meshes against
-it.}{fig:bmap}
+\fig{biblis_maps.pdf}{0.98}{BIBLIS-2D, lower-right quadrant: published PANIC
+assembly power (Cherezov et al.\ 2024, Fig.~2) and \garnet's error against it
+at 8 and \bFinestR{} cells per assembly (published cross sections).}{fig:bmap}
 
 \fig{iaea_maps.pdf}{0.98}{IAEA-3D, lower-right quadrant: axially integrated
 radial power of the FEMFFUSION reference and \garnet's error at $r=8$ and at
@@ -86,14 +110,20 @@ the finest stored mesh.}{fig:imap}
 \section{Caveats}
 
 \begin{itemize}
-\item \textbf{Weak test.} \code{test\_iaea\_geometry\_and\_keff} checks only
-  $|k - 1.02903| < 100$ pcm at $r=2$, where the error happens to be near
-  zero while the node powers are 31\pct{} off; it would not catch a power
-  error, and $r=2$ is not converged. No test checks IAEA or BIBLIS powers.
-\item \textbf{No BIBLIS power reference.} BIBLIS assembly-power errors are
-  self-convergence against $r=32$, not against an independent code.
-\item \textbf{Two IAEA references.} The test uses the published 1.02903; the
-  converged FEMFFUSION FE3 limit is 1.0290729 (4.3 pcm higher).
+\item \textbf{BIBLIS data provenance.} The published material-1
+  $\Sigma_{a2}$ (0.0750580) is taken from the FEMFFUSION Validation Report
+  (2022), Table 4, which tabulates M\"uller \& Weiss (1991); the original
+  paper was not consulted. All other entries of that table ($D_g$, $\Sigma_{a,g}$,
+  $\nu\Sigma_{f,g}$, $\Sigma_{1\to2}$) agree with
+  FEMFFUSION's \code{biblis.xsec}. The published $k$ and power map are the
+  PANIC results as reproduced in Cherezov et al.\ (2024), whose own
+  high-order FEM matches them to 1 pcm and $\le0.13$\pct{}; the map's
+  3-decimal rounding limits power comparisons to $\sim0.1$\pct{}.
+\item \textbf{BIBLIS records elsewhere.} Other stored studies that ran
+  \code{build\_biblis} before 2026-12-04 used FEMFFUSION's data ($k$ about
+  15 pcm higher); they are not rerun here.
+\item \textbf{Two IAEA references.} The tests use the FEMFFUSION FE3 limit
+  1.0290729 and its node-power map; the published 1.02903 is 4.3 pcm lower.
 \end{itemize}
 
 \section{Checks}
@@ -106,7 +136,11 @@ the finest stored mesh.}{fig:imap}
 
 Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread).
 \code{make data} reruns BIBLIS ($r \le 32$) and IAEA ($r \le 4$) in a few
-minutes; \code{make} rebuilds this PDF. The IAEA rows with $r \ge 6$ are the
+minutes (\code{run\_cases.py biblis} or \code{iaea} reruns one family; the
+BIBLIS data of this version were rerun on \runDate{} with the published cross
+sections as the uncommitted default of \code{garnet/benchmarks/biblis.py} on
+top of the commit above, the IAEA data are from the earlier run of the same
+day); \code{make} rebuilds this PDF. The IAEA rows with $r \ge 6$ are the
 GH200 records of \code{../garnet-vs-femffusion/data/perf/}
 (\code{244314-*-gpu-steady}, \code{246226-*-gpu-iaea-fine}; tolerance
 $10^{-7}$). Test: \code{tests/validation/test\_biblis\_iaea.py}; builders and

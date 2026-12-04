@@ -50,21 +50,26 @@ for r, j in GPU.items():
 
 # ------------------------------------------------------------------ BIBLIS
 brows = B["rows"]
+bpub = np.array(B["assembly_power_published"], float)    # published PANIC map
+bfuel = np.isfinite(bpub)
 bfine = np.array(brows[-1]["assembly_power"], float)
-bfuel = np.isfinite(bfine)
 for r in brows:
-    a = np.array(r["assembly_power"], float)
-    rel = np.abs(a[bfuel] - bfine[bfuel]) / bfine[bfuel]
-    r["_max"], r["_rms"] = float(rel.max()), float(np.sqrt(np.mean(rel ** 2)))
+    r["_max"], r["_rms"] = r["power_max_rel_pub"], r["power_rms_rel_pub"]
 ordk = vv.observed_order([1.0 / r["r"] for r in brows], [r["err_pcm"] for r in brows])
 R.table("biblis.tex", "|r|r|r|r|r|r|r|r|r|",
         ["cells/assy.", "$h$ (cm)", "cells", "$k$", "$\\Delta k$ (pcm)", "order",
          "max $|\\Delta P|$", "RMS $\\Delta P$", "CPU (s)"],
         [[r["r"], f"{23.1226 / r['r']:.2f}", f"{r['cells']:,}".replace(",", "\\,"), f"{r['k']:.6f}",
           vv.f(r["err_pcm"], 2), "" if i == 0 else vv.f(ordk[i - 1], 2),
-          "--" if i == len(brows) - 1 else f"{100 * r['_max']:.2f}\\%",
-          "--" if i == len(brows) - 1 else f"{100 * r['_rms']:.2f}\\%", f"{r['seconds']:.1f}"]
+          f"{100 * r['_max']:.3f}\\%", f"{100 * r['_rms']:.3f}\\%", f"{r['seconds']:.1f}"]
          for i, r in enumerate(brows)])
+FFR = B["femffusion_data_rows"]
+R.table("biblis_ff.tex", "|r|r|r|r|r|r|",
+        ["cells/assy.", "$k$", "shift (pcm)", "vs 1.025258 (pcm)", "max $|\\Delta P|$",
+         "RMS $\\Delta P$"],
+        [[r["r"], f"{r['k']:.6f}", vv.f(r["dk_vs_published_data_pcm"], 2),
+          vv.f(r["err_pcm_vs_femffusion"], 2), f"{100 * r['power_max_rel_pub']:.3f}\\%",
+          f"{100 * r['power_rms_rel_pub']:.3f}\\%"] for r in FFR])
 
 # -------------------------------------------------------------------- IAEA
 irows = I["rows"]
@@ -98,6 +103,10 @@ R.number("bEightErr", vv.f(next(r for r in brows if r["r"] == 8)["err_pcm"], 1))
 R.number("bOrder", vv.f(ordk[-2], 2))
 R.number("bOrderLast", vv.f(ordk[-1], 2))
 R.number("bPowEight", f"{100 * next(r for r in brows if r['r'] == 8)['_max']:.2f}")
+R.number("bPowFinestMax", f"{100 * brows[-1]['_max']:.3f}")
+R.number("bPowFinestRms", f"{100 * brows[-1]['_rms']:.3f}")
+R.number("bDataShift", vv.f(np.mean([r["dk_vs_published_data_pcm"] for r in FFR]), 1))
+R.number("bFFSixteenErr", vv.f(next(r for r in FFR if r["r"] == 16)["err_pcm_vs_femffusion"], 1))
 R.number("iFinestR", fin)
 R.number("iFinestErr", vv.f((GPU[fin]["k"] - K_FF) * 1e5, 2))
 R.number("iFinestMax", f"{100 * GPU[fin]['_max']:.2f}")
@@ -116,7 +125,7 @@ R.write_numbers()
 fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.5))
 ax = axs[0]
 ax.loglog([r["r"] for r in brows], [abs(r["err_pcm"]) for r in brows], "o-", color=vv.C["blue"],
-          label="BIBLIS-2D (vs FEMFFUSION limit)")
+          label="BIBLIS-2D (vs published 1.02511)")
 gr = list(GPU)
 ax.loglog(gr, [abs(GPU[r]["k"] - K_FF) * 1e5 for r in gr], "s-", color=vv.C["red"], mfc="white",
           label="IAEA-3D, GH200 (stored)")
@@ -127,9 +136,9 @@ ax.loglog(x, 2 * abs(brows[-1]["err_pcm"]) * (x / 32.0) ** -2, "k:", lw=0.8, lab
 ax.set(xlabel="cells per assembly / node side", ylabel="$|k - k_{\\rm ref}|$ (pcm)", title="Eigenvalue")
 ax.legend(fontsize=7)
 ax = axs[1]
-ax.loglog([r["r"] for r in brows[:-1]], [100 * r["_max"] for r in brows[:-1]], "o-", color=vv.C["blue"],
-          label=f"BIBLIS max (vs $r={brows[-1]['r']}$)")
-ax.loglog([r["r"] for r in brows[:-1]], [100 * r["_rms"] for r in brows[:-1]], "o--", color=vv.C["blue"],
+ax.loglog([r["r"] for r in brows], [100 * r["_max"] for r in brows], "o-", color=vv.C["blue"],
+          label="BIBLIS max (vs published)")
+ax.loglog([r["r"] for r in brows], [100 * r["_rms"] for r in brows], "o--", color=vv.C["blue"],
           mfc="white", label="BIBLIS RMS")
 ax.loglog(gr, [100 * GPU[r]["_max"] for r in gr], "s-", color=vv.C["red"], label="IAEA max (vs FEMFFUSION)")
 ax.loglog(gr, [100 * GPU[r]["_rms"] for r in gr], "s--", color=vv.C["red"], mfc="white", label="IAEA RMS")
@@ -154,14 +163,13 @@ def quarter_map(ax, val, title, cmap, fmt, vmin=None, vmax=None, fuel=None):
 
 
 fig, axs = plt.subplots(1, 3, figsize=(11.5, 4.0))
-quarter_map(axs[0], bfine, f"BIBLIS assembly power, $r={brows[-1]['r']}$", "YlOrRd", lambda v: f"{v:.3f}")
+quarter_map(axs[0], bpub, "BIBLIS assembly power, published (PANIC)", "YlOrRd", lambda v: f"{v:.3f}")
 b8 = np.array(next(r for r in brows if r["r"] == 8)["assembly_power"], float)
-b2 = np.array(next(r for r in brows if r["r"] == 2)["assembly_power"], float)
-for ax, a, lab in ((axs[1], b2, "2"), (axs[2], b8, "8")):
-    err = 100 * (a - bfine) / bfine
+for ax, a, lab in ((axs[1], b8, "8"), (axs[2], bfine, str(brows[-1]["r"]))):
+    err = 100 * (a - bpub) / bpub
     lim = np.nanmax(np.abs(err))
-    im = quarter_map(ax, err, f"error (%), $r={lab}$ vs $r={brows[-1]['r']}$", "RdBu_r",
-                     lambda v: f"{v:+.1f}" if abs(v) >= 1 else f"{v:+.2f}", -lim, lim)
+    im = quarter_map(ax, err, f"error (%), GARNET $r={lab}$ vs published", "RdBu_r",
+                     lambda v: f"{v:+.2f}", -lim, lim)
 R.save_fig(fig, "biblis_maps")
 
 # IAEA: axially integrated radial node power, reference and errors

@@ -41,8 +41,23 @@ LANGENBUCH_KINETICS = Kinetics(
 )
 
 # Literature reference: relative power peaks ~1.6x near t = 21 s
-# (bank-1 withdrawal), then falls as bank 2 inserts.
+# (bank-1 withdrawal), then falls as bank 2 inserts. (Approximate; the
+# tabulated trace below has 1.669 at t = 20 s.)
 PEAK_REFERENCE = (21.0, 1.6)
+
+# Published LMW total-power trace, relative to t = 0: QUANDRY (analytic nodal,
+# 10 x 10 x 10 cm nodes; K.S. Smith, MIT thesis, 1979), as tabulated in
+# K. Valavi et al., Radiation Physics and Engineering 2(3), 9-15 (2021), Table 7
+# "Reference" column (open access, rpe.kntu.ac.ir). Same rod programme as here
+# (bank 1 out at 3 cm/s for 0 <= t <= 26.666 s, bank 2 in at 3 cm/s for
+# 7.5 <= t <= 47.5 s); static k of that reference 0.99966 (their Table 6).
+# Secondary transcription: Smith's thesis (dspace.mit.edu, handle 1721.1/15979)
+# was not retrievable automatically. Not yet a test target: GARNET's stored
+# traces (benchmark-results/vv-twigl-langenbuch) differ from it by -4.4 % at
+# 20 s / +16 % at 60 s with 20 cm cells and +1.1 % / +4.4 % with 10 cm cells,
+# i.e. the coarse-mesh error dominates and finer meshes are needed first.
+POWER_REFERENCE_QUANDRY = {0.0: 1.000, 5.0: 1.114, 10.0: 1.313, 20.0: 1.669,
+                           30.0: 1.340, 40.0: 0.793, 50.0: 0.494, 60.0: 0.379}
 
 # (sigma_tr, sigma_a, nu_sigma_f) per group; sigma_12 is the downscatter.
 # All digits as in FEMFFUSION's examples/3D_Langenbuch/3D_Langenbuch.xsec.

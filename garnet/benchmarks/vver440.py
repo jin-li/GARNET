@@ -30,6 +30,20 @@ HEX_PITCH = 14.7  # cm, flat-to-flat / centre-to-centre
 VVER_KINETICS = Kinetics(velocities=[1.25e7, 2.5e5], beta=[0.0065], decay=[0.07841])
 
 # FEMFFUSION 2D diffusion reference eigenvalue for this core.
+# Provenance (searched 2026-12-04): the value enters the repository in its first
+# commit (c3b3733, 2026-07-08) labelled only "FEMFFUSION FE3 diffusion"; no run
+# record, element degree or refinement is stored. It is not in the FEMFFUSION
+# repository (examples/2D_VVER440 ships no output; README and src/test.cc give no
+# 2D VVER-440 eigenvalue) nor in the FEMFFUSION Validation Report (2022), which
+# covers only the 3D AER VVER-440. Most likely (inferred, unverified) it is a run
+# of FEMFFUSION's examples/2D_VVER440/2D_VVER440_FE3.prm: FE degree 3,
+# N_Refinements 0, vacuum BC, EPS_Tolerance 5e-4 on the VVER440.msh mesh. The
+# PARCS deck in the same FEMFFUSION folder is a different model (other cross
+# sections, albedo 0.5; k = 1.009703 in its stored output) and is no check.
+# Published Chao & Shatilla (1995) results are not openly available, and the
+# FEMFFUSION map's materials 6-8 (near-copies of 2/1/5) suggest an adapted case,
+# so no published k or assembly powers are used here. GARNET's tri-mesh ladder
+# extrapolates to +2.6 pcm from this value (benchmark-results/vv-vver440).
 K_REFERENCE = 1.00349
 
 # Row-staggered (offset) assembly map; "." is outside the core.

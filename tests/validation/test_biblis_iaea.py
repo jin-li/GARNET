@@ -1,9 +1,12 @@
 """BIBLIS (2D vacuum) and IAEA (3D albedo) diffusion benchmarks.
 
 These exercise the Robin/albedo boundary term and the active-cell mask for
-non-rectangular cores, and check k_eff (and IAEA-3D node powers) against
-FEMFFUSION's converged FE3 diffusion results. Mesh ladders and the stored GH200
-IAEA ladder (r <= 28): benchmark-results/vv-biblis-iaea/.
+non-rectangular cores. BIBLIS (default data = the published specification)
+k and assembly powers are checked against the published PANIC reference, and
+BIBLIS with FEMFFUSION's own cross sections (xs="femffusion") against
+FEMFFUSION's converged FE3 k; IAEA-3D k and node powers against FEMFFUSION's
+FE3 results. Mesh ladders and the stored GH200 IAEA ladder (r <= 28):
+benchmark-results/vv-biblis-iaea/.
 """
 
 import json
@@ -14,7 +17,12 @@ import pytest
 
 from garnet import DiffusionEigenSolver
 from garnet.benchmarks import build_biblis, build_iaea
+from garnet.benchmarks.biblis import K_FEMFFUSION as BIBLIS_K_FEMFFUSION
+from garnet.benchmarks.biblis import K_PUBLISHED as BIBLIS_K_PUBLISHED
 from garnet.benchmarks.biblis import K_REFERENCE as BIBLIS_K_REFERENCE
+from garnet.benchmarks.biblis import (SIGMA_A2_MAT1_FEMFFUSION,
+                                      SIGMA_A2_MAT1_PUBLISHED,
+                                      assembly_power_published)
 from garnet.benchmarks.iaea import K_FEMFFUSION_FE3 as IAEA_K_FEMFFUSION_FE3
 
 TOL = dict(tol_k=1e-8, tol_source=1e-7)
@@ -35,20 +43,124 @@ def test_biblis_geometry():
     assert np.array_equal(m, m[:, ::-1]) and np.array_equal(m, m.T)
 
 
-def test_biblis_keff_converges_to_femffusion_reference():
-    # K_REFERENCE is the extrapolated FEMFFUSION FE3 diffusion limit,
-    # 1.025258 +- 0.5 pcm. The cell-centred FV error is +341 / +72 / +14 pcm at
-    # 2 / 4 / 8 cells per assembly (second order from above), so the 8-cell
-    # mesh must sit within 30 pcm and closer than the 4-cell one. Shown to fail
-    # with the old 1.0287 constant and with a 0.3 % thermal-absorption error in
-    # one fuel. It cannot see boundary or face-mean defects: the reflector screens
-    # the boundary (vacuum vs reflective moves k by 3 pcm) and all compositions
-    # share nearly the same D; tests/verification covers those.
-    k = {c: _solve(build_biblis(cells_per_assembly=c)) for c in (4, 8)}
+def test_biblis_cross_section_options():
+    # Default = published specification; "femffusion" differs from it in
+    # material 1's thermal absorption only (FEMFFUSION's biblis.xsec digit swap).
+    assert BIBLIS_K_REFERENCE == BIBLIS_K_PUBLISHED == 1.02511
+    assert BIBLIS_K_FEMFFUSION == 1.025258
+    pub, ff = build_biblis(1), build_biblis(1, xs="femffusion")
+    assert pub.materials[1].sigma_a[1] == SIGMA_A2_MAT1_PUBLISHED == 0.0750580
+    assert ff.materials[1].sigma_a[1] == SIGMA_A2_MAT1_FEMFFUSION == 0.0750058
+    for i, (a, b) in enumerate(zip(pub.materials, ff.materials)):
+        for f in ("diffusion", "sigma_a", "nu_sigma_f", "sigma_s", "chi"):
+            x, y = np.asarray(getattr(a, f)), np.asarray(getattr(b, f))
+            same = x == y
+            if i == 1 and f == "sigma_a":
+                assert same.tolist() == [True, False]
+            else:
+                assert same.all(), (i, f)
+    with pytest.raises(ValueError):
+        build_biblis(1, xs="xsec")
+
+
+def test_biblis_femffusion_data_converges_to_femffusion_reference():
+    # Like with like: FEMFFUSION's own cross sections (xs="femffusion") against
+    # its extrapolated FE3 diffusion limit K_FEMFFUSION = 1.025258 +- 0.5 pcm.
+    # The cell-centred FV error is +341 / +72.3 / +13.8 pcm at 2 / 4 / 8 cells
+    # per assembly (second order from above), so the 8-cell mesh must sit
+    # within 30 pcm and closer than the 4-cell one. Shown to fail with the old
+    # 1.0287 constant, with a 0.3 % thermal-absorption error in one fuel, and
+    # with the default (published) data, whose material-1 Sigma_a2 moves k by
+    # -15.3 pcm (r = 8: -1.5 pcm, below zero). It cannot see boundary or
+    # face-mean defects: the reflector screens the boundary (vacuum vs
+    # reflective moves k by 3 pcm) and all compositions share nearly the same
+    # D; tests/verification covers those.
+    k = {c: _solve(build_biblis(cells_per_assembly=c, xs="femffusion")) for c in (4, 8)}
     assert all(r.converged for r in k.values())
-    err = {c: k[c].k_eff - BIBLIS_K_REFERENCE for c in k}
+    err = {c: k[c].k_eff - BIBLIS_K_FEMFFUSION for c in k}
     assert 0.0 < err[8] < 3e-4
     assert err[8] < err[4] / 3.0
+
+
+
+# Published BIBLIS reference: k = 1.02511 and the octant assembly-power map of
+# the analytic nodal code PANIC (4 x 4 nodes/assembly) as given in Cherezov et
+# al., Ann. Nucl. Energy 206 (2024) 110575, Fig. 2 (see garnet.benchmarks.biblis).
+# It uses the benchmark's material-1 Sigma_a2 = 0.0750580: the default data.
+# Measured cell-centred FV errors (CPU, this file's TOL, re-measured
+# 2026-12-04 with the published data as default): r -> (dk pcm vs
+# 1.02511, max |dP| %, RMS dP %) over the 193 fuel assemblies. At r = 32 (37 s,
+# not run here) they are +0.54 pcm, 0.116 %, 0.055 %: GARNET converges onto the
+# published solution to within the reference's own 3-decimal rounding (<= 0.09 %).
+BIBLIS_MEASURED = {8: (13.32, 0.721, 0.379), 16: (2.54, 0.344, 0.163)}
+BIBLIS_K_BAND_PCM = 3.0   # 1/5 of the 15 pcm material-1 Sigma_a2 discrepancy
+BIBLIS_MAX_BAND = 0.1     # %-points
+BIBLIS_RMS_BAND = 0.05    # %-points
+
+
+def _biblis_power_errors(r, reference=None, **build_kw):
+    """(dk pcm vs K_PUBLISHED, max |dP| %, RMS dP %) for BIBLIS at r cells/assembly.
+
+    Assembly power = nuSigma_f-weighted reaction rate per assembly (nu is 2.47
+    in every fuel, so this is the fission power), normalised to mean 1 over the
+    193 fuel assemblies, the reference's normalisation.
+    """
+    ref = BIBLIS_PUBLISHED_POWER if reference is None else reference
+    p = build_biblis(cells_per_assembly=r, **build_kw)
+    res = _solve(p)
+    assert res.converged
+    w = np.stack([np.asarray(m.nu_sigma_f) for m in p.materials])
+    dens = np.einsum("g...,...g->...", res.flux_numpy, w[p.material_map])[:, :, 0]
+    node = dens.reshape(17, r, 17, r).sum(axis=(1, 3))
+    fuel = ~np.isnan(ref)
+    node = node / node[fuel].mean()
+    rel = (node[fuel] - ref[fuel]) / ref[fuel]
+    return ((res.k_eff - BIBLIS_K_PUBLISHED) * 1e5, 100 * np.abs(rel).max(),
+            100 * np.sqrt(np.mean(rel ** 2)))
+
+
+BIBLIS_PUBLISHED_POWER = assembly_power_published()
+
+
+def test_biblis_published_reference_map():
+    ref = BIBLIS_PUBLISHED_POWER
+    fuel = ~np.isnan(ref)
+    base = build_biblis(1).material_map[:, :, 0]
+    # The 193 reference positions are exactly the non-reflector cells of the map.
+    assert int(fuel.sum()) == 193
+    assert np.array_equal(fuel, (base > 0) & (base != 3))
+    assert np.array_equal(ref[fuel], ref.T[fuel]) and np.array_equal(ref[fuel], ref[::-1][fuel])
+    assert abs(ref[fuel].mean() - 1.0) < 2e-4             # 1.00012 (3-decimal rounding)
+
+
+def test_biblis_keff_and_assembly_power_vs_published():
+    """BIBLIS at r = 8 and 16 cells/assembly (~4 s on one CPU thread) against
+    the published PANIC k and assembly powers, with the default (published)
+    cross sections. Pins the measured FV error with bands well below the effect
+    of a real defect, plus the convergence trend (errors drop >= 2x from r = 8
+    to 16).
+
+    Broken on purpose (k shift and power errors at r = 8 / 16; each fails):
+    FEMFFUSION's material-1 Sigma_a2 0.0750058 in the default _XS (the data
+    before 2026-12-04): dk 13.3 -> 28.6 / 2.5 -> 17.8 pcm, RMS 0.379 -> 0.443 /
+    0.163 -> 0.257 %; reflector Sigma_a2 +2 %:
+    -2.8 / -3.2 pcm, max 0.72 -> 0.93 / 0.34 -> 0.58 %; periphery fuel 4
+    Sigma_tr1 +1 %: +10.8 pcm, max -> 1.03 / 0.71 %; centre assembly 1 -> 8:
+    -32.7 pcm, max -> 16.4 %; reference map rolled one row: max -> 100 %; two
+    adjacent reference entries swapped: max -> 13.4 / 13.1 %. Not visible (still
+    passes): fuel-1 Sigma_tr2 +0.3 % (+0.03 pcm, +0.005 %-pt: all fuels share
+    nearly the same D) and a transposed reference (the map is octant-symmetric).
+    """
+    res = {}
+    for r in (8, 16):
+        dk, pmax, prms = _biblis_power_errors(r)
+        k_meas, max_meas, rms_meas = BIBLIS_MEASURED[r]
+        assert abs(dk - k_meas) < BIBLIS_K_BAND_PCM, (r, dk)
+        assert abs(pmax - max_meas) < BIBLIS_MAX_BAND, (r, pmax)
+        assert abs(prms - rms_meas) < BIBLIS_RMS_BAND, (r, prms)
+        res[r] = (dk, pmax, prms)
+    assert 0.0 < res[16][0] < res[8][0] / 3.0
+    assert res[16][1] < 0.6 * res[8][1] and res[16][2] < 0.6 * res[8][2]
 
 
 def _iaea_errors(r):

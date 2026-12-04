@@ -49,7 +49,14 @@ benchmark jobs are prepared in
 
 ## Reconstructing the example
 
-[Paper](https://doi.org/10.1016/j.anucene.2016.06.023), [open author manuscript](https://riunet.upv.es/bitstreams/2b913a56-bea8-4c47-8d0d-4bd409d79458/download).
+[Paper](https://doi.org/10.1016/j.anucene.2016.06.023), [open author manuscript](https://riunet.upv.es/bitstreams/2b913a56-bea8-4c47-8d0d-4bd409d79458/download)
+(A. Bernal-García, J.E. Román, R. Miró, G. Verdú, "Assembly discontinuity
+factors for the neutron diffusion equation discretized with the finite volume
+method. Application to BWR", Ann. Nucl. Energy 97 (2016) 76–85; record
+riunet.upv.es/handle/10251/81249). A map check on 2026-12-04 was not possible:
+RiuNet and CORE answer automated requests with a bot check, so the manuscript
+needs a manual download, and no other open copy, thesis or input deck with the
+map was found.
 The example uses the six materials in Table 1, 20 cm base cells, 10 axial
 levels, 1,170 active nodes, zero-flux exterior faces, and the two-group
 production/scattering equations of Eq. 3. The default lateral ADFs are the
