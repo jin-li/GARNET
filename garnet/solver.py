@@ -629,7 +629,9 @@ class _PowerIterationSolver:
         collapses the slow modes into a handful. ``anderson_depth`` <= 1 recovers
         the plain power iteration; the converged eigenpair is identical either way.
         If Anderson keeps restarting without progress (a map made noisy by its
-        inner solves) the loop falls back to plain power iteration.
+        inner solves) the loop first tightens the inner tolerance a decade and
+        restarts Anderson; only if that stalls too does it fall back to plain
+        power iteration.
 
         Stopping test: with Anderson it is on the per-outer change (|dk|,
         src_err). Plain power iteration (anderson_depth <= 1, and always for
@@ -754,9 +756,17 @@ class _PowerIterationSolver:
         hist = []                                # (fsrc_in, raw_iterate) for Anderson
         # Anderson safeguard: restarts that make no progress (the source error
         # at a restart not at least halved since the previous restart) mean the
-        # map is too noisy for extrapolation; after a few the outer loop falls
-        # back to plain power iteration, which always converges.
+        # map is too noisy for extrapolation. The first time a few pile up,
+        # the inner solves are tightened a decade (inner_scale) and Anderson
+        # gets a fresh start; if it stalls again the outer loop falls back to
+        # plain power iteration, which always converges. Going straight to
+        # plain power cost IAEA-3D SDP3 (albedo faces: non-symmetric Robin
+        # block on GMRES, whose rtol-level error bumps src_err by ~1.2x every
+        # third outer) 877 outers at the default tolerance and 1434 at
+        # tol_k=1e-11, against 51 and 73 with the tightened inners. Runs that
+        # never stall are unchanged.
         restart_err, stalled_restarts = None, 0
+        inner_scale, inner_tightened = self._inner_rtol_scale, False
         # Plain power iteration contracts the error by the dominance ratio rho
         # per outer, so the error left after a step of size src_err is
         # ~ src_err * rho / (1 - rho): the step alone overstates convergence by
@@ -772,8 +782,9 @@ class _PowerIterationSolver:
             # Inner tolerance tracks the *outer residual* (src_err): cheap early,
             # tight late. Not tied to tol_source (that pinned the inner solve loose
             # when converging on k alone, stalling k and letting Anderson drift).
-            # A non-monotone inner solver (BiCGStab) runs a decade tighter.
-            rtol = max(self._inner_rtol_scale * min(1e-3, 0.1 * src_err),
+            # A non-monotone inner solver (BiCGStab) runs a decade tighter, and
+            # so does any solve after the Anderson safeguard tightened it.
+            rtol = max(inner_scale * min(1e-3, 0.1 * src_err),
                        inner_rtol_floor)
             fsrc_in = fsrc                       # this iteration's input (for Anderson)
 
@@ -799,7 +810,7 @@ class _PowerIterationSolver:
                 lam_s = 1.0 / k_s
                 if outer == 2:
                     hist = []                    # the map changed: fresh Anderson history
-                rtol = max(self._inner_rtol_scale * min(shifted.rtol_cap, 0.1 * src_err),
+                rtol = max(inner_scale * min(shifted.rtol_cap, 0.1 * src_err),
                            inner_rtol_floor)
                 state, n_mg = shifted.solve(state, fsrc, lam - lam_s, lam_s, rtol)
                 mg_total += n_mg
@@ -901,8 +912,12 @@ class _PowerIterationSolver:
                 else:
                     stalled_restarts = 0
                 restart_err = src_err
-                if stalled_restarts >= 3:
-                    anderson_depth = 1                    # noisy map: plain power
+                if stalled_restarts >= 3 and not inner_tightened:
+                    inner_scale *= 0.1                    # noisy map: tighter inners,
+                    inner_tightened = True                # fresh safeguard count
+                    restart_err, stalled_restarts = None, 0
+                elif stalled_restarts >= 3:
+                    anderson_depth = 1                    # still noisy: plain power
             if anderson_depth > 1:
                 hist.append((fsrc_in, raw_fission_source))
                 if len(hist) > anderson_depth:

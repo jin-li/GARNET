@@ -4,6 +4,11 @@
   BiCGStab's irregular inner error used to poison the Anderson history
   (BIBLIS: NOT converged after 2000 outers); the default is now GMRES and an
   explicit BiCGStab gets a tighter inner tolerance.
+* When Anderson restarts keep stalling (a map made noisy by its inner
+  solves), the outer loop first tightens the inner tolerance a decade and only
+  then falls back to plain power iteration. IAEA-3D SDP3 (albedo faces, the
+  non-symmetric Robin block on GMRES) used to fall straight back after 18
+  outers: 877 outers at the default tolerance and 1434 at tol_k=1e-11.
 * Plain power iteration (and the adjoint, which always runs it) stops on an
   error bound, not on the per-outer step: the step understates the error by
   1/(1 - dominance ratio).
@@ -16,6 +21,7 @@ import pytest
 
 from garnet import Grid, Material, SDP3EigenSolver
 from garnet.benchmarks.biblis import build_biblis
+from garnet.benchmarks.iaea import build_iaea
 from garnet.materials import PWR_TWO_GROUP
 from garnet.solver import DiffusionEigenSolver, SP3EigenSolver
 
@@ -42,6 +48,28 @@ def test_default_sdp3_converges_on_vacuum_bounded_core(biblis):
 def test_explicit_bicgstab_sdp3_keeps_anderson_working(biblis):
     r = _sdp3(biblis, linear_solver="bicgstab").solve(max_outer=200)
     assert r.converged and r.outer_iterations < 60, r
+
+
+# Wielandt-shifted (0.1, fixed) IAEA-3D SDP3 k at tol_k=1e-11 (24 outers;
+# benchmark-results/vv-eigen-solvers, 2026-12-04).
+IAEA_SDP3_K = 1.032772778376973
+
+
+@pytest.mark.parametrize("tol,max_outers", [
+    ({}, 100),                                                     # was 877
+    (dict(tol_k=1e-11, tol_source=1e-9, inner_rtol_floor=1e-12), 150),  # was 1434
+], ids=["default", "tight"])
+def test_sdp3_anderson_survives_noisy_inner_solves(tol, max_outers):
+    # Measured with the inner-tightening safeguard: 51 / 73 outers. The plain
+    # power fallback would need ~900-1400, so max_outer=300 makes a regression
+    # fail fast (not converged) instead of taking 25 s.
+    p = build_iaea(1)
+    s = _sdp3(p)
+    assert not all(op.symmetric for op in s.ops)       # the GMRES path
+    r = s.solve(max_outer=300, **tol)
+    assert r.converged and r.outer_iterations < max_outers, r.outer_iterations
+    if tol:
+        assert r.k_eff == pytest.approx(IAEA_SDP3_K, abs=1e-9)
 
 
 def test_plain_power_iteration_stops_on_error_not_step():
