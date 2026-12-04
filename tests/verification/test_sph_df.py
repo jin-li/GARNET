@@ -143,13 +143,28 @@ def test_drum_sectors_are_the_same_regions_on_nested_rasters_and_keep_the_absorb
 
 
 def test_sph_df_reproduces_k_and_rates_where_flux_volume_sph_does_not(case):
+    """Flux-volume SPH alone leaves k off; SPH-DF reproduces k and every rate.
+
+    Measured (refine-4 split-zone nodes, 30 deg, polar arc, 2026-12-04): no SPH
+    +218 pcm, flux-volume SPH +20.49 pcm, SPH-DF 1e-5 pcm. The bound 10 pcm is
+    half the measured flux-volume error, so a 10 pcm drift of that error is
+    tolerated, and it stays six orders above the SPH-DF residual. The cause is
+    the missing boundary factor: flux-volume SPH with the SPH-DF boundary
+    factors held fixed lands on the SPH-DF factors (to 7e-8) and on k (< 1e-4
+    pcm), which is the broken-on-purpose case of the first assertion (it then
+    fails by the whole 10 pcm) and is asserted below.
+    """
     c = case
     fv = sph_correct(c["hm"], c["zones"].region_map, c["rflux"], c["solve"],
                      region_volume=c["rvol"], normalization="flux-volume", tol=1e-8)
-    assert fv.converged and abs(fv.k_eff - c["k"]) > 20e-5          # tens of pcm off
+    assert fv.converged and abs(fv.k_eff - c["k"]) > 10e-5          # 20.5 pcm off
     out = sph_bcf_correct(c["hm"], c["rflux"], c["Jref"], c["solve_bcf"],
                           region_volume=c["rvol"], tol=1e-8, max_iter=400)
     assert out.converged
+    fv_bcf = sph_correct(c["hm"], c["zones"].region_map, c["rflux"],
+                         lambda mats: c["solve_bcf"](mats, out.bcf)[:2],
+                         region_volume=c["rvol"], normalization="flux-volume", tol=1e-8)
+    assert fv_bcf.converged and abs(fv_bcf.k_eff - c["k"]) < 1e-8
     phi, k, leak = c["solve_bcf"](out.corrected_materials, out.bcf)
     assert k == pytest.approx(c["k"], abs=1e-7)
     # every zone's reaction rate, up to the per-group normalization

@@ -12,9 +12,16 @@ The two codes share the noise formulation (critical adjustment, omega = 2*pi*f,
 the identical chi_eff(w), and -- for SP3 -- the coupled Marshak vacuum boundary),
 so they differ only in spatial discretization (garnet cell-centred finite volume
 vs FEMFFUSION continuous-Galerkin finite elements). At the reference 60-cell mesh
-they agree to a fraction of a percent, and the difference falls at ~second order
-under refinement (verified separately at 120 cells: delta-phi L2 diffusion
-4.1e-3 -> 1.0e-3, SP3 3.3e-3 -> 0.8e-3).
+they agree to a fraction of a percent: relative L2 of delta-phi 4.1e-3 / 5.5e-3
+(diffusion, groups 1 / 2) and 3.3e-3 / 5.7e-3 (SP3).
+
+Refining garnet alone (benchmark-results/vv-neutron-noise, 2026-12-04; garnet
+interpolated linearly to the 60 reference points) halves the group-1 L2 to
+2.0e-3 (diffusion) / 9.3e-4 (SP3) at 120 cells, and it then stays flat at 240
+and 480 cells (1.99e-3 / 9.0e-4). The plateau is the discretization error of
+the reference itself, which is a single FEMFFUSION solve on 60 elements, so
+joint convergence of the two codes is NOT demonstrated here; that needs refined
+FEMFFUSION references (120, 240 elements).
 """
 
 import numpy as np
@@ -51,8 +58,9 @@ def test_femffusion_1d_2group_noise(angular):
         rel_l2 = np.linalg.norm(d - ref) / np.linalg.norm(ref)
         assert rel_l2 < 1e-2                        # FV vs FE, 60-cell mesh
         # Peak amplitude and phase at the perturbation cell -- the source
-        # singularity, where the FV/FE difference is largest (it falls to
-        # <~1% at 120 cells); the smooth-field L2 above is the tight metric.
+        # singularity, where the FV/FE difference is largest (measured at 60
+        # cells: up to 2.3% amplitude, 0.04 deg; at 120 cells 0.3-1.2%, then
+        # flat for the same reason as the L2); the L2 above is the tight metric.
         ip = int(np.argmax(np.abs(ref)))
         assert abs(abs(d[ip]) / abs(ref[ip]) - 1.0) < 0.03
         assert abs(np.degrees(np.angle(d[ip] / ref[ip]))) < 0.1

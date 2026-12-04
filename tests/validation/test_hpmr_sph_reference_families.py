@@ -11,34 +11,40 @@ field.
 
 This module checks that each family drives the pipeline to convergence and folds
 its own transport self-shielding into coarse TriDiffusion (fixed-k SPH, the
-vacuum-facing Be reflector uncorrected, as in tests/validation/test_hpmr_sph.py),
-and that the three families yield SPH factors that agree with one another far
-more tightly than they depart from 1 (they are all transport, differing only
-in angular order). The companion example
-``examples/hpmr_sph_reference_families.py`` prints the full comparison table.
+vacuum-facing Be reflector uncorrected), with the assertions of
+tests/validation/test_hpmr_sph.py (``check_sph``): reaction rates of the
+corrected regions from a re-solve with the returned materials, the uncorrected
+reflector's rates, the gauge-invariant factor ratios, the per-group level and
+the absorber's thermal factor. Both drum states are tested. The three families
+must also yield absorber factors that agree with one another far more tightly
+than they depart from 1 (they are all transport, differing only in angular
+order). The companion example ``examples/hpmr_sph_reference_families.py`` prints
+the full comparison table.
 
-The arc is the exact-area polar absorber, volume-mixed into the drum cells (see
-tests/validation/test_hpmr_sph.py for the measured raster-vs-polar values).
-Measured at refine 4, drums in, SP3/SDP1/SDP2: diffusion gap -43.5/-43.3/-41.4
-pcm (raster: -62.1/-63.5/-62.3), absorber thermal factor 0.735/0.728/0.728
-(raster 0.760/0.752/0.753), largest other deviation 0.082/0.086/0.088 (raster
-0.081/0.085/0.088).
+The arc is the exact-area polar absorber, volume-mixed into the drum cells.
+Measured at refine 4, SP3/SDP1/SDP2:
+  drums in:  diffusion gap -43.5/-43.3/-41.4 pcm, absorber thermal factor
+             0.7354/0.7282/0.7281, ratio to fuel 0.801/0.797/0.798, largest
+             non-absorber ratio deviation 0.067/0.072/0.075, fuel level
+             (1.067, 0.918)/(1.070, 0.914)/(1.072, 0.912);
+  drums out: diffusion gap +53.4/+57.0/+59.2 pcm, absorber thermal factor
+             0.7325/0.7294/0.7327, ratio 0.817/0.817/0.823, non-absorber ratio
+             deviation 0.076/0.081/0.083, fuel level (1.063, 0.897)/
+             (1.067, 0.893)/(1.068, 0.891).
+Uncorrected Be reflector thermal rate 1.1-1.2 % (in) / 2.1 % (out) off.
+The former |mu - 1| < 0.1 bound failed drums out for all three families
+(0.103/0.107/0.109) only through the per-group level; see test_hpmr_sph.py.
 
-Marked slow: three full-core transport solves plus three Newton-iterated
-sequences of diffusion solves. Run with ``pytest -m slow``.
+Marked slow: six full-core transport solves plus six Newton-iterated sequences
+of diffusion solves (~40 s in all on one CPU thread). Run with
+``pytest -m slow``.
 """
 import numpy as np
 import pytest
 
-from garnet import (TriDiffusionEigenSolver, TriSDP1EigenSolver,
-                   TriSDP2EigenSolver, TriSP3EigenSolver,
-                   flux_weighted_homogenize, region_average, sph_correct)
-from garnet.benchmarks.hpmr import (CENTRAL, DRUM_ABSORBER, DRUM_BE, FUEL,
-                                    build_hpmr2d)
-
-TIGHT = dict(tol_k=1e-9, tol_source=1e-8)
-# corrected regions: everything but the void and the vacuum-facing Be reflector
-INTERIOR = (FUEL, CENTRAL, DRUM_BE, DRUM_ABSORBER)
+from garnet import TriSDP1EigenSolver, TriSDP2EigenSolver, TriSP3EigenSolver
+from garnet.benchmarks.hpmr import DRUM_ABSORBER, build_hpmr2d
+from test_hpmr_sph import check_sph, run_sph
 
 # The three matched-DoF transport references SPH can fold into diffusion.
 REFERENCE_FAMILIES = {
@@ -46,84 +52,45 @@ REFERENCE_FAMILIES = {
     "SDP1": TriSDP1EigenSolver,
     "SDP2": TriSDP2EigenSolver,
 }
-
-
-def _run_sph(problem, reference_cls):
-    """Full SPH pipeline on the HP-MR from one transport reference family.
-
-    Returns (reference_k, corrected_k, factors, converged): the reference
-    eigenvalue, the SPH-corrected coarse-diffusion eigenvalue, the per-material
-    SPH factors, and whether the factor solve converged.
-    """
-    p = problem
-    dV = p.grid.cell_volume
-    common = dict(active=p.active, mask_bc=p.mask_bc)
-    mix = dict(mix_material=p.mix_material, mix_weight=p.mix_weight)   # polar arc
-
-    ref = reference_cls(p.grid, p.materials, p.material_map, **common,
-                        **mix).solve(**TIGHT)
-    assert ref.converged, f"{reference_cls.__name__} reference did not converge"
-
-    region = p.material_map                       # one region per material type
-    hmats, rflux, _ = flux_weighted_homogenize(
-        ref.flux_numpy, p.materials, p.material_map, region, cell_volume=dV, **mix)
-
-    def coarse_solve(materials):
-        r = TriDiffusionEigenSolver(p.grid, materials, region, **common,
-                                    **mix).solve(**TIGHT)
-        return region_average(r.flux_numpy, region, cell_volume=dV, **mix), r.k_eff
-
-    out = sph_correct(hmats, region, rflux, coarse_solve, normalization="none",
-                      k_ref=ref.k_eff, tol=1e-7,
-                      sph_regions=np.isin(np.arange(len(hmats)), INTERIOR))
-    return ref.k_eff, out.k_eff, out.factors, out.converged
+STATES = {"in": 0.0, "out": 180.0}       # drums inserted / withdrawn
+# measured absorber thermal factor (refine 4, polar arc), see the docstring
+ABSORBER_THERMAL = {("SP3", "in"): 0.7354, ("SDP1", "in"): 0.7282, ("SDP2", "in"): 0.7281,
+                    ("SP3", "out"): 0.7325, ("SDP1", "out"): 0.7294, ("SDP2", "out"): 0.7327}
 
 
 @pytest.fixture(scope="module")
-def hpmr_inserted():
-    # Drums inserted (angle=0): the arc faces the core, maximal self-shielding
-    # -- the state where the transport-vs-diffusion angular gap is largest.
-    return build_hpmr2d(refine=4, drum_angle_deg=0.0, absorber="polar")
+def sph_runs():
+    """Lazily computed SPH runs, shared by the tests of this module."""
+    problems, runs = {}, {}
+
+    def get(family, state):
+        if (family, state) not in runs:
+            if state not in problems:
+                problems[state] = build_hpmr2d(refine=4, drum_angle_deg=STATES[state],
+                                               absorber="polar")
+            runs[family, state] = run_sph(problems[state], REFERENCE_FAMILIES[family])
+        return runs[family, state]
+    return get
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("state", list(STATES))
 @pytest.mark.parametrize("family", list(REFERENCE_FAMILIES))
-def test_sph_folds_each_transport_family_into_hpmr_diffusion(hpmr_inserted, family):
-    p = hpmr_inserted
-    common = dict(active=p.active, mask_bc=p.mask_bc)
-    dif = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, **common,
-                                  mix_material=p.mix_material,
-                                  mix_weight=p.mix_weight).solve(**TIGHT)
-    assert dif.converged
-
-    ref_k, sph_k, mu, converged = _run_sph(p, REFERENCE_FAMILIES[family])
-
-    gap_dif = abs(dif.k_eff - ref_k) * 1e5        # uncorrected diffusion vs transport
-    gap_sph = abs(sph_k - ref_k) * 1e5            # SPH-corrected diffusion vs transport
-    assert converged
-    assert gap_dif > 30.0                         # diffusion misses the arc self-shielding
-    assert gap_sph < 0.1                          # SPH reproduces this family's eigenvalue
-    # the correction is carried by the absorber's thermal factor
-    assert 1.0 - mu[DRUM_ABSORBER, -1] > 0.15
-    assert np.abs(mu[[FUEL, CENTRAL, DRUM_BE]] - 1.0).max() < 0.1
+def test_sph_folds_each_transport_family_into_hpmr_diffusion(sph_runs, family, state):
+    check_sph(sph_runs(family, state), ABSORBER_THERMAL[family, state])
 
 
 @pytest.mark.slow
-def test_sph_reference_families_agree_on_the_factors(hpmr_inserted):
+@pytest.mark.parametrize("state", list(STATES))
+def test_sph_reference_families_agree_on_the_factors(sph_runs, state):
     # SP3, SDP1 and SDP2 are all transport treatments of the drum arc. With the
     # eigenvalue fixed at each family's own reference, the comparison that is
     # about SPH (not about the references) is the factors: the absorber's
     # correction must agree across families far more tightly than it departs
-    # from 1 (measured, polar arc: thermal 0.728-0.735, a 0.0073 spread on a
-    # 0.27 correction; raster arc: 0.752-0.760, 0.0074 on 0.25).
-    p = hpmr_inserted
-    factors = {}
-    for name, cls in REFERENCE_FAMILIES.items():
-        ref_k, sph_k, mu, converged = _run_sph(p, cls)
-        assert converged
-        factors[name] = mu[DRUM_ABSORBER]
-
-    mu = np.array(list(factors.values()))         # (family, group)
+    # from 1 (measured, polar arc: thermal 0.728-0.735 drums in, a 0.0073
+    # spread on a 0.27 correction; 0.729-0.733 drums out, 0.0033 on 0.27).
+    mu = np.array([sph_runs(name, state).out.factors[DRUM_ABSORBER]
+                   for name in REFERENCE_FAMILIES])          # (family, group)
     spread = (mu.max(axis=0) - mu.min(axis=0)).max()
     correction = np.abs(1.0 - mu).max()
     assert spread < 0.02

@@ -213,7 +213,21 @@ def test_every_pin_lands_in_its_own_fuel_assembly():
 
 
 def test_reconstruction_is_shape_times_form():
-    """P = S x f, with S sampled per pin -- not one scalar per assembly."""
+    """P = S x f, with S sampled per pin -- not one scalar per assembly.
+
+    This checks the reconstruction's construction only, not its accuracy: the
+    11-group pin powers (refine 6, drums out: peak 2.56, min 0.73, tilt up to
+    173 % next to the drums, benchmark-results/vv-hpmr powermap) have no
+    pin-resolved reference in the repository. The pin-resolved S_N references
+    of the SPH audit (build_hpmr2d_pins, sn-p2:4:16 at refine 16, GH200) are
+    kept only as summary statistics (docs/qa/sph_audit_evidence/
+    hpmr_pin_references_net_same_mesh_r16.out, assess_sph_form_functions_g11_p2.out);
+    their per-pin arrays live in the GPU scratch cache. Those statistics put a
+    refine-4 homogenized diffusion node model without SPH at 23.6 % pin RMS /
+    142 % worst pin (drums in) and 4.1 % / 8.8 % (drums out) against S_N.
+    A pin-power accuracy test needs those per-pin reference powers committed
+    (1890 pins per angle).
+    """
     from garnet import TriDiffusionEigenSolver
     from garnet.benchmarks.hpmr_assembly import vtb_pin_lattice
 

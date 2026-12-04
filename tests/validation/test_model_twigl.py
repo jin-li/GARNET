@@ -36,8 +36,14 @@ def _twigl(r=4):
 
 
 def test_twigl_static_eigenvalue_matches_literature():
-    # Published static k = 0.91321; the FV diffusion value converges to it from
-    # below as the mesh refines (2nd order).
+    # Published static k = 0.91321 (5 digits, +-0.5 pcm rounding). Measured FV
+    # error (benchmark-results/vv-twigl-langenbuch/data/twigl.json, 2026-12-04):
+    # h = 8 / 4 / 2 / 1 / 0.5 cm -> +26.3 / -20.9 / -11.0 / -3.4 / -0.9 pcm.
+    # The 8 cm mesh lies on the other side of the reference; from 4 cm on the
+    # error approaches it from below with ratios 1.9, 3.2, 3.7 per halving,
+    # i.e. not yet a clean second-order rate, and the last step is limited by
+    # the reference's own rounding (-0.9 pcm error vs +-0.5 pcm). Checked here:
+    # h = 1 cm within 10 pcm, and closer than h = 4 cm.
     k_coarse = _twigl(2)[0].run(tol_k=1e-9, tol_source=1e-8).k_eff
     k_fine = _twigl(8)[0].run(tol_k=1e-9, tol_source=1e-8).k_eff
     assert k_fine == pytest.approx(0.91321, abs=1e-4)     # within 10 pcm at 1 cm cells
