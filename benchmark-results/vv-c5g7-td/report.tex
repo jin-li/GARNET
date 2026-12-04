@@ -1,0 +1,88 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{C5G7-TD 2D kinetics exercises}
+\input{tables/numbers}
+
+\title{\textbf{C5G7-TD: 2D Time-Dependent C5G7 Exercises}\\
+\large Pin-cell homogenized seven-group diffusion kinetics}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Scope}: behavioural and self-convergence evidence only. The
+  repository stores no published C5G7-TD power trace (the FEMFFUSION SP$_1$
+  reference mentioned in the unit test is not checked in), so no case is
+  compared with an external trace here.
+\item \textbf{Acceptance checks}: \nPass{} of \nChecks{} pass: $t=0$ equals the
+  steady C5G7 builder ($k_0 = \kzero$), the TD0-1 power falls into its
+  prompt-jump bracket, the TD1 cases order as the specification requires, and
+  the TD3-4 moderator dip recovers to below 1.
+\item \textbf{Static worths} of all 17 cases span 25~pcm (TD1-3) to 4130~pcm
+  (TD0-5); the TD1 worths order as the specification states.
+\item \textbf{Cost}: one cell per pin, $51 \times 51 \times 7$ unknowns,
+  takes several seconds per step on one shared CPU thread, so full 10~s
+  traces of all cases at $\Delta t = 0.01$~s were not run (GPU job; see
+  Reproducibility).
+\end{itemize}
+
+\section{Model}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.68\textwidth}|}
+\hline
+Benchmark & OECD/NEA C5G7-TD (Boyarinov, Fomichenko, Hou, Ivanov et al., NEA/NSC/DOC(2016)), 2D exercises TD0--TD3 \\
+Data & C5G7 seven-group XS; 8 delayed families, per-fuel $\beta$, per-material velocities (FEMFFUSION transcription) \\
+\garnet{} & \code{build\_c5g7\_td(case, cells\_per\_pin=1)}: pin-cell volume-homogenized, quarter core with reflective inner faces; \code{TransientSolver}, backward Euler \\
+Rods & guide-tube material $\to (1-f)\,$GT$ + f\,$CR in the moved banks; velocities held at unrodded values (spec.\ Sec.~3.1) \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{Acceptance checks}
+\tablefile{checks.tex}
+
+\section{Static worths}
+\tablefile{static.tex}
+\fig{worth.pdf}{0.62}{Static reactivity at the time of maximum perturbation
+(blue TD0, red TD1, green TD2, orange TD3).}{fig:worth}
+
+\section{Power traces ($\Delta t = 0.1$~s, to 4~s)}
+\tablefile{traces.tex}
+\fig{traces.pdf}{0.98}{Relative core power; grey: perturbation window.}{fig:traces}
+
+\section{Time-step sensitivity (TD1-1, to 2~s)}
+\tablefile{dt.tex}
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{No external reference.} Every number here is \garnet{}
+  against itself; the benchmark's published transport/diffusion traces should
+  be added to the repository before this case counts as validation.
+\item \textbf{Weak acceptance checks.} The prompt-jump bracket spans a factor
+  of 3.9 (0.074--0.287); the TD3-4 dip criterion $P(1) < 0.9$ is met by
+  $P(1) = 0.087$. Neither would catch a worth or kinetics error of tens of
+  percent.
+\item \textbf{Resolution.} One cell per pin (pin-cell homogenized); no
+  spatial refinement was run. The TD0 traces at $\Delta t = 0.1$~s resolve
+  the rod steps with a single backward-Euler step; only the smooth TD1-1 case
+  was checked for time-step convergence.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread on a
+shared host; times are indicative). \code{make data} reruns all cases,
+\code{make} rebuilds this PDF. Unit tests covered:
+\code{tests/validation/test\_c5g7\_td.py}. Full-length traces (all 17 cases,
+10~s, $\Delta t = 0.01$~s) need a GPU:
+\code{python examples/c5g7\_td.py <case> 2 gpu --t-end 10 --dt 0.01}.
+
+\end{document}

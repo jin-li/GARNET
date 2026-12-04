@@ -1,0 +1,15 @@
+{\small
+\begin{tabular}{|l|l|l|c|}
+\hline
+acceptance check (unit test) & measured & criterion &  \\
+\hline
+$t=0$ equals steady C5G7 builder & 1.184902647 vs 1.184902647 & $|\Delta k| \le 10^{-9}$ & \pass \\
+TD0-1: static worth & -2958 pcm & $< -2000$ pcm & \pass \\
+TD0-1: $P(0.2)$ in prompt-jump bracket & 0.1361 in [0.0737, 0.2870] & bracket & \pass \\
+TD0-1: monotone decay & yes &  & \pass \\
+TD1: $P(1)$ ordering (spec Sec.~2.2.2) & 0.9422 $>$ 0.9111 $>$ 0.5504 $>$ 0.5026 $>$ 0.4772 & TD1-3 $>$ -2 $>$ -1 $>$ -4 $>$ -5 & \pass \\
+TD3-4: dip at 1 s & $P(1) = 0.0875$ & $< 0.9$ & \pass \\
+TD3-4: recovery & $P(3) = 0.7723$ & $P(1)+0.05 < P(3) < 1$ & \pass \\
+\hline
+\end{tabular}
+}

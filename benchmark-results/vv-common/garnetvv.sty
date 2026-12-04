@@ -1,0 +1,48 @@
+% Shared layout for GARNET V&V reports (benchmark-results/vv-*).
+% Uses only packages present on both the Merlin login node and a minimal
+% TeX Live: no geometry, fancyhdr, booktabs, xcolor or caption.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{garnetvv}[2026/12/04 GARNET V&V report layout]
+
+\RequirePackage{amsmath}
+\RequirePackage{amssymb}
+\RequirePackage{array}
+\RequirePackage{graphicx}
+\RequirePackage{url}
+% hyperref omitted: the local TeX Live lacks etoolbox.
+\renewcommand{\UrlBreaks}{\do\/\do\_\do\.}
+
+\setlength{\textwidth}{6.4in}
+\setlength{\oddsidemargin}{-0.07in}
+\setlength{\evensidemargin}{-0.07in}
+\setlength{\topmargin}{-0.55in}
+\setlength{\textheight}{9.6in}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\renewcommand{\arraystretch}{1.15}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.75}
+\graphicspath{{figures/}}
+
+% \vvheader{left text}{right text}
+\makeatletter
+\newcommand{\vvheader}[2]{%
+  \def\ps@garnetvv{\def\@oddhead{\small #1\hfil #2}%
+    \def\@evenhead{\@oddhead}\def\@oddfoot{\hfil\thepage\hfil}\def\@evenfoot{\@oddfoot}}%
+  \pagestyle{garnetvv}}
+\makeatother
+
+\newcommand{\garnet}{\texttt{GARNET}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pct}{\,\%}
+\newcommand{\SN}{S$_N$}
+\newcommand{\pass}{\textbf{pass}}
+\newcommand{\fail}{\textbf{FAIL}}
+% A generated table, shrunk to the text width only if it is wider.
+\newcommand{\tablefile}[1]{\begin{center}\resizebox{\ifdim\width>\textwidth\textwidth\else\width\fi}{!}{\input{tables/#1}}\end{center}}
+% \fig{file}{width fraction}{caption}{label}
+\newcommand{\fig}[4]{\begin{figure}[ht]\centering
+  \includegraphics[width=#2\textwidth]{#1}\caption{#3}\label{#4}\end{figure}}

@@ -1,0 +1,79 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:11:48",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "cases": [
+  {
+   "model": "diffusion, Anderson",
+   "dollars": 0.002,
+   "dev": 1.168098950898866e-11,
+   "frozen": 0,
+   "steps": 200,
+   "seconds": 0.6888763250026386
+  },
+  {
+   "model": "diffusion, rebalanced Picard",
+   "dollars": 0.002,
+   "dev": 0.0,
+   "frozen": 0,
+   "steps": 200,
+   "seconds": 0.44907141098519787
+  },
+  {
+   "model": "diffusion, Anderson",
+   "dollars": 0.02,
+   "dev": 1.381572634073791e-11,
+   "frozen": 0,
+   "steps": 200,
+   "seconds": 0.8040806330100168
+  },
+  {
+   "model": "diffusion, rebalanced Picard",
+   "dollars": 0.02,
+   "dev": 0.0,
+   "frozen": 0,
+   "steps": 200,
+   "seconds": 0.9515594340045936
+  },
+  {
+   "model": "SDP1",
+   "dollars": 0.002,
+   "dev": 1.25910393222739e-11,
+   "frozen": 0,
+   "steps": 40,
+   "seconds": 0.5732152340060566
+  },
+  {
+   "model": "SDP3",
+   "dollars": 0.002,
+   "dev": 9.743539308715299e-12,
+   "frozen": 0,
+   "steps": 40,
+   "seconds": 1.4750062770035584
+  },
+  {
+   "model": "SN",
+   "dollars": 0.002,
+   "dev": 1.1456026299816457e-06,
+   "frozen": 0,
+   "steps": 40,
+   "seconds": 8.545834279007977
+  },
+  {
+   "model": "SP3",
+   "dollars": 0.002,
+   "dev": 1.3824719147237374e-11,
+   "frozen": 0,
+   "steps": 40,
+   "seconds": 0.15561227200669236
+  }
+ ]
+}

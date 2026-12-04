@@ -1,0 +1,82 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{VVER-440 2D}
+\input{tables/numbers}
+
+\title{\textbf{VVER-440 2D Hexagonal Core}\\
+\large Triangular-mesh diffusion against the FEMFFUSION reference}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item $k$ approaches the FEMFFUSION diffusion reference 1.00349 from below:
+  \kFirst{} pcm at refine 1 (6 triangles per assembly), \kLast{} pcm at
+  refine \refLast.
+\item Assembly powers at refine \refPrev{} are within \powPrev\pct{} (max) of
+  refine \refLast. This is a self-convergence measure: no reference assembly
+  powers are stored in the repository.
+\item The core map is 60$^\circ$ symmetric, and the bulk $+0.1\$$ step rises
+  monotonically to $P(1\,{\rm s}) = \PEnd$.
+\item Note: \gmshNote.
+\end{itemize}
+
+\section{Problem}
+
+Chao \& Shatilla, NSE 121 (1995): 349 fuel assemblies and a reflector ring,
+14.7~cm pitch, two groups, vacuum boundary; geometry and data transcribed from
+FEMFFUSION \code{examples/2D\_VVER440}. Solved with
+\code{TriDiffusionEigenSolver} on the body-fitted triangular raster
+($6r^2$ triangles per assembly), $\code{tol\_k}=10^{-9}$,
+$\code{tol\_source}=10^{-8}$, one CPU thread. Assembly power is the
+$\nu\Sigma_f$-weighted density averaged over the assembly's triangles,
+normalised to mean 1 over fuel.
+
+\section{Results}
+
+\tablefile{ladder.tex}
+
+\fig{k_transient.pdf}{0.95}{Left: eigenvalue error against refinement. Right:
+the bulk $+0.1\$$ transient of the test suite.}{fig:k}
+
+\fig{maps.pdf}{1.0}{Assembly power at the finest mesh and the error of refine 1
+and of the second-finest mesh against it (grey: reflector).}{fig:maps}
+
+\begin{table}[ht]
+\tablefile{checks.tex}
+\caption{Checks of \code{tests/validation/test\_vver440.py}.}\label{tab:checks}
+\end{table}
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{Convergence order.} The last three refinements give an
+  observed order of only \pObs{}; Richardson extrapolation with it puts
+  \garnet's mesh limit at \kLimit{} pcm from $k_{\rm ref}$. Either the
+  raster still carries a low-order geometric error or the reference is not
+  converged to the pcm level: the provenance of $k_{\rm ref} = 1.00349$
+  (FEMFFUSION element degree and refinement) is not recorded in the
+  repository, and it is quoted to 0.5 pcm.
+\item \textbf{No power reference.} Assembly-power errors are
+  self-convergence against refine \refLast, which is itself not converged.
+\item \textbf{Skipped cases.} The two Gmsh-mesh tests need a FEMFFUSION
+  checkout, which was not present; they were not run.
+\item \textbf{Weak test.} The test accepts $|k - k_{\rm ref}| < 250$ pcm at
+  refine 1 (actual \kFirst{} pcm) and checks no powers.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit}. \code{make data}
+reruns (a few minutes on one thread), \code{make} rebuilds this PDF. Refine
+16 (646k triangles) was not run on the CPU. Test:
+\code{tests/validation/test\_vver440.py}; builder and $k_{\rm ref}$:
+\code{garnet/benchmarks/vver440.py}.
+
+\end{document}

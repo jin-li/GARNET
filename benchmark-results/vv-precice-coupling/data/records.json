@@ -1,0 +1,286 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:23:40",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "default"
+ },
+ "sn_runs": [
+  {
+   "label": "merlin7 CPU, 16 threads",
+   "junit": {
+    "file": "results/precice-validation/out/task0.xml",
+    "host": "cn044",
+    "timestamp": "2026-12-03T14:39:40.168827+01:00",
+    "tests": 5,
+    "failures": 0,
+    "skipped": 0,
+    "seconds": 1211.553,
+    "cases": [
+     {
+      "module": "test_precice_sn_steady",
+      "name": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate",
+      "seconds": 623.215,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_steady",
+      "name": "test_relaxed_implicit_coupling_reaches_the_same_fixed_point",
+      "seconds": 0.047,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_explicit_windows_are_the_in_process_explicit_coupling",
+      "seconds": 555.424,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_implicit_windows_match_the_in_process_implicit_coupling",
+      "seconds": 0.012,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_the_explicit_gap_halves_with_the_window_through_precice",
+      "seconds": 0.009,
+      "status": "passed"
+     }
+    ]
+   },
+   "log": {
+    "file": "results/precice-validation/logs/garnet-cpu-11830821.log",
+    "job": "11830821",
+    "host": "cn044",
+    "env": "{'GARNET_TEST_DEVICE': 'cpu'}",
+    "passed": 5,
+    "total_s": 1211.64,
+    "durations": [
+     {
+      "seconds": 623.05,
+      "phase": "setup",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     },
+     {
+      "seconds": 555.24,
+      "phase": "setup",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     },
+     {
+      "seconds": 0.19,
+      "phase": "call",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     },
+     {
+      "seconds": 0.17,
+      "phase": "call",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     },
+     {
+      "seconds": 0.05,
+      "phase": "call",
+      "test": "test_relaxed_implicit_coupling_reaches_the_same_fixed_point"
+     },
+     {
+      "seconds": 0.01,
+      "phase": "call",
+      "test": "test_implicit_windows_match_the_in_process_implicit_coupling"
+     },
+     {
+      "seconds": 0.01,
+      "phase": "teardown",
+      "test": "test_the_explicit_gap_halves_with_the_window_through_precice"
+     }
+    ],
+    "precice_version": "3.5.0"
+   }
+  },
+  {
+   "label": "merlin7 CPU, 1 thread / process",
+   "junit": null,
+   "log": {
+    "file": "results/precice-validation/logs/garnet-cpu-11831416.log",
+    "job": "11831416",
+    "host": "cn006",
+    "env": "{'GARNET_TEST_DEVICE': 'cpu', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1'}",
+    "passed": 5,
+    "total_s": 435.1,
+    "durations": [
+     {
+      "seconds": 288.89,
+      "phase": "setup",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     },
+     {
+      "seconds": 78.07,
+      "phase": "setup",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     },
+     {
+      "seconds": 0.02,
+      "phase": "call",
+      "test": "test_relaxed_implicit_coupling_reaches_the_same_fixed_point"
+     },
+     {
+      "seconds": 0.02,
+      "phase": "call",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     },
+     {
+      "seconds": 0.01,
+      "phase": "call",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     }
+    ],
+    "precice_version": "3.5.0"
+   }
+  },
+  {
+   "label": "GH200 (GPU)",
+   "junit": {
+    "file": "results/precice-validation/out/task1.xml",
+    "host": "gpu001",
+    "timestamp": "2026-12-03T15:53:22.028539+01:00",
+    "tests": 5,
+    "failures": 0,
+    "skipped": 0,
+    "seconds": 1192.07,
+    "cases": [
+     {
+      "module": "test_precice_sn_steady",
+      "name": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate",
+      "seconds": 187.432,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_steady",
+      "name": "test_relaxed_implicit_coupling_reaches_the_same_fixed_point",
+      "seconds": 0.001,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_explicit_windows_are_the_in_process_explicit_coupling",
+      "seconds": 970.574,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_implicit_windows_match_the_in_process_implicit_coupling",
+      "seconds": 0.001,
+      "status": "passed"
+     },
+     {
+      "module": "test_precice_sn_transient",
+      "name": "test_the_explicit_gap_halves_with_the_window_through_precice",
+      "seconds": 0.002,
+      "status": "passed"
+     }
+    ]
+   },
+   "log": {
+    "file": "results/precice-validation/logs/garnet-gh-498177.log",
+    "job": "498177",
+    "host": "gpu001",
+    "env": "{'GARNET_TEST_DEVICE': 'gpu'}",
+    "passed": 5,
+    "total_s": 1192.1,
+    "durations": [
+     {
+      "seconds": 970.56,
+      "phase": "setup",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     },
+     {
+      "seconds": 187.43,
+      "phase": "setup",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     },
+     {
+      "seconds": 0.01,
+      "phase": "call",
+      "test": "test_explicit_windows_are_the_in_process_explicit_coupling"
+     },
+     {
+      "seconds": 0.01,
+      "phase": "call",
+      "test": "test_one_implicit_window_equals_the_explicit_windows_iterate_by_iterate"
+     }
+    ],
+    "precice_version": "3.5.0"
+   }
+  }
+ ],
+ "hpmr_suite": [
+  {
+   "file": "results/full-suite/out-round1/task7.xml",
+   "host": "gpu002",
+   "timestamp": "2026-12-03T13:53:31.344772+01:00",
+   "tests": 146,
+   "failures": 1,
+   "skipped": 4,
+   "seconds": 52.703,
+   "cases": [
+    {
+     "module": "test_coupled_precice",
+     "name": "tests.validation.test_coupled_precice",
+     "seconds": 0.0,
+     "status": "skipped"
+    }
+   ]
+  },
+  {
+   "file": "results/full-suite/out/task7.xml",
+   "host": "gpu001",
+   "timestamp": "2026-12-03T14:13:44.417005+01:00",
+   "tests": 146,
+   "failures": 0,
+   "skipped": 4,
+   "seconds": 49.752,
+   "cases": [
+    {
+     "module": "test_coupled_precice",
+     "name": "tests.validation.test_coupled_precice",
+     "seconds": 0.0,
+     "status": "skipped"
+    }
+   ]
+  }
+ ],
+ "archived_hpmr": [
+  {
+   "tier": "mapping is the identity",
+   "tests": "data crossing preCICE is bit-exact",
+   "measured": "equal as strings, every iteration",
+   "limit": "exact"
+  },
+  {
+   "tier": "same fixed-point iteration (lockstep)",
+   "tests": "constant relaxation 0.5 both sides, iterate by iterate",
+   "measured": "max |dk| = 5.0e-13 over 33 iterations, same count",
+   "limit": "1e-10"
+  },
+  {
+   "tier": "same fixed point, different accelerator",
+   "tests": "IQN-ILS vs Anderson(5)",
+   "measured": "k within 2e-8; 6 iterations vs 33",
+   "limit": "2e-8, fewer iterations"
+  }
+ ],
+ "archived_sn_steady": {
+  "implicit_iterations": 22,
+  "rollbacks": 21,
+  "explicit_windows": 40,
+  "relaxed_iterations": 38,
+  "relaxed_vs_explicit_T_K": 3.9e-09,
+  "relaxed_vs_explicit_k": 8e-13,
+  "relaxed_second_iterate_gap_K": 3.0,
+  "real_vs_inprocess_K": 3e-12
+ }
+}

@@ -1,0 +1,54 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{Reflected slab}
+\input{tables/numbers}
+
+\title{\textbf{One-Group Reflected Slab}\\
+\large Diffusion eigenvalue and flux against the exact transcendental solution}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item The cell-centred FV eigenvalue converges at second order (observed
+  \ordK) to the exact root of $D_c B\tan(Ba) = (D_r/L)\coth(b/L)$:
+  \errFinest{} pcm at \cellsFinest{} cells.
+\item The flux converges at second order (observed \ordFlux) to the exact
+  $\cos$/$\sinh$ mode, whose flux and current are continuous at the interface.
+\item \code{garnet.Model} and the low-level \code{DiffusionEigenSolver} give
+  the same $k$ (difference \modelDiff).
+\item Reflector savings: \savings{} pcm over the bare half-core.
+\end{itemize}
+
+\section{Problem}
+
+\tablefile{setup.tex}
+
+Lamarsh, \emph{Introduction to Nuclear Reactor Theory}, Ch.~7. The interface
+is placed on a cell edge at every mesh (cell counts multiples of 9), so the
+reference is the same at every refinement. Tolerances $\code{tol\_k} =
+10^{-11}$, $\code{tol\_source} = 10^{-10}$, CPU.
+
+\section{Results}
+
+\tablefile{summary.tex}
+
+\tablefile{ladder.tex}
+
+\fig{slab.pdf}{0.95}{Left: FV flux (cell averages, unit RMS) against the
+exact mode. Right: eigenvalue and maximum flux error against cell size.}{fig:slab}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, seconds).
+\code{make data} reruns, \code{make} rebuilds this PDF from \code{data/}.
+Test: \code{tests/validation/test\_reflected\_slab.py}; problem builder and
+exact eigenvalue: \code{garnet/benchmarks/reflected\_slab.py}.
+
+\end{document}

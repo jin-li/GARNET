@@ -1,0 +1,11 @@
+{\small
+\begin{tabular}{|p{0.22\textwidth}|p{0.27\textwidth}|p{0.27\textwidth}|l|}
+\hline
+tier & what is compared & archived value (docs/coupling.md) & test limit \\
+\hline
+mapping is the identity & data crossing preCICE is bit-exact & equal as strings, every iteration & exact \\
+same fixed-point iteration (lockstep) & constant relaxation 0.5 both sides, iterate by iterate & max $|\Delta k|$ = 5.0e-13 over 33 iterations, same count & 1e-10 \\
+same fixed point, different accelerator & IQN-ILS vs Anderson(5) & k within 2e-8; 6 iterations vs 33 & 2e-8, fewer iterations \\
+\hline
+\end{tabular}
+}

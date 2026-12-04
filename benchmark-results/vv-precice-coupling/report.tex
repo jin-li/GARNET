@@ -1,0 +1,92 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{External coupling through preCICE}
+\input{tables/numbers}
+
+\title{\textbf{Neutronics--Thermal Coupling through preCICE}\\
+\large Test inventory and stored cluster records}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item The preCICE tests launch two real participant processes and compare them
+  with \garnet's in-process coupling. They need \code{pyprecice}, which is
+  installed only in the cluster environments \code{envs/precice} (x86\_64) and
+  \code{envs/precice-aarch64} (GH200). This report collects the stored records;
+  nothing was rerun.
+\item \textbf{S$_N$ toy, steady and transient} (\code{test\_precice\_sn\_*}):
+  all \nSnPassed{} tests pass on a merlin7 CPU node and on a GH200 (preCICE
+  3.5.0, 3~December 2026). One implicit window reproduces 22 explicit windows
+  bit for bit, and relaxed implicit coupling reaches the same fixed point to
+  $4\times10^{-9}$~K.
+\item \textbf{HP-MR diffusion} (\code{test\_coupled\_precice.py}): no stored
+  run record. The test is \emph{skipped} in both stored GH200 full-suite runs
+  (no \code{pyprecice} in that environment). The only numbers are the archived
+  values in \code{docs/coupling.md}: lockstep $\max|\Delta k| = 5\times10^{-13}$
+  over 33 iterations; IQN-ILS 6 iterations against 33.
+\item $^\dagger$ The S$_N$ preCICE tests and \code{examples/precice\_sn} exist
+  on branch \code{time-rollback-coupling}, not on \code{main}; the records were
+  produced from a frozen copy of that branch.
+\end{itemize}
+
+\section{Test inventory}
+
+\tablefile{inventory.tex}
+
+\section{Stored run records}
+
+\subsection*{S$_N$ toy tests (\code{results/precice-validation/})}
+
+\tablefile{sn_runs.tex}
+
+\fig{timing.pdf}{0.72}{Wall time is in the module fixtures, which run the
+participant pairs. With 16 threads per process two participants oversubscribe the CPU node:
+the one-thread rerun takes 435~s against 1212~s. On the GH200 the toy problem
+is too small for the GPU.}{fig:t}
+
+\tablefile{archived_sn.tex}
+
+\subsection*{HP-MR diffusion test (\code{test\_coupled\_precice.py})}
+
+\tablefile{hpmr_suite.tex}
+
+\tablefile{archived_hpmr.tex}
+
+\section*{Review notes}
+
+\begin{itemize}
+\item \textbf{HP-MR preCICE test never recorded.} The lockstep and IQN-ILS
+  numbers in \code{docs/coupling.md} have no stored log or JUnit record, and
+  every stored suite run skipped the module. A cluster run in
+  \code{envs/precice} is needed to confirm it on the current code:\\
+  \code{envs/precice/bin/python -m pytest tests/validation/test\_coupled\_precice.py -o addopts= -rs}
+  (\code{-o addopts=} also selects the slow 3D lockstep case).
+\item \textbf{Numeric outputs not archived.} The S$_N$ records hold pass/fail
+  and durations only. The traces (\code{neutronics.npz}, \code{thermal.npz},
+  CSVs) were written to pytest temporary directories and lost. The archived
+  values above are quoted from the test docstrings. Storing the traces would
+  let this report plot the lockstep and window-convergence data.
+\item \textbf{Branch.} The S$_N$ tests are not on \code{main}. Their record
+  (\code{task2}, one thread) has a log but no \code{task2.xml}.
+\end{itemize}
+
+\section*{Reproducibility}
+
+\code{run\_cases.py} parses the stored records (no computation) into
+\code{data/records.json} (collected \runDate); \code{make} rebuilds the
+tables, figure and this PDF. Sources:
+\code{results/precice-validation/\{out,logs\}} (jobs 11830821, 11831416,
+498177), \code{results/full-suite/\{out,out-round1\}/task7.xml},
+\code{docs/coupling.md} \S6, and the test sources
+\code{tests/validation/test\_coupled\_precice.py} (main),
+\code{test\_precice\_sn\_steady.py} and \code{test\_precice\_sn\_transient.py}
+(\code{time-rollback-coupling}).
+
+\end{document}

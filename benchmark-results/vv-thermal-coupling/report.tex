@@ -1,0 +1,145 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET verification}{Feedback, power edit and thermal coupling}
+\input{tables/numbers}
+
+\title{\textbf{Temperature Feedback and Neutronics--Thermal Coupling}\\
+\large Exact limits, fixed-point convergence, conservation and coupled transients}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Exact identities}: \nIdentPass{} of \nIdent{} hold (power
+  normalization, mixed-cell heat-pipe sinks, energy balance, zero-feedback and
+  zero-power limits, composition of the coupled map).
+\item \textbf{One fixed point, any iteration}: on the HP-MR 2D core, Picard
+  (\itPicard{} iterations), relaxed Picard (\itRelaxed) and Anderson
+  (\itAnderson), cold or warm started, agree to \kSpread{} in $k$. The
+  temperature defect at rated power is \tDefect{} pcm.
+\item \textbf{Stopping test}: on the 1D slab every iteration stops on the
+  true fixed-point residual: re-applying $G$ to the returned field stays inside
+  the tolerance.
+\item \textbf{Feedback}: reactivity is linear in the Doppler amplitude to
+  \linDev{}; calibration hits the target to \calDev{}; Doppler and expansion
+  add up to a cross term of \crossTerm{} pcm/K.
+\item \textbf{Transients}: the coupled steady state holds exactly, zero feedback
+  reproduces the plain transient exactly, and feedback reduces the power after a
+  drum withdrawal (\PlightFb{} against \PlightNo{} with a 200$\times$ lighter
+  thermal mass). On the real thermal mass the fuel heats by only \dTreal{}~K
+  in 3~s. Thermal sub-stepping from 0.05 to 0.5~s moves $P(2\,{\rm s})$ by
+  at most \subDev.
+\item \textbf{Caveat}: the feedback test problem (\code{test\_feedback.py}) has
+  $k = 0.0175$. It is a $120\times120\times1$~cm slab with vacuum on the 1~cm
+  $z$ faces, so its pcm/K values (Doppler $-6.4$, expansion $-935$~pcm/K) have
+  no physical meaning. Only the relations between them (sign, linearity,
+  additivity, calibration) are tested.
+\end{itemize}
+
+\section{Exact identities}
+
+\tablefile{exact.tex}
+
+\section{Steady coupled fixed point (HP-MR 2D)}
+
+Problem: \code{build\_hpmr2d(refine=3, drum\_angle\_deg=180, absorber="polar")},
+2 groups, with \code{build\_hpmr\_coupling} (heat-pipe sinks, Doppler feedback,
+conduction with an ambient vessel boundary); \code{tol}~$=10^{-9}$.
+
+\tablefile{steady.tex}
+
+\begin{center}
+\begin{minipage}{0.50\textwidth}
+\tablefile{limits.tex}
+\end{minipage}\hfill
+\begin{minipage}{0.46\textwidth}
+\small At zero power the fuel temperature lies strictly between the ambient
+and the heat-pipe temperature, and the pipes heat the vessel (negative sink
+power). With the coefficients zeroed the coupled $k$ equals the isothermal $k$
+exactly and the iteration stops at its second step.
+\end{minipage}
+\end{center}
+
+\fig{residuals.pdf}{0.95}{Fixed-point residual histories. Left: HP-MR (plain
+Picard contracts by a factor $\ge 100$ per step). Right: 1D two-region slab
+of \code{test\_coupling\_convergence.py}; dotted: $10^{-6}$ tolerance.}{fig:res}
+
+\section{Stopping test on the 1D slab}
+
+\tablefile{slab.tex}
+
+``last res.'' is the residual the driver stopped on; the next column re-applies
+$G$ to the returned field. Both are relative to the temperature span.
+
+\section{Feedback laws}
+
+\begin{center}
+\begin{minipage}{0.48\textwidth}
+\tablefile{linearity.tex}
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}
+\tablefile{additivity.tex}
+\end{minipage}
+\end{center}
+
+\tablefile{calibration.tex}
+
+\fig{feedback.pdf}{1.0}{Left: Doppler coefficient against amplitude. Centre:
+the coefficient depends on the central-difference probe width (the law is in
+$\sqrt{T}$). Right: with expansion $\beta = 2\times10^{-4}$/K and an imposed
+800--1100~K profile, the power edit tracks $\kappa\Sigma_f f(T)$ (red) rather
+than the unexpanded edit (grey).}{fig:fb}
+
+\section{Coupled transients (HP-MR 2D)}
+
+\tablefile{transients.tex}
+
+\fig{transients.pdf}{0.95}{Drum withdrawal from 150 to 156$^\circ$ over
+0.1--0.5~s, $\Delta t = 0.05$~s, $\Delta t_{\rm th} = 0.25$~s. The light
+thermal mass ($\rho c_p \times 0.005$) is a test device that makes the sign of
+the feedback visible within 3~s. The real HP-MR time constant is
+$\rho c_p/h = 268$~s.}{fig:tr}
+
+Thermal sub-stepping (withdrawal to 154$^\circ$, 2~s):
+\tablefile{substep.tex}
+
+\section*{Review notes}
+
+\begin{itemize}
+\item \textbf{Non-physical feedback test problem.} \code{test\_feedback.py}
+  solves a $120\times120\times1$~cm slab with \code{bc="vacuum"} on every face,
+  including the 1~cm $z$ faces: $k = 0.0175$. Its pcm/K values are therefore
+  57 times larger than they would be near criticality. Sign, linearity and
+  additivity are still valid relations, but a near-critical problem (reflective
+  $z$) would make the numbers meaningful.
+\item \textbf{Loose tolerances.} Doppler/expansion additivity is asserted to
+  5\%; the measured cross term is $10^{-7}$ of the total. Linearity is asserted
+  to 2\% and holds to $8\times10^{-6}$. These tests would still pass with a
+  sizeable error.
+\item \textbf{Hold test docstring.} \code{test\_coupled\_transient\_holds\_the\_steady\_state}
+  quotes a $2\times10^{-9}$ round-off envelope. On this CPU the power stays at
+  exactly 1.0 and the zero-feedback coupled transient equals the plain one
+  bit for bit, so the envelope was presumably measured on a GPU.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread,
+about 5 minutes). From this directory: \code{make data} reruns the cases,
+\code{make} rebuilds the figures, tables and this PDF from \code{data/}. The
+problems are imported from the tests themselves. Tests covered:
+\code{tests/verification/test\_feedback.py}, \code{test\_feedback\_mixed\_cells.py},
+\code{test\_thermal\_mixed\_cells.py}, \code{test\_coupling.py},
+\code{test\_coupling\_convergence.py}, \code{test\_power\_density.py},
+\code{test\_kappa\_consistency.py}. The mixed-cell feedback tests
+(per-material Doppler/expansion blending, SPH-corrected mixtures) and the
+$\kappa\Sigma_f$ consistency tests are exact algebraic checks on
+\code{Fields}; they are not repeated here.
+
+\end{document}

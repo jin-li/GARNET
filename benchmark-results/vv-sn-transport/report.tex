@@ -1,0 +1,147 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET verification}{Discrete-ordinates transport}
+\input{tables/numbers}
+
+\title{\textbf{Verification of the Discrete-Ordinates (S$_N$) Solvers}\\
+\large Analytic criticality, spatial order, acceleration, adjoint and hybrid coupling}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Spherical S$_N$ against LA-13511.} All five critical spheres
+  (1 and 2 groups, isotropic, P$_1$, negative P$_1$ kernel) extrapolate in
+  angle to within \sphMaxExt{} pcm of $k=1$; the error falls as $N^{-2}$.
+  The problem-14 flux shape matches the tabulated ratios to
+  \fluxMax$\times10^{-4}$.
+\item \textbf{Spatial order.} Corner balance in $z$ on prisms is second order
+  (successive increments fall by 3.4--3.6 per halving; \axSixFinest{} pcm at
+  200 layers against an S$_{64}$ floor of about $-9$ pcm); three upwinded
+  corners are first order (\axThreeFinest{} pcm). In plane, step is first
+  order; SCB is pre-asymptotic up to 48 rows (observed order 1.3 rising to
+  \scbOrdFinest).
+\item \textbf{Exact identities.} \nInvPass{} of \nInv{} hold: $k_\infty$ on
+  reflective/periodic media (Cartesian, tri, prisms, both schemes, with DSA
+  and CMFD), sweep-engine equality, hybrid empty/full-mask limits.
+\item \textbf{Acceleration changes the path, never the answer}: all
+  accelerated $k$ agree with their reference to $\le$ \maxAccDk. DSA cuts
+  sweeps \dsaFactor$\times$ at $c=0.97$; CMFD cuts outers \cmfdFactor$\times$
+  on the 48$^2$ tile.
+\item \textbf{Adjoint.} Multigroup tri S$_N$ adjoint $k$ equals forward $k$
+  to \adjMaxDk; first-order perturbation estimates weighted with it are
+  second-order accurate in all four perturbed terms; deliberately broken
+  adjoints miss by \brokenMin--\brokenMax{} pcm.
+\item \textbf{Hybrid S$_N$/diffusion} recovers most of the transport
+  correction; the Cartesian drum worth is \worthHyb{} pcm against S$_N$'s
+  \worthSN{} and diffusion's \worthDiff.
+\end{itemize}
+
+Anisotropic scattering on triangles (LA-13511 slabs and cylinders 34--37, 71)
+is verified separately in \code{benchmark-results/sn-anisotropic-vv}; the
+2D/1D solver against MPACT in \code{benchmark-results/takeda-2d1d-mpact}.
+
+\section{Spherical S$_N$: LA-13511 critical spheres}
+
+$k-1$ in pcm, 400 shells, Gauss--Legendre S$_N$; extrapolated
+$k_{128} + (k_{128}-k_{64})/3$.
+\tablefile{sphere.tex}
+
+\tablefile{sphere_controls.tex}
+Problem-14 scalar flux relative to the centre:
+\tablefile{sphere_flux.tex}
+Problem 43 (negative P$_1$ kernel) moves \emph{away} from $k=1$ with angular
+refinement and extrapolates to $-0.83$ pcm, not 0; at 400 shells this is
+below the 1~pcm test tolerance but is not explained by angular error.
+
+\fig{sphere.pdf}{1.0}{Left: angular convergence of the five spheres. Centre:
+shell refinement (problem 14, S$_{128}$, against 800 shells). Right: problem-14
+scalar flux against the tabulated ratios.}{fig:sphere}
+
+\section{Spatial convergence on triangles and prisms}
+
+LA-13511 slab 2 (one group, isotropic, critical half-thickness
+$r_c$) laid along $z$ on $2\times2$ periodic prisms, S$_{64}$, SCB in plane;
+ratio $= (k_{i-2}-k_{i-1})/(k_{i-1}-k_i)$ of successive increments (4 for
+second order, 2 for first; $k-1$ itself saturates at the S$_{64}$ floor).
+\tablefile{axial.tex}
+
+In-plane step and SCB on a 12~cm homogeneous vacuum tile
+($\Sigma_a=0.05$, $\nu\Sigma_f=0.07$), 2 polar $\times$ 8 azimuths, against
+SCB on 96 rows. The 96-row reference carries its own error, so the
+finest-pair orders are approximate.
+\tablefile{inplane.tex}
+
+\fig{spatial.pdf}{0.95}{Left: axial corner balance (second order) against
+upwinded caps (first order). Right: in-plane step and SCB.}{fig:spatial}
+
+\section{Exact identities}
+
+\tablefile{invariants.tex}
+
+\section{Transport correction and hybrid S$_N$/diffusion}
+
+\tablefile{physics.tex}
+\textbf{Caveat.} On the absorber block SP$_3$ does not merely ``close most of
+the gap'' (the test's criterion): it overshoots S$_N$ (4$\times$16) by
+\spOvershoot{} pcm. The S$_N$ value itself is not angularly converged
+(2$\times$8 to 4$\times$16 moves it by \snAngDiff{} pcm) and the 1~cm mesh is
+not refined, so this comparison bounds rather than measures the SP$_3$
+transport error.
+\tablefile{hybrid.tex}
+
+\fig{drum_worth.pdf}{0.5}{Worth of a central absorber block (``drum'') as its
+absorption rises, Cartesian $48\times48$~cm core: diffusion over-predicts it;
+the hybrid (S$_N$ in the drum only) tracks S$_N$.}{fig:worth}
+
+\clearpage
+\section{Acceleration: same fixed point, fewer iterations}
+
+$|k-k_{\rm ref}|$ against the first row of each problem.
+\tablefile{accel.tex}
+
+\fig{accel_history.pdf}{0.95}{Eigenvalue error per outer iteration. Left:
+power iteration against CMFD. Right: plain source iteration against DSA
+within each group (power outers).}{fig:acc}
+
+\section{Adjoint (triangular S$_N$)}
+
+Three groups with upscatter, P$_2$ transfer moments, a volume-mixed absorber
+strip and a non-convex boundary ($10\times10$ rows):
+\tablefile{adjoint.tex}
+
+\begin{center}
+\begin{minipage}[t]{0.52\textwidth}\centering\small One group (self-adjoint):\\[2pt]\input{tables/selfadjoint.tex}\end{minipage}\hfill
+\begin{minipage}[t]{0.44\textwidth}\centering\small Negative controls:\\[2pt]\input{tables/adj_broken.tex}\end{minipage}
+\end{center}
+The first and third controls give the same $k$ by construction: $L^{-1}F^{T}$
+and $L^{-T}F$ are similar, so they share eigenvalues.
+
+First-order $\Delta(1/k) = -\langle\phi^\dagger,(\delta S + \delta F/k)\phi\rangle /
+\langle\phi^\dagger, F\phi\rangle$ against a direct re-solve (step scheme), relative
+error; a ratio of 10 per decade of $\epsilon$ is second order:
+\tablefile{perturbation.tex}
+
+\begin{center}
+\begin{minipage}[c]{0.5\textwidth}\centering\includegraphics[width=\textwidth]{perturbation.pdf}\end{minipage}\hfill
+\begin{minipage}[c]{0.46\textwidth}\centering\small\input{tables/kinetics.tex}\end{minipage}
+\end{center}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread,
+numba for the spherical sweeps). From this directory: \code{make data} reruns
+the cases (about 15 minutes), \code{make} rebuilds figures, tables and this
+PDF from \code{data/}. Tests covered: \code{tests/verification/test\_sn.py},
+\code{test\_sn\_dsa.py}, \code{test\_sphere\_sn.py}, \code{test\_tri\_sn.py},
+\code{test\_tri\_sn\_prism\_scb.py}, \code{test\_tri\_sn\_adjoint.py},
+\code{test\_hybrid\_sn.py}, \code{test\_hybrid\_tri\_sn.py}. Not on
+\code{main}: \code{test\_sn\_2d1d.py}, \code{test\_tri\_sn\_2d1d.py}.
+
+\end{document}

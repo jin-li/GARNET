@@ -1,0 +1,45 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:24:00",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "checks": [
+  {
+   "name": "BIBLIS active cells at $r=2$ (FEMFFUSION: $257\\times4$)",
+   "value": 1028,
+   "ref": 1028,
+   "ok": true
+  },
+  {
+   "name": "BIBLIS map symmetric (mirror and transpose)",
+   "value": "yes",
+   "ref": "yes",
+   "ok": true
+  },
+  {
+   "name": "IAEA active cells at $r=2$ ($241\\times19\\times8$)",
+   "value": 36632,
+   "ref": 36632,
+   "ok": true
+  },
+  {
+   "name": "IAEA $r=1$: albedo $-$ reflective outer boundary (pcm, test: $<500$)",
+   "value": -32.8,
+   "ref": "$<500$",
+   "ok": true
+  },
+  {
+   "name": "BIBLIS $r=8$: vacuum $-$ reflective outer boundary (pcm)",
+   "value": -3.2,
+   "ref": "small",
+   "ok": true
+  }
+ ]
+}

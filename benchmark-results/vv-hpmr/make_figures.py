@@ -1,0 +1,242 @@
+"""Figures, tables and number macros of the HP-MR report, from data/.
+
+    MPLCONFIGDIR=/tmp/garnet-matplotlib python make_figures.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+from matplotlib.collections import PolyCollection
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vv-common"))
+import vvtools as vv  # noqa: E402
+from vvtools import plt  # noqa: E402
+
+R = vv.Report(__file__)
+J = {n: R.load_json(f"{n}.json") for n in ("absorber", "ladder2d", "worth", "symmetry", "threed",
+                                           "unstructured3d", "localrefine", "assembly", "powermap")
+     if (R.data / f"{n}.json").exists()}
+COL = {"raster": vv.C["blue"], "polar": vv.C["red"], "smeared": vv.C["green"]}
+
+# ---------------------------------------------------------------- absorber
+A = J["absorber"]["rows"]
+rows = []
+for refine in sorted({r["refine"] for r in A}):
+    rr = [r for r in A if r["refine"] == refine]
+    rows.append([f"{refine}"] + [vv.sf(100 * (r["raster"] / r["exact"] - 1), 2) for r in rr]
+                + [vv.e(max(abs(r["polar"] / r["exact"] - 1) for r in rr), 0)])
+angles = [f"{r['angle']:g}$^\\circ$" for r in A if r["refine"] == A[0]["refine"]]
+R.table("absorber.tex", "|r|r|r|r|r|", ["refine"] + [f"raster, {a} (\\%)" for a in angles]
+        + ["polar, max $|$rel.$|$"], rows)
+R.number("absExact", f"{A[0]['exact']:.2f}")
+R.number("rasterAreaMax", vv.f(100 * max(abs(r["raster"] / r["exact"] - 1) for r in A), 0))
+
+# ---------------------------------------------------------------- 2-D ladder
+L = J["ladder2d"]["rows"]
+rows = []
+for r in L:
+    rows.append([r["absorber"], f"{r['refine']}", f"{r['cells']}", f"{r['k_out']:.6f}", f"{r['k_in']:.6f}",
+                 f"{r['worth_pcm']:.0f}", f"{r['seconds']:.1f}"])
+R.table("ladder2d.tex", "|l|r|r|r|r|r|r|", ["absorber", "refine", "cells", "$k$ drums out", "$k$ drums in",
+                                           "worth (pcm)", "CPU (s)"], rows, size="\\small")
+pol = [r for r in L if r["absorber"] == "polar"]
+fin = pol[-1]
+R.number("polFinestRefine", fin["refine"])
+R.number("polFinestWorth", f"{fin['worth_pcm']:.0f}")
+R.number("polFinestKout", f"{fin['k_out']:.5f}")
+ras = [r for r in L if r["absorber"] == "raster"]
+R.number("rasterCoarseWorth", f"{ras[0]['worth_pcm']:.0f}")
+R.number("polCoarseWorth", f"{[r for r in pol if r['refine'] == 4][0]['worth_pcm']:.0f}")
+R.number("koutSpread", f"{(max(r['k_out'] for r in L if r['absorber'] != 'smeared' and r['refine'] >= 4) - min(r['k_out'] for r in L if r['absorber'] != 'smeared' and r['refine'] >= 4)) * 1e5:.0f}")
+
+fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.4))
+for ab in ("raster", "polar", "smeared"):
+    rr = [r for r in L if r["absorber"] == ab]
+    side = [26.752 / (np.sqrt(3) * r["refine"]) for r in rr]
+    axs[0].plot(side, [(r["k_out"] - rr[-1]["k_out"]) * 1e5 for r in rr], "o-", color=COL[ab],
+                label=f"{ab} (vs its refine {rr[-1]['refine']})")
+    if ab != "smeared":
+        axs[1].plot(side, [r["worth_pcm"] for r in rr], "o-", color=COL[ab], label=ab)
+axs[0].set(xlabel="triangle side (cm)", ylabel="$k_{out} - k_{out}$(finest) (pcm)",
+           title="Drums-out eigenvalue, self-convergence", xscale="log")
+axs[1].set(xlabel="triangle side (cm)", ylabel="all-drum worth (pcm)", title="Drum worth (0$^\\circ$ vs 180$^\\circ$)",
+           xscale="log")
+from matplotlib.ticker import NullFormatter, ScalarFormatter  # noqa: E402
+for ax in axs:
+    ax.legend()
+    ax.xaxis.set_major_formatter(ScalarFormatter())
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    ax.set_xticks([0.5, 1, 2, 4, 8])
+R.save_fig(fig, "ladder2d")
+
+# ---------------------------------------------------------------- worth curves
+W = J["worth"]["curves"]
+fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.4))
+steps = []
+for c, ls in zip(W, ("o-", "o-", "s--", "s--", "^:")):
+    k = np.array(c["k"])
+    rho = (1 / k[0] - 1 / k) * 1e5
+    lab = f"{c['absorber']}, refine {c['refine']}"
+    axs[0].plot(c["angles"], rho, ls, ms=3, color=COL[c["absorber"]], alpha=1 if c["refine"] != 4 else 0.55,
+                label=lab)
+    d = np.abs(np.diff(rho))
+    axs[1].plot(np.array(c["angles"][1:]) - 5, d, ls, ms=3, color=COL[c["absorber"]],
+                alpha=1 if c["refine"] != 4 else 0.55, label=lab)
+    steps.append([c["absorber"], f"{c['refine']}", f"{rho[-1]:.0f}", f"{d.max():.0f}", f"{d.min():.1f}",
+                  f"{np.abs(np.diff(d, 2)).mean():.0f}", f"{c['seconds']:.0f}"])
+axs[0].set(xlabel="drum angle (deg; 0 = inserted)", ylabel="$\\rho - \\rho(0^\\circ)$ (pcm)",
+           title="Integral worth curve, 12 drums")
+axs[1].set(xlabel="drum angle (deg)", ylabel="worth per 10$^\\circ$ step (pcm)", title="Differential worth")
+axs[0].legend(fontsize=6.5)
+R.save_fig(fig, "worth_curve")
+R.table("worth.tex", "|l|r|r|r|r|r|r|", ["absorber", "refine", "total (pcm)", "max step", "min step",
+                                        "roughness", "CPU (s)"], steps)
+
+# ---------------------------------------------------------------- symmetry
+S = J["symmetry"]["cases"]
+rows = []
+for key, c in S.items():
+    ks = np.array(c["k_single"])
+    w = (1 / c["k_all_in"] - 1 / ks) * 1e5
+    # drum sites 0-5 sit on the hex corners of the ring, 6-11 between them
+    a, b = ks[:6], ks[6:]
+    rows.append([c["absorber"], f"{c['refine']}", f"{w[:6].mean():.1f}", f"{w[6:].mean():.1f}",
+                 vv.e(max(np.ptp(a), np.ptp(b)), 1) if max(np.ptp(a), np.ptp(b)) else "0",
+                 vv.e(abs(ks[0] - ks[3]), 1) if ks[0] != ks[3] else "0",
+                 vv.e(c["broadcast_diff"], 1) if c["broadcast_diff"] else "0"])
+R.table("symmetry.tex", "|l|r|r|r|r|r|r|", ["absorber", "refine", "worth, drums 1--6 (pcm)",
+                                           "worth, drums 7--12 (pcm)", "max $k$ spread within a class",
+                                           "drum 1 vs 4", "scalar vs vector angle"], rows)
+
+# ---------------------------------------------------------------- 3-D
+T = J["threed"]
+rows = []
+for r in T["rows"]:
+    rows.append([r["absorber"], f"{r['refine']}", f"{r['nz']}", f"{r['cells']}", f"{r['k_out']:.6f}",
+                 f"{r['k_in']:.6f}", f"{r['worth_pcm']:.0f}", f"{(r['k_out'] - r['k2d_out']) * 1e5:.0f}",
+                 vv.e(r["axial_asym"], 0), f"{r['seconds']:.0f}"])
+R.table("threed.tex", "|l|r|r|r|r|r|r|r|r|r|", ["absorber", "refine", "$n_z$", "cells", "$k$ out", "$k$ in",
+                                               "worth", "$k_{3D}-k_{2D}$", "axial asym.", "CPU (s)"], rows,
+        size="\\small")
+if T.get("profile"):
+    P = T["profile"]
+    fig, ax = plt.subplots(figsize=(4.6, 3.2))
+    z = np.array(P["z"])
+    for key, c in (("fast", vv.C["blue"]), ("thermal", vv.C["red"])):
+        v = np.array(P[key])
+        ax.plot(z, v / v.max(), "o-", ms=3, color=c, label=f"{key} flux, fuel cells")
+    for zz in (20, 180):
+        ax.axvline(zz, color="0.5", lw=0.6, ls=":")
+    ax.set(xlabel="$z$ (cm)", ylabel="relative", title="3-D, drums out (polar, refine 6, $n_z$=20)")
+    ax.legend(fontsize=7)
+    R.save_fig(fig, "axial_profile")
+
+if "unstructured3d" in J:
+    U = J["unstructured3d"]
+    R.number("uDiff", vv.e(abs(U["k_unstructured"] - U["k_structured"]), 1))
+    R.number("uCells", U["cells_unstructured"])
+    R.number("uSecU", f"{U['seconds_unstructured']:.0f}")
+    R.number("uSecS", f"{U['seconds_structured']:.0f}")
+    R.number("uKs", f"{U['k_structured']:.6f}")
+    R.number("uKu", f"{U['k_unstructured']:.6f}")
+
+# ---------------------------------------------------------------- local refinement
+LR = J["localrefine"]
+rows = [["reflective $k = k_\\infty$, uniform", f"{LR['conservation'][0]['cells']}",
+         vv.e(abs(LR["conservation"][0]["k"] - LR["conservation"][0]["kinf"]), 1)],
+        ["reflective $k = k_\\infty$, drum bands refined", f"{LR['conservation'][1]['cells']}",
+         vv.e(abs(LR["conservation"][1]["k"] - LR["conservation"][1]["kinf"]), 1)]]
+for a in LR["polar_area"]:
+    rows.append([f"polar arc area, refine {a['refine']}, {a['levels']} level(s), {a['angle']:g}$^\\circ$",
+                 f"{a['cells']}", vv.e(abs(a["area"] / a["exact"] - 1), 1) + " (rel.)"])
+R.table("lr_exact.tex", "|l|r|r|", ["exact check", "cells", "$|\\Delta|$"], rows)
+rows = []
+for r in LR["hanging"]:
+    rows.append([f"{r['refine']}", "yes" if r["refined"] else "no", f"{r['cells']}", vv.f(r["err_pcm"], 2),
+                 f"{r['seconds']:.1f}"])
+R.table("lr_hanging.tex", "|r|c|r|r|r|", ["refine", "bands refined", "cells",
+                                         "$k - k_{\\rm uniform\\,8}$ (pcm)", "CPU (s)"], rows, size="\\small")
+rows = []
+for r in LR["worth"]:
+    rows.append([f"{r['refine']}", "yes" if r["refined"] else "no", f"{r['cells']}", f"{r['k_out']:.6f}",
+                 f"{r['k_in']:.6f}", f"{r['worth_pcm']:.0f}"])
+R.table("lr_worth.tex", "|r|c|r|r|r|r|", ["refine", "bands refined", "cells", "$k$ out", "$k$ in",
+                                         "worth (pcm)"], rows)
+fig, ax = plt.subplots(figsize=(4.6, 3.2))
+for rd, c in ((False, vv.C["blue"]), (True, vv.C["red"])):
+    rr = [r for r in LR["hanging"] if r["refined"] == rd]
+    ax.loglog([r["refine"] for r in rr], [abs(r["err_pcm"]) for r in rr], "o-", color=c,
+              label="drum bands refined (2:1 hanging nodes)" if rd else "uniform")
+x = np.array([2, 6.0])
+ax.loglog(x, abs(LR["hanging"][0]["err_pcm"]) * (x / 2) ** -2, "k:", lw=0.8, label="slope $-2$")
+ax.set(xlabel="refine", ylabel="$|k - k_{\\rm ref}|$ (pcm)", title="Homogeneous core, vacuum boundary")
+ax.legend(fontsize=7)
+R.save_fig(fig, "hanging")
+
+# ---------------------------------------------------------------- assembly
+AS = J["assembly"]
+names = list(AS["documented"])
+rows = []
+for n in names:
+    row = [vv.tex_escape(n), f"{AS['documented'][n]:.4f}", f"{AS['analytic'][n]:.5f}"]
+    for m in AS["meshed"]:
+        row.append(vv.sf(1e4 * (m["volume_fractions"][n] - AS["analytic"][n]), 1))
+    rows.append(row)
+R.table("assembly.tex", "|l|r|r|" + "r|" * len(AS["meshed"]),
+        ["constituent", "documented", "analytic (deck)"]
+        + [f"refine {m['refine']} ($10^{{-4}}$)" for m in AS["meshed"]], rows)
+R.number("pinMinDist", f"{AS['min_pin_distance']:.4f}")
+R.number("pinMinAllowed", f"{AS['min_allowed']:.3f}")
+R.number("pinNfuel", AS["n_pins"]["fuel"])
+R.number("pinNmod", AS["n_pins"]["mod"])
+R.number("pinNhp", AS["n_pins"]["hp"])
+R.number("docMaxDiff", vv.e(max(abs(AS["documented"][n] - AS["analytic"][n]) for n in names), 1))
+R.number("cellMeanMaxDiff", vv.e(max(abs(AS["meshed"][-1]["cell_fraction_means"][n] - AS["analytic"][n])
+                                     for n in names), 0))
+
+# ---------------------------------------------------------------- power maps
+PM = J["powermap"]
+fig, axs = plt.subplots(1, 2, figsize=(9.2, 4.2))
+vmax = max(max(PM["cells"][a]["power"]) for a in ("180", "0"))
+for ax, a, title in zip(axs, ("180", "0"), ("drums out (180$^\\circ$)", "drums in (0$^\\circ$)")):
+    m = PM["cells"][a]
+    pw = np.array(m["power"])
+    verts = np.array(m["verts"])
+    fuelc = pw > 0
+    pc = PolyCollection(verts[fuelc], array=pw[fuelc], cmap="inferno", edgecolors="none")
+    pc.set_clim(0, vmax)
+    ax.add_collection(pc)
+    ax.add_collection(PolyCollection(verts[~fuelc], facecolors="0.85", edgecolors="none"))
+    ax.set(xlim=(verts[..., 0].min() - 2, verts[..., 0].max() + 2),
+           ylim=(verts[..., 1].min() - 2, verts[..., 1].max() + 2), aspect="equal",
+           title=f"{title}, $k$ = {m['k']:.5f}")
+    ax.grid(False)
+    ax.set_xticks([])
+    ax.set_yticks([])
+fig.colorbar(pc, ax=axs, shrink=0.8, label="fission rate / core mean")
+R.save_fig(fig, "power_cells")
+
+P = PM["pins"]
+xy = np.array(P["xy"])
+fig, ax = plt.subplots(figsize=(5.4, 4.6))
+sc = ax.scatter(xy[:, 0], xy[:, 1], c=P["power"], s=3.0, cmap="inferno", marker="o", linewidths=0)
+fig.colorbar(sc, ax=ax, shrink=0.85, label="pin power / core mean")
+ax.set(aspect="equal", title=f"Reconstructed fuel-pin powers, {P['groups']} groups, drums out",
+       xlabel="$x$ (cm)", ylabel="$y$ (cm)")
+ax.grid(False)
+R.save_fig(fig, "power_pins")
+pw = np.array(P["power"])
+R.number("pinPeak", f"{pw.max():.3f}")
+R.number("pinMin", f"{pw.min():.3f}")
+R.number("pinTiltMax", f"{100 * max(P['tilt']):.1f}")
+R.number("pinK", f"{P['k']:.5f}")
+R.number("cellKout", f"{PM['cells']['180']['k']:.5f}")
+
+prov = J["ladder2d"]["provenance"]
+R.number("runDate", prov["date"][:10])
+R.number("runCommit", prov["commit"])
+R.write_numbers()
+print("figures and tables written")

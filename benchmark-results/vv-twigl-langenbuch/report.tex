@@ -1,0 +1,126 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{TWIGL 2D and Langenbuch 3D kinetics}
+\input{tables/numbers}
+
+\title{\textbf{TWIGL 2D and Langenbuch (LMW) 3D Kinetics Benchmarks}\\
+\large Diffusion kinetics against published eigenvalues and power histories}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{TWIGL static}: $k_0$ approaches the published 0.91321
+  (\twStaticFine{} pcm at $h = 0.5$~cm, inside the reference's $\pm 0.5$~pcm
+  rounding). The error ratios per halving (\twRatios) approach 4 only on the
+  finest meshes; the coarsest mesh lies on the other side of the reference.
+\item \textbf{TWIGL transients}: from 2 cells per 8~cm onwards, step and
+  ramp powers at 0.1 and 0.5~s match Hageman \& Yasinsky to within
+  \twMaxDev{} (references quoted to two decimals, $\pm 0.005$). The coarsest
+  mesh (1 cell per 8~cm, used by the fast unit test) is about 1\pct{} high.
+  The Model-API path reproduces the same numbers.
+\item \textbf{Time integration}: backward Euler converges at first order
+  (0.8--1.0 observed), BDF2 at up to second order against a fine BDF2
+  reference. On the ramp the observed BDF2 order is only 1.2--2.0: its
+  two-step history spans the slope discontinuity at 0.2~s (no restart
+  there).
+\item \textbf{Langenbuch static}: $k_0$ converges to FEMFFUSION's FE3 limit
+  (\lmwFine{} pcm at 5~cm cells).
+\item \textbf{Langenbuch transient}: rise-and-fall with a peak
+  $P = \lmwPeak$ at $t = \lmwTpeak$~s. The repository holds only an
+  approximate literature peak ($\approx 1.6$ near 21~s); no full published
+  trace is stored, so this transient is checked for shape and
+  convergence only.
+\end{itemize}
+
+\section{Problems}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.38\textwidth}|p{0.38\textwidth}|}
+\hline
+ & TWIGL (Hageman \& Yasinsky 1969) & Langenbuch / LMW (ANL-7416 Suppl.~2) \\
+\hline
+Core & 2D quarter core, $80 \times 80$~cm, seed--blanket & 3D, $220\times220\times200$~cm, 20~cm nodes \\
+Groups / families & 2 / 1 & 2 / 6 \\
+Perturbation & $\Sigma_{a2}$ of the central seed: step $\times 0.976667$, or ramp $\times(1-0.11667t)$ to 0.2~s & bank 1 withdraws at 3~cm/s from 0~s; bank 2 inserts at 3~cm/s, 7.5--47.5~s \\
+Reference & $k_0 = 0.91321$; $P(0.1)$, $P(0.5)$ & $k_0$: FEMFFUSION FE3 three-level limit; peak $\approx 1.6$ near 21~s \\
+\garnet{} & Cartesian FV, \code{TransientSolver}, BDF2 & Cartesian FV, BDF2; static with the corners excised (FEMFFUSION geometry), transient with reflector-filled corners (benchmark default) \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{TWIGL}
+
+\subsection*{Static eigenvalue}
+\tablefile{twigl_static.tex}
+
+\subsection*{Power at the reference times (BDF2, $\Delta t = 2$~ms)}
+\tablefile{twigl_mesh.tex}
+
+\fig{twigl_history.pdf}{0.98}{TWIGL relative power for four meshes, with the
+published values (squares).}{fig:tw}
+
+\subsection*{Time-step convergence (2 cells per 8~cm)}
+
+Maximum relative power deviation over $t = 0.02, 0.04, \dots, 0.5$~s from a
+BDF2 run at $\Delta t = 0.25$~ms on the same mesh:
+
+\tablefile{twigl_dt.tex}
+
+\fig{twigl_convergence.pdf}{0.95}{Left: static eigenvalue error (blue)
+and increment to the finest mesh (red). Right: temporal convergence.}{fig:twc}
+
+\subsection*{Model API path}
+
+\code{tests/validation/test\_model\_twigl.py}: the same core built through
+\code{garnet.Model} (regions painted with \code{add\_box}), 4 cells per 8~cm,
+$\Delta t = 5$~ms, backward Euler:
+
+\tablefile{twigl_api.tex}
+
+Independent temporal references (sparse Radau on an independently assembled
+generator) for TWIGL on $20\times20$ and $40\times40$ meshes are recorded in
+\code{benchmark-results/exponential-second-order/CHUNK7.md}.
+
+\section{Langenbuch / LMW}
+
+\tablefile{lmw_static.tex}
+
+\tablefile{lmw_transient.tex}
+
+\fig{lmw_history.pdf}{0.7}{Langenbuch relative power; square: approximate
+literature peak.}{fig:lmw}
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{Langenbuch transient is not mesh-converged.} The peak rises from
+  \lmwPeakOne{} (20~cm nodes) to \lmwPeakTwo{} (10~cm nodes) at $\Delta t =
+  0.25$~s; the static $k_0$ is \lmwCoarseErr{} pcm off the FE3 limit on 20~cm
+  nodes. The unit test (\code{test\_langenbuch\_transient\_shape}) checks the
+  20~cm peak against an approximate literature value with a $\pm 0.15$ band,
+  which is wider than the mesh effect itself; a published, mesh-converged
+  reference trace is needed for a quantitative comparison.
+\item \textbf{TWIGL references} are quoted to two decimals, so agreement
+  better than $\pm 0.005$ cannot be demonstrated against them. The fast unit
+  test runs 1 cell per 8~cm, \twCoarseDev{} off the reference at worst, with a
+  tolerance of 0.05.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread on a
+shared host; times are indicative). \code{make data} reruns all cases
+(about 20 minutes), \code{make} rebuilds this PDF from \code{data/}. The
+FEMFFUSION reference is read from
+\code{benchmark-results/garnet-vs-femffusion/data/reference/langenbuch3d.json}.
+Unit tests covered: \code{tests/validation/test\_twigl\_langenbuch.py},
+\code{tests/validation/test\_model\_twigl.py}.
+
+\end{document}

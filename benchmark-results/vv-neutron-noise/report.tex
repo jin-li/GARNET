@@ -1,0 +1,139 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET validation}{Frequency-domain neutron noise}
+\input{tables/numbers}
+
+\title{\textbf{Frequency-Domain Neutron Noise}\\
+\large Point-kinetics transfer function, FEMFFUSION cross-check and localization}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Exact point-kinetics limit.} On a flat, leakage-free critical
+  reactor \code{NoiseSolver} reproduces the zero-power transfer function
+  $G(\omega)\,\delta\rho$ from $10^{-3}$~Hz to 10~kHz, in gain and phase, to
+  \pkWorst{} or better, for diffusion, SP$_3$ and SP$_5$, one and six delayed
+  families, on Cartesian and triangular meshes. The prompt asymptote has slope
+  \promptSlope.
+\item \textbf{FEMFFUSION 1D two-group slab} (1~Hz absorber in one cell):
+  $|\Delta k| \le 1$~pcm and relative L2 differences in $\delta\phi$ of
+  \ffDiffLtwo{} (diffusion) and \ffSpLtwo{} (SP$_3$, coupled Marshak) at
+  FEMFFUSION's 60-cell mesh. Refining \garnet{} alone halves the difference to a
+  plateau of \ffDiffPlateau{} / \ffSpPlateau: the residual is the
+  discretisation error of the fixed 60-element FE reference itself.
+\item \textbf{Global-to-local transition} on TWIGL: the thermal noise follows
+  the static flux at low frequency and localizes around the absorber at high
+  frequency (shape similarity 0.999 $\to$ \cosHigh{} at 1~kHz).
+\item \nPass{} of \nChecks{} test assertions hold (Section~\ref{tab:checks}).
+\end{itemize}
+
+\section{Test assertions}
+\label{tab:checks}
+
+Every assertion of the two test files, with the value measured here:
+\tablefile{checks.tex}
+
+\section{Cases}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.40\textwidth}|p{0.30\textwidth}|}
+\hline
+Case & Problem & Reference \\
+\hline
+point kinetics & 1 group, $\nu\Sigma_f=\Sigma_a=0.02$, all faces reflective
+  ($k=1$, flat mode); uniform $\delta\Sigma_a = 10^{-3}$; $v=2.2\times10^5$~cm/s &
+  $G(\omega)=[i\omega(\Lambda+\sum_i\beta_i/(i\omega+\lambda_i))]^{-1}$, $\delta\rho$ from the
+  perturbed eigenvalue \\
+FEMFFUSION 1D & 300~cm slab, 2 groups, 1 family, vacuum ends; $\delta\Sigma_a$ in
+  cell 24 at 1~Hz (FEMFFUSION \code{test/1D\_noise\_SPN}) & FEMFFUSION CG-FE degree 1,
+  60 elements, diffusion and Full-SP$_3$ \\
+TWIGL noise & TWIGL core (2 cells / 8~cm), thermal $\delta\Sigma_a=5\times10^{-4}$ in the
+  central cell & qualitative: shape vs $\phi_0$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{Point-kinetics transfer function}
+
+\fig{transfer_function.pdf}{1.0}{Left, centre: gain and phase of the flat
+response per unit reactivity (markers) against $G(\omega)$ (lines), Cartesian
+diffusion. Right: relative complex deviation for every configuration; the
+dotted line is the test limit.}{fig:tf}
+
+\tablefile{transfer.tex}
+
+``flatness'' is the largest spatial deviation of $\delta\phi/\phi_0$ from its
+mean, relative to the mean: no spurious spatial mode is excited.
+
+\section{FEMFFUSION 1D two-group slab}
+
+\fig{femffusion_profiles.pdf}{0.95}{Amplitude and phase of the complex flux
+noise at 1~Hz; the grey band is the perturbed cell. \garnet's static flux is
+scaled to FEMFFUSION's by least squares once (each code normalizes
+independently).}{fig:ff}
+
+\tablefile{femffusion.tex}
+
+L2 columns: $\|\delta\phi - \delta\phi_{\rm ref}\|_2/\|\delta\phi_{\rm ref}\|_2$
+at the 60 reference points (\garnet{} interpolated linearly for finer meshes).
+Peak columns: amplitude and phase error at the reference maximum (the
+perturbed cell). The reference is a single FE solution on 60 elements, so the
+difference cannot fall below that solution's own error; a refined FEMFFUSION
+run would be needed to show joint convergence.
+
+\section{Global-to-local transition (TWIGL)}
+
+\begin{center}
+\begin{minipage}{0.42\textwidth}
+\tablefile{localization.tex}
+\end{minipage}\hfill
+\begin{minipage}{0.56\textwidth}
+\includegraphics[width=\textwidth]{localization_maps.pdf}
+\end{minipage}
+\end{center}
+
+\fig{convergence_localization.pdf}{0.92}{Left: difference to the
+FEMFFUSION output against \garnet's cell size. Right: similarity of the
+thermal noise amplitude to the static thermal flux against frequency.}{fig:conv}
+
+\section*{Review notes}
+
+\begin{itemize}
+\item \textbf{FEMFFUSION convergence claim not reproduced.} The docstring of
+  \code{test\_noise\_femffusion.py} states that the L2 difference falls from
+  $4.1\times10^{-3}$ to $1.0\times10^{-3}$ (diffusion) and from
+  $3.3\times10^{-3}$ to $0.8\times10^{-3}$ (SP$_3$) at 120 cells. Against the
+  stored 60-element reference, with \garnet{} interpolated linearly to the
+  reference points, the measured values are \ffDiffPlateau{} and
+  $9.3\times10^{-4}$ at 120 cells. They do not fall further at 240 and 480
+  cells, because the reference is a fixed 60-element FE solution. A refined
+  FEMFFUSION run (120 and 240 elements) is needed to show joint convergence;
+  how the docstring's 120-cell numbers were obtained is not recorded.
+\item \textbf{Weak localization test.} The TWIGL test requires the shape
+  similarity to drop by more than 0.02 between 0.01 and 100~Hz; it drops by
+  0.033. The transition is clear only near 1~kHz (similarity 0.38), so a
+  higher test frequency would give a sharper test.
+\item \textbf{Point-kinetics problem.} The transfer-function cases are a
+  $3\times3\times1$ (or $4\times4\times2$ triangle) flat, reflective,
+  one-group medium. They pin the $i\omega/v$ term, $\chi_{\rm eff}(\omega)$
+  and the source assembly, but not spatial or spectral effects. Those are
+  covered only by the FEMFFUSION slab.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, about 20~s in
+total). From this directory: \code{make data} reruns the cases, \code{make}
+rebuilds the figures, tables and this PDF from \code{data/}. Tests covered:
+\code{tests/validation/test\_noise\_point\_kinetics.py},
+\code{tests/validation/test\_noise\_femffusion.py}; the reference arrays are in
+\code{garnet/benchmarks/femffusion\_noise.py}.
+
+\end{document}

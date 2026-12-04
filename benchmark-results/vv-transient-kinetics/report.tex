@@ -1,0 +1,199 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET verification}{Transient kinetics}
+\input{tables/numbers}
+
+\title{\textbf{Verification of the Transient Kinetics Stack}\\
+\large Temporal convergence against exact kinetics, equilibrium, events and quasi-statics}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Every time scheme converges at its design order} against an
+  independent Radau solve of the infinite-medium kinetics (smooth ramp): BE
+  \ordBE, Crank--Nicolson \ordCN, BDF2 \ordBDFtwo, BDF3 and BDF4 with graded
+  start \ordBDFthreeGraded{} and \ordBDFfourGraded. With the default uniform
+  BDF1/BDF2 start, BDF3--6 are second order (\ordUniformHigh), as documented.
+\item \textbf{Step insertions} (\rhoDollars~\$, six families) match
+  \code{scipy.linalg.expm}; BDF2 is second order, BE and CN first order (CN by
+  construction for a step at $t=0$).
+\item \textbf{Adaptive BDF} error falls with \code{rtol}; higher orders reach a
+  given error in fewer steps, and automatic order selection is as cheap as the
+  best fixed maximum order.
+\item \textbf{Delayed spectra} (shared and per family) match the exact
+  two-group kinetics and a dense neutron--precursor recurrence to
+  \denseWorst.
+\item \textbf{Space-time vs point kinetics} (+0.5~\$, $12^3$ bare core,
+  BE, 0.1~ms, 0.1~s): diffusion \pkDiff, SDP1 \pkSDPone, SDP3
+  \pkSDPthree{} maximum relative error; diffusion BE and BDF2 converge at
+  first and second order. \textbf{Caveat:} over the full 0.5~s window at the
+  default \code{tol\_step}, halving $\Delta t$ to 50~$\mu$s raises the error
+  to \floorBE{} (BE) and \floorBDF{} (BDF2) (Section~\ref{sec:pk}).
+\item \textbf{Equilibrium}: \eqRuns{} unperturbed diffusion/SP$_N$/SDP$_N$
+  transients (x-z and r-z, three delayed spectra, two $\Delta t$) hold $P=1$ to
+  \eqWorst.
+\item \textbf{Events}: restarting BDF history on the step leaving an event
+  keeps BDF2/BDF3/CN at full order; without it they drop to first order.
+\item \textbf{IQS} is 2nd order in the shape step only for shape steps
+  $\le 1$~ms (error ratio \iqsRatio{} from 1 to 0.5~ms, x-z) and about first order
+  above; it is \iqsGainMin--\iqsGainMax{} times more accurate than adiabatic
+  quasi-statics.
+\end{itemize}
+
+\section{Problems and references}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.42\textwidth}|p{0.3\textwidth}|}
+\hline
+Problem & Definition & Reference \\
+\hline
+ODE & $y' = -4y$, $t\le 2$, exact start values & $e^{-4t}$ \\
+ramp & 4-cell reflective 1-group medium, 6 families, $\Sigma_a$ decreasing linearly to 0.537~\$ over $T=0.2$~s & Radau, rtol $10^{-12}$ \\
+step & same medium, 0.537~\$ absorption step at $t=0^+$ & matrix exponential \\
+spectra & 2 groups, 2 families, $\chi_d$ total / shared / per family & matrix exponential \\
+dense & single cell, 2 groups, 2 families, 8 steps of 10~ms & same BE/BDF2 recurrence on the dense $4\times4$ system \\
+events & reactivity changes at $T/2$ & piecewise matrix exponential \\
+point kinetics & $12^3$ bare 90~cm cube, zero flux, 1 family, +0.5~\$ uniform $\Sigma_a$ step, 0.1~s & Radau point kinetics \\
+equilibrium & 2-group fuel/reflector, x-z and r-z, no perturbation & $P \equiv 1$ \\
+IQS & 2-group x-z and r-z core with Doppler feedback, localized thermal-absorption decrease, 10~ms & full coupled diffusion transient, $\Delta t = 0.25$~ms \\
+\hline
+\end{tabular}
+\end{center}
+Errors are relative power errors, $|P/P_{\rm ref} - 1|$; orders are from the
+two finest points of each ladder. All solves on one CPU thread.
+
+\section{Time-scheme order}
+
+\fig{ode_orders.pdf}{0.48}{BDF$q$ recurrences alone (exact start values): order $q$ for $q=1\ldots6$.}{fig:ode}
+\tablefile{ode.tex}
+
+\subsection*{Smooth ramp against Radau}
+\tablefile{ramp.tex}
+\fig{ramp_convergence.pdf}{0.98}{Ramp error at $T$ against step width. Dotted: slopes 1 and 2.}{fig:ramp}
+
+\subsection*{Step insertion against the matrix exponential}
+\tablefile{step.tex}
+\fig{step_insertion.pdf}{0.98}{Left: power after the step (exact and three schemes at $T/40$). Right: error at $T$ and maximum over the trajectory.}{fig:step}
+
+\clearpage
+\section{Adaptive BDF}
+
+Error at $T$ / accepted + rejected steps, step from $\Delta t_0 = 1$~ms
+(step) or $0.1$~ms (ramp), monolithic step solver:
+
+\textbf{Step:}
+\tablefile{adaptive_step.tex}
+\textbf{Ramp:}
+\tablefile{adaptive_ramp.tex}
+\fig{adaptive_work.pdf}{0.98}{Error against attempted steps for each controller over rtol $10^{-2}$--$10^{-7}$.}{fig:adaptive}
+
+\section{Delayed spectra}
+
+BDF2 against the exact two-group, two-family kinetics; the third column is
+the change in $P(T)$ if the delayed spectrum were ignored:
+\tablefile{spectra.tex}
+
+Against an independently assembled dense neutron--precursor system (maximum
+relative differences over all steps):
+\tablefile{dense.tex}
+
+\section{Interior events}
+\tablefile{events.tex}
+\fig{events.pdf}{0.55}{Error at $T$ with and without a history restart at the event.}{fig:events}
+
+\clearpage
+\section{Space-time kinetics against point kinetics}\label{sec:pk}
+Diffusion on the 0.1~s window, \code{tol\_step} $10^{-10}$ from a tight
+steady state, and BDF2 at the default tolerance:
+\tablefile{pk_ladder.tex}
+All three models at the unit-test setting (BE, 0.1~ms, default tolerances):
+\tablefile{pk_models.tex}
+\fig{point_kinetics.pdf}{0.98}{Left: prompt jump towards $\beta/(\beta-\rho) = 2$ over the first 0.1~s. Right: maximum error against step width (0.1~s window); dashed: default \code{tol\_step}.}{fig:pk}
+
+\textbf{Default step tolerance over the full 0.5~s window} (up to $10^4$
+steps through the prompt jump and the delayed rise):
+\begin{center}\input{tables/pk_floor.tex}\end{center}
+On the 0.1~s window the default and $10^{-10}$ step tolerances give the same
+errors (above). Over 0.5~s, halving $\Delta t$ from 0.1 to 0.05~ms
+\emph{raises} the error at $t = 0.5$~s from $6\times10^{-7}$ to
+\floorBE{} (BE) and from $7\times10^{-7}$ to \floorBDF{} (BDF2): the
+error grows through the slow delayed rise, where each step changes the power
+by only $\sim 10^{-5}$. This looks like the slow-step early acceptance of
+audit O12 returning at the default \code{tol\_step} $=10^{-6}$ once steps are
+short enough. The unit test (BE, 0.1~ms, bound $5\times10^{-4}$) does not see
+it. Not diagnosed further here.
+
+\section{Equilibrium of unperturbed transients}
+
+Maximum $|P - 1|$ over four steps, worst of three delayed-spectrum options:
+\tablefile{equilibrium.tex}
+BDF1--6 on the $12^3$ core (six 10~ms steps), and BDF5 on six unequal widths:
+\tablefile{equilibrium_bdf.tex}
+
+\section{Quasi-static (IQS) accuracy}
+\tablefile{iqs.tex}
+\fig{iqs.pdf}{0.98}{Left: full-transient power. Right: maximum IQS and adiabatic error against the shape step; dotted slopes 1 and 2.}{fig:iqs}
+
+\section{Slow near-critical steps (audit O12/O13)}
+
+BE, $\Delta t = 50$~ms, near-critical steps. Diffusion: \code{tol\_step}
+$10^{-6}$ against $10^{-12}$ (10~s). Transport models: their default
+tolerance against a $10^{-12}$ diffusion solve (2~s), which they must equal in
+the reflective homogeneous medium:
+\tablefile{slowstep.tex}
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{Refining $\Delta t$ can increase the error at the default
+  \code{tol\_step}} (Section~\ref{sec:pk}): over 0.5~s, 50~$\mu$s steps
+  end \floorBDF{} (BDF2) off point kinetics against $7\times10^{-7}$ at
+  100~$\mu$s. Long, finely stepped runs need a tighter \code{tol\_step}
+  until the step-convergence test is fixed.
+\item \textbf{Fixed-step BDF3--6 are second order by default.} The uniform
+  BDF1/BDF2 start caps them at order 2 (ramp table); \code{bdf\_startup="graded"}
+  restores order 3 and 4 but is refused for BDF5 and BDF6. Fixed-step BDF5/6
+  therefore never show their design order in \garnet.
+\item \textbf{Crank--Nicolson is first order for a perturbation at $t=0$} (step
+  table), by construction of its first half step; it is second order on the
+  smooth ramp and across restarted events.
+\item \textbf{Adaptive error is not monotone in rtol at loose tolerances}
+  (e.g.\ automatic order on the step: $4\times10^{-6}$ at rtol $10^{-3}$,
+  $7\times10^{-6}$ at $10^{-4}$); it is monotone from $10^{-4}$ down.
+\item \textbf{S$_N$ slow steps} agree with the diffusion reference to
+  $10^{-6}$, against $10^{-11}$ for the other models: inside the
+  $10^{-5}$ test bound, but five orders looser.
+\item \textbf{Test documentation}: \code{test\_kinetics\_reference.py} calls the
+  step ``0.615~\$''; with its six families ($\beta = 0.00745$) it is
+  0.537~\$ (0.615~\$ would hold for $\beta = 0.0065$). The reference values are
+  unaffected.
+\item \textbf{IQS order}: the unit test's ``faster than first order'' gate uses
+  shape steps of 1 and 0.5~ms only, where the ratio is 4; at 2--4~ms the
+  observed order is 1.0--1.3.
+\item \textbf{Not tabulated}: the exact-identity checks of
+  \code{test\_transient\_events.py}, \code{test\_quasistatic.py} and
+  \code{test\_multigroup\_step.py}, and the exponential (FTM) transients.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread). From
+this directory: \code{make data} reruns every section (about 10~min on one thread),
+\code{make} rebuilds figures, tables and this PDF from \code{data/}. Problems
+are imported from the unit tests:
+\code{tests/verification/test\_kinetics\_reference.py},
+\code{test\_transient\_point\_kinetics.py}, \code{test\_timescheme.py},
+\code{test\_delayed\_spectra.py}, \code{test\_transient\_spn\_equilibrium.py},
+\code{test\_quasistatic\_accuracy.py}; \code{test\_transient\_events.py},
+\code{test\_quasistatic.py} and \code{test\_multigroup\_step.py} hold further
+exact-identity checks not tabulated here. Exponential (FTM) transients have
+their own records in \code{benchmark-results/exponential-second-order}.
+
+\end{document}

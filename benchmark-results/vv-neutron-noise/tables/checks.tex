@@ -1,0 +1,18 @@
+\begin{tabular}{|l|r|r|c|}
+\hline
+check (test assertion) & measured & limit &  \\
+\hline
+PK transfer function, every mesh/angular/delayed set, 29 frequencies & $4.9\times10^{-9}$ & $10^{-6}$ & \pass \\
+response spatially flat (max $|\delta\phi/\phi_0 - A|/|A|$) & $1.6\times10^{-11}$ & $10^{-9}$ & \pass \\
+prompt asymptote slope, 1--10 kHz & \ensuremath{-}0.999996 & $-1\pm10^{-3}$ & \pass \\
+triangular = Cartesian (flat slab, 1 Hz) & $1.3\times10^{-14}$ & $10^{-9}$ & \pass \\
+FEMFFUSION diffusion, 60 cells: $|\Delta k|$ & 0.81 pcm & 5 pcm & \pass \\
+FEMFFUSION diffusion, 60 cells: max L2 & $5.51\times10^{-3}$ & $10^{-2}$ & \pass \\
+FEMFFUSION diffusion, 60 cells: peak amp. / phase & 2.33\% / 0.043$^\circ$ & 3\% / 0.1$^\circ$ & \pass \\
+FEMFFUSION SP$_3$, 60 cells: $|\Delta k|$ & 0.48 pcm & 5 pcm & \pass \\
+FEMFFUSION SP$_3$, 60 cells: max L2 & $5.68\times10^{-3}$ & $10^{-2}$ & \pass \\
+FEMFFUSION SP$_3$, 60 cells: peak amp. / phase & 2.23\% / 0.036$^\circ$ & 3\% / 0.1$^\circ$ & \pass \\
+TWIGL: shape $\approx$ fundamental at 0.01 Hz & 0.9989 & $>0.99$ & \pass \\
+TWIGL: localizes at 100 Hz (drop in cos) & 0.0330 & $>0.02$ & \pass \\
+\hline
+\end{tabular}
