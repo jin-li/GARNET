@@ -117,10 +117,22 @@ def _amplitude_error(fixed_total: float, w_delta: float) -> float:
 # Smallest amplitude target the time-step scaling below may impose. The inner
 # solves bottom out at rtol 1e-12, so a tighter target could not be met.
 _AMPLITUDE_TOL_FLOOR = 1e-11
+# Round-off floor of the amplitude estimate, in units of eps * W / Fx of the
+# working dtype (W the fission emission, Fx the fixed source). The estimate
+# W(delta) / Fx sums a source difference held to eps * W, so it cannot settle
+# below ~eps * W / Fx. Transients do run in float32 (dtype=np.float32 on
+# TransientSolver/IQS correctors, CPU or GPU), where a 1e-11 target is out of
+# reach: on the 4^3 and 12^3 point-kinetics cores (+0.5 $, BE, dt 50 us to
+# 5 ms) the fp32 amplitude stalled at 0.03-0.19 eps * W / Fx, and with the
+# 1e-11 floor every fp32 run with dt <= 5 ms raised "did not converge"
+# (V&V 2026-12, M2). 10x the largest stall leaves a 50x margin; in float64
+# this floor is 2.2e-15 W / Fx, far below _AMPLITUDE_TOL_FLOOR.
+_AMPLITUDE_ROUNDOFF_FACTOR = 10.0
 
 
 def _amplitude_tolerance(tol_step: float, fixed_total: float,
-                         delayed_total: float) -> float:
+                         delayed_total: float, emission_total: float = 0.0,
+                         dtype=np.float64) -> float:
     """Amplitude-error target of a within-step fixed point: tol_step * D / Fx.
 
     An accepted step keeps a relative amplitude error e, always on the side of
@@ -137,11 +149,21 @@ def _amplitude_tolerance(tol_step: float, fixed_total: float,
     3.1e-4 at 12.5 us (V&V review 2026-12, item 1). Measuring e in units of
     the delayed source bounds the power error by about tol_step instead. For
     dt >> Lambda / beta, Fx ~ D and the target is tol_step, as before.
+
+    The scaled target is floored at the larger of _AMPLITUDE_TOL_FLOOR and
+    the round-off level of the estimate in ``dtype``,
+    _AMPLITUDE_ROUNDOFF_FACTOR * eps * max(1, emission_total / Fx), and never
+    raised above tol_step. In float32 at small dt that floor binds, so the
+    scaling buys less there than in float64 (power error 1.8e-4 at 50 us on
+    the 4^3 core, as with the plain test, instead of a raised step).
     """
     if not (fixed_total > 0.0 and delayed_total > 0.0):
         return tol_step
     target = tol_step * min(1.0, delayed_total / fixed_total)
-    return max(target, min(tol_step, _AMPLITUDE_TOL_FLOOR))
+    eps = float(np.finfo(np.dtype(dtype)).eps)
+    roundoff = (_AMPLITUDE_ROUNDOFF_FACTOR * eps
+                * max(1.0, emission_total / fixed_total))
+    return max(target, min(tol_step, max(_AMPLITUDE_TOL_FLOOR, roundoff)))
 
 
 def _n_steps(t_end: float, dt: float) -> int:
@@ -2142,7 +2164,9 @@ class TransientSolver:
             emission_total = float(xp.sum(total_emission_weight * fission_source * rhs_scale))
             # The amplitude test is scaled to the delayed source, which holds
             # the power up; see _amplitude_tolerance (V&V 2026-12, item 1).
-            amplitude_tol = _amplitude_tolerance(tol_step, fixed_total, delayed_total)
+            amplitude_tol = _amplitude_tolerance(
+                tol_step, fixed_total, delayed_total, emission_total,
+                fission_source.dtype)
             rtol_floor = _step_inner_floor(fixed_total, emission_total, tol_step,
                                            amplitude_tol)
 
@@ -2519,8 +2543,15 @@ class TransientSDP1Solver:
             rs = 1.0 if src_w is None else src_w
             fixed_total = sum(float(xp.sum(dsrc[g] * rs + tsrc[g][0]))
                               for g in range(G))
+            # Amplitude target in units of the delayed source, as in
+            # TransientSolver.solve (_amplitude_tolerance; V&V 2026-12).
+            delayed_total = sum(float(xp.sum(dsrc[g] * rs)) for g in range(G)
+                                if np.ndim(dsrc[g]))
+            emission_total = float(xp.sum(w_tot * S * rs))
+            amplitude_tol = _amplitude_tolerance(
+                tol_step, fixed_total, delayed_total, emission_total, S.dtype)
             rtol_floor = _step_inner_floor(
-                fixed_total, float(xp.sum(w_tot * S * rs)), tol_step)
+                fixed_total, emission_total, tol_step, amplitude_tol)
 
             change = 1.0
             amplitude = np.inf
@@ -2552,7 +2583,7 @@ class TransientSDP1Solver:
                 change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
                 amplitude = _amplitude_error(
                     fixed_total, float(xp.sum(w_tot * delta * rs)))
-                if change < tol_step and amplitude < tol_step:
+                if change < tol_step and amplitude < amplitude_tol:
                     S = G_S
                     break
                 hist.append((S, G_S))
@@ -2564,7 +2595,7 @@ class TransientSDP1Solver:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
                     f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e})")
+                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
 
             for i in range(kin.n_families):
                 C[i] = (C[i] + (dt * beta[i]) * S) / (1.0 + lam[i] * dt)
@@ -2816,13 +2847,21 @@ class TransientSDPNSolver:
             # source in it, so the delayed source and the emission take rs.
             rs = p0_src if src_w is None else p0_src * src_w
             fixed_total = 0.0
+            delayed_total = 0.0
             for g in range(G):
+                if np.ndim(dsrc[g]):     # a group with no delayed emission is 0.0
+                    delayed_total += float(xp.sum(dsrc[g] * rs))
                 fixed_total += float(xp.sum(dsrc[g] * rs))
                 for i in range(M):
                     if tsrc[g][i] is not None and p0_row[i] != 0.0:
                         fixed_total += float(p0_row[i]) * float(xp.sum(tsrc[g][i]))
+            # Amplitude target in units of the delayed source, as in
+            # TransientSolver.solve (_amplitude_tolerance; V&V 2026-12).
+            emission_total = float(xp.sum(w_tot * S * rs))
+            amplitude_tol = _amplitude_tolerance(
+                tol_step, fixed_total, delayed_total, emission_total, S.dtype)
             rtol_floor = _step_inner_floor(
-                fixed_total, float(xp.sum(w_tot * S * rs)), tol_step)
+                fixed_total, emission_total, tol_step, amplitude_tol)
 
             change = 1.0
             amplitude = np.inf
@@ -2858,7 +2897,7 @@ class TransientSDPNSolver:
                 change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
                 amplitude = _amplitude_error(
                     fixed_total, float(xp.sum(w_tot * delta * rs)))
-                if change < tol_step and amplitude < tol_step:
+                if change < tol_step and amplitude < amplitude_tol:
                     S = G_S
                     break
                 hist.append((S, G_S))
@@ -2870,7 +2909,7 @@ class TransientSDPNSolver:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
                     f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e})")
+                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
 
             for i in range(kin.n_families):
                 C[i] = (C[i] + (dt * beta[i]) * S) / (1.0 + lam[i] * dt)
@@ -3449,8 +3488,15 @@ class TransientSNSolver:
             w_tot = sum(w_fis)
             fixed_total = sum(float(xp.sum(dsrc_g[g] + theta[g] * phi_old[g]))
                               for g in range(G))
+            # Amplitude target in units of the delayed source, as in
+            # TransientSolver.solve (_amplitude_tolerance; V&V 2026-12).
+            delayed_total = sum(float(xp.sum(dsrc_g[g])) for g in range(G)
+                                if np.ndim(dsrc_g[g]))
+            emission_total = float(xp.sum(w_tot * S))
+            amplitude_tol = _amplitude_tolerance(
+                tol_step, fixed_total, delayed_total, emission_total, S.dtype)
             rtol_floor = _step_inner_floor(
-                fixed_total, float(xp.sum(w_tot * S)), tol_step)
+                fixed_total, emission_total, tol_step, amplitude_tol)
 
             change = 1.0
             amplitude = np.inf
@@ -3490,7 +3536,7 @@ class TransientSNSolver:
                     print(f"    sweep {sweep:3d}: change {change:.2e}, amplitude "
                           f"{amplitude:.2e} [{time.perf_counter() - sweep_t0:.1f} s]",
                           flush=True)
-                if change < tol_step and amplitude < tol_step:
+                if change < tol_step and amplitude < amplitude_tol:
                     S = G_S
                     break
                 if accel == "cmfd":
@@ -3532,7 +3578,7 @@ class TransientSNSolver:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
                     f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e})")
+                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
 
             # Precursors first: they must see the same step index (hence the
             # same a0) the flux solve just used. Then advance the carried
