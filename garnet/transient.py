@@ -77,19 +77,25 @@ _UPSCATTER_SUBSWEEPS = 6
 
 
 def _step_inner_floor(fixed_total: float, emission_total: float,
-                      tol_step: float) -> float:
+                      tol_step: float, amplitude_tol: float | None = None) -> float:
     """Inner-solve rtol floor of a within-step fission-source fixed point.
 
     The amplitude estimate W(delta)/Fx (:func:`_amplitude_error`) magnifies
     inner-solve noise by W/Fx, so on a core this close to critical
-    (Fx < 1e-2 W) the floor drops to hold that noise near 0.1 tol_step. A
-    step's first sweep solves at this floor: it has no change to scale by and
-    must resolve the step's own source change, which in a slow phase is 1e-6
-    of the group source or less (audit O12, O13).
+    (Fx < 1e-2 W) the floor drops to hold that noise near 0.1 of the
+    amplitude target (``amplitude_tol``, default tol_step). A step's first
+    sweep solves at this floor: it has no change to scale by and must resolve
+    the step's own source change, which in a slow phase is 1e-6 of the group
+    source or less (audit O12, O13). The floor is not tied to the amplitude
+    target beyond that noise bound: on the 12^3 point-kinetics core at
+    dt = 25 us, 1e-3 * amplitude_tol doubled the inner iterations for the
+    same power to 3 digits.
     """
+    if amplitude_tol is None:
+        amplitude_tol = tol_step
     fixed_fraction = (fixed_total / emission_total
                       if fixed_total > 0.0 and emission_total > 0.0 else 1.0)
-    return max(min(1e-3, 0.1 * fixed_fraction) * tol_step, 1e-12)
+    return max(min(1e-3 * tol_step, 0.1 * fixed_fraction * amplitude_tol), 1e-12)
 
 
 def _amplitude_error(fixed_total: float, w_delta: float) -> float:
@@ -106,6 +112,36 @@ def _amplitude_error(fixed_total: float, w_delta: float) -> float:
         return 0.0   # no fixed source, no estimate
     denom = fixed_total - w_delta
     return abs(w_delta) / denom if denom > 0.0 else np.inf
+
+
+# Smallest amplitude target the time-step scaling below may impose. The inner
+# solves bottom out at rtol 1e-12, so a tighter target could not be met.
+_AMPLITUDE_TOL_FLOOR = 1e-11
+
+
+def _amplitude_tolerance(tol_step: float, fixed_total: float,
+                         delayed_total: float) -> float:
+    """Amplitude-error target of a within-step fixed point: tol_step * D / Fx.
+
+    An accepted step keeps a relative amplitude error e, always on the side of
+    the warm start. Through the time-history term the next step inherits it as
+    a missing fixed source e * Fx, with Fx the step's fixed source (delayed D
+    plus time history). Below prompt critical the power is held up by D, so
+    the power settles off by about e * Fx / D * beta / (beta - rho). For
+    dt well below the prompt time Lambda / beta, Fx / D ~ Lambda / (beta dt)
+    grows as dt shrinks, while the per-step change, and so the e a fixed
+    tol_step leaves, only falls like dt. A plain |f - 1| < tol_step test
+    therefore put a floor under the error that rose when dt was halved: on
+    the 12^3 point-kinetics core at +0.5 $ (Fx / D ~ 400 at dt = 50 us), the
+    0.5 s power error went from 6e-7 at dt 0.1 ms to 2.7e-4 at 50 us and
+    3.1e-4 at 12.5 us (V&V review 2026-12, item 1). Measuring e in units of
+    the delayed source bounds the power error by about tol_step instead. For
+    dt >> Lambda / beta, Fx ~ D and the target is tol_step, as before.
+    """
+    if not (fixed_total > 0.0 and delayed_total > 0.0):
+        return tol_step
+    target = tol_step * min(1.0, delayed_total / fixed_total)
+    return max(target, min(tol_step, _AMPLITUDE_TOL_FLOOR))
 
 
 def _n_steps(t_end: float, dt: float) -> int:
@@ -669,6 +705,18 @@ class TransientSolver:
             of ~300 x tol_step at up to 220 sweeps a step, and a slow step
             could be accepted unchanged at any tol_step, because the first
             sweep's group solves returned the warm start untouched (audit O12).
+
+            The amplitude error is measured against the delayed source D
+            rather than the whole fixed source Fx: the step stops when
+            ``|f - 1| < tol_step * D / Fx`` (see ``_amplitude_tolerance``).
+            For dt well below the prompt time Lambda / beta, Fx / D grows
+            like 1 / dt, and so does the power error a fixed amplitude
+            tolerance leaves. Before 2026-12 the error at the default
+            tol_step then ROSE as dt was halved (12^3 point-kinetics core,
+            +0.5 $, 0.5 s, backward Euler: 2.9e-4 / 2.7e-4 / 3.1e-4 at
+            dt 0.1 / 0.05 / 0.0125 ms); it now halves with dt (2.86e-4 /
+            1.43e-4 / 7.2e-5 at 0.1 / 0.05 / 0.025 ms) for 1.1-1.9x the
+            sweeps. For dt >> Lambda / beta, Fx ~ D and nothing changes.
 
         anderson_depth : number of past fission-source iterates retained by the
             Anderson acceleration of the within-step fixed point (window m+1 for
@@ -2085,11 +2133,18 @@ class TransientSolver:
             # drives the rebalance and the amplitude half of the stopping test.
             rhs_scale = rhs_weight if rhs_weight is not None else 1.0
             fixed_total = 0.0
+            delayed_total = 0.0
             for g in range(G):
                 term = delayed_sources[g] + time_history_weight[g] * carried_flux[g]
                 fixed_total += float(xp.sum(term * rhs_scale))
+                if np.ndim(delayed_sources[g]):   # a group with no delayed emission is 0.0
+                    delayed_total += float(xp.sum(delayed_sources[g] * rhs_scale))
             emission_total = float(xp.sum(total_emission_weight * fission_source * rhs_scale))
-            rtol_floor = _step_inner_floor(fixed_total, emission_total, tol_step)
+            # The amplitude test is scaled to the delayed source, which holds
+            # the power up; see _amplitude_tolerance (V&V 2026-12, item 1).
+            amplitude_tol = _amplitude_tolerance(tol_step, fixed_total, delayed_total)
+            rtol_floor = _step_inner_floor(fixed_total, emission_total, tol_step,
+                                           amplitude_tol)
 
             # Fixed point on the end-of-step fission source (Gauss-Seidel over
             # groups, warm-started from the previous step). Near criticality
@@ -2201,7 +2256,7 @@ class TransientSolver:
                         phi[g] *= f
                     delta = G_S - fission_source
 
-                if change < tol_step and amplitude < tol_step:
+                if change < tol_step and amplitude < amplitude_tol:
                     if anderson_used and not confirming:
                         # Anderson can make the change between mixed iterates
                         # look converged while the stateful Gauss-Seidel map is
@@ -2233,7 +2288,7 @@ class TransientSolver:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
                     f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e})")
+                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
 
             precursors = [xp.asarray(c, dtype=self.dtype) for c in
                  scheme.precursor_update(

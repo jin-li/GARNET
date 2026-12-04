@@ -509,6 +509,49 @@ def test_matches_point_kinetics_for_uniform_perturbation():
     assert res.power[-1] > plateau  # delayed supercritical rise continues
 
 
+def test_default_step_tolerance_error_falls_when_dt_is_halved():
+    """V&V review 2026-12, item 1: at the default tol_step the error must fall
+    with dt, not rise.
+
+    An accepted step keeps an amplitude error e on the warm-start side, and
+    the next step inherits it as a missing source e * Fx (Fx = delayed + time
+    history). Below prompt critical the power error settles near
+    e * Fx / D * beta / (beta - rho); Fx / D ~ Lambda / (beta dt) is ~400 at
+    dt = 50 us here. With the amplitude test at |f - 1| < tol_step, steps
+    whose change fell under tol_step stopped after two Picard sweeps with
+    e ~ 3e-7, and the 0.5 s power error rose from 6e-7 (dt 0.1 ms) to 2.7e-4
+    (50 us). The test is now taken in units of the delayed source
+    (``_amplitude_tolerance``): the maximum error halves with dt as backward
+    Euler should (2.86e-4 -> 1.43e-4) and the end error stays at the default
+    steady state's floor (6.6e-7) at 1.6x the sweeps of the old acceptance.
+
+    Broken on purpose (``_amplitude_tolerance`` returning tol_step, i.e. the
+    old test): error ratio 1.07 instead of 2.0, end error 2.7e-4 against the
+    2e-6 bound.
+    """
+    from scipy.integrate import solve_ivp
+
+    k0 = _core().transient(
+        at=lambda t: ([BASE], None), device='cpu', t_end=0.001, dt=0.001).k0
+    a = NU_SIGMA_F / k0
+    d_sigma_a = 0.5 * BETA * a   # +0.5 $, as in the point-kinetics test above
+    rhs = lambda t, y: [V * ((d_sigma_a - BETA * a) * y[0] + LAM * y[1]),
+                        BETA * a * y[0] - LAM * y[1]]
+    t_end = 0.5
+    err_max, err_end = {}, {}
+    for dt in (1e-4, 5e-5):
+        res = _core().transient(
+            at=absorption_step_problem(d_sigma_a), device='cpu', t_end=t_end,
+            dt=dt, time_scheme='backward-euler')
+        ref = solve_ivp(rhs, (0, t_end), [1.0, BETA * a / LAM], method="Radau",
+                        t_eval=res.times, rtol=1e-11, atol=1e-13).y[0]
+        err = np.abs(np.asarray(res.power) - ref) / ref
+        err_max[dt], err_end[dt] = err.max(), err[-1]
+    ratio = err_max[1e-4] / err_max[5e-5]
+    assert 1.8 < ratio < 2.2, (ratio, err_max)
+    assert err_end[5e-5] < 2e-6, err_end
+
+
 # --- transient SDP1 (simplified double-P1 kinetics) ----------------------------
 
 def test_sdp1_unperturbed_transient_stays_steady():
