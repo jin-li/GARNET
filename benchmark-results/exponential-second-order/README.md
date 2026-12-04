@@ -1,3 +1,5 @@
+> **Rendered report:** [exponential-second-order.pdf](exponential-second-order.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Second-order exponential neutrons: first development checkpoint
 
 2026-10-25. Experimental CPU implementation, selected with `time_scheme="ftm2"`.

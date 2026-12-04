@@ -1,3 +1,5 @@
+> **Rendered report:** [adaptive-bdf-error-norm.pdf](adaptive-bdf-error-norm.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Adaptive BDF error norm: concatenated vs blockwise (audit item O11)
 
 Measured 2026-10-29 on CPU (merlin7 `cn000`, one thread per process).

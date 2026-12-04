@@ -1,0 +1,67 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{Transient acceleration steps}
+\input{tables/numbers}
+
+\title{\textbf{Transient Acceleration: Step Index and HP-MR Adaptive BDF Records}\\
+\large Decisions of the transient performance plan, with the machine-readable HP-MR results}
+\author{\garnet{} benchmark record}
+\date{Rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+This directory records \nSteps{} independently benchmarked optimisations of
+the transient performance plan (\code{docs/transient\_performance\_plan.md}),
+rejected ones included. Each step is a Markdown note; only steps 07i and 07j
+left machine-readable records, which are tabulated here. The consolidated LRA
+evidence is the rendered report in \code{../lra2d-adaptive-bdf-report/}.
+
+\begin{itemize}
+\item \textbf{07i}: adaptive BDF on moving HP-MR drums (2D, 11 groups, refine 2)
+  is \spMin--\spMax$\times$ faster than a 64-step fine backward Euler.
+\item \textbf{07j}: on mild HP-MR motion automatic BDF used only orders 1--2 and
+  matched adaptive backward Euler in work; coupled feedback passed.
+\end{itemize}
+
+\textbf{Caveats.} (1) The 07i/07j automatic-order runs predate audit items
+O11 (blockwise norm), O15 (order selection) and O12 (fixed-point step). Audit
+O15 states that the 07j conclusion that automatic order ``consistently selects
+$q=1$ or $q=2$'' predates the selector fix, and that their errors are against a
+64-step backward-Euler run rather than a converged reference; after O15 the
+same HP-MR ramp halves its error at rtol $10^{-3}$
+(\code{../adaptive-bdf-order-selection/}). (2) The ``GPU gate pending''
+decisions in the index have not been updated in this directory since the
+notes were written. (3) Single CPU runs; times are indicative.
+
+\section{Step index}
+
+\tablefile{index.tex}
+
+\section{Step 07i: adaptive BDF on moving HP-MR drums}
+
+Reference: fixed backward Euler, 64 steps; adaptive automatic BDF5 at rtol
+$10^{-3}$. Errors are against the 64-step BE run.
+
+\tablefile{step07i.tex}
+
+\fig{step07i.pdf}{0.95}{Left: CPU time of fine BE and adaptive BDF. Right:
+accepted steps at each order.}{fig:07i}
+
+\section{Step 07j: speedup diagnosis and coupled feedback}
+
+\tablefile{step07j.tex}
+
+\section*{Reproducibility}
+
+Records: \code{hpmr-adaptive-bdf-refine2.json} (\code{examples/hpmr\_bdf\_cpu\_benchmark.py},
+command in \code{step-07i-hpmr-adaptive-bdf.md}) and
+\code{hpmr-bdf-speedup-diagnosis.json} (step 07j); the step index is parsed
+from \code{README.md}. \code{make} rebuilds this PDF from them; nothing is
+recomputed (there is no \code{make data}).
+
+\end{document}

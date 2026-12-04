@@ -1,0 +1,40 @@
+{\footnotesize
+\begin{tabular}{|l|l|r|r|r|r|r|r|r|r|}
+\hline
+case & scheme & rtol & conc. err. & steps & rej. & block. err. & steps & rej. & $\Delta$steps (\%) \\
+\hline
+1-group step & BDF2 & $1\times10^{-3}$ & $7.66\times10^{-4}$ & 30 & 0 & $7.66\times10^{-4}$ & 30 & 0 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-4}$ & $1.83\times10^{-4}$ & 60 & 3 & $1.83\times10^{-4}$ & 60 & 3 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-5}$ & $4.01\times10^{-5}$ & 124 & 4 & $4.01\times10^{-5}$ & 124 & 4 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-6}$ & $8.88\times10^{-6}$ & 259 & 6 & $8.88\times10^{-6}$ & 259 & 6 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-3}$ & $1.01\times10^{-3}$ & 21 & 1 & $1.01\times10^{-3}$ & 21 & 1 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-4}$ & $9.90\times10^{-5}$ & 30 & 3 & $9.90\times10^{-5}$ & 30 & 3 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-5}$ & $1.43\times10^{-5}$ & 41 & 3 & $1.43\times10^{-5}$ & 41 & 3 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-6}$ & $1.55\times10^{-6}$ & 55 & 6 & $1.55\times10^{-6}$ & 55 & 6 & \ensuremath{+}0 \\
+2-group step & BDF2 & $1\times10^{-3}$ & $8.45\times10^{-4}$ & 43 & 6 & $8.42\times10^{-4}$ & 44 & 6 & \ensuremath{+}2 \\
+ & BDF2 & $1\times10^{-4}$ & $1.92\times10^{-4}$ & 85 & 9 & $1.90\times10^{-4}$ & 85 & 9 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-5}$ & $4.22\times10^{-5}$ & 171 & 11 & $4.20\times10^{-5}$ & 173 & 11 & \ensuremath{+}1 \\
+ & BDF2 & $1\times10^{-6}$ & $9.21\times10^{-6}$ & 355 & 12 & $9.17\times10^{-6}$ & 362 & 15 & \ensuremath{+}2 \\
+ & BDF5 auto & $1\times10^{-3}$ & $6.90\times10^{-4}$ & 33 & 6 & $6.50\times10^{-4}$ & 34 & 7 & \ensuremath{+}3 \\
+ & BDF5 auto & $1\times10^{-4}$ & $8.01\times10^{-5}$ & 51 & 10 & $7.00\times10^{-5}$ & 51 & 11 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-5}$ & $1.37\times10^{-5}$ & 73 & 15 & $6.64\times10^{-6}$ & 73 & 14 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-6}$ & $3.83\times10^{-7}$ & 102 & 15 & $3.19\times10^{-7}$ & 103 & 18 & \ensuremath{+}1 \\
+1-group ramp & BDF2 & $1\times10^{-3}$ & $6.17\times10^{-4}$ & 21 & 1 & $5.93\times10^{-4}$ & 21 & 1 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-4}$ & $1.29\times10^{-4}$ & 43 & 2 & $1.28\times10^{-4}$ & 43 & 2 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-5}$ & $2.77\times10^{-5}$ & 89 & 4 & $2.75\times10^{-5}$ & 89 & 3 & \ensuremath{+}0 \\
+ & BDF2 & $1\times10^{-6}$ & $5.93\times10^{-6}$ & 187 & 5 & $5.87\times10^{-6}$ & 188 & 4 & \ensuremath{+}1 \\
+ & BDF5 auto & $1\times10^{-3}$ & $5.79\times10^{-4}$ & 18 & 0 & $5.79\times10^{-4}$ & 18 & 0 & \ensuremath{+}0 \\
+ & BDF5 auto & $1\times10^{-4}$ & $8.72\times10^{-5}$ & 26 & 3 & $8.72\times10^{-5}$ & 28 & 6 & \ensuremath{+}8 \\
+ & BDF5 auto & $1\times10^{-5}$ & $1.35\times10^{-5}$ & 39 & 3 & $1.35\times10^{-5}$ & 38 & 2 & \ensuremath{-}3 \\
+ & BDF5 auto & $1\times10^{-6}$ & $1.21\times10^{-6}$ & 55 & 9 & $1.21\times10^{-6}$ & 55 & 7 & \ensuremath{+}0 \\
+fast step ($v=2.2\times10^9$) & BDF2 & $1\times10^{-3}$ & $7.87\times10^{-4}$ & 49 & 3 & $7.87\times10^{-4}$ & 53 & 3 & \ensuremath{+}8 \\
+ & BDF2 & $1\times10^{-4}$ & $1.85\times10^{-4}$ & 91 & 6 & $1.85\times10^{-4}$ & 100 & 6 & \ensuremath{+}10 \\
+ & BDF2 & $1\times10^{-5}$ & $4.21\times10^{-5}$ & 178 & 7 & $4.21\times10^{-5}$ & 199 & 7 & \ensuremath{+}12 \\
+ & BDF2 & $1\times10^{-6}$ & $9.20\times10^{-6}$ & 367 & 8 & $9.20\times10^{-6}$ & 412 & 8 & \ensuremath{+}12 \\
+ & BDF5 auto & $1\times10^{-3}$ & $1.12\times10^{-3}$ & 38 & 5 & $1.12\times10^{-3}$ & 43 & 7 & \ensuremath{+}13 \\
+ & BDF5 auto & $1\times10^{-4}$ & $1.24\times10^{-4}$ & 56 & 11 & $1.24\times10^{-4}$ & 61 & 10 & \ensuremath{+}9 \\
+ & BDF5 auto & $1\times10^{-5}$ & $1.03\times10^{-5}$ & 79 & 13 & $1.03\times10^{-5}$ & 84 & 13 & \ensuremath{+}6 \\
+ & BDF5 auto & $1\times10^{-6}$ & $1.49\times10^{-6}$ & 107 & 13 & $1.49\times10^{-6}$ & 113 & 14 & \ensuremath{+}6 \\
+\hline
+\end{tabular}
+}

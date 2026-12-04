@@ -1,3 +1,5 @@
+> **Rendered report:** [transient-sdpn-inner-solver.pdf](transient-sdpn-inner-solver.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Transient SDPN inner solver: BiCGStab vs GMRES (audit item O7)
 
 Measured 2026-10-29 on CPU (merlin7 `cn000`, one thread per process).

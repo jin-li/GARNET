@@ -1,0 +1,95 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{Second-order exponential neutrons (FTM2)}
+\input{tables/numbers}
+
+\title{\textbf{Second-Order Exponential Neutron Integration (FTM2)}\\
+\large Eight development checkpoints, 25--29 October 2026: test evidence and error/work}
+\author{\garnet{} benchmark record}
+\date{Rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+FTM2 (\code{time\_scheme="ftm2"}) applies the trapezoidal rule after removing
+one shared frozen frequency from all neutron groups, with linear transformed
+precursor production; experimental, CPU only. The checkpoints add BE
+start-up, transformed BDF2, physical-state adaptive control and rollback,
+output width control, a two-solve history estimator, a TWIGL assessment and
+PARCS-style precursor production. Details: \code{CHUNK2.md}--\code{CHUNK8.md}.
+
+\begin{itemize}
+\item \textbf{Smooth ramp (checkpoint 1)}: second order removes the fivefold
+  block-solve deficit of first-order FTM, but FTM2 does not beat
+  Crank--Nicolson or adaptive BDF.
+\item \textbf{TWIGL (checkpoint 7)}: at the 0.1\pct{} budget adaptive BDF needs
+  the fewest implicit solves on every case; \auditTrials{} paired
+  history/oracle audit trials, \auditFails{} failed state checks.
+\item \textbf{Precursor production (checkpoint 8)}: the three production models
+  accept the same steps (no error/work benefit); BDF stays cheaper on steps.
+\item \textbf{Tests}: every targeted batch passes; the three full CPU runs
+  each have one failure of the example-import test, which passes on retest.
+\end{itemize}
+
+\textbf{Caveats.} All records predate the audit items O12 (fixed-point step,
+30 October) and O15 (BDF order selection, 2 November), so the adaptive-BDF
+comparator counts here are pre-O15; the checkpoint-7 TWIGL assessment also
+found a 1.10\pct{} thermal-shape difference between $40^2$ and $80^2$ meshes, a
+spatial error not resolved by these temporal studies. The
+\code{chunk4-cpu} failure is an import traceback (an assertion inside the
+example), not the timeout recorded in checkpoint 8; its retest
+(\code{chunk4-examples-verification}) passes. Work counts are single
+executions; no wall-time speedup is claimed and no GPU run was made.
+
+\section{Test evidence}
+
+\tablefile{tests.tex}
+
+Failures in the full CPU runs:
+\tablefile{failures.tex}
+
+\section{Checkpoint 1: smooth ramp error against work}
+
+Reflective $4\times4\times1$ FV smooth ramp; independent Radau reference,
+common-grid linear interpolation; counts include rejected attempts.
+
+\fig{chunk1_error_work.pdf}{0.62}{Maximum power error against neutron block
+solves. FTM2 and Crank--Nicolson have almost identical maxima: the peak error
+falls in the first interval, before a lagged frequency exists.}{fig:c1}
+
+\section{Checkpoint 7: TWIGL at the 0.1\pct{} budget}
+
+Fewest tested implicit solves meeting the combined 0.1\pct{} power, shape,
+region, integral and final-precursor budget against independent physical
+references; ``fewest FTM'' includes fixed shared-mesh controls.
+
+\tablefile{chunk7.tex}
+
+\section{Checkpoint 8: precursor production (post-merge)}
+
+Fewest implicit solves meeting the \budgetEight\pct{} budget (maximum power
+error in \% in parentheses), adaptive FTM2 with the history estimator,
+output\_rtol $10^{-4}$ and $10^{-3}$; ``none passes'': adaptive BDF was run
+but no tested setting met the budget.
+
+\tablefile{chunk8.tex}
+
+\clearpage
+\section*{Appendix: checkpoint 1 configurations}
+
+\tablefile{chunk1.tex}
+
+\section*{Reproducibility}
+
+Records in this directory: \code{chunk*.xml} (JUnit), \code{chunk1-neutrons.json}
+(\code{tools/assess\_exponential\_second\_order.py}), \code{chunk7-*.json}
+(\code{tools/assess\_exponential\_twigl.py}, \code{tools/summarize\_exponential\_twigl.py}),
+\code{chunk8-*.json} (\code{tools/assess\_exponential\_precursor\_production.py}),
+each with source SHA-256 hashes. \code{make} rebuilds this PDF from them;
+nothing is recomputed (there is no \code{make data}).
+
+\end{document}

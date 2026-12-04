@@ -1,3 +1,5 @@
+> **Rendered report:** [exponential-prototype.pdf](exponential-prototype.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Shared-frequency exponential diffusion prototype
 
 Date: 2026-10-25. Decision: **retain as an experimental reference; do not

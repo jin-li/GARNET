@@ -1,3 +1,5 @@
+> **Rendered report:** [hpmr-iqs-gh200.pdf](hpmr-iqs-gh200.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Guarded adaptive IQS on GH200
 
 Decision date: 2026-08-20. Re-checked 2026-10-29/30 under the

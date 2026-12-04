@@ -1,3 +1,5 @@
+> **Rendered report:** [hpmr-quasistatic-cpu.pdf](hpmr-quasistatic-cpu.pdf) (tables and plots from the stored records below; `make` rebuilds it, there is no `make data` — the records are not recomputed).
+
 # 2D HP-MR quasi-static CPU benchmark
 
 Run on 11 August 2026 after the adjoint-weighted amplitude, conservative

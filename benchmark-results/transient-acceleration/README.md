@@ -1,3 +1,5 @@
+> **Rendered report:** [transient-acceleration.pdf](transient-acceleration.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # Transient acceleration reports
 
 This directory records each independently benchmarked optimization from the

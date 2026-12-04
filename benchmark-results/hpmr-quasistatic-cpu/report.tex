@@ -1,0 +1,80 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{2D HP-MR quasi-static, CPU}
+\input{tables/numbers}
+
+\title{\textbf{Quasi-Static Acceleration on the 2D HP-MR}\\
+\large Adiabatic QS, IQS and guarded IQS against full transient diffusion (CPU)}
+\author{\garnet{} benchmark record}
+\date{Run \runDate; rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Speed.} Adiabatic QS: \adiaMin--\adiaMax$\times$ dynamic speedup;
+  time-dependent IQS: \iqsMin--\iqsMax$\times$, with nearly the same maximum
+  power-history error. Peak-power bias of both is below 0.4\pct.
+\item \textbf{Shape.} IQS resolves the final spatial shape
+  \shapeRatioMin--\shapeRatioMax{} times more accurately than adiabatic QS.
+\item \textbf{Guarded IQS} lowers the maximum power error to \guardErrs\pct{}
+  (slow / fast / asymmetric) at \guardSp$\times$ speedup; the asymmetric run
+  needs one hard fallback and is no faster than full diffusion.
+\end{itemize}
+
+\textbf{Caveat.} This record was produced on 11 August 2026, before the
+28--29 October 2026 code audit (\code{docs/verification\_validation.md}),
+which changed the IQS predictor--corrector; the audit lists the HP-MR drum-ramp
+IQS maximum power error moving from 1.52\pct{} to 0.46\pct{} on its own
+case. Item O12 (30 October) also changed the fixed-point diffusion step used
+by the full-diffusion reference, the IQS shape solves and the fallbacks. The
+numbers below are the stored August results, not current-code
+values. Two-group illustrative HP-MR data: suitable for algorithm comparison,
+not for predictive safety claims.
+
+\section{Cases}
+
+Real 55-site 2D HP-MR geometry (\code{refine=3}), polar area-fraction drums,
+delayed neutrons, conduction and Doppler feedback; 120 fine neutron steps and
+12 scheduled shape intervals per case.
+
+\tablefile{cases.tex}
+
+\tablefile{guard.tex}
+
+\section{Performance}
+
+Dynamic time excludes the common coupled steady state and includes IQS
+initialisation and adjoint work. Intel Core i5-1145G7, CPU backend, whole
+matrix \totalSeconds~s.
+
+\tablefile{performance.tex}
+
+\section{Accuracy against full transient diffusion}
+
+Max power error: maximum pointwise relative error over the history. Shape:
+$L_2$ difference of the unit-normalised final multigroup flux. Predictor
+disagreement: the corrector's independent amplitude prediction.
+
+\tablefile{accuracy.tex}
+
+\fig{histories.pdf}{1.0}{Power histories (top) and relative error against full
+diffusion (bottom). Grey band: drum ramp. Adiabatic QS and plain IQS catch up
+at each scheduled shape update; guarded IQS adds updates where the residual or
+predictor tolerance is exceeded.}{fig:hist}
+
+\fig{tradeoffs.pdf}{0.6}{Speedup against maximum power-history error.}{fig:trade}
+
+\section*{Reproducibility}
+
+Stored records: \code{summary.csv} (one row per case and method),
+\code{histories.csv}, \code{metadata.json}. Produced by
+\code{PYTHONPATH=. python examples/hpmr\_quasistatic\_benchmark.py --refine 3
+--output-dir benchmark-results/hpmr-quasistatic-cpu}. \code{make} rebuilds this
+PDF from the records; nothing is recomputed (there is no \code{make data}).
+
+\end{document}

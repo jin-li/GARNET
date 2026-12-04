@@ -1,0 +1,88 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{GPU-only paths on GH200 (audit O4)}
+\input{tables/numbers}
+
+\title{\textbf{GPU-Only Code Paths and Full Suite on a GH200}\\
+\large Targeted GPU-path checks and the full regression suite (audit item O4)}
+\author{\garnet{} benchmark record}
+\date{Run 29 October 2026 (jobs 241680, 241683); rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Targeted run} (job 241680, gh-hourly): \tgtPassed{} passed,
+  0 skipped, 0 failed in \tgtTime~s --- the five GPU-only audit paths of
+  \code{test\_gpu\_paths.py} plus the GPU-gated \code{test\_cartesian\_adf.py},
+  \code{test\_fused\_kernels.py} and \code{test\_linalg\_krylov.py}.
+\item \textbf{Full suite with slow tests} (job 241683, gh-daily,
+  \code{-o addopts=}): \fullPassed{} passed, \fullSkipped{} skipped,
+  \fullFailed{} failed in \fullTime~s over \fullModules{} modules.
+\end{itemize}
+
+\textbf{Caveats.} Both jobs ran a staged snapshot of commit 20967d3 plus that
+day's uncommitted audit work (log headers). The code has changed since (audit
+items O12, O13, O1, O15 and later work), and the GPU paths have not been rerun
+on the current \code{main}. The four skips are missing optional packages
+(preCICE, SymPy, PyAMG) and one CPU-only test, so the preCICE coupling, the
+SymPy SDP$_N$ derivation and one PyAMG test were \emph{not} exercised on the
+GH200. The A100 has not run these paths.
+
+\section{Environment}
+
+NVIDIA GH200 120~GB (gpu002), driver 595.91.07, aarch64;
+\code{garnet-gh-py313-v1}: Python 3.13, NumPy 2.3.2, SciPy 1.16.3, CuPy 13.6.0,
+pytest 8.4.2.
+
+\section{Targeted GPU-path run}
+
+\begin{center}\small
+\begin{tabular}{|p{0.36\textwidth}|p{0.56\textwidth}|}
+\hline
+Path & Independent check \\
+\hline
+Fused SDP$_N$ block stack, forward and transposed & non-symmetric SDP$_3$ vacuum block: fused = unfused = CPU operator to $10^{-13}$ for \code{apply} and \code{apply\_transpose} \\
+SDP$_3$ forward and adjoint eigen-solves on the device & $k$ within $10^{-9}$ of CPU, normalised flux within $10^{-7}$ (Brantley--Larsen-style $20\times20$) \\
+Per-material $\beta$ precursor start on CuPy & two-region, two-group transient with distinct $\beta$ rows: GPU power history = CPU to $10^{-9}$ \\
+PCG CUDA-graph capture & same iterate ($10^{-12}$) and iteration count as direct PCG; one capture, replayed and reused \\
+GMRES with CGS2 on the device & matches host MGS GMRES to $10^{-9}$, iteration count within one, across restarts \\
+\hline
+\end{tabular}
+\end{center}
+
+\tablefile{gpu_paths.tex}
+
+\tablefile{targeted.tex}
+
+\section{Full suite}
+
+\tablefile{full_tiers.tex}
+
+\tablefile{skips.tex}
+
+\fig{module_times.pdf}{0.8}{Wall time of the 25 most expensive modules.}{fig:mod}
+
+\tablefile{slowest.tex}
+
+\clearpage
+\section*{Appendix: every module of the full run}
+
+``other'': skipped, failed or errored tests; s: wall time in seconds.
+
+\tablefile{modules.tex}
+
+\section*{Reproducibility}
+
+Evidence: \code{gpu-paths-gh200-20261029.\{xml,log\}} and
+\code{full-gh200-20261029.\{xml,log\}} (junit XML and console log, each log
+starting with the snapshot's provenance). Jobs were submitted with
+\code{slurm/stage\_and\_submit\_gpu\_regression.sh} (commands in
+\code{README.md}). \code{make} rebuilds this PDF from the XML and log files;
+nothing is rerun (there is no \code{make data}).
+
+\end{document}

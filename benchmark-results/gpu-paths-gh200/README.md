@@ -1,3 +1,5 @@
+> **Rendered report:** [gpu-paths-gh200.pdf](gpu-paths-gh200.pdf) (tables and plots from the stored records; `make` rebuilds it, there is no `make data`: the records are not recomputed).
+
 # GPU-only code paths on GH200 (audit item O4)
 
 Run 2026-10-29 on Merlin7 GH200 nodes: NVIDIA GH200 120GB, driver 595.91.07,

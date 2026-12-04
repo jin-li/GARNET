@@ -1,0 +1,105 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{Guarded adaptive IQS on GH200}
+\input{tables/numbers}
+
+\title{\textbf{Guarded Adaptive IQS for HP-MR Coupled Transients}\\
+\large 3D HP-MR drum transient on one GH200: August 2026 calibration and October re-check}
+\author{\garnet{} benchmark record}
+\date{Calibrated 20 August 2026, re-checked 29--30 October 2026; rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\textbf{Decision (kept after the re-check):} guarded adaptive IQS with the
+$0.002/0.01/0.02$ guard profile (shape residual / fallback residual /
+predictor tolerance) is the preferred method for production HP-MR coupled
+transients; fixed-cadence IQS is a reference mode, full diffusion the
+accuracy reference.
+
+\begin{itemize}
+\item \textbf{Accuracy} (October, every step outside the reference stalls):
+  guarded \guardMax\pct{}, fixed cadence \fixedMax\pct{} (end of the drum
+  ramp). August: \augGuard\pct{} against \augFixed\pct{} (10~s samples to 110~s).
+\item \textbf{Cost}: guarded takes \costRatio$\times$ the fixed-cadence
+  transient time on the same node; full diffusion takes \refRatio$\times$
+  the guarded time.
+\item \textbf{The predictor tolerance does not bind}: 0.01 and 0.02 are
+  bitwise identical; 0.005 rejects one interval, costs 14\pct{} more shape
+  solves and moves the power by at most $5.3\times10^{-6}$.
+\end{itemize}
+
+\textbf{Caveats.}
+(1) The full-diffusion reference predates the fix of audit item O12 and
+stalls in three windows (\nStallSteps{} steps, Table~\ref{tab:stalls}); those
+windows are excluded from the error. The IQS shape solves and fallbacks use
+the same fixed-point step, so \emph{every} re-check run predates O12 as well
+(\code{docs/qa/code\_audit\_2026-10-28.md}, O12: ``every O3 run predates the
+fix''). (2) The re-check inserts $+0.309$\,\$ against $+0.248$\,\$ in August
+(exact drum absorber areas changed the worth curve), so the two calibrations
+are not comparable number for number. (3) One run per configuration on shared
+nodes: wall times carry about 25\pct{} node-to-node spread; solve counts are
+exact. (4) After the peak, guarded drifts to $-0.18\pct$ while fixed cadence
+stays within 0.054\pct; the cause was not investigated.
+
+\section{Workload}
+
+3D HP-MR, radial refine 4, 20 axial layers (105\,600 active cells), 11-group
+ENDF/B-VIII data; all 12 drums from $90^\circ$ (re-check: to $90.345^\circ$),
+4~s ramp from 1~s, to 200~s; $\Delta t = 0.05$~s, thermal 0.5~s, maximum
+shape interval 2~s, adjoint every 5; one NVIDIA GH200 120~GB.
+\code{examples/hpmr\_coupled\_transient.py --refine 4 --nz 20 --groups 11
+--t-end 200 --dt 0.05 --dt-thermal 0.5 --drum-from 90 --dollars 0.3077
+--t-start 1 --t-ramp 4 --quasistatic-shape-dt 2 --shape-method iqs
+--adjoint-every 5 --residual-tol 0.002 --fallback-residual 0.01
+--iqs-predictor-tol <tol>}.
+
+\section{Re-check under predictor--corrector IQS (October 2026)}
+
+Slurm jobs 241674--241678 on gh-daily (commit 20967d3 plus that day's
+uncommitted audit work, \code{recheck-20261029/PROVENANCE.txt}).
+
+\tablefile{recheck.tex}
+
+\fig{history.pdf}{0.95}{Power history and error against full diffusion
+(every step). Grey: windows where the reference stalls. Crosses: the 12
+guarded full-diffusion fallbacks, all inside the drum ramp.}{fig:hist}
+
+\begin{table}[ht]\centering
+\input{tables/stalls}
+\caption{Reference stall windows from \code{tools/assess\_hpmr\_iqs\_guards.py}.}
+\label{tab:stalls}
+\end{table}
+
+Representative values ($^*$: inside a reference stall window):
+
+\tablefile{samples.tex}
+
+\fig{guard_activity.pdf}{1.0}{Left: amplitude-predictor disagreement per
+shape interval. Right: guarded 0.02 shape residual and the reason for each
+shape update (residual-triggered, fallback, maximum interval).}{fig:guard}
+
+\clearpage
+\section{Original calibration (August 2026)}
+
+Explicit-shape IQS before the audit, \code{adaptive-fallback-r4-nz20.json}.
+The full-diffusion reference (job 196622) was cancelled after 110~s of
+physical time, so accuracy beyond 110~s is not validated.
+
+\tablefile{august.tex}
+
+\tablefile{august_samples.tex}
+
+\section*{Reproducibility}
+
+\code{bash slurm/stage\_and\_submit\_hpmr\_iqs\_gh.sh} (5 jobs on gh-daily),
+then \code{python tools/assess\_hpmr\_iqs\_guards.py
+benchmark-results/hpmr-iqs-gh200/recheck-20261029 --sample 1}. \code{make}
+rebuilds this PDF from the stored records; nothing is recomputed (there is no
+\code{make data}).
+
+\end{document}
