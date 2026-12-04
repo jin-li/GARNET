@@ -17,6 +17,13 @@ more tightly than they depart from 1 (they are all transport, differing only
 in angular order). The companion example
 ``examples/hpmr_sph_reference_families.py`` prints the full comparison table.
 
+The arc is the exact-area polar absorber, volume-mixed into the drum cells (see
+tests/validation/test_hpmr_sph.py for the measured raster-vs-polar values).
+Measured at refine 4, drums in, SP3/SDP1/SDP2: diffusion gap -43.5/-43.3/-41.4
+pcm (raster: -62.1/-63.5/-62.3), absorber thermal factor 0.735/0.728/0.728
+(raster 0.760/0.752/0.753), largest other deviation 0.082/0.086/0.088 (raster
+0.081/0.085/0.088).
+
 Marked slow: three full-core transport solves plus three Newton-iterated
 sequences of diffusion solves. Run with ``pytest -m slow``.
 """
@@ -51,17 +58,20 @@ def _run_sph(problem, reference_cls):
     p = problem
     dV = p.grid.cell_volume
     common = dict(active=p.active, mask_bc=p.mask_bc)
+    mix = dict(mix_material=p.mix_material, mix_weight=p.mix_weight)   # polar arc
 
-    ref = reference_cls(p.grid, p.materials, p.material_map, **common).solve(**TIGHT)
+    ref = reference_cls(p.grid, p.materials, p.material_map, **common,
+                        **mix).solve(**TIGHT)
     assert ref.converged, f"{reference_cls.__name__} reference did not converge"
 
     region = p.material_map                       # one region per material type
     hmats, rflux, _ = flux_weighted_homogenize(
-        ref.flux_numpy, p.materials, p.material_map, region, cell_volume=dV)
+        ref.flux_numpy, p.materials, p.material_map, region, cell_volume=dV, **mix)
 
     def coarse_solve(materials):
-        r = TriDiffusionEigenSolver(p.grid, materials, region, **common).solve(**TIGHT)
-        return region_average(r.flux_numpy, region), r.k_eff
+        r = TriDiffusionEigenSolver(p.grid, materials, region, **common,
+                                    **mix).solve(**TIGHT)
+        return region_average(r.flux_numpy, region, cell_volume=dV, **mix), r.k_eff
 
     out = sph_correct(hmats, region, rflux, coarse_solve, normalization="none",
                       k_ref=ref.k_eff, tol=1e-7,
@@ -73,7 +83,7 @@ def _run_sph(problem, reference_cls):
 def hpmr_inserted():
     # Drums inserted (angle=0): the arc faces the core, maximal self-shielding
     # -- the state where the transport-vs-diffusion angular gap is largest.
-    return build_hpmr2d(refine=4, drum_angle_deg=0.0, absorber="raster")
+    return build_hpmr2d(refine=4, drum_angle_deg=0.0, absorber="polar")
 
 
 @pytest.mark.slow
@@ -81,8 +91,9 @@ def hpmr_inserted():
 def test_sph_folds_each_transport_family_into_hpmr_diffusion(hpmr_inserted, family):
     p = hpmr_inserted
     common = dict(active=p.active, mask_bc=p.mask_bc)
-    dif = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
-                                  **common).solve(**TIGHT)
+    dif = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, **common,
+                                  mix_material=p.mix_material,
+                                  mix_weight=p.mix_weight).solve(**TIGHT)
     assert dif.converged
 
     ref_k, sph_k, mu, converged = _run_sph(p, REFERENCE_FAMILIES[family])
@@ -103,8 +114,8 @@ def test_sph_reference_families_agree_on_the_factors(hpmr_inserted):
     # eigenvalue fixed at each family's own reference, the comparison that is
     # about SPH (not about the references) is the factors: the absorber's
     # correction must agree across families far more tightly than it departs
-    # from 1 (measured: thermal 0.752-0.760, i.e. a 0.008 spread on a 0.24
-    # correction).
+    # from 1 (measured, polar arc: thermal 0.728-0.735, a 0.0073 spread on a
+    # 0.27 correction; raster arc: 0.752-0.760, 0.0074 on 0.25).
     p = hpmr_inserted
     factors = {}
     for name, cls in REFERENCE_FAMILIES.items():

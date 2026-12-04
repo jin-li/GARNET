@@ -1,7 +1,9 @@
 """Heterogeneous diffusion comparison with Dall'Osso PHYSOR 2014 Fig. 2.
 
-The reported 1.04125 reference is not exactly reproduced under the assumptions
-below. See docs/dallosso_1d_reference.md for geometry and unresolved details.
+With the MOX zoning below (high-Pu Table 1 composition in the 14.7 cm interior,
+low-Pu composition in the 3.15 cm periphery) the mesh-converged k is 1.04131918,
++6.9 pcm from the paper's 1.04125, and the five fuel-node productions match the
+paper's Fig. 2 powers to 0.001. See docs/dallosso_1d_reference.md.
 """
 import argparse
 import json
@@ -12,16 +14,26 @@ from scipy.optimize import brentq
 
 from garnet import DiffusionEigenSolver, Grid, Material, assembly_face_factors
 
-# Table 1: D1,D2, absorption 1,2, nu*fission 1,2, downscatter.
+# Dall'Osso (PHYSOR 2014) Table 1: D1,D2, absorption 1,2, nu*fission 1,2,
+# downscatter. Rows: U (UO2), M1, M2 (the two MOX compositions), W (water), B.
 TABLE = np.array([[1.3200, .3830, .0090, .0800, .0060, .1040, .0170],
                   [1.4343, .3800, .0144, .2590, .0107, .4200, .0120],
                   [1.4343, .3800, .0130, .2037, .0068, .2660, .0120],
                   [1.6000, .3200, .0006, .0240, 0., 0., .0330],
                   [.9600, .3100, .0057, .1700, 0., 0., .00007]])
-# Material indices U, M1, M2, M1, W gap, B baffle, W reflector.
+# Layers left to right: U, MOX periphery, MOX interior, MOX periphery, W gap,
+# B baffle, W reflector. The periphery uses the low-Pu row M2 (nuSf2 = .266)
+# and the interior the high-Pu row M1 (nuSf2 = .420), as in graded MOX
+# assemblies. The earlier zoning (M1 at the periphery) gave k = 1.03263376,
+# -861.6 pcm from the paper, with fuel-node powers off by up to 0.18. This
+# zoning reproduces the paper's Table 2 k (1.04125) to +6.9 pcm and its
+# Fig. 2 node powers to 0.001, and no boundary, gap or chi variant does both.
+# The zone labels in the paper's Fig. 2 were not re-read when this was fixed
+# (2026-12-04); the zoning is inferred from those published results.
 LENGTHS = np.array([31.5, 3.15, 14.7, 3.15, .525, 3.15, 17.325])
-INDICES = np.array([0, 1, 2, 1, 3, 4, 3])
+INDICES = np.array([0, 2, 1, 2, 3, 4, 3])
 PUBLISHED_K = 1.04125
+PUBLISHED_NODE_POWER = [1.333, 1.232, .979, .905, .551]
 
 
 def analytical_k():
@@ -50,7 +62,7 @@ def analytical_k():
         matrix[-2, 4*count] = matrix[-1, 4*count+2] = 1.
         return matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
 
-    k = brentq(lambda value: det(system(value)), 1.03, 1.04, xtol=1e-13)
+    k = brentq(lambda value: det(system(value)), 1.036, 1.046, xtol=1e-13)
     _, _, vh = svd(system(k))
     state = vh[-1].reshape(-1, 4)
     state /= state[0, 0]
@@ -97,7 +109,7 @@ def run(refinement):
                 reported_paper_k=PUBLISHED_K,
                 delta_k_pcm=1e5*(result.k_eff-PUBLISHED_K),
                 normalized_fission_production=fission.tolist(),
-                paper_normalized_power=[1.333, 1.232, .979, .905, .551],
+                paper_normalized_power=PUBLISHED_NODE_POWER,
                 relative_eigen_residual=float(relative_residual))
 
 

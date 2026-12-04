@@ -1,9 +1,13 @@
 """BIBLIS (2D vacuum) and IAEA (3D albedo) diffusion benchmarks.
 
 These exercise the Robin/albedo boundary term and the active-cell mask for
-non-rectangular cores, and check k_eff against the published references and
-against FEMFFUSION's own diffusion result.
+non-rectangular cores, and check k_eff (and IAEA-3D node powers) against
+FEMFFUSION's converged FE3 diffusion results. Mesh ladders and the stored GH200
+IAEA ladder (r <= 28): benchmark-results/vv-biblis-iaea/.
 """
+
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,6 +15,7 @@ import pytest
 from garnet import DiffusionEigenSolver
 from garnet.benchmarks import build_biblis, build_iaea
 from garnet.benchmarks.biblis import K_REFERENCE as BIBLIS_K_REFERENCE
+from garnet.benchmarks.iaea import K_FEMFFUSION_FE3 as IAEA_K_FEMFFUSION_FE3
 
 TOL = dict(tol_k=1e-8, tol_source=1e-7)
 
@@ -46,14 +51,118 @@ def test_biblis_keff_converges_to_femffusion_reference():
     assert err[8] < err[4] / 3.0
 
 
-def test_iaea_geometry_and_keff():
+def _iaea_errors(r):
+    """k error (pcm) vs the FE3 limit and node-power errors (%) vs the FE3 map at r cells/node.
+
+    Node power = nuSigma_f-weighted power density per 20 cm node, divided by the
+    core-average density over all active cells (FEMFFUSION's normalisation, as in
+    benchmark-results/vv-biblis-iaea/run_cases.py). The relative error is taken
+    over the 3009 fuel nodes of the reference map; returns (dk, max, rms, per-node rel).
+    """
+    p = build_iaea(cells_per_node=r)
+    res = _solve(p)
+    assert res.converged
+    w = np.stack([np.asarray(m.nu_sigma_f) for m in p.materials])
+    act = np.asarray(p.active)
+    dens = np.where(act, np.einsum("g...,...g->...", res.flux_numpy, w[p.material_map]), 0.0)
+    node = dens.reshape(17, r, 17, r, 19, r).sum(axis=(1, 3, 5))
+    vol = act.reshape(17, r, 17, r, 19, r).sum(axis=(1, 3, 5))
+    node = node / np.maximum(vol, 1) / (dens.sum() / act.sum())
+    node = node.transpose(2, 0, 1)                    # [z][row][col], the reference layout
+    fuel = IAEA_FE3_NODE_POWER > 1e-5
+    rel = (node[fuel] - IAEA_FE3_NODE_POWER[fuel]) / IAEA_FE3_NODE_POWER[fuel]
+    return ((res.k_eff - IAEA_K_FE3) * 1e5, 100 * np.abs(rel).max(),
+            100 * np.sqrt(np.mean(rel ** 2)), rel)
+
+
+def _load_iaea_fe3_map():
+    ref = json.loads(IAEA_FE3_JSON.read_text())
+    node = np.array([[[np.nan if v is None else v for v in row] for row in pl]
+                     for pl in ref["node_power"]], float)          # [z][row][col]
+    return ref["k"], node
+
+
+# Reference choice: the FEMFFUSION FE3 limit 1.0290729 (+-0.1 pcm), not the
+# published 1.02903. The FE3 limit is the converged solution of this exact
+# diffusion problem (same transcribed cross sections, albedo 0.4695), it is
+# independently reproduced by GARNET's own GH200 mesh ladder (limit 1.0290729
+# +- 0.8 pcm, r = 1..28), and it comes with the node-power map used below, so k
+# and powers are checked against one consistent solution. The published 1.02903
+# is rounded to 1 pcm and sits 4.3 pcm lower; that difference is below the
+# 5 pcm bands here, so the tests cannot tell the two apart and do not try to.
+IAEA_FE3_JSON = (Path(__file__).resolve().parents[2] / "benchmark-results"
+                 / "garnet-vs-femffusion" / "data" / "reference" / "iaea3d.json")
+_k_json, IAEA_FE3_NODE_POWER = _load_iaea_fe3_map()
+IAEA_K_FE3 = IAEA_K_FEMFFUSION_FE3
+assert abs(_k_json - IAEA_K_FE3) < 1e-7
+
+# Measured cell-centred FV errors (CPU, this file's solver tolerances; the
+# stored GH200 ladder reproduces k to < 0.02 pcm and the power errors to
+# < 0.01 %-pt): r -> (dk pcm, max |dP| %, RMS dP %).
+IAEA_MEASURED = {1: (322.38, 33.46, 10.69), 2: (-1.44, 31.02, 11.98),
+                 3: (-41.74, 25.02, 9.48), 4: (-41.12, 19.16, 7.17)}
+K_BAND_PCM = 5.0      # 250x the CPU/GH200 reproducibility, ~1/8 of the r = 3..4 error
+MAX_BAND = 0.5        # %-points on the max node-power error
+RMS_BAND = 0.2        # %-points on the RMS node-power error
+
+
+def test_iaea_geometry():
     p = build_iaea(cells_per_node=2)
     assert p.grid.shape == (34, 34, 38)
     assert int(p.active.sum()) == 241 * 19 * 8   # 241 active/plane, 19 planes, r^3
-    res = _solve(p)
-    assert res.converged
-    # Classic IAEA-3D reference k_eff = 1.02903.
-    assert res.k_eff == pytest.approx(1.02903, abs=1e-3)
+    assert IAEA_FE3_NODE_POWER.shape == (19, 17, 17)
+    assert int((IAEA_FE3_NODE_POWER > 1e-5).sum()) == 3009
+
+
+def _check_iaea_mesh(r):
+    dk, pmax, prms, _ = _iaea_errors(r)
+    k_meas, max_meas, rms_meas = IAEA_MEASURED[r]
+    assert abs(dk - k_meas) < K_BAND_PCM, (r, dk)
+    assert abs(pmax - max_meas) < MAX_BAND, (r, pmax)
+    assert abs(prms - rms_meas) < RMS_BAND, (r, prms)
+    return dk, pmax, prms
+
+
+def test_iaea_keff_and_node_power_coarse_meshes():
+    """IAEA-3D at r = 1, 2, 3 cells/node (5-10 s on one CPU thread).
+
+    k alone at r = 2 is a poor check: the FV error crosses zero there by
+    coincidence (+322 / -1.4 / -41.7 / -41.1 pcm at r = 1 / 2 / 3 / 4, then
+    monotone from below: -27 pcm at r = 6, -1.7 at r = 28 on GH200) while node
+    powers are still 31 % off; they fall below 1 % only at r >= 24. So the test
+    pins the measured discretization error against the FE3 limit and the FE3
+    node map at three meshes, which brackets the sign crossing, with bands
+    far below the effect of a real defect. Broken on purpose (k error shift at
+    r = 1/2/3 in pcm; power errors at r = 3): interior-fuel Sigma_a2 +0.3 %:
+    -260/-264/-261 pcm, RMS 9.48 -> 8.03 %; rodded-fuel Sigma_a2 +1 %: -15/-21/-23
+    pcm; exterior-fuel Sigma_tr1 +1 %: +8.6/+8.0/+8.0 pcm; reflector Sigma_a2
+    +2 %: -2.9/-4.8/-6.2 pcm, max at r = 2 31.02 -> 31.67 %; one interior node
+    -> rodded fuel: -31/-39/-40 pcm, max 25 -> 46 %; reference k swapped for the
+    unconverged FE3 level-0 1.029138: -6.5 pcm; reference map flipped in z: max
+    at r = 1 33.5 -> 329 %. Each of these fails the test. Not visible (the test
+    still passes): the outer albedo 0.4695 -> 0.5 (0.3 pcm, screened by the
+    reflector), an x-y transpose of the near-symmetric map (+0.09 %-pt), and the
+    published 1.02903 in place of the FE3 limit (4.3 pcm).
+    """
+    res = {r: _check_iaea_mesh(r) for r in (1, 2, 3)}
+    # Sign crossing between r = 1 and r = 3; powers converge from r = 2 to 3.
+    assert res[1][0] > 300.0 and res[3][0] < -30.0
+    assert res[3][1] < res[2][1] and res[3][2] < res[2][2]
+
+
+def test_iaea_keff_and_node_power_r4():
+    """r = 4 cells/node (0.29 M cells, ~12 s on one CPU thread at these
+    tolerances): -41.1 pcm vs the FE3 limit, node powers 19.2 % max / 7.2 % RMS.
+    Checks the trend from r = 2 (pinned by the test above): k leaves the
+    coincidental crossing and the power errors drop ~1.6x. Broken on purpose at
+    r = 4: exterior-fuel Sigma_tr1 +1 % moves k by +8.0 pcm (fails the 5 pcm
+    band); reflector Sigma_a2 +2 % moves k by -7.1 pcm and the max power error
+    by +1.0 %-pt (fails both).
+    """
+    dk4, max4, rms4 = _check_iaea_mesh(4)
+    dk2, max2, rms2 = IAEA_MEASURED[2]
+    assert dk4 < dk2 - 30.0
+    assert max4 < 0.7 * max2 and rms4 < 0.7 * rms2
 
 
 def test_boundary_barely_matters_for_reflected_iaea():

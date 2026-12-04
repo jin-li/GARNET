@@ -78,6 +78,12 @@ _XS = {
 # Published 3D benchmark eigenvalue (IAEA Benchmark Problem 11-A2).
 K_REFERENCE = 1.02903
 
+# Converged diffusion limit of this exact problem (same data, albedo 0.4695):
+# FEMFFUSION FE3 refinements 0/1/2, +-0.1 pcm; the GARNET GH200 mesh ladder
+# extrapolates to 1.0290729 +- 0.8 pcm. Stored with the FE3 node-power map in
+# benchmark-results/garnet-vs-femffusion/data/reference/iaea3d.json.
+K_FEMFFUSION_FE3 = 1.0290729
+
 
 def _material(mid: int) -> Material:
     tr1, a1, nsf1, s12, tr2, a2, nsf2 = _XS[mid]

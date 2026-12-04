@@ -1,7 +1,8 @@
 """2D HP-MR core model: geometry rasterization, symmetry, drum worth.
 
 Cross sections are placeholders, so these tests pin behaviour (counts,
-symmetry, orderings, mesh stability), not absolute reactivity.
+symmetry, orderings, mesh stability) and the converged all-drum worth of this
+placeholder model, not a physical reactivity.
 """
 
 import numpy as np
@@ -12,6 +13,24 @@ from garnet.benchmarks.hpmr import (DRUM_ABSORBER, FUEL, MATERIAL_NAMES,
 from garnet.tri import TriDiffusionEigenSolver
 
 TOL = dict(tol_k=1e-8, tol_source=1e-7)
+
+# All-drum worth (1/k(0 deg) - 1/k(180 deg)) * 1e5 of the 2-D placeholder core,
+# mesh-converged with the exact-area polar absorber (V&V report
+# benchmark-results/vv-hpmr, ladder2d.json, one CPU thread, tol_k=1e-8):
+#   polar  refine  4 / 6 / 8 / 12 / 16 : 2648.9 / 2705.3 / 2720.7 / 2715.2 / 2713.7
+#   raster refine  4 / 6 / 8 / 12 / 16 : 1953.2 / 2688.4 / 2661.8 / 2678.4 / 2692.2
+# The polar values from refine 6 on lie within 9 pcm of the refine-16 value; the
+# raster's centroid staircase (absorber area -3.3% at refine 4, +29% at 6, +34%
+# at 8) puts it 761 pcm low at refine 4.
+HPMR2D_DRUM_WORTH_PCM = 2714.0
+# Tolerance: ~6x the measured refine-6 polar error (-8.7 pcm) and ~3x the
+# refine-6..16 spread (15 pcm), so it absorbs mesh and solver-tolerance noise
+# but rejects the refine-4 raster (-761 pcm) and even the refine-4 polar (-65).
+# The worth of the near-black arc is only weakly sensitive to its area and
+# cross section (measured at refine 6: area x0.90 -> -29 pcm, absorber XS x0.80
+# -> -43 pcm), so this pins the worth level, not the arc data; the exact arc
+# area is checked in tests/verification/test_drum_absorber.py.
+WORTH_TOL_PCM = 50.0
 
 
 def _k(refine, drum_angle_deg, materials=None):
@@ -49,11 +68,20 @@ def test_wrong_material_count_raises():
 def test_drum_rotation_worth_is_monotone():
     # Convention: 0 = arcs at the core centre (inserted), 180 = outward
     # (withdrawn). Withdrawing the arcs removes negative reactivity, so k rises
-    # monotonically: k(0) < k(90) < k(180).
-    k0, k90, k180 = (_k(4, a) for a in (0.0, 90.0, 180.0))
+    # monotonically: k(0) < k(90) < k(180). Exact-area polar arc at refine 6.
+    k0, k90, k180 = (_k_polar(6, a) for a in (0.0, 90.0, 180.0))
     assert k0 < k90 < k180
     worth_pcm = (1 / k0 - 1 / k180) * 1e5    # magnitude of the insertion worth
-    assert worth_pcm > 500          # all-drums worth is far above mesh noise
+    # measured 2705.3 pcm (-8.7 vs the converged reference; see WORTH_TOL_PCM)
+    assert worth_pcm == pytest.approx(HPMR2D_DRUM_WORTH_PCM, abs=WORTH_TOL_PCM)
+
+
+def test_worth_reference_rejects_raster_staircase():
+    # Negative control for the reference check above: the centroid raster at
+    # refine 4 (the absorber the worth tests used before) misses the converged
+    # worth by ~761 pcm (measured 1953.2 pcm), 15x the tolerance.
+    worth_pcm = (1 / _k(4, 0.0) - 1 / _k(4, 180.0)) * 1e5
+    assert abs(worth_pcm - HPMR2D_DRUM_WORTH_PCM) > 10 * WORTH_TOL_PCM
 
 
 def test_single_drum_mirror_symmetry():
@@ -100,6 +128,8 @@ def test_polar_builds_below_raster_floor():
 def test_polar_worth_ordering_and_symmetry():
     k0, k90, k180 = (_k_polar(4, a) for a in (0.0, 90.0, 180.0))
     assert k0 < k90 < k180                     # 0 = inserted (arcs at core) = min k
+    # refine 4 is still 65 pcm under-resolved (measured 2648.9 pcm); the
+    # reference worth is asserted at refine 6 in test_drum_rotation_worth_is_monotone.
     assert (1 / k0 - 1 / k180) * 1e5 > 500
     a, b = np.zeros(12), np.zeros(12)
     a[0], b[3] = 180.0, 180.0                  # a drum and its diametral opposite
@@ -134,24 +164,47 @@ def test_3d_polar_absorber_extrudes_from_2d():
     assert np.array_equal(p3.mix_material[..., 0], p2.mix_material)
 
 
-def test_3d_polar_worth_resolved_at_coarse_mesh():
-    # At refine 4 the raster under-resolves the drum worth (~1950 pcm); the
-    # polar mix recovers the bulk of it (~2650 pcm) even on this coarse mesh.
+def _solve3d_polar(refine, nz, angle):
     from garnet.benchmarks.hpmr import build_hpmr3d
+    p = build_hpmr3d(refine=refine, nz=nz, drum_angle_deg=angle, absorber="polar")
+    r = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
+                                active=p.active, mask_bc=p.mask_bc, bc=p.bc,
+                                mix_material=p.mix_material,
+                                mix_weight=p.mix_weight, device="cpu").solve(
+        tol_k=1e-7, tol_source=1e-6)
+    assert r.converged
+    return p, r
 
-    def k3(ang):
-        p = build_hpmr3d(refine=4, nz=10, drum_angle_deg=ang, absorber="polar")
-        r = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
-                                    active=p.active, mask_bc=p.mask_bc, bc=p.bc,
-                                    mix_material=p.mix_material,
-                                    mix_weight=p.mix_weight, device="cpu").solve(
-            tol_k=1e-6, tol_source=1e-5)
-        assert r.converged
-        return r.k_eff
 
-    k_in, k_out = k3(0.0), k3(180.0)             # 0 = inserted, 180 = withdrawn
-    assert k_out > k_in
-    assert (1 / k_in - 1 / k_out) * 1e5 > 2000   # above the raster's coarse value
+@pytest.fixture(scope="module")
+def hpmr3d_polar_r4():
+    """3-D polar-arc core at refine 4, nz 10: (problem_out, result_out, result_in)."""
+    p_out, r_out = _solve3d_polar(4, 10, 180.0)  # 180 = arcs out (withdrawn)
+    _, r_in = _solve3d_polar(4, 10, 0.0)         # 0 = arcs at the core (inserted)
+    return p_out, r_out, r_in
+
+
+def test_3d_polar_worth_resolved_at_coarse_mesh(hpmr3d_polar_r4):
+    # Cheap guard for the 3-D worth. Measured 2658.4 pcm at refine 4, nz 10:
+    # -56 pcm from the converged 2-D worth, the same radial under-resolution as
+    # the 2-D refine-4 polar (-65). Bound 100 pcm; the refine-4 raster (1954.7
+    # pcm in 3-D) misses it by 7x. The 50 pcm reference check is the slow
+    # refine-6 test below.
+    _, r_out, r_in = hpmr3d_polar_r4
+    assert r_out.k_eff > r_in.k_eff
+    worth_pcm = (1 / r_in.k_eff - 1 / r_out.k_eff) * 1e5
+    assert worth_pcm == pytest.approx(HPMR2D_DRUM_WORTH_PCM, abs=2 * WORTH_TOL_PCM)
+
+
+@pytest.mark.slow
+def test_3d_polar_worth_matches_2d_reference():
+    # The drums and arcs run the full height and the axial reflector is
+    # drum-free, so the all-drum worth stays close to the 2-D value. Measured at
+    # refine 6: 2716.2 pcm (nz 10, +2.2) and 2712.3 pcm (nz 20, -1.7). ~30 s.
+    _, r_out = _solve3d_polar(6, 10, 180.0)
+    _, r_in = _solve3d_polar(6, 10, 0.0)
+    worth_pcm = (1 / r_in.k_eff - 1 / r_out.k_eff) * 1e5
+    assert worth_pcm == pytest.approx(HPMR2D_DRUM_WORTH_PCM, abs=WORTH_TOL_PCM)
 
 
 def test_3d_geometry_counts():
@@ -179,22 +232,10 @@ def test_3d_nz_alignment_and_material_count_raise():
         build_hpmr3d(refine=4, nz=10, materials=_placeholder_materials())
 
 
-def test_3d_axial_leakage_worth_and_symmetry():
-    from garnet.benchmarks.hpmr import build_hpmr3d
-    solve = dict(tol_k=1e-7, tol_source=1e-6)
-
-    def k3(angle):
-        p = build_hpmr3d(refine=4, nz=10, drum_angle_deg=angle)
-        res = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
-                                      active=p.active, mask_bc=p.mask_bc,
-                                      bc=p.bc, device="cpu").solve(**solve)
-        assert res.converged
-        return p, res
-
-    p_out, r_out = k3(180.0)                     # 180 = arcs out (withdrawn)
-    _, r_in = k3(0.0)                            # 0 = arcs at the core (inserted)
+def test_3d_axial_leakage_worth_and_symmetry(hpmr3d_polar_r4):
+    p_out, r_out, r_in = hpmr3d_polar_r4         # polar arcs, refine 4, nz 10
     # axial leakage: 3D k below the 2D radial slice, but well above shutdown
-    assert r_out.k_eff < _k(4, 180.0)
+    assert r_out.k_eff < _k_polar(4, 180.0)
     assert r_out.k_eff > 1.0
     # drums still worth thousands of pcm in 3D
     assert (1 / r_in.k_eff - 1 / r_out.k_eff) * 1e5 > 500
