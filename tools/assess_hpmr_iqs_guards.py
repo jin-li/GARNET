@@ -109,6 +109,10 @@ def summarize(results, sample, stall_tol=2e-5):
                 i = int(np.argmax(np.abs(every)))
                 row.update(max_abs_relative_error_unstalled=float(abs(every[i])),
                            max_error_time_unstalled=float(times[keep][i]))
+        if case.startswith("reference"):
+            # Every full-diffusion history gets the same stall check, e.g. the
+            # halved-dt reference-dt0.025 compared above against "reference".
+            row["stalls"] = stalled_windows(times, power, sample, stall_tol)
         if record is not None:
             counters = record.get("counters", {})
             disagreement = record.get("predictor_disagreement") or []
@@ -121,6 +125,9 @@ def summarize(results, sample, stall_tol=2e-5):
                 adjoint_solves=counters.get("adjoint_eigen_solves"),
                 fallbacks=counters.get("full_diffusion_fallbacks"),
                 interval_rejections=counters.get("iqs_interval_rejections"),
+                fixed_point_sweeps=counters.get("neutron_fixed_point_sweeps"),
+                tol_step=(record.get("provenance") or {}).get("tol_step"),
+                commit=(record.get("provenance") or {}).get("commit"),
                 fallback_times=record.get("fallback_times"),
                 shape_update_reasons=_count(record.get("shape_update_reasons") or []),
                 max_predictor_disagreement=(max(disagreement) if disagreement else None),
@@ -162,6 +169,11 @@ def main():
         if row.get("missing"):
             print(f"{case:<15} (no history yet)")
             continue
+        if case != "reference":
+            for w in row.get("stalls") or []:
+                print(f"  {case} stalls {w['t_from']:5.0f}-{w['t_to']:<5.0f} s: "
+                      f"{w['stalled']:3d}/{w['steps']} steps, largest jump "
+                      f"{w['largest_jump']:.1e}")
         err = row.get("max_abs_relative_error")
         every = row.get("max_abs_relative_error_unstalled")
         print(f"{case:<15} {'' if err is None else f'{100 * err:8.3f}%':>9} "
