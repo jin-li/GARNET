@@ -14,22 +14,17 @@
 # writing P(t) at the QUANDRY times (0, 5, 10, 20, 30, 40, 50, 60 s), the
 # full trace and provenance.
 #
-#   case       cells       partition  limit     expected (inferred)
-#   r2-dt0.25    9,680     gh-hourly  00:59:00  < 5 min; repeats the stored CPU
-#                                               run (peak 1.69192 at 20.75 s)
-#   r2-dt0.1     9,680     gh-hourly  00:59:00  < 10 min
-#   r4-dt0.25   77,440     gh-hourly  00:59:00  ~ 2-10 min
-#   r4-dt0.1    77,440     gh-hourly  00:59:00  ~ 3-15 min
-#   r8-dt0.25  619,520     gh-daily   06:00:00  ~ 5-30 min
-#   r8-dt0.1   619,520     gh-daily   06:00:00  ~ 10-60 min
-#   r16-dt0.25 4,956,160   gh-daily   12:00:00  not submitted by default
-# Basis: inner iterations per step grow ~1.4x per mesh halving (CPU: 600/step
-# at refine 1, 836 at refine 2, dt 0.5), and the GH200 took 0.36 ms per inner
-# iteration on the refine-4 LMW eigenproblem (garnet-vs-femffusion
-# data/perf/244313.../tune-lmw-r4-pd0a4-gpu.json, 35 MB GPU pool for 150k
-# unknowns). Memory is no constraint: refine 8 is 1.2 M unknowns (a few
-# hundred MB), refine 16 about 10 M. The r8 limits are generous because the
-# per-iteration GPU time at refine 8 is not measured.
+#   case       cells       partition  limit     measured on GH200 (2026-12-04)
+#   r2-dt0.25    9,680     gh-hourly  00:59:00    67 s (240 steps, 174 k inners)
+#   r2-dt0.1     9,680     gh-hourly  00:59:00   129 s (600 steps, 366 k inners)
+#   r4-dt0.25   77,440     gh-hourly  00:59:00    96 s (240 steps, 361 k inners)
+#   r4-dt0.1    77,440     gh-hourly  00:59:00   194 s (600 steps, 756 k inners)
+#   r8-dt0.25  619,520     gh-hourly  00:59:00   175 s (240 steps, 775 k inners)
+#   r8-dt0.1   619,520     gh-hourly  00:59:00   338 s (600 steps, 1.60 M inners)
+#   r16-dt0.25 4,956,160   gh-daily   12:00:00  not submitted by default (not measured)
+# The limits were inferred before the first run (refine-4 eigenproblem: 0.36 ms
+# per inner iteration on the GH200); refine 8 is 1.2 M unknowns, a few hundred
+# MB of GPU memory, refine 16 about 10 M.
 #
 # Layout:
 #   stage  /data/scratch/shared/poncet_m/garnet-stage-langenbuch-fine/repo
@@ -61,7 +56,7 @@ ids=()
 for case_name in "${cases[@]}"; do
     case "$case_name" in
         r2-*|r4-*) partition=gh-hourly; limit=00:59:00 ;;
-        r8-*)      partition=gh-daily;  limit=06:00:00 ;;
+        r8-*)      partition=gh-hourly; limit=00:59:00 ;;   # 338 s measured at dt 0.1
         r16-*)     partition=gh-daily;  limit=12:00:00 ;;
         *) echo "error: unknown case $case_name" >&2; exit 2 ;;
     esac
