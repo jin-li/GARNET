@@ -22,8 +22,10 @@ python run_bernal_ladder.py 16        # Bernal ladder past r = 6, one refinement
 - `report.tex` uses `../vv-common/garnetvv.sty`
 
 Headline: reference factors reproduce the analytical and fine references to
-round-off wherever a positive factor exists; Dall'Osso differs from the paper
-by -862 pcm independently of the mesh (input interpretation unresolved);
+round-off wherever a positive factor exists; Dall'Osso reproduces the paper's
+Table 2 (k +6.9 pcm, node powers 0.0006) with the high-Pu MOX inside, the
+opposite of the labels in the paper's Fig. 2 (paper internally inconsistent,
+re-read 2026-12-07);
 Bernal uses an unverified map (all Bernal numbers PROVISIONAL); isolated-assembly C5G7 ADFs give no general
 benefit on the two-point stencil.
 

@@ -1,9 +1,9 @@
-"""Heterogeneous diffusion comparison with Dall'Osso PHYSOR 2014 Fig. 2.
+"""Heterogeneous diffusion comparison with Dall'Osso PHYSOR 2014, section 4.1.
 
 With the MOX zoning below (high-Pu Table 1 composition in the 14.7 cm interior,
 low-Pu composition in the 3.15 cm periphery) the mesh-converged k is 1.04131918,
 +6.9 pcm from the paper's 1.04125, and the five fuel-node productions match the
-paper's Fig. 2 powers to 0.001. See docs/dallosso_1d_reference.md.
+paper's Table 2 powers to 0.001 (its Fig. 2 labels the zones the other way). See docs/dallosso_1d_reference.md.
 """
 import argparse
 import json
@@ -27,9 +27,10 @@ TABLE = np.array([[1.3200, .3830, .0090, .0800, .0060, .1040, .0170],
 # assemblies. The earlier zoning (M1 at the periphery) gave k = 1.03263376,
 # -861.6 pcm from the paper, with fuel-node powers off by up to 0.18. This
 # zoning reproduces the paper's Table 2 k (1.04125) to +6.9 pcm and its
-# Fig. 2 node powers to 0.001, and no boundary, gap or chi variant does both.
-# The zone labels in the paper's Fig. 2 were not re-read when this was fixed
-# (2026-12-04); the zoning is inferred from those published results.
+# Table 2 node powers to 0.001, and no boundary, gap or chi variant does both.
+# The paper's Fig. 2 (re-read 2026-12-07) labels the periphery M1, i.e. the old
+# zoning: the paper's figure and Table 1 row labels are inconsistent with its
+# own Table 2, which only this zoning reproduces. See docs/dallosso_1d_reference.md.
 LENGTHS = np.array([31.5, 3.15, 14.7, 3.15, .525, 3.15, 17.325])
 INDICES = np.array([0, 2, 1, 2, 3, 4, 3])
 PUBLISHED_K = 1.04125

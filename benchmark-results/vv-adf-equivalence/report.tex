@@ -31,9 +31,11 @@
   compositions are placed in the right zones (high-Pu interior, low-Pu
   edges; corrected 4 December 2026, previously $-862$ pcm): \garnet{} and an
   independent shooting solve agree ($k = \dalShoot$), \dalGap{} pcm from the
-  paper's 1.04125, and the fuel-node powers match Fig.~2 to 0.0006. The
-  zoning is inferred from $k$ and the node powers, not yet checked against
-  the paper's text.
+  paper's 1.04125, and the fuel-node powers match its Table~2 to 0.0006.
+  Re-read on 7 December 2026: the paper's Fig.~2 labels the zones the other
+  way (high-Pu M1 at the edges), which with its own Table~1 gives
+  $-862$~pcm; the paper is internally inconsistent, and only the swapped
+  placement reproduces its published results.
 \item \textbf{Bernal 3D -- PROVISIONAL (map unchecked against Bernal-Garc\'ia
   2016)}: the mesh ladder now reaches $r=\berR$ (4.8\,M cells). $k$ converges
   at an observed order rising towards 2 (\berPoff{} ADF off, \berPon{} on,
@@ -58,7 +60,7 @@ Case & Problem & Reference \\
 \hline
 1-group slab & 30~cm, 3 regions $\times$ 2 layers, reflective; strong heterogeneity (\code{examples/adf\_slab\_reference.py}) & transfer-matrix (exact) diffusion, $k = \slabK$ \\
 2-group slab & same layout with Dall'Osso Table 1 materials (\code{adf\_slab\_2g\_reference.py}) & coupled transfer matrix, $k = \slabTwoK$ \\
-Dall'Osso & 1D two-group core--baffle--reflector, interpreted from Fig.~2 (\code{dallosso\_1d\_reference.py}) & paper's fine-difference $k = 1.04125$; own shooting solve \\
+Dall'Osso & 1D two-group core--baffle--reflector, geometry of Fig.~2, zone placement from Table~2 (\code{dallosso\_1d\_reference.py}) & paper's fine-difference $k = 1.04125$; own shooting solve \\
 Bernal & 3D, 11$\times$11$\times$10 nodes, 6 materials, Table 1 lateral ADFs; \emph{provisional} map (\code{bernal\_adf\_benchmark.py}) & VALKIN 1.040374, PARCS 1.041186 (nodal, not truth) \\
 C5G7 colorsets & 7-group pin-cell-homogenized UO$_2$/MOX, $2\times2$ and $3\times3$ layouts, reflective (\code{c5g7\_colorset\_adf.py}) & fine-mesh diffusion of the colorset, $s$ cells per pin \\
 \hline

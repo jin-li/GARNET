@@ -5,11 +5,11 @@ factors for nodal calculations](https://www.researchgate.net/publication/2644750
 PHYSOR 2014, section 4.1, describes a two-group, one-dimensional
 heterogeneous diffusion problem. The user supplied the full paper when this
 example was first written (October 2026). Its Table 1 gives the materials,
-its Table 2 reports a heterogeneous fine-difference reference k of
-**1.04125**, and its Fig. 2 gives the normalized powers of the five 10.5 cm
-fuel nodes: 1.333, 1.232, 0.979, 0.905, 0.551. The paper is not in the
-repository, and the 2026-12-04 review could not download it (ResearchGate
-returns 403).
+its Fig. 2 gives the geometry, and its Table 2 reports the heterogeneous
+fine-difference reference: k = **1.04125** and the normalized powers of the
+five 10.5 cm fuel nodes, 1.333, 1.232, 0.979, 0.905, 0.551. The paper is not
+committed (copyright); a local copy was re-read on 2026-12-07
+(`dev-refs/DallOsso_2014_Rehom_XS_DF_PHYSOR2014_rev_2.pdf`, untracked).
 
 ## Geometry and inputs
 
@@ -37,10 +37,22 @@ periphery and M2 inside. That gave k = 1.03263376, −861.6 pcm from the paper
 at every mesh, with node powers off by up to 0.18. The two MOX compositions
 are now swapped: the lower-Pu row (M2) is at the periphery, as in graded MOX
 assemblies. With this zoning the converged k is +6.9 pcm from the paper, and
-the five node productions match Fig. 2 to 0.0006. The zone labels in Fig. 2
-were not re-read for this fix, because the paper was not available. The
-zoning is inferred from the paper's published k and node powers. Re-check it
-against Fig. 2 when the paper is to hand.
+the five node productions match Table 2 to 0.0006.
+
+**The paper is internally inconsistent (re-read 2026-12-07).** Fig. 2 labels
+the two 3.15 cm peripheral strips **M1** (arrows to both) and the 14.7 cm
+interior **M2**, i.e. the old zoning, while Table 1's M1 row is the high-Pu
+composition (νΣf₂ = 0.420). Taken literally, figure plus table give
+k = 1.03263, −862 pcm from the paper's own Table 2, with node powers off by
+0.18, and none of the boundary, gap, reflector or χ variants below closes
+that. The published Table 2 results are reproduced (+6.9 pcm, 0.0006) only
+with Table 1's M1 composition in the interior. So either the Fig. 2 labels or
+the Table 1 row labels are swapped in the paper; the example follows the
+published results, which is also the usual grading (lower Pu at the
+periphery). Everything else agrees with the paper: the lengths of Fig. 2
+(10.5 + 21 cm UO₂, 21 cm MOX = 3.15 + 14.7 + 3.15, 21 cm reflector =
+0.525 gap + 3.15 baffle + 17.325), Table 1, and the boundary conditions
+stated in section 4.1 (zero current left, zero flux right).
 
 ### Variant study (independent shooting solve)
 
