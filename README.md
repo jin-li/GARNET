@@ -11,7 +11,7 @@ The core solvers support:
 - Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3,
   and SN reference solutions on triangular/prism meshes.
 - Neutron kinetics, coupled thermal transients, and quasi-static acceleration.
-- SPH correction, including boundary discontinuity factors (hybrid SPH-DF), and cross-section readers for Griffin and FEMFFUSION data.
+- SPH correction, including boundary discontinuity factors (hybrid SPH-DF), and cross-section readers for Griffin, FEMFFUSION and Serpent 2 data.
 
 ## Built for GPU
 
@@ -76,6 +76,8 @@ SPH data, moving control drums, and coupled calculations.
 - [Transient and r-z workflows](docs/transient_api.md): timed controls, adaptive BDF, progress callbacks, and reusable results.
 - [Thermal coupling](docs/coupling.md): conduction, feedback, energy balance,
   and preCICE integration.
+- [Serpent 2 group constants](docs/serpent_xs.md): fixed-state `*_res.m`
+  reader, field mapping, diffusion-coefficient choice and native ADF tallies.
 - [Theory report](docs/theory/garnet-theory.pdf): equations, finite-volume
   discretization, eigenvalue and transient algorithms, with recomputed
   verification and validation ([LaTeX source and data](docs/theory/)).
