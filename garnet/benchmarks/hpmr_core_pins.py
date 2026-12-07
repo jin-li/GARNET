@@ -271,6 +271,147 @@ def build_hpmr2d_pins(refine: int = 16, drum_angle_deg=0.0,
     return problem, pins
 
 
-__all__ = ["PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
+@dataclass
+class PinPowerReference:
+    """Committed per-pin reference of one drum state (see
+    :func:`hpmr_pin_power_reference`).
+
+    angle          : drum angle of all 12 drums (deg; 0 = arcs facing the
+                     core, 180 = out); NaN for a per-drum state.
+    k              : reference eigenvalue.
+    pin_power      : (1890,) fuel-compact powers, mean 1 over the fuel pins.
+    pin_xy         : (1890, 2) compact centres, raster frame (cm).
+    pin_assembly   : (1890,) index of the pin's site in ``HPMR_FUEL_SITES``.
+    assembly_power : (30,) fuel-hexagon powers, mean 1, ``HPMR_FUEL_SITES`` order.
+    provenance     : how, where and from which commit it was computed.
+    state          : "0", "180" or the label of a per-drum state ("asym1").
+    drum_angles    : (12,) per-drum angles (``HPMR_DRUM_SITES`` order).
+    absorption     : "library" or "net" (:func:`hpmr_pin_core_materials`).
+    method         : the reference solve (tools/hpmr_pin_reference.py methods).
+    pin_rate_g     : (1890, G) per-group compact rates kappa*Sigma_f*phi in the
+                     solve's units (float32 storage), net file only.
+    production     : total nu*Sigma_f*phi*V of the solve, same units.
+    zones          : net file only: the reference's assembly-zone data, dict
+                     names, fuel (zone mask), flux (Z, G), volume (Z,),
+                     materials (zone :class:`~garnet.materials.Material`
+                     list, out-scatter transport-corrected collapse),
+                     sph_factors (Z, G) and sph_node (see the file's
+                     provenance).
+    """
+
+    angle: float
+    k: float
+    pin_power: np.ndarray
+    pin_xy: np.ndarray
+    pin_assembly: np.ndarray
+    assembly_power: np.ndarray
+    provenance: str
+    state: str = ""
+    drum_angles: np.ndarray | None = None
+    absorption: str = "library"
+    method: str = "sn-p2:4:16"
+    pin_rate_g: np.ndarray | None = None
+    production: float | None = None
+    zones: dict | None = None
+
+
+_PIN_REFERENCE_FILES = {("sn", "library"): "hpmr_pin_power_sn_r16.npz",
+                        ("sn", "net"): "hpmr_pin_power_sn_r16_net.npz",
+                        ("diffusion", "library"): "hpmr_pin_power_diffusion_r16.npz"}
+
+# Per-drum states (HPMR_DRUM_SITES order). asym1: drum 1 inserted, drum 7 at
+# 90 deg, the other ten withdrawn -- no mirror or rotation symmetry of the core
+# survives, so a mirrored or inverted pin map cannot match it.
+HPMR_DRUM_STATES = {"asym1": (0.0, 180.0, 180.0, 180.0, 180.0, 180.0,
+                              90.0, 180.0, 180.0, 180.0, 180.0, 180.0)}
+
+
+def hpmr_pin_power_reference(state, absorption: str = "library",
+                             method: str = "sn") -> PinPowerReference:
+    """Pin-resolved per-pin powers of the 2-D HP-MR core.
+
+    state      : 0 (drums in) or 180 (drums out), or the label of a per-drum
+                 state of :data:`HPMR_DRUM_STATES` ("asym1").
+    absorption : "library" (default) or "net", see :func:`hpmr_pin_core_materials`.
+    method     : "sn" (default) or "diffusion".
+
+    Available (vendored in ``garnet/benchmarks/data``):
+
+    * ``sn``, ``library``, 0 and 180 (``hpmr_pin_power_sn_r16.npz``, 33 kB):
+      the reference of the 11-group pin-power reconstruction check
+      (tests/verification/test_hpmr_assembly_pin_power.py).
+      :func:`build_hpmr2d_pins` at refine 16 (``mixing="exact"``, every pin
+      layer at its exact area) with the LIBRARY absorption -- the convention
+      of ``hpmr_materials_builtin`` and ``build_hpmr_assembly2d``, i.e. of the
+      homogenized core it is compared with -- solved by anisotropic tri-S_N
+      (SCB, P2 scattering, 4 polar x 16 azimuthal angles) on a GH200 (Slurm
+      job 535031, 2026-12-04, with tools/hpmr_pin_power_reference.py).
+      k = 1.0147051 (0 deg) and 1.1053840 (180 deg), all-drum worth 8085 pcm.
+    * ``sn``, ``net``, 0 and 180 (``hpmr_pin_power_sn_r16_net.npz``): the
+      same core and solver with the NET absorption (job 535030, identical to
+      the SPH-audit references), k = 1.0159931 / 1.1126178, worth 8548 pcm;
+      also the per-group pin rates, the fission production, the reference's
+      assembly-zone constants and fluxes, and the fixed-k fuel-zone SPH
+      factors of a refine-4 node (tools/vendor_hpmr_pin_power_references.py), for
+      the per-group form-function workflow (Kumar et al. 2026).
+    * ``diffusion``, ``library``, "asym1" (``hpmr_pin_power_diffusion_r16.npz``):
+      the same pin-resolved core solved by DIFFUSION with out-scatter
+      transport-corrected data (``diffusion-tco`` of tools/hpmr_pin_reference.py,
+      CPU) -- not a transport reference; it exists for orientation checks on a
+      state without symmetry until the S_N one is computed.
+
+    Pin power is kappa*Sigma_f*phi integrated over each fuel compact's exact
+    footprint (radius ``R_FUEL``), normalized to mean 1 over the 1890 fuel
+    pins. Pins are ordered as the fuel pins of :func:`hpmr_pin_layout` --
+    assembly by assembly in ``HPMR_FUEL_SITES`` order, the fuel pins of
+    :func:`~garnet.benchmarks.hpmr_assembly.vtb_pin_lattice` within each --
+    which is also the order of ``reconstruct_pin_powers(...)[0][:, fuel]``
+    flattened.
+    """
+    import os
+
+    key = (method, absorption)
+    if key not in _PIN_REFERENCE_FILES:
+        raise ValueError(f"no pin-power reference for method={method!r}, "
+                         f"absorption={absorption!r}; available: {sorted(_PIN_REFERENCE_FILES)}")
+    label = state if isinstance(state, str) else f"{float(state):g}"
+    path = os.path.join(os.path.dirname(__file__), "data", _PIN_REFERENCE_FILES[key])
+    with np.load(path, allow_pickle=False) as d:
+        angles = d["angles"]
+        labels = ([str(x) for x in d["states"]] if "states" in d.files
+                  else [f"{a:g}" for a in angles])
+        if label not in labels:
+            raise ValueError(f"no {method} pin-power reference ({absorption} absorption) "
+                             f"for state {label}; available: {labels}")
+        i = labels.index(label)
+        angle = float(angles[i])
+        drums = (d["drum_angles"][i].copy() if "drum_angles" in d.files
+                 else np.full(12, angle))
+        zones = None
+        if "sph_factors" in d.files:
+            from ..equivalence import zone_materials
+            # zone_<key> of garnet.equivalence.zone_material_arrays, per state
+            arrays = {name[5:]: d[name][i] for name in d.files
+                      if name.startswith("zone_") and name not in
+                      ("zone_names", "zone_fuel", "zone_flux", "zone_volume")}
+            zones = dict(names=tuple(str(x) for x in d["zone_names"]),
+                         fuel=d["zone_fuel"].astype(bool),
+                         flux=d["zone_flux"][i].copy(), volume=d["zone_volume"][i].copy(),
+                         materials=zone_materials(arrays),
+                         sph_factors=d["sph_factors"][i].copy(),
+                         sph_node=str(d["sph_node"]))
+        return PinPowerReference(
+            angle=angle, k=float(d["k"][i]), pin_power=d["pin_power"][i].copy(),
+            pin_xy=d["pin_xy"].copy(), pin_assembly=d["pin_assembly"].astype(np.int64),
+            assembly_power=d["assembly_power"][i].copy(), provenance=str(d["provenance"]),
+            state=label, drum_angles=drums, absorption=str(d["absorption"]),
+            method=str(d["method"]),
+            pin_rate_g=(d["pin_rate_g"][i].astype(float) if "pin_rate_g" in d.files else None),
+            production=(float(d["production"][i]) if "production" in d.files else None),
+            zones=zones)
+
+
+__all__ = ["HPMR_DRUM_STATES", "PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
+           "PinPowerReference",
            "build_hpmr2d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
-           "R_FUEL"]
+           "hpmr_pin_power_reference", "R_FUEL"]
