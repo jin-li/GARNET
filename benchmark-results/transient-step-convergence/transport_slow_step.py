@@ -39,7 +39,9 @@ def bl(n=20):
 
 def biblis(r=2):
     from garnet.benchmarks.biblis import build_biblis
-    p = build_biblis(r)
+    # FEMFFUSION data, named explicitly: transport-before-after.json (2026-11-02)
+    # used it, before the default moved to the published spec on 2026-12-04.
+    p = build_biblis(r, xs="femffusion")
     m1 = p.materials[1]
     sa = np.array(m1.sigma_a, float); sa[1] *= 0.997
     pert = list(p.materials); pert[1] = Material(name="m1*", diffusion=m1.diffusion, sigma_a=sa,

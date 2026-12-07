@@ -747,7 +747,8 @@ class TransientSolver:
             On a stiff, stateful group sweep its iterate change can be smaller
             than the true fixed-point residual. Before accepting convergence,
             the solver therefore performs one unaccelerated confirmation sweep;
-            a failed confirmation restarts the Anderson history.
+            after a failed confirmation the Anderson history is kept (the
+            confirmation pair is appended to it) rather than restarted.
 
         rebalance : enforce whole-core neutron balance on each iterate by
             rescaling the fission source (see the derivation at the call site).
@@ -2284,10 +2285,16 @@ class TransientSolver:
                     if anderson_used and not confirming:
                         # Anderson can make the change between mixed iterates
                         # look converged while the stateful Gauss-Seidel map is
-                        # not. Confirm using a clean Picard sweep; if it fails,
-                        # the normal path below restarts from an empty history.
+                        # not. Confirm using a clean Picard sweep. If it fails,
+                        # the Anderson history is KEPT and the confirmation pair
+                        # joins it on the normal path below: the pair is a
+                        # genuine map evaluation, and restarting from Picard
+                        # instead cost up to 16 % more applies (SDP3) and 2.2x
+                        # the sweeps (S_N, tol_step 1e-10), never saving more
+                        # than 1.1 % (benchmark-results/transient-step-
+                        # convergence, 2026-12-05). The restart-on-growth
+                        # safeguard below still applies to that sweep.
                         confirming = True
-                        hist = []
                         fission_source = G_S
                         continue
                     fission_source = G_S
@@ -2505,6 +2512,7 @@ class TransientSDP1Solver:
         times = [0.0]
         power = [1.0]
         inner_total = 0
+        step_its: list[int] = []
 
         for n in range(1, n_steps + 1):
             t = n * dt
@@ -2555,6 +2563,8 @@ class TransientSDP1Solver:
 
             change = 1.0
             amplitude = np.inf
+            confirming = False
+            anderson_used = False
             hist: list = []
             for sweep in range(1, max_sweeps + 1):
                 rtol = (rtol_floor if sweep == 1
@@ -2584,13 +2594,28 @@ class TransientSDP1Solver:
                 amplitude = _amplitude_error(
                     fixed_total, float(xp.sum(w_tot * delta * rs)))
                 if change < tol_step and amplitude < amplitude_tol:
+                    if anderson_used and not confirming:
+                        # Confirm with a clean Picard sweep, as in
+                        # TransientSolver.solve: the Anderson iterates make
+                        # W(delta) change sign, and a sweep landing on the
+                        # zero crossing passed both tests while the step was
+                        # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
+                        # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
+                        # next sweep; power error 2.7e-7 instead of 2.6e-8).
+                        # A failed confirmation keeps the Anderson history,
+                        # as in TransientSolver.solve (study 2026-12-05).
+                        confirming = True
+                        S = G_S
+                        continue
                     S = G_S
                     break
+                confirming = False
                 hist.append((S, G_S))
                 hist = hist[-anderson_depth:]
                 S = G_S
                 if len(hist) >= 2:
                     S = _anderson_mix(hist, S, xp)
+                    anderson_used = True
             else:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
@@ -2602,6 +2627,7 @@ class TransientSDP1Solver:
 
             times.append(t)
             power.append(total_power(S))
+            step_its.append(sweep)
             if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
                 print(f"  t = {t:8.4f} s   P/P0 = {power[-1]:.5f}   ({sweep} sweeps)")
 
@@ -2610,6 +2636,7 @@ class TransientSDP1Solver:
             times=np.array(times), power=np.array(power), k0=k0, steady=steady,
             flux=xp.stack([self._phi0(state[g]) for g in range(G)]),
             precursors=xp.stack(C), total_inner_iterations=inner_total,
+            step_iterations=step_its,
             solve_seconds=time.perf_counter() - t0, device=self.device,
         )
 
@@ -2808,6 +2835,7 @@ class TransientSDPNSolver:
         times = [0.0]
         power = [1.0]
         inner_total = 0
+        step_its: list[int] = []
 
         for n in range(1, n_steps + 1):
             t = n * dt
@@ -2865,6 +2893,8 @@ class TransientSDPNSolver:
 
             change = 1.0
             amplitude = np.inf
+            confirming = False
+            anderson_used = False
             hist: list = []
             for sweep in range(1, max_sweeps + 1):
                 rtol = (rtol_floor if sweep == 1
@@ -2898,13 +2928,28 @@ class TransientSDPNSolver:
                 amplitude = _amplitude_error(
                     fixed_total, float(xp.sum(w_tot * delta * rs)))
                 if change < tol_step and amplitude < amplitude_tol:
+                    if anderson_used and not confirming:
+                        # Confirm with a clean Picard sweep, as in
+                        # TransientSolver.solve: the Anderson iterates make
+                        # W(delta) change sign, and a sweep landing on the
+                        # zero crossing passed both tests while the step was
+                        # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
+                        # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
+                        # next sweep; power error 2.7e-7 instead of 2.6e-8).
+                        # A failed confirmation keeps the Anderson history,
+                        # as in TransientSolver.solve (study 2026-12-05).
+                        confirming = True
+                        S = G_S
+                        continue
                     S = G_S
                     break
+                confirming = False
                 hist.append((S, G_S))
                 hist = hist[-anderson_depth:]
                 S = G_S
                 if len(hist) >= 2:
                     S = _anderson_mix(hist, S, xp)
+                    anderson_used = True
             else:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
@@ -2916,6 +2961,7 @@ class TransientSDPNSolver:
 
             times.append(t)
             power.append(total_power(S))
+            step_its.append(sweep)
             if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
                 print(f"  t = {t:8.4f} s   P/P0 = {power[-1]:.5f}   ({sweep} sweeps)")
 
@@ -2924,6 +2970,7 @@ class TransientSDPNSolver:
             times=np.array(times), power=np.array(power), k0=k0, steady=steady,
             flux=xp.stack([phi0_of(state[g]) for g in range(G)]),
             precursors=xp.stack(C), total_inner_iterations=inner_total,
+            step_iterations=step_its,
             solve_seconds=time.perf_counter() - t0, device=self.device,
         )
 
@@ -3501,6 +3548,8 @@ class TransientSNSolver:
             change = 1.0
             amplitude = np.inf
             change_prev = np.inf
+            confirming = False
+            anderson_used = False
             hist: list = []
             for sweep in range(1, max_sweeps + 1):
                 sweep_t0 = time.perf_counter()
@@ -3537,8 +3586,25 @@ class TransientSNSolver:
                           f"{amplitude:.2e} [{time.perf_counter() - sweep_t0:.1f} s]",
                           flush=True)
                 if change < tol_step and amplitude < amplitude_tol:
+                    if anderson_used and not confirming:
+                        # Confirm with a clean Picard sweep, as in
+                        # TransientSolver.solve and the SDP1/SDPN loops: an
+                        # Anderson iterate can dip W(delta) through or near
+                        # zero while the step is unconverged (bl20 S_N, dt
+                        # 10 ms, tol_step 1e-8: W(delta)/Fx -1.2e-7 then
+                        # -3.7e-9 against a target of 5e-9, -1.1e-8 on the
+                        # next clean sweep; power error 3.7 x tol_step).
+                        # A failed confirmation keeps the Anderson history,
+                        # as in all the step loops (study 2026-12-05):
+                        # restarting from Picard after each failed
+                        # confirmation cycled for 300+ sweeps at tol_step
+                        # 1e-10 on the same core.
+                        confirming = True
+                        S = G_S
+                        continue
                     S = G_S
                     break
+                confirming = False
                 if accel == "cmfd":
                     # The coarse solve collapses the slow fission modes; on
                     # fallback (non-finite/negative flux or a stalled coarse
@@ -3574,6 +3640,7 @@ class TransientSNSolver:
                 S = G_S
                 if len(hist) >= 2:
                     S = _anderson_mix(hist, S, xp)
+                    anderson_used = True
             else:
                 raise RuntimeError(
                     f"time step at t={t:g} s did not converge "
