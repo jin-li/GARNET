@@ -158,7 +158,7 @@ if want("dallosso"):
 
 # ---------------------------------------------------------------- Bernal
 if want("bernal"):
-    base = ber.provisional_map()
+    base = ber.paper_map()          # checked against the paper's Figs. 5, 6, 8 (2026-12-07)
     bern = []
     for r in (1, 2, 3, 4, 5, 6):
         for on in (False, True):

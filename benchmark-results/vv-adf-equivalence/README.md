@@ -3,7 +3,7 @@
 The primary artifact is [vv-adf-equivalence.pdf](vv-adf-equivalence.pdf):
 Cartesian assembly discontinuity factors (ADFs) and reference-factor
 equivalence on analytical one- and two-group slabs, the Dall'Osso (PHYSOR
-2014) slab, the Bernal 3D benchmark (provisional map) and C5G7 UO2/MOX
+2014) slab, the Bernal 3D benchmark (map corrected 2026-12-07, records being rerun) and C5G7 UO2/MOX
 colorsets, plus the unit-test record of the eight related test files.
 
 ```bash
@@ -26,7 +26,9 @@ round-off wherever a positive factor exists; Dall'Osso reproduces the paper's
 Table 2 (k +6.9 pcm, node powers 0.0006) with the high-Pu MOX inside, the
 opposite of the labels in the paper's Fig. 2 (paper internally inconsistent,
 re-read 2026-12-07);
-Bernal uses an unverified map (all Bernal numbers PROVISIONAL); isolated-assembly C5G7 ADFs give no general
+Bernal: the map was checked against the paper on 2026-12-07 and corrected (the four inner corners are
+reflector, not fuel); the Bernal numbers below and in the PDF are still from the OLD map and are stale
+until the rerun (`slurm/stage_and_submit_bernal_ladder.sh`); isolated-assembly C5G7 ADFs give no general
 benefit on the two-point stencil.
 
 Tests covered: `tests/verification/test_adf_slab_reference.py`,
@@ -35,7 +37,33 @@ Tests covered: `tests/verification/test_adf_slab_reference.py`,
 `test_griffin_xs.py`, `test_form_functions.py`. GPU cases (14) skip without
 CUDA; the GH200 campaign in `../adf-gh200/` has not been run.
 
-## Bernal ladder past r = 6 (2026-12-05) -- PROVISIONAL
+## Bernal: map checked against the paper (2026-12-07) -- records below STALE
+
+Bernal-García et al. 2016 (local copy `dev-refs/Bernal-Garcia_2016_ANE97_ADF.pdf`)
+was read on 2026-12-07. Table 1 (cross sections and ADFs), section 3.1 (1170
+nodes of 20 cm, 10 levels, material 4 at the bottom and 5 at the top, zero-flux
+boundaries, lateral ADFs only) and the PARCS / VALKIN eigenvalues (1.041186 /
+1.040374) match the example. The map did not: Fig. 8 (assembly power errors)
+shows the fuel region as 9 x 9 nodes WITHOUT its four corners, and the top face
+of Fig. 5 shows those inner corners (a, b) = (4, 4) as material 6, where the
+example had fuel material 2 (32 of 1170 nodes), and the front corner of Fig. 5
+shows the centre column 6 levels tall (two material-3 nodes under it), where
+the example had 7. The axis columns (4 levels) agree; (2,2) is read as 6
+levels from the perspective of Fig. 6 only. Fixed as `paper_map()`
+(`provisional_map()` kept as the record of the old one), pinned by
+`test_bernal_map_matches_the_paper`.
+
+Paper map, ADF off / on vs VALKIN (local CPU, 2026-12-07): r = 4 -106.9 / -273.1,
+r = 5 -84.6 / -264.7, r = 6 -65.2 / -254.2 pcm. **Open:** with ADFs the estimated
+converged k is about -205 pcm from VALKIN and -286 from PARCS, outside every
+k the paper publishes (VALKIN, PARCS and its own FVM, 1.0398-1.0412); the same
+geometry without ADFs (+11 / -70) or with the (2,2) column one level shorter
+(+24 / -58) fits them. Analysis and sensitivities: `docs/bernal_adf_benchmark.md`,
+"Consistency with the published eigenvalues". The ladder past r = 6 and the PDF
+still have to be rerun (`slurm/stage_and_submit_bernal_ladder.sh`, merlin7 CPU);
+until then everything below and the Bernal part of the PDF belong to the old map.
+
+## Bernal ladder past r = 6 (2026-12-05, OLD map) -- superseded
 
 The core map is still the figure-based reconstruction, unchecked against
 Bernal-García et al. 2016 (paper to be supplied by the user), so every number

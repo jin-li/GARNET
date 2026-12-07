@@ -194,7 +194,7 @@ def worth(n):
 koff = lambda n: lat[(n, False)]["k_eff"]  # noqa: E731
 kon = lambda n: lat[(n, True)]["k_eff"]  # noqa: E731
 RICH = []
-for trip in ((3, 6, 12), (4, 8, 16), (6, 8, 10), (8, 10, 12), (10, 12, 14), (12, 14, 16)):
+for trip in ((3, 6, 12), (4, 8, 16), (6, 8, 10), (8, 10, 12), (10, 12, 14), (12, 14, 16), (14, 16, 20)):
     if all((n, a) in lat for n in trip for a in (False, True)):
         p_off, k_off = richardson(trip, koff)
         p_on, k_on = richardson(trip, kon)
@@ -202,7 +202,8 @@ for trip in ((3, 6, 12), (4, 8, 16), (6, 8, 10), (8, 10, 12), (10, 12, 14), (12,
         RICH.append(dict(trip="--".join(map(str, trip)), p_off=p_off, k_off=k_off, p_on=p_on, k_on=k_on,
                          p_w=p_w, w=w_inf))
 nmax = max(k[0] for k in lat)
-pair = (nmax - 2, nmax)
+_both = sorted(n for n in {k[0] for k in lat} if (n, False) in lat and (n, True) in lat)
+pair = tuple(_both[-2:])          # the two finest refinements (14-16, or 16-20 with r = 20)
 if all((n, a) in lat for n in pair for a in (False, True)):
     RICH.append(dict(trip=f"{pair[0]}--{pair[1]}, $p{{=}}2$", p_off=2.0, k_off=richardson_p2(pair, koff),
                      p_on=2.0, k_on=richardson_p2(pair, kon), p_w=2.0, w=richardson_p2(pair, worth)))
