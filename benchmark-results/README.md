@@ -107,4 +107,9 @@ accuracy checks are self-convergence or comparisons between GARNET methods.
   vv-adf-equivalence is reconstructed and provisional; C5G7-TD has no stored
   reference trace; the HP-MR cross sections are placeholders, so vv-hpmr and
   vv-hpmr-sph check behaviour and consistency, not physics.
-- Everything else under review is in [vv-common/REVIEW_QUEUE.md](vv-common/REVIEW_QUEUE.md).
+- **Open investigation, parked 2026-12-07:** SPH-DF tables interpolated in
+  drum angle give a worse k than no equivalence (HP-MR), so the SPH-DF part of
+  vv-hpmr-sph has no passing interpolation evidence yet; see
+  [vv-hpmr-sph/open-sphdf-interpolation](vv-hpmr-sph/open-sphdf-interpolation/README.md).
+- Everything else under review is in [vv-common/REVIEW_QUEUE.md](vv-common/REVIEW_QUEUE.md)
+  (its "Open investigations" section first).
