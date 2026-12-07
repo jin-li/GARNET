@@ -346,6 +346,45 @@ def test_region_side_traces_and_factor_expansion():
         assert current[g, 0, 1] == pytest.approx(j.sum() * 2.)
 
 
+@pytest.mark.parametrize('axis', range(3))
+@pytest.mark.parametrize('with_adf', [False, True])
+def test_region_side_traces_excludes_masked_interfaces(axis, with_adf):
+    from garnet.adf import region_side_traces
+    shape = (2, 2, 2)
+    spacing = (3., 2., 5.)
+    grid = Grid(shape, tuple(2 * h for h in spacing))
+    regions = np.indices(shape)[axis]
+    active = np.ones(shape, dtype=bool)
+    # Remove one low cell, one high cell, and both cells of a third face.
+    transverse = [a for a in range(3) if a != axis]
+    for low_high, first, second in [(0, 0, 0), (1, 0, 1), (0, 1, 0), (1, 1, 0)]:
+        index = [0, 0, 0]
+        index[axis] = low_high
+        index[transverse[0]], index[transverse[1]] = first, second
+        active[tuple(index)] = False
+    adf = faces(shape)
+    adf[axis][0][:] = .8
+    adf[axis][1][:] = 1.5
+    op = GroupOperator(np, grid, np.ones(shape), np.full(shape, .1),
+                       active=active, bc='reflective', mask_bc='reflective',
+                       adf=single_group(adf) if with_adf else None)
+    phi = np.where(regions == 0, 2., 4.)
+    phi[~active] = 1000.
+    trace, current, area = region_side_traces([op], phi[None], regions)
+    face_area = np.prod([spacing[a] for a in transverse])
+    lo, hi = (.8, 1.5) if with_adf else (1., 1.)
+    j = (lo * 2 - hi * 4) / (.5 * spacing[axis] * (lo + hi))
+    expected_area = np.zeros((2, 6))
+    expected_area[0, 2 * axis + 1] = expected_area[1, 2 * axis] = face_area
+    np.testing.assert_allclose(area, expected_area)
+    assert trace[0, 0, 2 * axis + 1] == pytest.approx(2 - j * spacing[axis] / 2)
+    assert trace[0, 1, 2 * axis] == pytest.approx(4 + j * spacing[axis] / 2)
+    assert current[0, 0, 2 * axis + 1] == pytest.approx(j * face_area)
+    assert current[0, 1, 2 * axis] == pytest.approx(-j * face_area)
+    assert np.isnan(trace[0][area == 0]).all()
+    assert np.all(current[0][area == 0] == 0)
+
+
 @pytest.fixture
 def cuda():
     cp = pytest.importorskip('cupy')
