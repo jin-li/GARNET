@@ -15,6 +15,7 @@ venv/
 
 # Local reference copies of papers (not redistributable) + Windows ADS junk
 docs/*.pdf
+dev-refs/*.pdf
 *Zone.Identifier
 results/
 
