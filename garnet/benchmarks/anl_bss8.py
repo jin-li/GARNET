@@ -71,9 +71,12 @@ P_REFERENCE = {                 # Exhibit A of 8-A1-1, Delta_t = 0.001 s
 }
 P4_REFERENCE_SPREAD = (2.659, 2.683)   # t = 4 s across solutions 8-A1-1..3
 # P_REFERENCE[1.0] = 1.596 was audited (V&V review, 2026-12-04) and is kept.
-# The primary source (ANL-7416 Suppl. 2, Exhibit A of 8-A1-1) is not in the
-# repo, so the digits are not checked against a scan. Every entry, 1.596
-# included, is consistent with the re-derived book scheme to <= 0.2 % once
+# Checked against a scan of ANL-7416 Suppl. 2 on 2026-12-07 (local copy
+# dev-refs/ANL-7416_Supplement2_1977.pdf, untracked): every P_REFERENCE digit
+# (Exhibit A of 8-A1-1, p. 190, Delta_t = 0.001 s column), K_REFERENCE and the
+# eigenvalue 0.867053, _XS (p. 184; region 16 D1 is printed "1.2997+1"),
+# KINETICS and _RAMP (p. 185) and P4_REFERENCE_SPREAD (8-A1-2 2.661, 8-A1-3
+# 2.683) match. Every entry, 1.596 included, is also consistent with the re-derived book scheme to <= 0.2 % once
 # that scheme is marched with the old-time-level 1/v term (1.599 at t = 1 s).
 # An earlier +8 % excess at t = 1 s came from a bug in
 # dev-refs/anl8a1_vertex_scheme.py: its 1/v term used the latest inner

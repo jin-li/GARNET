@@ -100,9 +100,14 @@ converged worth exceeds the book scheme's.}{fig:power}
   matches every Exhibit A entry to within \vxMaxDev\pct{}. The FV deviations
   are smooth through $t = 1$~s (within 0.2--0.6\pct{} of a cubic fitted to
   the neighbouring times). The ramp ends at exactly 1~s, and both the book
-  and \garnet{} sample $P(1)$ with the full ramp applied. The Exhibit A
-  digits have not been checked against a scan (ANL-7416 Suppl.~2 is
-  distributed only by RSICC, package MIS-004).
+  and \garnet{} sample $P(1)$ with the full ramp applied. Checked against
+  a scan of ANL-7416 Suppl.~2 on 7 December 2026: all twelve Exhibit A
+  values used ($\Delta t = 0.001$~s column, p.~190), $k = 0.866901$
+  (eigenvalue 0.867053), the cross-section table (p.~184), velocities,
+  delayed data and ramp (p.~185), the $30\times28$ mesh, and the 4~s spread
+  2.659 / 2.661 / 2.683 of solutions 8-A1-1/2/3 agree digit for digit. The
+  book does print $D_1$ = ``1.2997+1'' for region 16; the module's erratum
+  (1.2997~cm) stands.
 \item The refine-8 FV trace, quoted from the benchmark module comment in
   the first edition, was recomputed on \rEightDate{} (\code{data/transient-refine8.json});
   it reproduces the quoted values to \rEightMaxDiff{} in $P/P_0$.
