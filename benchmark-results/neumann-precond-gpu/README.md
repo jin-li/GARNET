@@ -1,8 +1,10 @@
 # Neumann polynomial preconditioner on GPU (degree 0-3)
 
-Status 2026-12-05: **prepared, not yet run on GPU.** The GH200 job is
-`slurm/drafts/neumann_precond_gpu_sweep.sh` (Monday 2026-12-07). Only a
-local CPU smoke run exists so far (below).
+Status 2026-12-07: **run on GH200, verdict: confirmed (gain is on GPU).**
+Degrees 1 and 3 are 1.2-1.3x faster than degree 0 at matched accuracy on the
+large eigen cases; degree 2 gives no gain. Job 638328 on committed HEAD
+07391bf; see [GH200 result](#gh200-result-2026-12-07). The CPU smoke run of
+2026-12-05 is further below.
 
 ## Question
 
@@ -107,6 +109,56 @@ the cold section shows the test's regime. Noise band: the spread of
 
 Then update the `test_preconditioner.py` row of
 `../vv-common/REVIEW_QUEUE.md` with the job id and the verdict.
+
+## GH200 result (2026-12-07)
+
+Job 638328 (gmerlin7 gh-hourly, NVIDIA GH200 120GB, CuPy), staged from
+committed HEAD 07391bf with a clean tree, `--preset gpu --repeats 3`, 848 s.
+Records: `data/sweep-gh200-20261207-job638328.json`, log
+`data/sweep-gh200-20261207-job638328.log`, `data/PROVENANCE-gh200-20261207.txt`.
+Tolerances: timing tol_k 1e-8 / tol_source 1e-7 (best of 3); reference and
+`@ref tol` 1e-9 / 1e-8 (single run); cold CG rtol 1e-10; k agreement
+threshold 2e-8.
+
+Accuracy first. At the reference tolerance every degree agrees with
+jacobi-tight to |dk| <= 0.0012 pcm (1.2e-8) on every case, so no `k MOVED`
+at matched accuracy and the verdict rules apply. Five timing-tolerance rows
+are flagged (|dk| 0.0021-0.0130 pcm), among them degree 0 itself on IAEA r2
+and HP-MR r8z100: outer-loop stopping noise at 1e-8, not a preconditioner
+bias.
+
+Eigen, speed-up vs degree 0 (best of 3 at timing tolerance / single run at
+matched accuracy); inners = CG iterations, applies = inners x (1 + degree):
+
+| case | cells | d0 time [s] (@ref) | d1 | d2 | d3 |
+|---|---|---|---|---|---|
+| IAEA-3D r2 | 4.4e4 | 0.262 (0.307) | 1.12 / 1.15 | 1.03 / 1.08 | 1.05 / 1.09 |
+| IAEA-3D r4 | 3.5e5 | 0.363 (0.477) | 1.08 / 1.20 | 1.09 / 1.19 | 1.24 / 1.39 |
+| **IAEA-3D r8** | 2.8e6 | 0.776 (0.904) | 1.33 / **1.30** | 1.14 / 1.12 | 1.29 / **1.30** |
+| **IAEA-3D r12** | 9.5e6 | 2.656 (3.140) | 1.32 / **1.29** | 1.04 / 1.01 | 1.20 / **1.21** |
+| HP-MR r4z50 | 5.6e5 | 13.30 (16.74) | 1.52 / 1.35 | 1.27 / 1.16 | 1.71 / 1.64 |
+| **HP-MR r8z100** | 4.3e6 | 30.31 (38.61) | 1.00 / **1.19** | 0.73 / 0.85 | 1.26 / **1.31** |
+
+Inners at matched accuracy, d0 -> d3: IAEA r12 3374 -> 1168 (2.9x fewer),
+HP-MR r8z100 87718 -> 31597 (2.8x); applies 3374 -> 4672 and 87718 -> 126388,
+so on the GPU the time follows the iteration count (fewer global reductions),
+not the applies as on the CPU. HP-MR r8z100 d1 at the timing tolerance took
+306 outers against d0's 217 (1.00x); at matched accuracy it still takes
+more outers (339 vs 265) and is 1.19x.
+
+Cold CG (rtol 1e-10, 2-group PWR cube), speed-up vs Jacobi: n = 32: d1 1.00,
+d2 0.95, d3 1.09; n = 96: 1.15 / 1.03 / 1.32; n = 192: 1.02 / 0.80 / 0.96.
+A single cold solve is 10-180 ms, too short for a firm reading.
+
+**Verdict (rules above): confirmed.** On the large cases at matched accuracy
+the best degree >= 1 is 1.29-1.31x faster than degree 0 on a GH200, while on
+the CPU every degree >= 1 is slower (smoke run below: d3 0.30x cold, 0.71x on
+HP-MR). Degree 3 is the most robust choice (1.21-1.31x on all three large
+cases); degree 1 matches it on IAEA-3D (1.29-1.30x) but gives less on HP-MR
+(1.19x); degree 2 gives no gain (0.85-1.12x). The default stays 0 (CPU is
+slower with any degree); `precond_degree` documentation now says degree 3 (or
+1) for GPU runs and names degree 2 as no gain. The single-run `@ref tol`
+times carry the ~2-5 % GH200 noise band.
 
 ## Local CPU smoke check (2026-12-05)
 

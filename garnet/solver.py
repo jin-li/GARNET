@@ -454,10 +454,13 @@ class _PowerIterationSolver:
                    inner CG (0 = plain Jacobi, the default). Each degree adds
                    one stencil apply per CG iteration but cuts the iteration
                    count -- and with it the global reductions that are the
-                   GPU's only synchronization points. Degree 1 or 3 is a good
-                   setting (cf. E et al., NED 320 (2017), where degree-3
-                   Neumann-PCG was the fastest GPU solver for 2e4-3e6 cells);
-                   the splitting is damped automatically so odd degrees stay
+                   GPU's only synchronization points. On a GPU degree 3 (or 1)
+                   is the setting to use: on a GH200 degree 3 was 1.21-1.31x
+                   faster than degree 0 at matched accuracy on IAEA-3D (2.8e6,
+                   9.5e6 cells) and HP-MR 3-D (4.3e6 cells), degree 1 1.19-1.30x,
+                   degree 2 no gain (benchmark-results/neumann-precond-gpu;
+                   cf. E et al., NED 320 (2017)). On a CPU every degree >= 1 is
+                   slower than Jacobi, hence the default 0. The splitting is damped automatically so odd degrees stay
                    SPD on the SP5/SP7 blocks too (see neumann_preconditioner).
     linear_solver : "cg" (default), "gmres", or "bicgstab" -- the within-group
                    Krylov solver. CG applies to symmetric positive definite
