@@ -34,10 +34,24 @@ that reference's own error (an earlier version of this note measured 2.0e-3
 with linear interpolation to the cell centres instead of cell averages).
 k_eff, mesh-matched: +0.76/+0.20/+0.05/+0.01 pcm.
 
-No refined SP3 reference exists: the 2026-12-04 SP3 ladder used FEMFFUSION's
-SPN (not Full_SPN) input, whose flux noise disagrees with both GARNET and
-FEMFFUSION's own Full_SPN result in the boundary cells (module docstring). The
-SP3 check stays the 60-element comparison below.
+Joint convergence (SP3), against FEMFFUSION's Full_SPN N=3 input refined on
+60/120/240/480 elements (refined_sp3_reference, merlin7 2026-12-07). Its
+refined static-flux printout is defective (2^-r times a one-sided sub-element
+value), so GARNET is put in FEMFFUSION's normalization through the printed
+power block (fission_power_scale), which is a true 5 cm value. Measured
+2026-12-07, relative L2 g1 / g2:
+
+    garnet cells           60       120      240      480      (960)
+    mesh-matched, g1      3.30e-3  8.41e-4  2.29e-4  9.66e-5
+    mesh-matched, g2      5.68e-3  1.42e-3  3.73e-4  1.22e-4
+    vs FEMFFUSION 480, g1 3.25e-3  8.24e-4  2.26e-4  9.66e-5  8.10e-5
+
+Second order down to 240 cells (ratios 3.93/3.67 g1, 3.99/3.81 g2), then a
+floor of ~8e-5: a uniform phase offset of 7.9e-5 rad in both groups (best
+complex factor 1.000007 + 7.9e-5 i; 1.5e-5 / 2.4e-5 left after it at 960
+cells), not diagnosed (module docstring). k_eff, mesh-matched: +0.80/+0.27/
++0.07/+0.02 pcm. Normalizing through the refined static printout instead
+gives 0.50/0.75/0.875, i.e. 1 - 2^-r.
 """
 
 import numpy as np
@@ -47,8 +61,9 @@ from garnet import NoiseSolver, NoiseSource
 from garnet.backend import asnumpy
 from garnet.benchmarks import build_femffusion_1d_noise
 from garnet.benchmarks.femffusion_noise import (DPHI1_REF, DPHI2_REF, K_EFF_DIFFUSION_LADDER,
-                                                PHI1_REF, refined_diffusion_reference,
-                                                window_average)
+                                                PHI1_REF, fission_power_scale,
+                                                refined_diffusion_reference,
+                                                refined_sp3_reference, window_average)
 
 
 @pytest.mark.parametrize("angular", ["diffusion", "sp3"])
@@ -149,3 +164,55 @@ def test_femffusion_1d_2group_noise_joint_convergence():
     # k_eff, mesh-matched: +0.76/+0.20/+0.05/+0.01 pcm (FEMFFUSION prints 0.1 pcm).
     dk = np.array([runs[n][0] - _ref(n)[0] for n in cells])
     assert abs(dk[0]) < 1.0e-5 and abs(dk[-1]) < 1.0e-6, dk
+
+
+def _garnet_sp3_noise(cells):
+    """GARNET SP3 (coupled Marshak) noise on ``cells`` cells: (k_eff, 5 cm
+    averages of the static [g1, g2] flux, [g1, g2] cell-centred complex flux noise)."""
+    b = build_femffusion_1d_noise(cells=cells, angular="sp3")
+    ns = NoiseSolver(b.grid, b.materials, b.material_map, kinetics=b.kinetics, bc=b.bc,
+                     angular=b.angular, marshak_vacuum=b.marshak_vacuum)
+    res = ns.solve(NoiseSource(d_sigma_a=b.d_sigma_a), 2.0 * np.pi * b.frequency_hz, tol=1e-10)
+    assert res.converged
+    phi = [window_average(asnumpy(ns.flux0[g]).ravel(), _CELL_LO, _CELL_HI) for g in range(2)]
+    return ns.k_eff, phi, [d.ravel() for d in res.d_flux_numpy()]
+
+
+def _rel_l2_sp3(garnet, elements):
+    """Group-wise relative L2 of GARNET's SP3 noise against the Full_SPN reference
+    on ``elements`` elements, normalized through FEMFFUSION's power block."""
+    _, phi, d_flux = garnet
+    ref = refined_sp3_reference(elements)
+    scale = fission_power_scale(phi, ref)
+    return np.array([np.linalg.norm(scale * window_average(d_flux[g], _CELL_LO, _CELL_HI)
+                                    - ref.d_flux[g]) / np.linalg.norm(ref.d_flux[g])
+                     for g in range(2)])
+
+
+def test_femffusion_1d_2group_sp3_noise_joint_convergence():
+    # SP3 vs FEMFFUSION Full_SPN, both groups, 60/120/240/480 cells (~5 s).
+    # Bounds from the measurements in the module docstring: the first two
+    # mesh-matched halvings cut the difference >= 3x (measured 3.67-3.99; the
+    # third, 2.37/3.06, meets the ~8e-5 phase floor and is not asserted), and at
+    # 480 cells it is < 1.5e-4 / 1.8e-4 (measured 9.7e-5 / 1.22e-4); against the
+    # fixed 480-element reference the first two halvings also cut >= 3x
+    # (measured 3.54-3.95).
+    # Deliberate breaks (2026-12-07), each fails: both neutron velocities +1%
+    # -> 2.3e-4 at 480 and a 120->240 ratio of 2.79 (the weakest, 1.55x the
+    # 480 bound); frequency 1.1 Hz -> 2.0e-3 (21x); beta +1% -> 9.7e-3 (100x);
+    # perturbation one cell right -> 5.0e-2 (514x); the 60-element reference
+    # for every mesh -> 120->240 ratio 2.09 and 3.7e-4 / 1.1e-3 at 480;
+    # normalizing through FEMFFUSION's refined static printout -> 0.875.
+    cells = (60, 120, 240, 480)
+    runs = {n: _garnet_sp3_noise(n) for n in cells}
+
+    matched = np.array([_rel_l2_sp3(runs[n], n) for n in cells])     # (4, 2)
+    assert np.all(matched[:2] / matched[1:3] >= 3.0), matched
+    assert np.all(matched[-1] < [1.5e-4, 1.8e-4]), matched
+
+    fixed = np.array([_rel_l2_sp3(runs[n], 480) for n in cells])
+    assert np.all(fixed[:2] / fixed[1:3] >= 3.0), fixed
+
+    # k_eff, mesh-matched: +0.80/+0.27/+0.07/+0.02 pcm (FEMFFUSION prints 0.01 pcm).
+    dk = np.array([runs[n][0] - refined_sp3_reference(n).k_eff for n in cells])
+    assert abs(dk[0]) < 1.5e-5 and abs(dk[-1]) < 1.0e-6, dk

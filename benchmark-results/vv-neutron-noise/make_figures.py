@@ -72,6 +72,19 @@ R.table("femffusion_ffk.tex", "|r|r|r|r|",
           f"{max(abs(complex(a, b)) for a, b in zip(FF['diffusion']['ref'][0]['re'], FF['diffusion']['ref'][0]['im'])):.4e}",
           f"{FF['diffusion']['ff_refined_peak'][e]:.4e}" if e != "60" else "--"] for e in ffk])
 
+# SP3: GARNET against FEMFFUSION's Full-SPN ladder (power-normalized)
+FR = FF["sp3"]["rows"]
+R.table("femffusion_fsp3.tex", "|r|r|r|r|r|r|r|",
+        ["\\garnet{} cells", "FEMFFUSION Full-SPN $k$", "$\\Delta k$, same mesh (pcm)",
+         "L2 g1, same mesh", "L2 g2, same mesh", "L2 g1 vs 480", "L2 g2 vs 480"],
+        [[f"{r['cells']}",
+          f"{FF['sp3']['ff_k_ladder_fsp3'][str(r['cells'])]:.7f}" if str(r['cells']) in r["refined_fsp3"] else "--",
+          vv.sf(r["dk_matched_fsp3_pcm"], 2) if r["dk_matched_fsp3_pcm"] is not None else "--",
+          vv.e(r["refined_fsp3"][str(r["cells"])][0], 2) if str(r["cells"]) in r["refined_fsp3"] else "--",
+          vv.e(r["refined_fsp3"][str(r["cells"])][1], 2) if str(r["cells"]) in r["refined_fsp3"] else "--",
+          vv.e(r["refined_fsp3"]["480"][0], 2), vv.e(r["refined_fsp3"]["480"][1], 2)] for r in FR],
+        size="\\small")
+
 SR = [r for r in FF["sp3"]["rows"] if "spn" in r]
 R.table("femffusion_spn.tex", "|r|r|r|r|r|r|r|",
         ["elements = \\garnet{} cells", "FEMFFUSION SPN $k$", "$\\Delta k$ (pcm)", "L2 g1", "L2 g2",
@@ -127,6 +140,20 @@ dkm = [DR[i]["dk_matched_pcm"] for i in range(4)]
 checks.append(("FEMFFUSION diffusion, same mesh: $|\\Delta k|$ at 60 / 480",
                f"{abs(dkm[0]):.2f} / {abs(dkm[-1]):.3f} pcm", "1 / 0.1 pcm",
                abs(dkm[0]) < 1 and abs(dkm[-1]) < 0.1))
+sm = np.array([FR[i]["refined_fsp3"][str(FR[i]["cells"])] for i in range(4)])  # SP3 mesh-matched
+sf = np.array([FR[i]["refined_fsp3"]["480"] for i in range(4)])
+smr, sfr = sm[:2] / sm[1:3], sf[:2] / sf[1:3]
+checks.append(("FEMFFUSION Full-SP$_3$, same mesh 60$\\to$120$\\to$240: min L2 ratio per halving",
+               f"{smr.min():.2f}", "$\\ge 3$", smr.min() >= 3))
+checks.append(("FEMFFUSION Full-SP$_3$, same mesh, 480: L2 g1 / g2",
+               f"{vv.e(sm[-1][0], 2)} / {vv.e(sm[-1][1], 2)}", "$1.5\\cdot10^{-4}$ / $1.8\\cdot10^{-4}$",
+               sm[-1][0] < 1.5e-4 and sm[-1][1] < 1.8e-4))
+checks.append(("FEMFFUSION Full-SP$_3$ vs 480 elements: L2 ratios 60$\\to$120$\\to$240",
+               f"{sfr.min():.2f}", "$\\ge 3$", sfr.min() >= 3))
+dks = [FR[i]["dk_matched_fsp3_pcm"] for i in range(4)]
+checks.append(("FEMFFUSION Full-SP$_3$, same mesh: $|\\Delta k|$ at 60 / 480",
+               f"{abs(dks[0]):.2f} / {abs(dks[-1]):.3f} pcm", "1.5 / 0.1 pcm",
+               abs(dks[0]) < 1.5 and abs(dks[-1]) < 0.1))
 cos = {p["f"]: p["cos"] for p in LOC["points"]}
 checks.append(("TWIGL: shape $\\approx$ fundamental at 0.01 Hz", f"{cos[0.01]:.4f}", "$>0.99$", cos[0.01] > 0.99))
 checks.append(("TWIGL: localizes at 100 Hz (drop in cos)", f"{cos[0.01] - cos[100.0]:.4f}", "$>0.02$",
@@ -151,6 +178,19 @@ R.number("jointRatioMax", f"{(mm[:-1, 0] / mm[1:, 0]).max():.1f}")
 R.number("fixedNineSixty", vv.e(DR[4]["refined"]["480"][0], 1))
 R.number("dkMatchedA", vv.sf(dkm[0], 2))
 R.number("dkMatchedD", vv.sf(dkm[3], 2))
+R.number("fspA", vv.e(sm[0][0], 1))
+R.number("fspB", vv.e(sm[1][0], 1))
+R.number("fspC", vv.e(sm[2][0], 1))
+R.number("fspD", vv.e(sm[3][0], 1))
+R.number("fspRatioMin", f"{smr[:, 0].min():.1f}")
+R.number("fspRatioMax", f"{smr[:, 0].max():.1f}")
+R.number("fspNineSixty", vv.e(FR[4]["refined_fsp3"]["480"][0], 1))
+_fit = FR[4]["fsp3_factor_960_vs_480"]
+R.number("fspPhase", vv.e(max(abs(f["im"]) for f in _fit), 1))
+R.number("fspAmp", vv.e(max(abs(f["re"] - 1) for f in _fit), 1))
+R.number("fspResidual", vv.e(max(f["residual"] for f in _fit), 1))
+R.number("fspDkA", vv.sf(dks[0], 2))
+R.number("fspDkD", vv.sf(dks[3], 2))
 R.number("spnLtwo", vv.e(SR[-1]["spn"]["rel_l2"][0], 1))
 R.number("spnEdge", f"{SR[-1]['spn']['edge_ratio'][0][0]:.2f}")
 R.number("spnDk", vv.sf(SR[-1]["spn"]["dk_pcm"], 2))
@@ -228,6 +268,11 @@ ax.set(xlabel="GARNET cell size (cm)", ylabel="rel. L2 difference, $\\delta\\phi
 ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, frameon=False)
 ax = axs[1]
 SPr = FF["sp3"]["rows"]
+ax.loglog([300 / r["cells"] for r in SPr], [r["refined_fsp3"]["480"][0] for r in SPr], "o-",
+          color=vv.C["blue"], ms=4, lw=1, label="vs FEMFFUSION Full-SP$_3$ 480 elements")
+ax.loglog([300 / r["cells"] for r in SPr[:4]], [r["refined_fsp3"][str(r["cells"])][0] for r in SPr[:4]],
+          "D-", color=vv.C["red"], ms=4, lw=1.4, label="vs FEMFFUSION Full-SP$_3$, same mesh")
+ax.loglog(hh, SPr[0]["refined_fsp3"]["60"][0] * 0.5 * (hh / 5.0) ** 2, "k:", lw=0.8, label="slope 2")
 ax.loglog([300 / r["cells"] for r in SPr], [r["groups"][0]["rel_l2"] for r in SPr], "s--", color="0.45",
           ms=4, lw=1, label="vs FEMFFUSION Full-SP$_3$, 60 elements")
 ax.loglog([300 / r["cells"] for r in SR], [r["spn"]["rel_l2"][0] for r in SR], "D-", color=vv.C["orange"],
@@ -236,8 +281,8 @@ ax.set_xticks([5, 2.5, 1.25, 0.625, 0.3125], ["5", "2.5", "1.25", "0.625", "0.31
 ax.minorticks_off()
 ax.invert_xaxis()
 ax.set(xlabel="GARNET cell size (cm)", ylabel="rel. L2 difference, $\\delta\\phi_1$",
-       title="SP$_3$ (coupled Marshak): no refined reference")
-ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=1, frameon=False)
+       title="SP$_3$ (coupled Marshak) vs FEMFFUSION Full-SP$_3$ / SPN")
+ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, frameon=False)
 fig.tight_layout()
 R.save_fig(fig, "femffusion_convergence")
 
@@ -252,6 +297,9 @@ axs[0].loglog(sh[sd >= FLOOR], sd[sd >= FLOOR], "o", color=vv.C["orange"], ms=4,
               label="SP$_3$ vs FEMFFUSION SPN, same mesh")
 axs[0].loglog(sh[sd < FLOOR], np.full((sd < FLOOR).sum(), FLOOR), "v", color=vv.C["orange"], ms=5,
               label=f"SP$_3$: $|\\Delta k| < {FLOOR}$ pcm")
+fsh = [300 / r["cells"] for r in FR[:4]]
+axs[0].loglog(fsh, [abs(r["dk_matched_fsp3_pcm"]) for r in FR[:4]], "s-", color=vv.C["blue"], ms=4,
+              label="SP$_3$ vs FEMFFUSION Full-SP$_3$, same mesh")
 axs[0].axhline(0.05, color="k", ls=":", lw=0.8)
 axs[0].text(4.8, 0.055, "FEMFFUSION print resolution", fontsize=6.5, va="bottom")
 axs[0].set_xticks([5, 2.5, 1.25, 0.625], ["5", "2.5", "1.25", "0.625"])

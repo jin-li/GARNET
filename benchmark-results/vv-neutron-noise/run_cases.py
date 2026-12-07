@@ -106,15 +106,22 @@ R.save_json("transfer.json", dict(provenance=vv.provenance(), sweeps=sweeps, pro
 # the last sub-element of each 5 cm cell, see garnet/benchmarks/femffusion_noise.py).
 # All comparisons are on cell averages (window_average), not point values.
 # The FEMFFUSION SPN (not Full_SPN) ladder in data/femffusion_spn_ladder.json is
-# compared with GARNET's coupled-Marshak SP3 to document why it is no reference.
+# compared with GARNET's coupled-Marshak SP3 to document why it is no reference;
+# the Full-SPN ladder (refined_sp3_reference) is the SP3 reference.
 from garnet.benchmarks.femffusion_noise import (K_EFF_DIFFUSION_LADDER,  # noqa: E402
-                                                REFINED_DIFFUSION_CELLS,
-                                                refined_diffusion_reference, window_average)
+                                                REFINED_DIFFUSION_CELLS, REFINED_SP3_CELLS,
+                                                fission_power_scale,
+                                                refined_diffusion_reference,
+                                                refined_sp3_reference, window_average)
 
 CLO = np.arange(60) * 5.0
 CHI = CLO + 5.0
 XREF = CLO + 2.5
 FFREF = {e: refined_diffusion_reference(e) for e in REFINED_DIFFUSION_CELLS}
+# FEMFFUSION Full-SPN (SP3) refined to 60/120/240/480 elements (2026-12-07): its
+# refined static printout is defective, so GARNET is normalized through the
+# printed power block (fission_power_scale), see femffusion_noise.py.
+FSREF = {e: refined_sp3_reference(e) for e in REFINED_SP3_CELLS}
 SPN = R.load_json("femffusion_spn_ladder.json")
 
 
@@ -156,6 +163,25 @@ for ang in ("diffusion", "sp3"):
             row["dk_matched_pcm"] = ((ns.k_eff - K_EFF_DIFFUSION_LADDER[cells]) * 1e5
                                      if cells in K_EFF_DIFFUSION_LADDER else None)
         else:
+            phi = [phi1, window_average(asnumpy(ns.flux0[1]).ravel(), CLO, CHI)]
+            row["refined_fsp3"] = {}
+            for e, rf in FSREF.items():
+                sc = fission_power_scale(phi, rf)
+                row["refined_fsp3"][str(e)] = [rel_l2(sc, df[g], rf.d_flux[g], rf.window_lo,
+                                                      rf.window_hi) for g in range(2)]
+            if cells == 960:        # the ~8e-5 floor: is it a uniform complex factor?
+                rf = FSREF[480]
+                sc = fission_power_scale(phi, rf)
+                fit = []
+                for g in range(2):
+                    d = sc * window_average(df[g], CLO, CHI)
+                    alpha = complex(np.vdot(d, rf.d_flux[g]) / np.vdot(d, d))
+                    fit.append(dict(re=alpha.real, im=alpha.imag,
+                                    residual=float(np.linalg.norm(alpha * d - rf.d_flux[g])
+                                                   / np.linalg.norm(rf.d_flux[g]))))
+                row["fsp3_factor_960_vs_480"] = fit
+            row["dk_matched_fsp3_pcm"] = ((ns.k_eff - FSREF[cells].k_eff) * 1e5
+                                          if cells in FSREF else None)
             sp = next((r for r in SPN["rows"] if r["elements"] == cells), None)
             if sp is not None:          # FEMFFUSION SPN (not Full_SPN), same mesh
                 sc = np.dot(sp["phi1"], phi1) / np.dot(phi1, phi1)
@@ -172,7 +198,8 @@ for ang in ("diffusion", "sp3"):
         rows.append(row)
         print(f"  FEMFFUSION {ang:9s} cells={cells:4d} dk={row['dk_pcm']:+.2f} pcm "
               f"L2(60)={groups[0]['rel_l2']:.2e}/{groups[1]['rel_l2']:.2e} "
-              + (f"L2(480)={row['refined']['480'][0]:.2e} " if ang == "diffusion" else "")
+              + (f"L2(480)={row['refined']['480'][0]:.2e} " if ang == "diffusion"
+                 else f"L2(fsp3 480)={row['refined_fsp3']['480'][0]:.2e} ")
               + f"{t.s:.1f}s", flush=True)
     b = build_femffusion_1d_noise(cells=60, angular=ang)
     case = dict(angular=ang, k_ref=b.k_eff_ref, x=XREF.tolist(),
@@ -182,6 +209,9 @@ for ang in ("diffusion", "sp3"):
         case["ff_refined_peak_printed"] = {str(e): float(np.abs(FFREF[e].d_flux[0]).max() / (e // 60))
                                            for e in FFREF}
         case["ff_refined_peak"] = {str(e): float(np.abs(FFREF[e].d_flux[0]).max()) for e in FFREF}
+    else:
+        case["ff_k_ladder_fsp3"] = {str(e): FSREF[e].k_eff for e in FSREF}
+        case["ff_fsp3_peak"] = {str(e): float(np.abs(FSREF[e].d_flux[0]).max()) for e in FSREF}
     ff.append(case)
 R.save_json("femffusion.json", dict(provenance=vv.provenance(), cases=ff))
 

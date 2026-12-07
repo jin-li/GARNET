@@ -30,29 +30,48 @@ noise on a refined mesh is NOT the 5 cm cell average: in
 below) the per-cell integral is assigned (``=``) to the output cell while the
 volume is accumulated (``+=``), so each printed value is the integral over the
 LAST sub-element of the 5 cm cell divided by 5 cm, i.e. 2^-r times the mean
-over ``[5(i+1) - 5/2^r, 5(i+1)]``. The SPN and Full_SPN outputs accumulate
-(``+=``) and the static fluxes are true 5 cm averages. The printed values
+over ``[5(i+1) - 5/2^r, 5(i+1)]``. The SPN and Full_SPN noise outputs and the
+diffusion static flux accumulate (``+=``) and are true 5 cm averages; the
+refined Full_SPN static flux is not (below). The printed values
 halve with each refinement (peak 0.0770/0.0387/0.0194/0.0097); multiplied by
 2^r and compared on those sub-element windows they agree with GARNET's
 co-located cell to 1.0e-3/2.5e-4/6.8e-5 (group 1, 120/240/480 cells): joint
 second-order convergence. Read the refined references only through
 :func:`refined_diffusion_reference`, which applies the factor.
 
-No refined SP3 reference is stored. The 2026-12-04 SP3 ladder ran
-``1D_noise_sp3.prm`` (Transport_Appr = SPN), not the Full_SPN input behind
-:data:`DPHI1_SP3_REF`; its eigenvalue converges to GARNET's coupled-Marshak SP3
-one (0.9827921 at 480 elements, GARNET 0.9827921), but its flux noise is ~25%
-lower than both GARNET and FEMFFUSION's own Full_SPN result in the boundary
-cells, its static flux is left/right asymmetric (the two end cells differ by
-10% at 60 elements, halving with each refinement to 1.6% at 480), and its L2
-distance to GARNET stays at 1.4e-2 at every refinement. A refined Full_SPN
-ladder (``1D_noise_fsp3.prm``, whose postprocess accumulates correctly) is
-needed.
+Refined SP3 references (:func:`refined_sp3_reference`, 60/120/240/480
+elements): FEMFFUSION's Full_SPN N = 3 input ``1D_noise_fsp3.prm`` (the one
+behind :data:`DPHI1_SP3_REF`; the 60-element run reproduces it digit for digit)
+at N_Refinements 0-3. Its flux noise and its "Neutron Power" block are true
+5 cm cell values (noise peak 7.8147e-2 -> 7.8136e-2, power mean 1 and
+symmetric at every refinement), but its refined STATIC flux printout is not:
+the printed sum halves per refinement (2147 -> 1074 -> 537 -> 268) and the end
+cells differ (1.78 vs 0.93 at 120 elements) -- the same assign-vs-accumulate
+defect as the diffusion noise output. So the refined SP3 references carry the
+power block instead of a static flux, and a comparison normalizes through the
+power (:func:`fission_power_scale`). GARNET's SP3 noise then converges jointly
+with FEMFFUSION at second order down to 240 cells (group-1 mesh-matched L2
+3.30e-3/8.41e-4/2.29e-4/9.66e-5 at 60/120/240/480) to a floor of ~8e-5 that
+is a uniform PHASE offset of 7.9e-5 rad in both groups (best complex factor
+1.000007 + 7.9e-5 i; residual after it 1.5e-5/2.4e-5 at 960 cells). Not
+diagnosed; one hypothesis is a different treatment of the i w/v term in the
+second-moment equation (GARNET applies it to the even-moment block as theta,
+like the transient's 1/(v dt)). k_eff agrees to 0.80/0.27/0.07/0.02 pcm.
+
+The earlier SPN (not Full_SPN) ladder ``1D_noise_sp3.prm`` (2026-12-04) is not
+used: its eigenvalue converges to GARNET's coupled-Marshak SP3 one (0.9827921
+at 480 elements, GARNET 0.9827921), but its flux noise is ~25% lower than both
+GARNET and FEMFFUSION's own Full_SPN result in the boundary cells, its static
+flux is left/right asymmetric (the two end cells differ by 10% at 60
+elements, halving with each refinement to 1.6% at 480), and its L2 distance to
+GARNET stays at 1.4e-2 at every refinement.
 
 Provenance of the refined data: FEMFFUSION commit
 1611f90fb14f0f1c0119f327234bfefba015e806 (deal.II 9.5.2, PETSc/SLEPc 3.19),
 merlin7, 2026-12-04, V&V requests 0049/0051
 (``tools/femffusion_reference_ladders.py noise``), EPS/KSP tolerance 1e-10.
+SP3: the same checkout, merlin7 job 11927775, 2026-12-07, V&V request 0053
+(``noise --variants fsp3``), vendored by tools/vendor_femffusion_noise_sp3.py.
 """
 
 from __future__ import annotations
@@ -182,6 +201,7 @@ class RefinedNoiseReference:
     d_flux: list             # [g1, g2] complex flux noise, mean over window_lo..window_hi
     window_lo: np.ndarray    # (60,) cm, = 5(i+1) - 300/elements
     window_hi: np.ndarray    # (60,) cm, = 5(i+1)
+    power: np.ndarray | None = None   # (60,) "Neutron Power" block, mean 1 (SP3 only)
 
 
 def refined_diffusion_reference(elements: int) -> RefinedNoiseReference:
@@ -199,6 +219,45 @@ def refined_diffusion_reference(elements: int) -> RefinedNoiseReference:
             static_flux=[z[f"phi1_{elements}"].copy(), z[f"phi2_{elements}"].copy()],
             d_flux=[sub * z[f"dphi1_printed_{elements}"], sub * z[f"dphi2_printed_{elements}"]],
             window_lo=hi - 5.0 / sub, window_hi=hi)
+
+
+# FEMFFUSION Full_SPN (SP3) eigenvalues, 60/120/240/480 elements (k as printed).
+REFINED_SP3_CELLS = (60, 120, 240, 480)
+K_EFF_SP3_LADDER = {60: 0.9827902, 120: 0.9827915, 240: 0.9827919, 480: 0.9827919}
+
+
+def refined_sp3_reference(elements: int) -> RefinedNoiseReference:
+    """FEMFFUSION Full_SPN N = 3 reference on ``elements`` = 60, 120, 240 or 480
+    linear elements: k, the complex flux noise as 5 cm cell averages (window =
+    the 60 cells) and the "Neutron Power" block. ``static_flux`` is the
+    60-element static flux for every refinement -- the refined static printout
+    is defective (module docstring) -- so normalize through ``power`` with
+    :func:`fission_power_scale`, not through the static flux."""
+    if elements not in REFINED_SP3_CELLS:
+        raise ValueError(f"elements must be one of {REFINED_SP3_CELLS}, got {elements}")
+    with np.load(_REFINED_NPZ) as z:
+        lo = np.arange(60) * 5.0
+        return RefinedNoiseReference(
+            elements=elements, k_eff=float(z[f"k_sp3_{elements}"]),
+            static_flux=[z["phi1_sp3_60"].copy(), z["phi2_sp3_60"].copy()],
+            d_flux=[z[f"dphi1_sp3_{elements}"].copy(), z[f"dphi2_sp3_{elements}"].copy()],
+            window_lo=lo, window_hi=lo + 5.0, power=z[f"power_sp3_{elements}"].copy())
+
+
+def fission_power_scale(static_flux, reference: RefinedNoiseReference) -> float:
+    """Factor that puts a GARNET solution in FEMFFUSION's normalization through
+    the power block: FEMFFUSION's printed power is c * nu_Sigma_f . phi cell by
+    cell (homogeneous slab; c fixed from its 60-element flux and power, where
+    both printouts are valid: spread 2e-7 over the cells), so the factor is
+    the least-squares fit of c * nu_Sigma_f . phi_GARNET (5 cm averages,
+    ``static_flux`` = [g1, g2]) to ``reference.power``. Multiply GARNET's flux
+    noise by it."""
+    nsf = np.asarray(_XS["nu_sigma_f"], dtype=float)
+    ref60 = refined_sp3_reference(60)
+    c = float(np.mean(ref60.power / (nsf[0] * ref60.static_flux[0]
+                                     + nsf[1] * ref60.static_flux[1])))
+    p = c * (nsf[0] * np.asarray(static_flux[0]) + nsf[1] * np.asarray(static_flux[1]))
+    return float(np.dot(reference.power, p) / np.dot(p, p))
 
 
 def window_average(values, lo, hi, length: float = 300.0):

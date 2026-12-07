@@ -1,14 +1,14 @@
 {
  "provenance": {
-  "date": "2026-12-04T17:01:01",
-  "commit": "409c1e3",
+  "date": "2026-12-07T11:09:46",
+  "commit": "07391bf",
   "branch": "main",
   "host": "PC15901",
   "cpu": "x86_64",
-  "python": "3.12.3",
+  "python": "3.12.16",
   "numpy": "2.5.5",
   "scipy": "1.18.1",
-  "threads": "1"
+  "threads": "2"
  },
  "points": [
   {
@@ -16,42 +16,42 @@
    "cos": 0.998910722663802,
    "converged": true,
    "sweeps": 24,
-   "seconds": 0.06548559799557552
+   "seconds": 0.05142162400079542
   },
   {
    "f": 0.1,
    "cos": 0.9954605263627423,
    "converged": true,
    "sweeps": 24,
-   "seconds": 0.09085086802951992
+   "seconds": 0.05863794600008987
   },
   {
    "f": 1.0,
    "cos": 0.9953507128642521,
    "converged": true,
    "sweeps": 24,
-   "seconds": 0.06051008100621402
+   "seconds": 0.0626297959988733
   },
   {
    "f": 10.0,
    "cos": 0.9950850527458657,
    "converged": true,
    "sweeps": 24,
-   "seconds": 0.06817649898584932
+   "seconds": 0.07854265599962673
   },
   {
    "f": 100.0,
    "cos": 0.9659014183162006,
    "converged": true,
    "sweeps": 23,
-   "seconds": 0.06529903900809586
+   "seconds": 0.07814410300125019
   },
   {
    "f": 1000.0,
    "cos": 0.38442554176024324,
    "converged": true,
    "sweeps": 18,
-   "seconds": 0.04227393603650853
+   "seconds": 0.045877487000325345
   }
  ],
  "maps": {
