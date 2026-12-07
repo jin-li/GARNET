@@ -118,11 +118,11 @@ def test_langenbuch_transient_shape():
 
 def test_langenbuch_top_reflector_rod_composition():
     """The rod positions in the top reflector: "reflector" (default, non-
-    fissile) vs "fuel" (fuel 1 rodded, Smith 1979 Fig. A4-13). On 20 cm cells
-    the fissile choice raises k0 by 9.3 pcm (+15 pcm at 2.5 cm cells, the
-    difference between this model and FEMFFUSION's FE3 limit; module
-    docstring). Broken on purpose (2026-12-07): with the option ignored the
-    difference is 0 and the check fails."""
+    fissile, as in FEMFFUSION's input) vs "fuel" (fuel 1 rodded, Smith 1979
+    Fig. A4-13). On 20 cm cells the fissile choice raises k0 by 9.3 pcm
+    (+15 pcm at 2.5 cm cells; module docstring). Broken on purpose
+    (2026-12-07): with the option ignored the difference is 0 and the check
+    fails."""
     from garnet import DiffusionEigenSolver
     from garnet.benchmarks.langenbuch import FUEL1_ROD, REFLECTOR_ROD
 

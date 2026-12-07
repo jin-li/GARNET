@@ -30,12 +30,12 @@
   reference. On the ramp the observed BDF2 order is only 1.2--2.0: its
   two-step history spans the slope discontinuity at 0.2~s (no restart
   there).
-\item \textbf{Langenbuch static}: $k_0$ is \lmwFine{} pcm from FEMFFUSION's
-  FE3 limit at 5~cm cells and \lmwStaticRepoFE{} pcm at 2.5~cm. The
-  remaining difference is the composition of the rod positions in the top
-  reflector: Smith's specification (fuel 1 rodded, fissile) instead of
-  \garnet's default (reflector plus rod) gives \lmwStaticFuelFE{} pcm
-  (Section~\ref{sec:smith}).
+\item \textbf{Langenbuch static}: against FEMFFUSION's FE3 limit (the same
+  input: corners excised, zero-flux boundaries, the same five compositions)
+  $k_0$ is $-9.0$, $-12.4$ and $-4.4$~pcm at 5, 2.5 and 1.25~cm cells
+  (GH200, \code{garnet-vs-femffusion}): \garnet's ladder is not yet
+  asymptotic there (re-entrant staircase corners), so these differences are
+  its own mesh error.
 \item \textbf{Langenbuch transient, mesh convergence}: on 20, 10, 5 and
   2.5~cm cells (the three fine meshes on a GH200) the peak is
   \lmwPeakOne, \lmwPeakTwo, \lmwPeakFour, \lmwPeakEight{} at
@@ -154,6 +154,25 @@ Smith's reference and the uncorrected QUANDRY $P(20$~s$)$ are drawn at
 $h \to 0$. Right: increments between
 successive meshes, with a slope-2 guide.}{fig:lmwc}
 
+\subsection*{Which reference for which number}
+
+\begin{itemize}
+\item \textbf{Static $k_0$}: FEMFFUSION's FE3 limit 0.999484 ($\pm 0.3$~pcm),
+  the same problem as \garnet's default composition with
+  \code{excise\_corners=True}. Smith's 0.99966 (QUANDRY, nodal, not
+  converged, and on his specification with the fissile top-reflector rod
+  positions, $+15$~pcm) is not a reference for $k_0$.
+\item \textbf{Transient $P(t)$}: no converged code-to-code trace exists.
+  The best literature trace is Smith's Table~6-13 reference (Richardson
+  CUBBOX, $\approx 1$\pct), but it is for Smith's specification: against
+  \garnet's default it carries a known offset of about $-0.6$ to $-0.75$\pct{}
+  (10~cm cells) besides its own 1\pct. Like for like is
+  \code{top\_reflector\_rods="fuel"}, converged (cluster run prepared, not
+  run). Smith's Table~6-10 (the former ``QUANDRY'' constant) is not a
+  reference.
+\item \textbf{Unit test}: \garnet's own 20~cm trace (regression pin).
+\end{itemize}
+
 \subsection*{Smith (1979), first hand}\label{sec:smith}
 
 K.\,S.\ Smith, \emph{An analytic nodal method for solving the two-group,
@@ -196,11 +215,14 @@ velocities and the six delayed families all agree. Two differences:
 \item The rod positions in the top reflector (z = 180--200~cm): Smith's
   Fig.~A4-13 labels them composition~2 (fuel~1 rodded, fissile) and his
   material table has no other rodded composition; \garnet{} uses reflector
-  plus the rod increment (non-fissile, from FEMFFUSION's cross-section
-  file). Static $k$ at 2.5~cm cells: \lmwStaticRepoEight{} (\garnet) against
-  \lmwStaticFuelEight{} (Smith), \lmwStaticCompDiff~pcm; FEMFFUSION's FE3
-  limit lies \lmwStaticRepoFE{} and \lmwStaticFuelFE{}~pcm from them, so
-  FEMFFUSION's reference behaves like Smith's specification. On 10~cm cells
+  plus the rod increment (non-fissile), exactly as FEMFFUSION's
+  \code{examples/3D\_Langenbuch} input (material~5, ``Absorber 2'', in the
+  top plane). Static $k$ at 2.5~cm cells: \lmwStaticRepoEight{} (\garnet)
+  against \lmwStaticFuelEight{} (Smith), \lmwStaticCompDiff~pcm. (An earlier
+  draft of this section read the closeness of the second value to
+  FEMFFUSION's FE3 limit as evidence that FEMFFUSION follows Smith; it does
+  not: FEMFFUSION's input has the non-fissile composition, and the 12~pcm at
+  2.5~cm is \garnet's non-asymptotic mesh error, $-4.4$~pcm at 1.25~cm.) On 10~cm cells
   the Smith composition lowers $P$ by \lmwCompTransTwenty\pct{} (20~s) and
   \lmwCompTransThirty\pct{} (30~s), which would move the converged trace to
   about $-1.4$ and $-2.1$\pct{} of the reference. The original paper

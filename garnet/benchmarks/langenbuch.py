@@ -29,15 +29,23 @@ solver. The two choices differ by 0.2-0.3 pcm in the static k.
 
 Top-reflector rod positions (z = 180-200 cm, the 9 rod columns). This module
 fills them with "reflector rodded" (reflector + the rod's absorption
-increment, non-fissile). Smith's Fig. A4-13 labels them composition 2, i.e.
-"fuel 1 rodded" (fissile), and his Table lists only four compositions;
+increment, non-fissile), as FEMFFUSION's examples/3D_Langenbuch input does
+(material 5 "Absorber 2" in plane 10; read 2026-12-07, request 0061).
+Smith's Fig. A4-13 labels them composition 2, i.e. "fuel 1 rodded"
+(fissile), and his table lists only four compositions;
 ``top_reflector_rods="fuel"`` selects that. Static k, FV (2026-12-07):
 refine 4 / 8 = 0.999396 / 0.999362 (reflector) and 0.999543 / 0.999513
-(fuel), +15 pcm; at refine 8 they are -12.2 and +3.0 pcm from FEMFFUSION's
-FE3 limit 0.999484 (+-0.3 pcm), and both move ~1 pcm further down at second
-order, so FEMFFUSION's reference behaves like Smith's specification. On 10 cm
-cells the "fuel" choice lowers P(t) by 0.58 % (20 s) / 0.75 % (30 s). The
-original NSE paper was not checked.
+(fuel), +15 pcm; on 10 cm cells the "fuel" choice lowers P(t) by 0.58 %
+(20 s) / 0.75 % (30 s). The original NSE paper was not checked.
+
+Static reference: FEMFFUSION's FE3 three-level limit 0.999484 (+-0.3 pcm;
+examples/3D_Langenbuch, corners excised, zero-flux boundaries, bars at their
+initial heights) poses the same problem as ``excise_corners=True`` with the
+default composition. GARNET's ladder on it is not asymptotic: 0.9993945 /
+0.9993593 / 0.9994402 at refine 4 / 8 / 16 (GH200, -9.0 / -12.4 / -4.4 pcm),
+see benchmark-results/garnet-vs-femffusion (observed order 0.9, re-entrant
+staircase corners). A 10-pcm-level difference at refine <= 16 is GARNET's
+own mesh error, not a model difference.
 """
 
 from __future__ import annotations

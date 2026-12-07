@@ -10,7 +10,8 @@ reference, a Richardson-extrapolated CUBBOX trace good to ~1 %). The earlier
 "unexplained 3 % gap" was against Smith's Table 6-10 QUANDRY run without the
 rod-cusping adjustment (via Valavi et al. 2021), which Smith puts > 5 % off.
 Specification checked against Smith's Appendix A4.5: one difference, the
-top-reflector rod positions (fuel 1 rodded in Smith, reflector + rod here;
+top-reflector rod positions (fuel 1 rodded in Smith; reflector + rod here, as in
+FEMFFUSION's input;
 +15 pcm static, -0.6/-0.75 % in P at 20/30 s on 10 cm cells), see
 `data/smith1979-composition-20261207.json` and the report section "Smith
 (1979), first hand". Thesis: `dev-refs/Smith_1979_MIT_thesis_NuclE.pdf`
@@ -30,3 +31,11 @@ make data PYTHON=python   # rerun (about 20-30 min on one CPU thread)
 - FEMFFUSION reference: `../garnet-vs-femffusion/data/reference/langenbuch3d.json`
 
 Tests covered: `tests/benchmarks/test_twigl_langenbuch.py`, `tests/benchmarks/test_model_twigl.py`.
+
+Static k: compare with FEMFFUSION's FE3 limit 0.999484 (same input, corners
+excised); GARNET's ladder there is not asymptotic (-9.0 / -12.4 / -4.4 pcm at
+5 / 2.5 / 1.25 cm, GH200, ../garnet-vs-femffusion). Transient: Smith's Table 6-13
+reference is for his specification (fissile top-reflector rod positions), an
+offset of about -0.6 to -0.75 % against GARNET's default; like for like is
+`build_langenbuch(top_reflector_rods="fuel")`, converged run prepared
+(`GARNET_LMW_TOP=fuel slurm/stage_and_submit_langenbuch_fine.sh`), not run.

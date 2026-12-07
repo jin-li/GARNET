@@ -216,11 +216,8 @@ R.number("lmwCuspGapMin", vv.sf(min(gc.values()), 1))
 R.number("lmwCuspGapMax", vv.sf(max(gc.values()), 1))
 R.number("lmwSmithTwenty", f"{POWER_REFERENCE_SMITH[20.0]:.4f}")
 smst = SM["static"]
-fe3 = SM["femffusion_fe3_limit"]
 R.number("lmwStaticRepoEight", f"{smst['repo-r8']:.6f}")
 R.number("lmwStaticFuelEight", f"{smst['smith-r8']:.6f}")
-R.number("lmwStaticRepoFE", vv.sf(1e5 * (smst['repo-r8'] - fe3), 1))
-R.number("lmwStaticFuelFE", vv.sf(1e5 * (smst['smith-r8'] - fe3), 1))
 R.number("lmwStaticCompDiff", vv.sf(1e5 * (smst['smith-r8'] - smst['repo-r8']), 1))
 R.number("lmwStaticCorner", f"{1e5 * abs(smst['repo-excised-r8'] - smst['repo-r8']):.1f}")
 smtr = SM["transient"]
