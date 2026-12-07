@@ -4,12 +4,17 @@
 acceptance check (unit test) & measured & criterion &  \\
 \hline
 $t=0$ equals steady C5G7 builder & 1.184902647 vs 1.184902647 & $|\Delta k| \le 10^{-9}$ & \pass \\
-TD0-1: static worth & -2958 pcm & $< -2000$ pcm & \pass \\
-TD0-1: $P(0.2)$ in prompt-jump bracket & 0.1361 in [0.0737, 0.2870] & bracket & \pass \\
+TD0-1: static worth $1-k_0/k_1$ & \ensuremath{-}3505 pcm = \ensuremath{-}6.45\,\$ & $< -6$\,\$ & \pass \\
+TD0-1: adjoint-weighted IK / worth (0.04--0.2 s) & 1.0014--1.0037 & $1.0025 \pm 0.0025$ & \pass \\
+TD0-1: plain IK / worth (0.04--0.2 s) & 0.9099--0.9120 & $0.911 \pm 0.01$ & \pass \\
 TD0-1: monotone decay & yes &  & \pass \\
-TD1: $P(1)$ ordering (spec Sec.~2.2.2) & 0.9422 $>$ 0.9111 $>$ 0.5504 $>$ 0.5026 $>$ 0.4772 & TD1-3 $>$ -2 $>$ -1 $>$ -4 $>$ -5 & \pass \\
-TD3-4: dip at 1 s & $P(1) = 0.0875$ & $< 0.9$ & \pass \\
-TD3-4: recovery & $P(3) = 0.7723$ & $P(1)+0.05 < P(3) < 1$ & \pass \\
+TD1: $P(1)$ ordering, $\Delta t = 0.2$ s & 0.9417 $>$ 0.9104 $>$ 0.5484 $>$ 0.5006 $>$ 0.4752 & TD1-3 $>$ -2 $>$ -1 $>$ -4 $>$ -5 & \pass \\
+TD3-4: dip at 1 s, minimum at 1--1.1 s & $P(1) = 0.0875$, min at 1 s & $P(1) < 0.2$ & \pass \\
+TD3-4: recovery & $P(3) = 0.7723$ & $P(1)+0.5 < P(3) < 1$ & \pass \\
+TD3-4: adjoint-weighted IK / worth at 1 s & 1.0056 & $1.0056 \pm 0.004$ & \pass \\
+TD3-4: plain IK / worth at 1 s & 0.9271 & $0.927 \pm 0.01$ & \pass \\
+TD3-4: discrete (BE) identity / worth $-1$ at 1 s & $-3.8\times10^{-7}$ & $|\cdot| < 10^{-4}$ & \pass \\
+TD3-4: back to $\rho = 0$ after 2 s (BE identity, $\phi_0^\dagger$) & $3.9\times10^{-6}$\,\$ & $< 2\times10^{-5}$\,\$ & \pass \\
 \hline
 \end{tabular}
 }

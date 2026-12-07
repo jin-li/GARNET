@@ -147,12 +147,71 @@ R.number("dalShoot", f"{DAL['shooting_k']:.8f}")
 runs = BER["runs"]
 lat = {(r["refinement"], r["adf"]): r for r in runs if not r["axial_factors"]}
 axl = {r["refinement"]: r for r in runs if r["axial_factors"]}
+# ladder past r = 6 (run_bernal_ladder.py, data/bernal_ladder/r<r>.json; r = 7 rerun too)
+LADDER, LADDER_PROV, TIGHT = {}, None, {}
+for p in sorted((R.data / "bernal_ladder").glob("r*.json"), key=lambda p: p.name):
+    d = json.loads(p.read_text())
+    if p.stem.endswith("_tight"):
+        for r in d["runs"]:
+            TIGHT[(r["refinement"], r["adf"])] = r
+        continue
+    LADDER_PROV = LADDER_PROV or d["provenance"]
+    for r in d["runs"]:
+        if (r["refinement"], r["adf"]) not in lat:
+            lat[(r["refinement"], r["adf"])] = r
+            LADDER[(r["refinement"], r["adf"])] = r
+
+
+def dpcm(k, ref):
+    """Delta = 1e5 (k - k_ref), the benchmark skill's convention (not relative)."""
+    return 1e5 * (k - ref)
+
+
+def richardson(rs, key):
+    """Observed order p and limit of f(r) = f_inf + C r^-p through three refinements
+    (h = 1/r, any ratios); nan when the three points are not monotone."""
+    from scipy.optimize import brentq
+    f = [key(n) for n in rs]
+    a = (f[0] - f[1]) / (f[1] - f[2])
+    g = lambda p: (rs[0] ** -p - rs[1] ** -p) / (rs[1] ** -p - rs[2] ** -p) - a  # noqa: E731
+    try:
+        p = brentq(g, 0.05, 8.0)
+    except ValueError:
+        return float("nan"), float("nan")
+    return p, f[2] - (f[1] - f[2]) / (rs[1] ** -p - rs[2] ** -p) * rs[2] ** -p
+
+
+def richardson_p2(r2, key):
+    """Limit assuming second order from the two finest refinements."""
+    f = [key(n) for n in r2]
+    return f[1] + (f[1] - f[0]) / ((r2[1] / r2[0]) ** 2 - 1.0)
+
+
+def worth(n):
+    return 1e5 * (lat[(n, True)]["k_eff"] - lat[(n, False)]["k_eff"])
+
+
+koff = lambda n: lat[(n, False)]["k_eff"]  # noqa: E731
+kon = lambda n: lat[(n, True)]["k_eff"]  # noqa: E731
+RICH = []
+for trip in ((3, 6, 12), (4, 8, 16), (6, 8, 10), (8, 10, 12), (10, 12, 14), (12, 14, 16)):
+    if all((n, a) in lat for n in trip for a in (False, True)):
+        p_off, k_off = richardson(trip, koff)
+        p_on, k_on = richardson(trip, kon)
+        p_w, w_inf = richardson(trip, worth)
+        RICH.append(dict(trip="--".join(map(str, trip)), p_off=p_off, k_off=k_off, p_on=p_on, k_on=k_on,
+                         p_w=p_w, w=w_inf))
+nmax = max(k[0] for k in lat)
+pair = (nmax - 2, nmax)
+if all((n, a) in lat for n in pair for a in (False, True)):
+    RICH.append(dict(trip=f"{pair[0]}--{pair[1]}, $p{{=}}2$", p_off=2.0, k_off=richardson_p2(pair, koff),
+                     p_on=2.0, k_on=richardson_p2(pair, kon), p_w=2.0, w=richardson_p2(pair, worth)))
 rows = []
 for n in sorted({k[0] for k in lat}):
     off, on = lat[(n, False)], lat[(n, True)]
     rows.append([n, f"{on['active_cells']:,}".replace(",", "\\,"), f"{off['k_eff']:.6f}",
-                 vv.f(off["pcm_vs_valkin"], 1), f"{on['k_eff']:.6f}", vv.f(on["pcm_vs_valkin"], 1),
-                 vv.f(on["pcm_vs_parcs"], 1), vv.f(1e5 * (on["k_eff"] - off["k_eff"]), 1),
+                 vv.f(dpcm(off["k_eff"], BER["valkin"]), 1), f"{on['k_eff']:.6f}",
+                 vv.f(dpcm(on["k_eff"], BER["valkin"]), 1), vv.f(dpcm(on["k_eff"], BER["parcs"]), 1), vv.f(1e5 * (on["k_eff"] - off["k_eff"]), 1),
                  f"{axl[n]['k_eff']:.6f}" if n in axl else "",
                  f"{on['outer_iterations']} / {on['inner_iterations']}",
                  f"{off['solve_seconds']:.1f} / {on['solve_seconds']:.1f}"])
@@ -161,9 +220,41 @@ R.table("bernal.tex", "|r|r|r|r|r|r|r|r|r|r|r|",
          "ADF worth", "$k$, +axial ADF", "outers / inners (on)", "CPU (s) off / on"], rows,
         size="\\footnotesize")
 fin = lat[(max(k[0] for k in lat), True)]
-R.number("berFinest", vv.f(fin["pcm_vs_valkin"], 1))
-R.number("berFinestParcs", vv.f(fin["pcm_vs_parcs"], 1))
+R.number("berFinest", vv.f(dpcm(fin["k_eff"], BER["valkin"]), 1))
+R.number("berFinestParcs", vv.f(dpcm(fin["k_eff"], BER["parcs"]), 1))
+R.number("berFinestOff", vv.f(dpcm(lat[(nmax, False)]["k_eff"], BER["valkin"]), 1))
 R.number("berR", fin["refinement"])
+R.number("berWorthFin", vv.f(worth(fin["refinement"]), 1))
+R.number("berLadderDate", LADDER_PROV["date"][:10] if LADDER_PROV else "n/a")
+R.number("berLadderCommit", LADDER_PROV["commit"] if LADDER_PROV else "n/a")
+R.number("berLadderMax", max((k[0] for k in LADDER), default=6))
+rows = []
+fmt = lambda v, nd: "--" if v != v else vv.f(v, nd)  # noqa: E731
+for x in RICH:
+    rows.append([x["trip"], fmt(x["p_off"], 2), "--" if x["k_off"] != x["k_off"] else f"{x['k_off']:.6f}",
+                 fmt(dpcm(x["k_off"], BER["valkin"]), 1), fmt(x["p_on"], 2),
+                 "--" if x["k_on"] != x["k_on"] else f"{x['k_on']:.6f}", fmt(dpcm(x["k_on"], BER["valkin"]), 1),
+                 fmt(dpcm(x["k_on"], BER["parcs"]), 1), fmt(x["p_w"], 2), fmt(x["w"], 1)])
+R.table("bernal_rich.tex", "|l|r|r|r|r|r|r|r|r|r|",
+        ["$r$ points", "$p$ off", "$k_\\infty$ off", "vs VALKIN", "$p$ on", "$k_\\infty$ on", "vs VALKIN",
+         "vs PARCS", "$p$ worth", "worth$_\\infty$"], rows, size="\\footnotesize")
+fit, p2 = RICH[-2], RICH[-1]  # finest three-point fit and the p = 2 pair
+R.number("berFitTrip", fit["trip"])
+R.number("berPoff", vv.f(fit["p_off"], 2))
+R.number("berPon", vv.f(fit["p_on"], 2))
+R.number("berPw", vv.f(fit["p_w"], 2))
+lo_hi = lambda a, b: f"{vv.f(min(a, b), 1)} to {vv.f(max(a, b), 1)}"  # noqa: E731
+R.number("berLimOff", lo_hi(dpcm(fit["k_off"], BER["valkin"]), dpcm(p2["k_off"], BER["valkin"])))
+R.number("berLimOn", lo_hi(dpcm(fit["k_on"], BER["valkin"]), dpcm(p2["k_on"], BER["valkin"])))
+R.number("berLimOnParcs", lo_hi(dpcm(fit["k_on"], BER["parcs"]), dpcm(p2["k_on"], BER["parcs"])))
+R.number("berLimW", lo_hi(fit["w"], p2["w"]))
+R.number("berErrOff", vv.f(abs(dpcm(lat[(nmax, False)]["k_eff"], fit["k_off"])), 0))
+R.number("berErrOn", vv.f(abs(dpcm(lat[(nmax, True)]["k_eff"], fit["k_on"])), 0))
+R.number("berErrW", vv.f(abs(worth(nmax) - fit["w"]), 1))
+R.number("berWallFin", f"{(lat[(nmax, False)]['solve_seconds'] + lat[(nmax, True)]['solve_seconds']) / 60:.0f}")
+if TIGHT:
+    R.number("berTightDk", vv.e(max(abs(t["k_eff"] - lat[k]["k_eff"]) for k, t in TIGHT.items()), 1))
+    R.number("berTightR", next(iter(TIGHT))[0])
 
 # factor contrast (stored, r = 6, CPU)
 groups = defaultdict(list)
@@ -321,16 +412,24 @@ R.save_fig(fig, "dallosso")
 # Bernal k vs refinement
 fig, ax = plt.subplots(figsize=(5.2, 3.2))
 ns = sorted({k[0] for k in lat})
-ax.plot(ns, [lat[(n, False)]["pcm_vs_valkin"] for n in ns], "o-", color=vv.C["blue"], label="ADF off")
-ax.plot(ns, [lat[(n, True)]["pcm_vs_valkin"] for n in ns], "s-", color=vv.C["red"], label="lateral ADF")
+ax.plot(ns, [dpcm(lat[(n, False)]["k_eff"], BER["valkin"]) for n in ns], "o-", color=vv.C["blue"], label="ADF off")
+ax.plot(ns, [dpcm(lat[(n, True)]["k_eff"], BER["valkin"]) for n in ns], "s-", color=vv.C["red"], label="lateral ADF")
 na = sorted(axl)
-ax.plot(na, [1e5 * (axl[n]["k_eff"] - BER["valkin"]) / BER["valkin"] for n in na], "^--",
+ax.plot(na, [dpcm(axl[n]["k_eff"], BER["valkin"]) for n in na], "^--",
         color=vv.C["orange"], label="lateral + axial ADF")
-ax.axhline(1e5 * (BER["parcs"] - BER["valkin"]) / BER["valkin"], color=vv.C["green"], lw=1, label="PARCS")
+if RICH:
+    x = RICH[-2]
+    lab = "Richardson limit (" + x["trip"].replace("--", "-") + ")"
+    ax.axhline(dpcm(x["k_off"], BER["valkin"]), color=vv.C["blue"], lw=0.8, ls=":", label=lab)
+    ax.axhline(dpcm(x["k_on"], BER["valkin"]), color=vv.C["red"], lw=0.8, ls=":")
+ax.axhline(dpcm(BER["parcs"], BER["valkin"]), color=vv.C["green"], lw=1, label="PARCS")
 ax.axhline(0, color="0.4", lw=0.8)
 ax.set(xlabel="subdivisions per node axis $r$", ylabel="$k$ vs VALKIN (pcm)",
-       title="Bernal 3D (provisional map)")
+       title="Bernal 3D (PROVISIONAL map)")
 ax.set_ylim(-250, 900)
+ax.set_xscale("log")
+ax.set_xticks(ns, [str(n) for n in ns])
+ax.xaxis.set_minor_formatter(plt.NullFormatter())
 ax.legend(fontsize=7)
 R.save_fig(fig, "bernal")
 

@@ -1,0 +1,101 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../vv-common/garnetvv}
+\vvheader{GARNET benchmark record}{LRA-2D coupled adaptive BDF, CPU}
+\input{tables/numbers}
+
+\title{\textbf{LRA-2D Coupled Adaptive BDF on CPU}\\
+\large Finite-volume 3.75~cm mesh with Cherezov et al.\ controls, current code}
+\author{\garnet{} benchmark record}
+\date{Run \runDate{} (commit \code{\runCommit}, \code{garnet/} clean);
+rendered 4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+Current-code rerun (commit \code{\runCommit}, \code{garnet/} clean; it
+includes the 4 December transient follow-ups, committed as \code{eac961a})
+of the 18 August 2026 record, which existed only as README text.
+
+\begin{itemize}
+\item \textbf{Static eigenvalues unchanged}: rods in and rods out agree
+  with August to \kSame{} (both $-10$ / $-64$~pcm from the
+  ANL reference: FV mesh error at 3.75~cm).
+\item \textbf{Transient metrics unchanged to $\le 0.02$\pct}: first peak
+  \dPeak\pct{} in power and \dTpeak\pct{} in time, second peak \dPsecond\pct,
+  power at 3~s \dPthree\pct{} against August. Against the ANL reference the
+  differences remain $+2.4$\pct{} (peak time), \dPeakAnl\pct{} (peak power),
+  \dPsecondAnl\pct{} (second peak) and \dPthreeAnl\pct{} (3~s power).
+\item \textbf{Work changed}: \nAcc{} accepted / \nRej{} rejected steps
+  (August 461/21), \innerRatio$\times$ the August inner iterations; march
+  \march~s (August 31.07~s on the development CPU), whole process \wall~s.
+  The step count and work moved with the audit's error-norm, order-selection
+  and fixed-point-step fixes (O11/O12/O15, not separated); the August
+  per-order counts were not recorded.
+\item \textbf{Static-convergence ladder rerun} (\staticDate, Section~\ref{sec:static}):
+  rods-in/rods-out eigenvalues at 15, 7.5, 3.75, 1.875 and 1~cm are
+  \staticSame{} of the August table; the 1~cm values remain $-0.5$ / $-14$~pcm
+  from the ANL reference.
+\item The August conclusion holds: the remaining gaps to the references are
+  finite-volume mesh and method differences, not a control-worth problem.
+\end{itemize}
+
+\section{Case}
+
+\code{examples/lra2d\_bdf\_benchmark.py --refine 4 --cherezov-controls}:
+LRA-2D, cell-centred finite volume with 3.75~cm cells (4 per 15~cm
+assembly), original ANL-7416 reflector absorptions and axial buckling
+$B_z^2=10^{-4}$~cm$^{-2}$; adaptive BDF with automatic order 1--5,
+$h_0=10^{-6}$~s, RTOL $10^{-5}$, \code{tol\_step} $2\times10^{-7}$; fully
+implicit adiabatic/Doppler feedback on assembly thermal zones; a separate
+rods-out eigenvalue solve. This is a finite-volume comparison to Cherezov et
+al.\ (2025), not a reproduction of their fourth-order B-spline FEM space.
+
+\section{Results}
+
+\tablefile{results.tex}
+
+\tablefile{cost.tex}
+
+\fig{history.pdf}{1.0}{Left: core-average power with the ANL and FEMCORE
+first peaks. Middle: mean and peak-assembly temperature. Right: accepted step
+widths coloured by BDF order.}{fig:hist}
+
+\section{Static convergence}\label{sec:static}
+
+Raw rods-in and rods-out eigenvalues of the corrected LRA-2D (original
+reflector absorptions, axial buckling) on the cell-centred FV mesh, solved
+as \code{garnet.benchmarks.lra.lra2d\_static\_keff} does
+(\code{DiffusionEigenSolver}, CPU, \code{tol\_k} $2\times10^{-9}$,
+\code{tol\_source} $2\times10^{-8}$) by \code{run\_static.py} (commit
+\code{\staticCommit}; other agents' uncommitted edits, listed in the JSON,
+are off this code path; 2 threads), against the 18 August README table and the
+ANL-7416 reference (0.99633 / 1.01546; the archived fine-mesh DIF3D rods-in
+value is 0.996325). FEMCORE is Cherezov et al.'s fourth-order FEM.
+
+\tablefile{static.tex}
+
+Both errors change sign between 7.5 and 3.75~cm and then approach the
+reference from below (rods in $-9.9$, $-8.0$, $-0.5$~pcm; rods out $-64.4$,
+$-37.3$, $-14.0$~pcm at 3.75, 1.875, 1~cm); because of the sign change no
+observed order is quoted. At the 3.75~cm transient mesh
+the static errors are $-10$ / $-64$~pcm, as in August.
+
+\section*{Reproducibility}
+
+\code{data/lra2d-static-ladder.json}: the static ladder (\code{run\_static.py},
+8~s; provenance, $k$, outer/inner iterations and solve time per solve).
+\code{data/lra2d-refine4.json}: the example's full JSON payload (with
+\code{--include-history}) plus \code{provenance} (commit, host, versions,
+\code{garnet/} working-tree state) and the process wall time, written
+by \code{run\_cases.py}. \code{make data} reruns it (single process,
+\code{OMP\_NUM\_THREADS=1}); \code{make} rebuilds figures, tables and this
+PDF from \code{data/}. The 18 August 2026 column is transcribed from the
+README (no machine-readable data were kept). Wall times: WSL2 laptop
+(i5-1145G7) capped to 3 cores, shared; step and iteration counts are the
+portable cost record.
+
+\end{document}

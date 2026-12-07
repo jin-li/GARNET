@@ -1,5 +1,31 @@
 # LRA-2D coupled BDF benchmark (CPU)
 
+> **Rendered report:** [lra2d-bdf-cpu.pdf](lra2d-bdf-cpu.pdf). Rerun on
+> 2026-12-04 at commit `409c1e3` (`garnet/` clean; includes the 4 December
+> transient follow-ups committed as `eac961a`) with the command below plus
+> `--include-history`, via `run_cases.py` → `data/lra2d-refine4.json`
+> (payload + provenance; `data/lra2d-refine2.json` is the cost probe).
+> `make` rebuilds the PDF from `data/`, `make data` reruns (≈45 s on one core).
+>
+> Old (2026-08-18, below) → new: k rods in/out identical to 1e-8
+> (0.99623051 / 1.01481578); first peak 5599.35 → 5600.42 W/cm3 at
+> 1.47008 → 1.47035 s; second peak 807.20 → 807.20; power at 3 s
+> 98.8317 → 98.8319; mean / peak-assembly T at 3 s 1084.68 → 1084.68 /
+> 2953.17 → 2953.16 K. Work: 461/21 → 519/15 accepted/rejected steps, FGMRES
+> applications 14,889 → 17,333, inner iterations 352,629 → 411,569, feedback
+> solves 496 → 544; march 31.07 → 36.26 s (same CPU model, shared laptop now).
+> Orders now 2/24/22/29/442 at q = 1–5. The physics results and the
+> conclusions below hold; only the cost changed (audit O11/O12/O15, not
+> separated).
+>
+> **Static ladder rerun 2026-12-04** (`run_static.py` → `data/lra2d-static-ladder.json`,
+> commit `409c1e3` plus other agents' uncommitted edits off this path (listed
+> in the JSON), `OMP_NUM_THREADS=2`, 8 s wall; solver and tolerances of
+> `garnet.benchmarks.lra.lra2d_static_keff`, tol_k 2e-9 / tol_source 2e-8):
+> all ten eigenvalues in the table below are reproduced to every printed digit
+> (largest change < 1e-4 pcm); per-solve outers 38–50 and inners 193–2,729
+> (refine 1 → 15), 0.01–1.6 s. Rendered as a new section of the PDF.
+
 Date: 2026-08-18. The rods/control discrepancy is resolved. This remains a
 finite-volume comparison to Cherezov et al., not a claim to reproduce their
 fourth-order B-spline finite-element space.

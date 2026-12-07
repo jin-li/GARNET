@@ -22,6 +22,18 @@ updates and catches up in jumps. ``reference_stalls`` counts, per sample
 window, the accepted steps whose relative power change is below
 ``--stall-tol`` (after the first step that moves). Errors inside those windows
 are only resolved to about the size of the catch-up jumps.
+
+The test is a heuristic and also flags genuine plateaus. The feedback is
+updated every ``dt_thermal`` (0.5 s), so a converged reference is a staircase:
+a prompt jump on the first step after each exchange, then a smooth
+delayed-neutron response whose per-step change can pass through zero, or a
+first step where the jump cancels the trend. The 2026-12-04 rerun reference
+(after the O12 fix) has 24 flagged steps of this kind out of 4000, none exactly
+zero; the pre-fix 2026-10-29 one had 498, 79 of them exactly zero and 451
+below 1e-6 (benchmark-results/hpmr-iqs-gh200, stall analysis). Inspect the
+flagged steps before reading a window as a stall: O12 stalls are runs of
+(near-)zero changes, and they too follow a prompt jump, so ignoring
+plateaus after a jump would hide them.
 """
 
 from __future__ import annotations

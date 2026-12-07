@@ -1,5 +1,7 @@
 # Step 07j — why HP-MR shows less BDF speedup, and coupled feedback
 
+> **Revised (2026-12-04).** The speedup diagnosis below predates audit O11/O12/O15 and used the 64-step BE run as reference. Rerun on current code against a tight BDF2 reference (see the [README](README.md#07i07j-rerun-on-current-code-2026-12-04) and the PDF): at matched error adaptive BE needs 1.1--1.7x the inner iterations of automatic BDF5 (estimated 1.7--2.7x at tighter error), and the automatic order reaches q = 3--4. The coupled-feedback gates were rerun the same day against a 512-step BDF2 reference (`run_coupled.py`, `data/hpmr-coupled-*.json`, README section "07j coupled-feedback gates rerun"): both still pass; at matched power error adaptive BE needs 1.6x (physical) / 2.2x (stress) the inner iterations of automatic BDF5, so "BDF 5--6% slower" below no longer holds; at matched mean-temperature error the two need the same work (the thermal source is first order in the neutron step).
+
 Date: 2026-08-18
 
 ## Outcome

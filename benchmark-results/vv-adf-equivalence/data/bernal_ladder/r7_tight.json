@@ -1,0 +1,48 @@
+{
+ "provenance": {
+  "date": "2026-12-05T11:05:50",
+  "commit": "409c1e3",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "map": "provisional figure interpretation (unverified)",
+ "valkin": 1.040374,
+ "parcs": 1.041186,
+ "runs": [
+  {
+   "refinement": 7,
+   "adf": false,
+   "k_eff": 1.0410506508724595,
+   "converged": true,
+   "outer_iterations": 43,
+   "inner_iterations": 1162,
+   "solve_seconds": 22.198840695957188,
+   "wall_seconds": 22.366135932970792,
+   "tol": {
+    "tol_k": 1e-10,
+    "tol_source": 1e-09,
+    "inner_rtol_floor": 1e-12
+   }
+  },
+  {
+   "refinement": 7,
+   "adf": true,
+   "k_eff": 1.0390710885728902,
+   "converged": true,
+   "outer_iterations": 41,
+   "inner_iterations": 957,
+   "solve_seconds": 31.1532452100073,
+   "wall_seconds": 31.492184238974005,
+   "tol": {
+    "tol_k": 1e-10,
+    "tol_source": 1e-09,
+    "inner_rtol_floor": 1e-12
+   }
+  }
+ ]
+}

@@ -1,0 +1,144 @@
+{
+ "provenance": {
+  "date": "2026-12-04T22:49:56",
+  "commit": "409c1e3",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "2",
+  "code_state": "commit 409c1e3, plus uncommitted garnet/ changes by other work (not on this code path): garnet/benchmarks/femffusion_noise.py, garnet/benchmarks/hpmr_assembly.py, garnet/benchmarks/hpmr_core_pins.py, garnet/benchmarks/langenbuch.py, garnet/benchmarks/vver440.py, garnet/transient.py, garnet/benchmarks/data/femffusion_noise_refined.npz, garnet/benchmarks/data/hpmr_pin_power_diffusion_r16.npz, garnet/benchmarks/data/hpmr_pin_power_sn_r16.npz, garnet/benchmarks/data/hpmr_pin_power_sn_r16_net.npz",
+  "host_note": "WSL2 laptop (i5-1145G7), OMP_NUM_THREADS=2 pinned to cores 0-5 under nice, shared with other agents; one compute process; wall times indicative, counts portable"
+ },
+ "setup": {
+  "solver": "DiffusionEigenSolver (cell-centred FV, CPU)",
+  "tolerances": {
+   "tol_k": 2e-09,
+   "tol_source": 2e-08
+  },
+  "axial_buckling": true,
+  "refines": [
+   1,
+   2,
+   4,
+   8,
+   15
+  ],
+  "note": "as garnet.benchmarks.lra.lra2d_static_keff"
+ },
+ "references": {
+  "anl_original": {
+   "in": 0.99633,
+   "out": 1.01546
+  },
+  "dif3d_fine_mesh_rods_in": 0.996325,
+  "cherezov_femcore": {
+   "in": 0.99639,
+   "out": 1.0155
+  }
+ },
+ "rows": [
+  {
+   "refine": 1,
+   "cell_cm": 15.0,
+   "control": "in",
+   "cells": 121,
+   "k_eff": 1.0038912220397944,
+   "outer_iterations": 43,
+   "inner_iterations": 193,
+   "solve_seconds": 0.014443492982536554
+  },
+  {
+   "refine": 1,
+   "cell_cm": 15.0,
+   "control": "out",
+   "cells": 121,
+   "k_eff": 1.0282608954641341,
+   "outer_iterations": 48,
+   "inner_iterations": 223,
+   "solve_seconds": 0.01812435098690912
+  },
+  {
+   "refine": 2,
+   "cell_cm": 7.5,
+   "control": "in",
+   "cells": 484,
+   "k_eff": 0.9974989202837078,
+   "outer_iterations": 38,
+   "inner_iterations": 271,
+   "solve_seconds": 0.023555447987746447
+  },
+  {
+   "refine": 2,
+   "cell_cm": 7.5,
+   "control": "out",
+   "cells": 484,
+   "k_eff": 1.0167750715024162,
+   "outer_iterations": 44,
+   "inner_iterations": 320,
+   "solve_seconds": 0.021998398005962372
+  },
+  {
+   "refine": 4,
+   "cell_cm": 3.75,
+   "control": "in",
+   "cells": 1936,
+   "k_eff": 0.996230513545194,
+   "outer_iterations": 45,
+   "inner_iterations": 618,
+   "solve_seconds": 0.053001912019681185
+  },
+  {
+   "refine": 4,
+   "cell_cm": 3.75,
+   "control": "out",
+   "cells": 1936,
+   "k_eff": 1.0148157772613897,
+   "outer_iterations": 48,
+   "inner_iterations": 667,
+   "solve_seconds": 0.05237714701797813
+  },
+  {
+   "refine": 8,
+   "cell_cm": 1.875,
+   "control": "in",
+   "cells": 7744,
+   "k_eff": 0.9962498733264579,
+   "outer_iterations": 46,
+   "inner_iterations": 1266,
+   "solve_seconds": 0.19517621997511014
+  },
+  {
+   "refine": 8,
+   "cell_cm": 1.875,
+   "control": "out",
+   "cells": 7744,
+   "k_eff": 1.0150874444741766,
+   "outer_iterations": 49,
+   "inner_iterations": 1359,
+   "solve_seconds": 0.20142860600026324
+  },
+  {
+   "refine": 15,
+   "cell_cm": 1.0,
+   "control": "in",
+   "cells": 27225,
+   "k_eff": 0.9963253671670674,
+   "outer_iterations": 44,
+   "inner_iterations": 2363,
+   "solve_seconds": 0.9129867660230957
+  },
+  {
+   "refine": 15,
+   "cell_cm": 1.0,
+   "control": "out",
+   "cells": 27225,
+   "k_eff": 1.015320202289634,
+   "outer_iterations": 50,
+   "inner_iterations": 2729,
+   "solve_seconds": 1.5794419120065868
+  }
+ ]
+}

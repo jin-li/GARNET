@@ -35,7 +35,7 @@ from garnet.benchmarks.biblis import K_FEMFFUSION as K_BIBLIS_FF  # noqa: E402
 from garnet.benchmarks.biblis import K_REFERENCE as K_BIBLIS  # noqa: E402
 from garnet.benchmarks.biblis import (SIGMA_A2_MAT1_FEMFFUSION,  # noqa: E402
                                       SIGMA_A2_MAT1_PUBLISHED, assembly_power_published)
-from garnet.benchmarks.iaea import K_REFERENCE as K_IAEA_PUB  # noqa: E402
+from garnet.benchmarks.iaea import K_PUBLISHED as K_IAEA_PUB  # noqa: E402
 
 R = vv.Report(__file__)
 TOL = dict(tol_k=1e-9, tol_source=1e-8)

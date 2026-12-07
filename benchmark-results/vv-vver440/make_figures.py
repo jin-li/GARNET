@@ -14,9 +14,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vv-common"))
 import vvtools as vv  # noqa: E402
 from vvtools import plt  # noqa: E402
 
+from garnet.benchmarks.vver440 import K_FE3_R0, K_REFERENCE  # noqa: E402
+
 R = vv.Report(__file__)
 D = R.load_json("vver440.json")
-rows, PROV, KREF = D["rows"], D["provenance"], D["k_reference"]
+FF = R.load_json("femffusion_ladder.json")
+rows, PROV = D["rows"], D["provenance"]
+# Errors against the current reference, whatever reference the run stored
+# (data computed before 2026-12-04 stored the former 1.00349).
+KREF, KOLD = K_REFERENCE, K_FE3_R0
+for r in rows:
+    r["err_pcm"] = (r["k"] - KREF) * 1e5
+    r["err_old_pcm"] = (r["k"] - KOLD) * 1e5
 SITES = [tuple(s) for s in D["sites"]]
 MATS = D["materials"]
 fine = np.array(rows[-1]["assembly_power"], float)
@@ -27,13 +36,30 @@ for r in rows:
     r["_max"], r["_rms"] = float(rel.max()), float(np.sqrt(np.mean(rel ** 2)))
 
 h = [14.7 / (math.sqrt(3) * r["refine"]) for r in rows]
-R.table("ladder.tex", "|r|r|r|r|r|r|r|r|r|",
-        ["refine", "triangle side (cm)", "cells", "$k$", "$k-k_{\\rm ref}$ (pcm)", "max $|\\Delta P|$",
+R.table("ladder.tex", "|r|r|r|r|r|r|r|r|r|r|",
+        ["refine", "triangle side (cm)", "cells", "$k$", "$k-k_{\\rm ref}$ (pcm)",
+         "$k-k_{\\rm FE3,r0}$ (pcm)", "max $|\\Delta P|$",
          "RMS $\\Delta P$", "outers / inners", "CPU (s)"],
         [[r["refine"], f"{hh:.3f}", f"{r['cells']:,}".replace(",", "\\,"), f"{r['k']:.7f}",
-          vv.f(r["err_pcm"], 2), "--" if r is rows[-1] else f"{100 * r['_max']:.2f}\\%",
+          vv.f(r["err_pcm"], 2), vv.f(r["err_old_pcm"], 2),
+          "--" if r is rows[-1] else f"{100 * r['_max']:.2f}\\%",
           "--" if r is rows[-1] else f"{100 * r['_rms']:.2f}\\%",
           f"{r['outers']} / {r['inners']}", f"{r['seconds']:.1f}"] for r, hh in zip(rows, h)])
+
+ffr = FF["rows"]
+R.table("femffusion.tex", "|l|r|r|r|r|r|r|r|",
+        ["run", "FE degree", "refinements", "cells", "DoFs", "$k$", "$k-k_{\\rm ref}$ (pcm)", "wall (s)"],
+        [["as shipped (EPS $5\\cdot10^{-4}$)" if f["tag"].endswith("asis") else f["tag"].replace("vver440-", ""),
+          f["fe_degree"], f["refinements"], f"{f['cells']:,}".replace(",", "\\,"),
+          f"{f['dofs']:,}".replace(",", "\\,"), f"{f['k']:.6f}", vv.f((f["k"] - KREF) * 1e5, 1),
+          f"{f['wall_s']:.0f}"] for f in ffr])
+conv = [f for f in ffr if abs(f["k"] - KREF) < 5e-8]
+R.number("ffConverged", len(conv))
+R.number("ffCommit", FF["femffusion_commit"][:7])
+R.number("kRef", f"{KREF:.6f}")
+R.number("kOld", f"{KOLD:.5f}")
+R.number("kShift", vv.f((KOLD - KREF) * 1e5, 1))
+R.number("kAsis", f"{ffr[0]['k']:.6f}")
 
 tr = D["transient"]
 G = D["gmsh"]
@@ -42,8 +68,11 @@ checks = [
      vv.pf(rows[0]["cells"] == 2526)],
     ["assembly map invariant under 60$^\\circ$ rotation (8 $\\to$ 5)", "yes" if D["symmetry_60"] else "no",
      "yes", vv.pf(D["symmetry_60"])],
-    ["refine 1 $|k - k_{\\rm ref}|$ (test: $<250$ pcm)", vv.f(abs(rows[0]["err_pcm"]), 1), "$<250$",
-     vv.pf(abs(rows[0]["err_pcm"]) < 250)],
+    ["refine 1 $|k - k_{\\rm ref}|$ (test: $<150$ pcm)", vv.f(abs(rows[0]["err_pcm"]), 1), "$<150$",
+     vv.pf(abs(rows[0]["err_pcm"]) < 150)],
+    ["refine 1$\\to$2$\\to$4 error monotone from below; refine 4 $|k-k_{\\rm ref}|$ (test: $<40$ pcm)",
+     vv.f(abs(rows[2]["err_pcm"]), 1), "$<40$",
+     vv.pf(rows[0]["err_pcm"] < rows[1]["err_pcm"] < rows[2]["err_pcm"] < 0 and abs(rows[2]["err_pcm"]) < 40)],
     ["bulk $+0.1\\$$ step: $P(1\\,{\\rm s})$ (test: 1.08--1.20, monotone)", f"{tr['P'][-1]:.4f}",
      "1.08--1.20", vv.pf(1.08 < tr["P"][-1] < 1.20 and abs(tr["P"][-1] - max(tr["P"])) < 1e-6 * max(tr["P"]))],
 ]
@@ -53,6 +82,8 @@ if G:
 R.table("checks.tex", "|l|r|r|c|", ["check", "value", "expected", ""], checks)
 
 R.number("kFirst", vv.f(rows[0]["err_pcm"], 0))
+R.number("kFour", vv.f(rows[2]["err_pcm"], 1))
+R.number("kLastOld", vv.f(rows[-1]["err_old_pcm"], 1))
 R.number("kLast", vv.f(rows[-1]["err_pcm"], 1))
 R.number("refLast", rows[-1]["refine"])
 R.number("powPrev", f"{100 * rows[-2]['_max']:.2f}")
@@ -65,20 +96,38 @@ e = [r["err_pcm"] for r in rows[-3:]]
 ratio = (e[1] - e[0]) / (e[2] - e[1])
 R.number("pObs", vv.f(math.log2(ratio), 2))
 R.number("kLimit", vv.sf(e[2] + (e[2] - e[1]) / (ratio - 1.0), 1))
+R.number("kLimitOld", vv.sf(e[2] + (e[2] - e[1]) / (ratio - 1.0) + (KREF - KOLD) * 1e5, 1))
 R.number("runDate", PROV["date"][:10])
 R.number("runCommit", PROV["commit"])
 R.write_numbers()
 
 # ---------------------------------------------------------------- figures
-fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.4))
+fig, axs = plt.subplots(1, 3, figsize=(13.0, 3.5))
 ax = axs[0]
-ax.plot([r["refine"] for r in rows], [r["err_pcm"] for r in rows], "o-", color=vv.C["blue"])
+ax.plot([r["refine"] for r in rows], [r["err_pcm"] for r in rows], "o-", color=vv.C["blue"],
+        label="GARNET triangles")
 ax.axhline(0, color="k", lw=0.6)
+ax.axhline((KOLD - KREF) * 1e5, color="0.45", lw=0.9, ls="--")
+ax.text(1.05, (KOLD - KREF) * 1e5 + 2.0, f"former reference {KOLD:.5f} (FE3, no refinement)",
+        fontsize=7.5, color="0.3", va="bottom")
+ax.set_ylim(min(r["err_pcm"] for r in rows) - 10, 20)
 ax.set(xscale="log", xlabel="refine (triangles per assembly $= 6r^2$)", ylabel="$k - k_{\\rm ref}$ (pcm)",
-       title="Eigenvalue vs FEMFFUSION ($k_{\\rm ref}=1.00349$)")
+       title=f"GARNET vs converged FEMFFUSION ($k_{{\\rm ref}}={KREF:.6f}$)")
 ax.set_xticks([r["refine"] for r in rows], [str(r["refine"]) for r in rows])
 ax.minorticks_off()
 ax = axs[1]
+for deg, col in ((3, vv.C["blue"]), (4, vv.C["red"]), (5, vv.C["green"])):
+    pts = [f for f in ffr if f["fe_degree"] == deg and not f["tag"].endswith("asis")]
+    ax.plot([f["dofs"] for f in pts], [(f["k"] - KREF) * 1e5 for f in pts], "o-", color=col,
+            label=f"FE degree {deg}")
+    for f in pts:
+        ax.annotate(f"r{f['refinements']}", (f["dofs"], (f["k"] - KREF) * 1e5), xytext=(3, 3),
+                    textcoords="offset points", fontsize=7, color="0.3")
+ax.axhline(0, color="k", lw=0.6)
+ax.set(xscale="log", xlabel="FEMFFUSION DoFs (2 groups)", ylabel="$k - k_{\\rm ref}$ (pcm)",
+       title="FEMFFUSION ladder (VVER440.msh, EPS $10^{-8}$)")
+ax.legend(fontsize=8)
+ax = axs[2]
 ax.plot(tr["t"], tr["P"], "-", color=vv.C["red"])
 ax.set(xlabel="$t$ (s)", ylabel="$P/P_0$", title="Bulk $+0.1\\$$ step (refine 1, $\\Delta t = 0.02$ s)")
 R.save_fig(fig, "k_transient")

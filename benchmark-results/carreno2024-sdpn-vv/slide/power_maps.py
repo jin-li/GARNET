@@ -97,24 +97,51 @@ def full_core(field, s, margin_pins=3):
     return np.concatenate([half[:, ::-1], half], axis=1)
 
 
-def plot(s_sn, s_spn):
+CMAPS = ("magma", "inferno", "plasma", "viridis", "cividis", "turbo",
+         "magma_r", "YlOrRd", "Blues", "GnBu", "BuPu", "YlGnBu")
+
+
+def plot(s_sn, s_spn, cmaps=CMAPS, outdir=None):
+    """One PNG (transparent background, no-fission cells transparent) per colormap,
+    plus an overview sheet on white."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    outdir = Path(outdir or HERE / "power_maps")
+    outdir.mkdir(exist_ok=True)
     het = full_core(np.load(HERE / f"data/sn-s{s_sn}.npz")["rate"], s_sn)
     hom = full_core(np.load(HERE / f"data/spn-s{s_spn}.npz")["rate"], s_spn)
-    fig, axs = plt.subplots(1, 2, figsize=(12, 6), facecolor="black")
-    for ax, field, lab in ((axs[0], het, "S$_N$ \u00b7 heterogeneous"),
-                           (axs[1], hom, "SP$_3$ \u00b7 homogenized")):
-        vmax = np.percentile(field[field > 0], 99.7 if field is hom else 97.0)
-        ax.imshow(field.T, origin="lower", cmap="magma", vmin=0, vmax=vmax,
-                  interpolation="antialiased")
-        ax.set_axis_off()
-        ax.text(0.5, -0.035, lab, transform=ax.transAxes, color="0.85", fontsize=14,
-                ha="center", va="top")
-    fig.subplots_adjust(left=0.01, right=0.99, top=0.99, bottom=0.07, wspace=0.04)
-    for ext in ("png", "pdf"):
-        fig.savefig(HERE / f"c5g7_power_maps.{ext}", dpi=300, facecolor="black")
+    panels = ((het, "S$_N$ \u00b7 heterogeneous", 97.0), (hom, "SP$_3$ \u00b7 homogenized", 99.7))
+
+    def draw(axs, cmap_name, label=True):
+        cmap = plt.get_cmap(cmap_name).copy()
+        cmap.set_bad((0, 0, 0, 0))                     # no fission -> transparent
+        for ax, (field, lab, pct) in zip(axs, panels):
+            vmax = np.percentile(field[field > 0], pct)
+            ax.imshow(np.ma.masked_where(field.T <= 0, field.T), origin="lower", cmap=cmap,
+                      vmin=0, vmax=vmax, interpolation="antialiased")
+            ax.set_axis_off()
+            if label:
+                ax.text(0.5, -0.035, lab, transform=ax.transAxes, color="0.5", fontsize=14,
+                        ha="center", va="top")
+
+    for name in cmaps:
+        fig, axs = plt.subplots(1, 2, figsize=(12, 6))
+        draw(axs, name)
+        fig.subplots_adjust(left=0.01, right=0.99, top=0.99, bottom=0.07, wspace=0.04)
+        fig.savefig(outdir / f"c5g7_power_maps_{name}.png", dpi=300, transparent=True)
+        plt.close(fig)
+
+    n = len(cmaps)
+    fig, axs = plt.subplots(n // 2, 4, figsize=(16, 2.2 * n), facecolor="white")
+    for k, name in enumerate(cmaps):
+        row, col = divmod(k, 2)
+        pair = axs[row, 2 * col:2 * col + 2]
+        draw(pair, name, label=False)
+        pair[0].set_title(name, loc="left", fontsize=13, color="0.25")
+    fig.subplots_adjust(left=0.01, right=0.99, top=0.97, bottom=0.01, wspace=0.03, hspace=0.12)
+    fig.savefig(outdir / "overview_all_colormaps.png", dpi=110, facecolor="white")
+    plt.close(fig)
 
 
 if __name__ == "__main__":

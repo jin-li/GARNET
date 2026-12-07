@@ -1,5 +1,7 @@
 # Step 07i — adaptive BDF on moving HP-MR drums
 
+> **Superseded numbers (2026-12-04).** This note predates audit O11/O12/O15. The rerun on current code against a tight BDF2 reference is in the [README](README.md#07i07j-rerun-on-current-code-2026-12-04) and the rendered PDF: automatic BDF5 (rtol 1e-3) is now 2.6--5.0x faster than the 64-step BE run, and selects orders up to q = 4.
+
 Date: 2026-08-18
 
 ## Benchmark correction

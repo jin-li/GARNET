@@ -13,6 +13,10 @@ make data PYTHON=python   # re-parse the stored records
 Sources: `results/precice-validation/` (S_N toy tests, CPU and GH200, jobs
 11830821, 11831416, 498177), `results/full-suite/*/task7.xml`
 (`test_coupled_precice.py`: skipped, no pyprecice), `docs/coupling.md` section 6
-(archived HP-MR lockstep numbers). The S_N preCICE tests live on branch
-`time-rollback-coupling`, not on `main`. `test_coupled_precice.py` has no
-stored passing record; see the report's review notes.
+(archived HP-MR lockstep numbers), and `data/hpmr-20261204/`: the first
+recorded pass of `test_coupled_precice.py` (6/6, merlin7 CPU cn014, job
+11858160, preCICE 3.5.0), copied from `results/precice-hpmr/` (JUnit, pytest
+log, provenance, participant CSV traces and preCICE logs). `make_figures.py`
+reads that directory directly. The S_N preCICE tests live on branch
+`time-rollback-coupling`, not on `main`. There is no GH200 preCICE run of the
+HP-MR test yet.

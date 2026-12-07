@@ -1,6 +1,19 @@
 # Cartesian ADF on GH200: verification and performance campaign
 
 Status: **prepared, not yet run.** No GPU numbers below have been measured.
+
+> **Despite the directory name, this directory holds no GH200 data.** The
+> GH200 ADF campaign described below has never been run (as of 2026-12-04).
+> The three records stored here are CPU baselines from Merlin7 x86_64 nodes
+> (`colorset-cpu-s2-s4.json`, `colorset-cpu-s8-s16.json`,
+> `contrast-r6-cpu.json`; see [Files](#files)), meant as the
+> CPU side of the eventual GPU comparison. The only GH200 evidence for the
+> ADF code is the GPU-gated `test_cartesian_adf.py` cases (GPU vs CPU solves,
+> fused kernels), which passed in the 2026-10-29 GPU-path run
+> ([gpu-paths-gh200](../gpu-paths-gh200/README.md), 123 passed with
+> `test_fused_kernels.py` and `test_linalg_krylov.py`); that is a test pass,
+> not the timing and convergence campaign planned here. The directory keeps its
+> name because other documents link to it.
 This covers stage 3 of the [ADF plan](../../docs/assembly_discontinuity_factors_plan.md)
 (device-resident solve, measured) and the GPU part of the
 [C5G7 colorset study](../../docs/c5g7_colorset_adf.md).

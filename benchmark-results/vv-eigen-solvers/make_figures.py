@@ -26,7 +26,10 @@ pcm = 1e5
 # ------------------------------------------------------------- outer
 rows, last = [], None
 for r in OUT["runs"]:
-    grp = r["case"] if r["case"] != last else ""
+    case = r["case"]
+    if case == "BIBLIS SDP$_3$ (non-symmetric)":   # stored before the 2026-12-04 label
+        case = "BIBLIS SDP$_3$ (non-symmetric, FEMFFUSION data)"
+    grp = case if r["case"] != last else ""
     last = r["case"]
     dk = r.get("dk")
     rows.append([grp, r["label"], f"{r['k']:.9f}", "ref." if dk is None else (vv.e(dk, 0) if dk > 0 else "0"),

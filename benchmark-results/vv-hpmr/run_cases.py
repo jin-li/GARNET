@@ -4,11 +4,12 @@
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py [section ...]
 
 Sections (default: all): absorber ladder2d worth symmetry threed unstructured3d
-localrefine assembly powermap. Each writes data/<section>.json.
+localrefine assembly powermap pinref orient kumar. Each writes data/<section>.json.
 
 The 2-group cross sections are the placeholder set of garnet.benchmarks.hpmr
 (behaviour, not absolute reactivity); the power-map section also uses the
-vendored 11-group library. Covers tests/validation/test_hpmr.py,
+vendored 11-group library, and pinref compares the reconstructed pin powers
+with the committed pin-resolved S_N reference. Covers tests/benchmarks/test_hpmr.py,
 test_hpmr_3d_mesh.py, test_local_refine.py and tests/verification/
 test_drum_absorber.py, test_hpmr_assembly_pin_power.py, test_hpmr_zones.py.
 """
@@ -88,7 +89,7 @@ def absorber():
 def ladder2d():
     """Drums-out/in k and all-drum worth against refinement, three absorber models."""
     rows = []
-    for absorber, refines in (("raster", (4, 6, 8, 12, 16)), ("polar", (2, 4, 6, 8, 12, 16)),
+    for absorber, refines in (("raster", (4, 6, 8, 12, 16)), ("polar", (2, 4, 6, 8, 12, 16, 24)),
                               ("smeared", (2, 4, 8, 16))):
         for refine in refines:
             k_out, s_out, n = k2d(refine, 180.0, absorber)
@@ -138,7 +139,7 @@ def threed():
     """3-D extrusion: k, worth, axial profile symmetry; 2-D radial slice for comparison."""
     rows, profile = [], None
     for absorber, refine, nz in (("raster", 4, 10), ("polar", 4, 10), ("polar", 4, 20),
-                                 ("polar", 6, 10), ("polar", 6, 20)):
+                                 ("polar", 6, 10), ("polar", 6, 20), ("polar", 8, 20)):
         res = {}
         for ang in (180.0, 0.0):
             p = build_hpmr3d(refine=refine, nz=nz, drum_angle_deg=ang, absorber=absorber)
@@ -272,7 +273,7 @@ def assembly():
 
 def powermap():
     """Cell fission-rate maps (placeholder 2 groups) and reconstructed pin powers (11 groups)."""
-    from garnet.benchmarks.hpmr_assembly import build_hpmr_assembly2d, vtb_pin_lattice
+    from garnet.benchmarks.hpmr_assembly import vtb_pin_lattice
     from garnet.hexraster import hex_site_xy
     from garnet.pin_power import reconstruct_pin_powers
     maps = {}
@@ -290,9 +291,13 @@ def powermap():
         maps[str(int(ang))] = dict(k=r.k_eff, verts=verts, power=val.tolist(), mat=mats.tolist(),
                                    seconds=s)
         print(f"  powermap angle={ang}: k={r.k_eff:.6f} {s:.1f}s", flush=True)
-    asm = build_hpmr_assembly2d(refine=3)
+    from garnet.benchmarks.hpmr_core_pins import hpmr_pin_core_materials
+    # the homogenized assembly (flat-flux mix of the six pin materials, library
+    # absorption) as the fuel, as in test_hpmr_assembly_pin_power.py; before
+    # 2026-12-04 this map filled every fuel hexagon with the bare fuel compact
+    flat_mix = hpmr_pin_core_materials(absorption="library")[0][FUEL]
     core = build_hpmr2d(refine=6, drum_angle_deg=180.0, absorber="polar",
-                        materials=hpmr_materials_builtin(asm.materials[1]))
+                        materials=hpmr_materials_builtin(flat_mix))
     r, s = solve(core)
     sites = np.array([hex_site_xy(Rr, C, PITCH) for Rr, C in _FUEL_SITES])
     centres, kinds = vtb_pin_lattice()
@@ -311,9 +316,130 @@ def powermap():
                                                 assembly_power=pw.mean(axis=1).tolist())))
 
 
+def pinref():
+    """11-group pin powers against the committed pin-resolved S_N reference.
+
+    Reference: garnet.benchmarks.hpmr_core_pins.hpmr_pin_power_reference (refine 16,
+    sn-p2:4:16, library absorption, GH200 job 535031). Models: the refine-4
+    homogenized diffusion core (polar arc, no SPH) with three fuel/form choices,
+    reconstructed with reconstruct_pin_powers; the asserted one is that of
+    tests/verification/test_hpmr_assembly_pin_power.py::test_pin_powers_against_sn_reference.
+    """
+    sys.path.insert(0, str(HERE.parents[1] / "tests" / "verification"))
+    import test_hpmr_assembly_pin_power as tp
+    from garnet.benchmarks.hpmr_assembly import build_hpmr_assembly2d, vtb_pin_lattice
+    from garnet.benchmarks.hpmr_core_pins import hpmr_pin_power_reference
+    with vv.Timer() as t:
+        form, ownership = tp._lattice_form_functions()
+    form_s = t.s
+    _, kinds = vtb_pin_lattice()
+    fuel = np.array([k == "fuel" for k in kinds])
+    unity = np.where(fuel, 1.0, 0.0)
+    compact = build_hpmr_assembly2d(refine=3).materials[1]
+    names = ("rms", "max", "peak", "assembly")
+    out = dict(form_seconds=form_s, form=form[fuel].tolist(), ownership=ownership[fuel].tolist(),
+               bounds={f"{a:g}": dict(zip(names, b)) for a, b in tp.SN_REF_BOUNDS.items()},
+               angles={})
+    for angle in tp.SN_REF_ANGLES:
+        ref = hpmr_pin_power_reference(angle)
+        with vv.Timer() as t:
+            core, flux = tp._homogenized_core_flux(angle)
+        flat_s = t.s
+        bare = build_hpmr2d(refine=4, drum_angle_deg=angle, absorber="polar",
+                            materials=hpmr_materials_builtin(compact))
+        rb, bare_s = solve(bare, dict(tol_k=1e-6, tol_source=1e-5))
+        k_flat = float(np.asarray(solve(core, dict(tol_k=1e-6, tol_source=1e-5))[0].k_eff))
+        models = {}
+        for key, (c, f, fm) in dict(
+                bare_unity=(bare, rb.flux_numpy, unity),
+                flat_unity=(core, flux, unity),
+                flat_lattice=(core, flux, form),
+                flat_ownership=(core, flux, ownership)).items():
+            pw = tp._reconstruct(c, f, fm)
+            models[key] = dict(zip(names, tp._pin_errors(pw, ref)))
+            if key == "flat_lattice":
+                garnet = pw
+        out["angles"][f"{angle:g}"] = dict(
+            k_ref=ref.k, k_flat=k_flat, k_bare=float(rb.k_eff), seconds_flat=flat_s,
+            seconds_bare=bare_s, models=models, xy=ref.pin_xy.tolist(),
+            ref=ref.pin_power.tolist(), garnet=garnet.tolist(),
+            assembly_ref=ref.assembly_power.tolist(),
+            assembly_garnet=garnet.reshape(30, -1).mean(axis=1).tolist(),
+            peak_pin=int(ref.pin_power.argmax()), provenance=ref.provenance)
+        print(f"  pinref angle={angle:g}: " + "; ".join(
+            f"{k} " + " ".join(f"{100 * v:.2f}" for v in m.values()) for k, m in models.items()),
+            flush=True)
+    save("pinref", out)
+
+
+def orient():
+    """Reconstruction orientation on a drum state without symmetry (asym1).
+
+    Model: the refine-4 flat-mix core with the S_N lattice form function of
+    pinref; reference: the pin-resolved refine-16 DIFFUSION solve (vendored,
+    hpmr_pin_power_reference(state, method="diffusion")), also at 0/180 where
+    it is compared with S_N. Defects: sampling at (-x, y), the pin vector
+    reversed, the pins reversed within each assembly, the form function's pin
+    order reversed. Mirrors test_hpmr_assembly_pin_power.py::
+    test_pin_powers_asymmetric_state and test_orientation_defects.
+    """
+    sys.path.insert(0, str(HERE.parents[1] / "tests" / "verification"))
+    import test_hpmr_assembly_pin_power as tp
+    from garnet.benchmarks.hpmr_core_pins import HPMR_DRUM_STATES, hpmr_pin_power_reference
+    form, _ = tp._lattice_form_functions()
+    names = ("rms", "max", "peak", "assembly")
+    out = dict(bounds=dict(zip(names, tp.ASYM_BOUNDS)), states={})
+    for state in ("180", "0", "asym1"):
+        drums = (np.array(HPMR_DRUM_STATES[state]) if state in HPMR_DRUM_STATES
+                 else float(state))
+        dref = hpmr_pin_power_reference(state, method="diffusion")
+        with vv.Timer() as t:
+            core, flux = tp._homogenized_core_flux(drums)
+        rec = dict(k_diffusion_ref=dref.k, seconds=t.s, models={})
+        refs = {"diffusion": dref}
+        if state != "asym1":
+            sn = hpmr_pin_power_reference(float(state))
+            refs["sn"] = sn
+            rec["diffusion_vs_sn"] = dict(zip(names, tp._pin_errors(dref.pin_power, sn)))
+        for rname, ref in refs.items():
+            for key, p in tp._orientation_variants(core, flux, form).items():
+                rec["models"][f"{rname}:{key}"] = dict(zip(names, tp._pin_errors(p, ref)))
+        out["states"][state] = rec
+        print(f"  orient {state}: " + "; ".join(
+            f"{k} {100 * m['rms']:.2f}/{100 * m['max']:.1f}" for k, m in rec["models"].items()),
+            flush=True)
+    save("orient", out)
+
+
+def kumar():
+    """Per-group form functions + fixed-k fuel-zone SPH vs the net S_N reference.
+
+    test_hpmr_assembly_pin_power.py Kumar section: SPH regression, generation
+    identity (circular), hold-out by 120-deg symmetry, f = 1 shape, and the
+    deliberate defects of test_kumar_broken_workflows.
+    """
+    sys.path.insert(0, str(HERE.parents[1] / "tests" / "verification"))
+    import test_hpmr_assembly_pin_power as tp
+    out = dict(holdout_bounds={f"{a:g}": b for a, b in tp.HOLDOUT_BOUNDS.items()},
+               unity_bounds={f"{a:g}": b for a, b in tp.UNITY_BOUNDS.items()}, angles={})
+    with vv.Timer() as t:
+        states = {a: tp._kumar_state(a) for a in tp.KUMAR_ANGLES}
+    out["seconds"] = t.s
+    src, gen = tp._sector_source()
+    for a, s in states.items():
+        rate = s["ref"].pin_rate_g.sum(axis=1)
+        out["angles"][f"{a:g}"] = dict(
+            k_ref=s["ref"].k, dk=s["k"] - s["ref"].k, holdout=tp._holdout(s, src, gen),
+            floor=tp._normalized_errors(rate[src], rate, ~gen), unity=tp._unity(s),
+            broken={b: tp._broken_metrics(states, a, b, src, gen) for b in tp.KUMAR_BROKEN})
+        print(f"  kumar {a:g}: holdout {out['angles'][f'{a:g}']['holdout']}, unity "
+              f"{out['angles'][f'{a:g}']['unity']}", flush=True)
+    save("kumar", out)
+
+
 SECTIONS = dict(absorber=absorber, ladder2d=ladder2d, worth=worth, symmetry=symmetry, threed=threed,
                 unstructured3d=unstructured3d, localrefine=localrefine, assembly=assembly,
-                powermap=powermap)
+                powermap=powermap, pinref=pinref, orient=orient, kumar=kumar)
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or SECTIONS:

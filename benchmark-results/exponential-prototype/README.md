@@ -192,7 +192,7 @@ peak stability; raw histories retain the peak-time and full-curve behavior.
 The LRA timings are single runs and are indicative, while the homogeneous
 tables above use repeated medians.
 
-## Validation
+## Checks
 
 Scalar and solver checks cover positive/negative exponential modes, stable
 precursor limits, exact stationary equilibrium, actual-BE fallback, accepted

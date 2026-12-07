@@ -1,12 +1,14 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{C5G7-TD 2D kinetics exercises}
+\vvheader{GARNET verification}{C5G7-TD 2D kinetics exercises}
 \input{tables/numbers}
+\input{tables/mesh_order_numbers}
+\input{tables/mesh_order_steady_numbers}
 
 \title{\textbf{C5G7-TD: 2D Time-Dependent C5G7 Exercises}\\
 \large Pin-cell homogenized seven-group diffusion kinetics}
 \author{\garnet{} V\&V report}
-\date{4 December 2026}
+\date{4 December 2026, full-length traces 5 December 2026}
 
 \begin{document}
 \sloppy
@@ -21,15 +23,35 @@
   reference mentioned in the unit test is not checked in), so no case is
   compared with an external trace here.
 \item \textbf{Acceptance checks}: \nPass{} of \nChecks{} pass: $t=0$ equals the
-  steady C5G7 builder ($k_0 = \kzero$), the TD0-1 power falls into its
-  prompt-jump bracket, the TD1 cases order as the specification requires, and
-  the TD3-4 moderator dip recovers to below 1.
+  steady C5G7 builder ($k_0 = \kzero$); the reactivity read off the TD0-1 and
+  TD3-4 traces by inverse kinetics (IK) equals the static worth
+  $1-k_0/k_1$ (\tdzeroWorth{} and \tdthreeWorth{}~pcm) to the time-step error
+  when weighted by the perturbed state's adjoint, and to the solver
+  tolerance when that projection is taken on the backward-Euler equations;
+  the TD1 cases order as the specification requires; after the TD3-4
+  moderator dip the core returns to $\rho = 0$ within \recBE{}\,\$.
+\item \textbf{Dynamic vs static reactivity}: the former 8--10\pct{} gap
+  between the plain IK reactivity and the static worth is not a time-step
+  effect (Section~\ref{sec:ladder}): a factor $k_0 = 1.185$ came from the
+  worth convention and the remaining 7--9\pct{} is spatial weighting, which
+  the adjoint-weighted IK removes (ratio $\to 1$ at first order in
+  $\Delta t$).
 \item \textbf{Static worths} of all 17 cases span 25~pcm (TD1-3) to 4130~pcm
   (TD0-5); the TD1 worths order as the specification states.
-\item \textbf{Cost}: one cell per pin, $51 \times 51 \times 7$ unknowns,
-  takes several seconds per step on one shared CPU thread, so full 10~s
-  traces of all cases at $\Delta t = 0.01$~s were not run (GPU job; see
-  Reproducibility).
+\item \textbf{Full-length traces} (Section~\ref{sec:full}): all
+  \nFull{} cases to 10~s at 2 cells per pin ($102 \times 102 \times 7$) and
+  $\Delta t = 0.01$~s, on CPU. Self-convergence: 1 cell per pin differs by up
+  to \fullMaxS{} (2--4\pct{} around the 1--2~s perturbation, $\le
+  0.4$\pct{} at 10~s; $k_0$ +\kzeroDpcm{}~pcm from $s = 1$ to 2); an
+  $s = 4$ run of TD0-2 gives observed order \moOrderMin--\moOrderMax{} and puts
+  the $s = 2$ trace within \moErrTwo\pct{} of its Richardson limit
+  (\moErrTwoEnd\pct{} at 10~s);
+  $\Delta t = 0.02$~s differs by $\le$ \fullMaxT{} except in the first step
+  after the TD0 rod drop (\fullFirstStep\pct{}). The stored 4~s traces
+  ($s = 1$, $\Delta t = 0.1$~s) are off by up to 2.5\pct{} in time step alone.
+\item \textbf{Cost}: 4.6--7.4\,M inner iterations and 21--39~min per 10~s
+  case on one CPU thread of a loaded laptop (\fullCpuH~CPU-hours for the 17
+  cases); no GPU needed at this resolution.
 \end{itemize}
 
 \section{Model}
@@ -48,41 +70,216 @@ Rods & guide-tube material $\to (1-f)\,$GT$ + f\,$CR in the moved banks; velocit
 \section{Acceptance checks}
 \tablefile{checks.tex}
 
+IK: prompt-jump inverse point kinetics on the trace. \emph{Plain}: total
+power with the fission-weighted $\beta$ of the $t = 0$ flux.
+\emph{Adjoint-weighted}: amplitude $\langle\phi_1^\dagger, \chi F\phi\rangle$
+and delayed sources weighted by the adjoint $\phi_1^\dagger$ of the perturbed
+state; since $\langle\phi_1^\dagger, (\chi F/k_0 - M_1)\phi\rangle =
+(1-k_0/k_1)\langle\phi_1^\dagger, \chi F\phi/k_0\rangle$ for \emph{any}
+flux $\phi$, it returns $1 - k_0/k_1$ up to the step error and the neglected
+$\mathrm{d}\langle\phi^\dagger, \phi/v\rangle/\mathrm{d}t$. \emph{BE
+identity}: the same projection of the transient's own backward-Euler step
+equations, prompt term and precursor recursion included; it equals
+$1-k_0/k_n$ at any $\Delta t$ when weighted by the adjoint of the state at
+$t_n$ (the $t = 0$ adjoint after the TD3-4 density is restored, $t \ge
+2$~s), so it is left with the within-step tolerance (\code{tol\_step}
+$10^{-6}$) and tests the kinetics data the transient actually used. The
+plain-IK recovery check of the previous version of this report
+($\max|\rho| < 0.012$\,\$ after 2~s, measured \recPlain{}\,\$) was replaced
+by it: that maximum sits just after 2~s, where the plain estimator's
+neglected prompt term is large, and was not $\Delta t$-convergent
+(Table~\ref{tab:recovery}).
+
 \section{Static worths}
+Here $\rho = (k_1 - k_0)/(k_1 k_0)$, the state-difference convention; the
+transient divides $\nu\Sigma_f$ by $k_0$, so the worth in its units, used by
+the acceptance checks, is $1 - k_0/k_1 = k_0\rho$ (larger by $k_0 = 1.185$).
 \tablefile{static.tex}
 \fig{worth.pdf}{0.62}{Static reactivity at the time of maximum perturbation
 (blue TD0, red TD1, green TD2, orange TD3).}{fig:worth}
 
-\section{Power traces ($\Delta t = 0.1$~s, to 4~s)}
+\section{Power traces ($\Delta t = 0.1$~s, to 4~s)}\label{sec:traces}
 \tablefile{traces.tex}
 \fig{traces.pdf}{0.98}{Relative core power; grey: perturbation window.}{fig:traces}
 
 \section{Time-step sensitivity (TD1-1, to 2~s)}
 \tablefile{dt.tex}
 
+\section{Full-length traces: all cases, 10~s, 2 cells per pin}\label{sec:full}
+
+Driver \code{run\_full.py <case> <s> <dt> <t\_end>} (\code{data/full/}, one
+JSON per run; computed on \fullDate{} at commit \code{\fullCommit} plus
+uncommitted changes), backward Euler, \code{tol\_step} $10^{-6}$, the
+configuration planned for the GPU (\code{examples/c5g7\_td.py <case> 2 gpu
+--t-end 10 --dt 0.01}). Initial eigenvalue $k_0 = \kzeroStwo$ at $s = 2$
+($\kzeroSone$ at $s = 1$). Columns ``$s{=}1$'': $|P_{s=1}/P_{s=2} - 1|$, the
+maximum over the trace (time in s) and at 10~s, both at
+$\Delta t = 0.01$~s; ``$\Delta t{=}0.02$'': $|P_{0.01}/P_{0.02} - 1|$ on
+the common time grid, the 0.045~s after each TD0 rod step excluded (see
+below). CPU: one thread on a shared, loaded 4-core laptop (hyperthread
+siblings busy), indicative only.
+
+\tablefile{full.tex}
+
+\fig{full_traces.pdf}{0.98}{Relative core power to 10~s, 2 cells per pin,
+$\Delta t = 0.01$~s (solid); dashed: 1 cell per pin where run. Grey:
+perturbation window.}{fig:full}
+
+\begin{itemize}
+\item \textbf{Behaviour.} Every case reaches its minimum at $t = 1$~s, the
+  end of the strongest perturbation, and none is back to $P_0$ at 10~s: after the
+  perturbation is removed the core is critical again with a depleted
+  precursor inventory, so the power is still climbing slowly
+  (0.83--0.99 at 10~s). The TD1 ordering of the acceptance check holds at
+  this resolution; after 4~s TD0-1, TD0-4 and TD0-5 (one, three and four
+  banks) lie within 1\pct{} of each other.
+\item \textbf{Spatial self-convergence.} Halving the cell size changes the
+  trace by 2--4\pct{} where the flux shape is most distorted (rod banks in,
+  $t$ = 1--2~s) and by $\le 0.4$\pct{} at 10~s; the moderator-density case
+  TD3-4 moves least (0.8\pct). TD0-2, the case that moves most, was also
+  run at $s = 4$ ($204 \times 204 \times 7$; Table~\ref{tab:meshorder}): the
+  observed order of the power is \moOrderMin--\moOrderMax{} at every time
+  (\moKOrder{} for $k_0$), not 2, so the error left at $s = 2$ is about half
+  the $s = 1 \to 2$ change rather than a third: \moErrTwo\pct{} at
+  $t = \moErrTwoT$~s against the Richardson limit, \moErrTwoEnd\pct{} at
+  10~s, and \moKErrTwo~pcm in $k_0$. At $s = 4$ it is \moErrFour\pct{}
+  (\moErrFourEnd\pct{} at 10~s, \moKErrFour~pcm in $k_0$). The other cases
+  moved less from $s = 1$ to 2, so their $s = 2$ errors should be
+  proportionally smaller.
+\item \textbf{Why the order is below 2.} The mesh is still pre-asymptotic,
+  not limited by the solution's regularity. Steady eigenvalue solves of the
+  TD0-2 core unrodded and rodded (bank 3 at the TD0 rod share 0.10) on
+  $s$ = 1--16 (Table~\ref{tab:meshordersteady}) give order \mosPkFirst{} for
+  $k$ over $s$ = 1--2--4, rising to \mosPkLast{} over 4--8--16; the rod
+  worth goes from \mosPwFirst{} to \mosPwLast{} and the pin fission rates
+  from 1.80 to 1.98. The suspected cause of a true order loss, corner
+  singularities where the diffusion coefficient jumps across the corners of
+  the square pin cells, is ruled out: with every $D_g$ set to the UO$_2$ pin
+  cell's (all jumps removed, all other data kept) the orders are the same to
+  0.03 (\mosPkUniLast{} over 4--8--16). The 1.6 of the transient over
+  $s$ = 1--2--4 is the same pre-asymptotic behaviour, amplified because the
+  power responds to the worth error, the slowest quantity here. The steady
+  ladder also checks the Richardson estimate used above: from $s$ = 1--2--4
+  with the observed order, the worth limit comes out within 0.7~pcm of the
+  value implied by $s$ = 8 and 16, so the \moErrTwo\pct{} error estimate for
+  $s = 2$ is about right, if anything slightly high.
+\begin{table}[h]\centering\small
+\caption{TD0-2 spatial order, $\Delta t = 0.01$~s: relative power at $s$ = 1, 2,
+4 cells per pin, observed order $p = \log_2[(P_2 - P_1)/(P_4 - P_2)]$, Richardson
+limit $P_\infty = P_4 + (P_4 - P_2)/(2^p - 1)$ and the errors of $s$ = 2 and 4
+against it. Last row: $k_0$ (errors in pcm).}\label{tab:meshorder}
+\input{tables/mesh_order}
+\end{table}
+\begin{table}[h]\centering\small
+\caption{TD0-2 steady eigenvalue ladder (\code{mesh\_order\_steady.py},
+\mosHours~CPU-hours): observed orders $p = \log_2[(f_2 - f_1)/(f_4 - f_2)]$ over
+successive mesh triples for $k$, the rod worth $1/k_u - 1/k_r$ and the maximum
+pin fission-rate change, with the benchmark diffusion coefficients and with
+uniform $D_g$ (top); the benchmark-data ladder (bottom).}\label{tab:meshordersteady}
+\input{tables/mesh_order_steady}\par\medskip
+\input{tables/mesh_order_steady_ladder}
+\end{table}
+\item \textbf{Time step.} BE at $\Delta t = 0.02$ vs 0.01~s: $\le$
+  \fullMaxT{} over the whole trace (largest at the 2~s kink of TD3-4), which
+  bounds the first-order error at $\Delta t = 0.01$~s by about the same.
+  The exception is the step that crosses a rod step: at
+  $t = \fullFirstStepT$~s, just after the TD0-1 rod drop, the two differ by
+  \fullFirstStep\pct{}, because one BE step cannot follow the prompt drop
+  (the first step at $\Delta t = 0.01$~s still reads 0.18 against 0.149 one
+  step later). Values within $\sim$0.04~s after a TD0 step are therefore not
+  converged at either step.
+\end{itemize}
+
+The stored 4~s traces of Section~\ref{sec:traces} ($s = 1$, $\Delta t = 0.1$~s) against
+$s = 1$, $\Delta t = 0.01$~s (pure time-step error of that record, on its
+own 0.1~s grid):
+
+\tablefile{old_vs_fine.tex}
+
+So the old record's traces carry 0.4--2.5\pct{} time-step error, about the same
+size as its spatial error; the full-length traces above supersede them.
+
+\section{Dynamic vs static reactivity: time-step ladder}\label{sec:ladder}
+
+Driver \code{dt\_ratio.py} (\code{data/dt\_ratio.json}, computed on
+\ladderDate{} at commit \code{\ladderCommit} plus uncommitted changes),
+backward Euler, the test's setup. Ratios of the IK reactivity to
+$1 - k_0/k_1$; $\phi_0^\dagger$ / $\phi_1^\dagger$: weighted by the initial /
+perturbed-state adjoint; ``+ prompt'': with
+$k_0\,\mathrm{d}\langle\phi^\dagger,\phi/v\rangle/\mathrm{d}t$ added
+(central differences).
+
+\tablefile{ladder.tex}
+
+The plain ratio is $\Delta t$-converged to $\sim$0.3\pct{} at the test steps
+and settles at 0.909 (TD0-1) and 0.923 (TD3-4): spatial weighting, not step
+error. The $\phi_1^\dagger$-weighted ratio converges to 1 at first order;
+weighting by the initial adjoint over-reads by 1--2.5\pct{}. The BE identity
+holds to a few $10^{-6}$ at every $\Delta t$ (on TD0-1 too, where the test
+does not use it yet; there it would catch $\chi_d = \chi_{\mathrm{UO_2}}$ at
+$-5.5\times10^{-3}$). BDF2 (stored in the JSON) does not improve the ratio
+here (startup-limited); the BE identity does not apply to BDF2 runs, whose
+step equations differ.
+
+\begin{table}[ht]\centering\caption{TD3-4: maximum $|\rho|$ (\$) for
+$t \ge 2$~s, after the density is restored.}\label{tab:recovery}
+\tablefile{recovery.tex}
+\end{table}
+
+\fig{ladder.pdf}{0.98}{Left, centre: IK reactivity over the static worth
+$1 - k_0/k_1$ against the time step. Right: TD3-4 maximum $|\rho|$ after
+restoration; dotted: the test bound for the BE identity.}{fig:ladder}
+
+\paragraph{Negative controls.} The transient is run with deliberately wrong
+kinetics data (estimators and worth nominal), at the test steps
+($\Delta t = 0.02$~s TD0-1, value at 0.2~s; $\Delta t = 0.1$~s TD3-4):
+
+\tablefile{breaks.tex}
+
+The BE identities catch every break by more than an order of magnitude
+except $\chi_d = \chi_{\mathrm{UO_2}}$ in the recovery column (3$\times$ the
+bound), which the BE identity at 1~s catches by 30$\times$; the
+adjoint-weighted IK catches $\chi_d = \chi_{\mathrm{UO_2}}$ only on TD0-1
+(2.6$\times$ its half-width), the plain IK not at all. The decay breaks
+$\times 1.01$ (not in the table) still miss the BE checks by
+$\sim$20$\times$ (test docstring).
+
 \section*{Caveats}
 
 \begin{itemize}
 \item \textbf{No external reference.} Every number here is \garnet{}
   against itself; the benchmark's published transport/diffusion traces should
-  be added to the repository before this case counts as validation.
-\item \textbf{Weak acceptance checks.} The prompt-jump bracket spans a factor
-  of 3.9 (0.074--0.287); the TD3-4 dip criterion $P(1) < 0.9$ is met by
-  $P(1) = 0.087$. Neither would catch a worth or kinetics error of tens of
-  percent.
-\item \textbf{Resolution.} One cell per pin (pin-cell homogenized); no
-  spatial refinement was run. The TD0 traces at $\Delta t = 0.1$~s resolve
-  the rod steps with a single backward-Euler step; only the smooth TD1-1 case
-  was checked for time-step convergence.
+  be added to the repository before this case is verified against an
+  independent solution.
+\item \textbf{What the checks cover.} The reactivity identities compare
+  each trace with independent eigenvalue solves of the same model; they
+  verify the kinetics (data actually used, precursor balance, time
+  discretization) but not the diffusion approximation or the homogenization,
+  for which an external trace is needed.
+\item \textbf{Resolution.} The acceptance checks, static worths and 4~s
+  traces use one cell per pin. The full-length traces use 2 cells per pin
+  and $\Delta t = 0.01$~s; against 1 cell per pin they move by up to
+  \fullMaxS{}; the TD0-2 $s = 4$ run (order \moOrderMin--\moOrderMax) puts
+  their spatial error at up to \moErrTwo\pct{} around the 1--2~s
+  perturbation and $\le$ \moErrTwoEnd\pct{} at 10~s (smaller for the other
+  cases), and the first $\sim$0.04~s after
+  each TD0 rod step is not time-converged.
 \end{itemize}
 
 \section*{Reproducibility}
 
-Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread on a
-shared host; times are indicative). \code{make data} reruns all cases,
+Static worths, traces and the TD1-1 time-step study computed on \runDate{}
+at commit \code{\runCommit}; acceptance checks on \checkDate{} at commit
+\code{\checkCommit} plus uncommitted changes (CPU, one or two threads on a
+shared host; times are indicative). Full-length traces on \fullDate{} at commit \code{\fullCommit} plus
+uncommitted changes (\code{run\_full.py}, one run per call, \fullCpuH{}
+CPU-hours for the 17 cases at $s = 2$ on a loaded host; not part of
+\code{make data}). The TD0-2 $s = 4$ run took \moWallFour~h on up to four
+threads of the then idle host (\code{run\_full.py TD0-2 4 0.01 10});
+\code{mesh\_order.py} (run by \code{make}) derives Table~\ref{tab:meshorder}.
+\code{make data} reruns the other cases,
 \code{make} rebuilds this PDF. Unit tests covered:
-\code{tests/validation/test\_c5g7\_td.py}. Full-length traces (all 17 cases,
-10~s, $\Delta t = 0.01$~s) need a GPU:
+\code{tests/benchmarks/test\_c5g7\_td.py}. The same runs on a GPU:
 \code{python examples/c5g7\_td.py <case> 2 gpu --t-end 10 --dt 0.01}.
 
 \end{document}

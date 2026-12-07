@@ -51,6 +51,36 @@ R.table("femffusion.tex", "|l|r|r|r|r|r|r|r|r|r|r|r|",
          "phase g1 ($^\\circ$)", "peak g2 (\\%)", "phase g2 ($^\\circ$)", "sweeps", "CPU (s)"], rows,
         size="\\small")
 
+# diffusion: GARNET against every FEMFFUSION reference (60 printed; 120-480 refined)
+DR = FF["diffusion"]["rows"]
+rows = []
+for r in DR:
+    m = r["refined"].get(str(r["cells"]))
+    rows.append([f"{r['cells']}", vv.sf(r["dk_matched_pcm"], 2) if r["dk_matched_pcm"] is not None else "--",
+                 vv.e(m[0], 2) if m else "--", vv.e(m[1], 2) if m else "--",
+                 vv.e(r["refined"]["480"][0], 2), vv.e(r["refined"]["480"][1], 2),
+                 vv.e(r["refined"]["240"][0], 2), vv.e(r["refined"]["60"][0], 2)])
+R.table("femffusion_refined.tex", "|r|r|r|r|r|r|r|r|",
+        ["\\garnet{} cells", "$\\Delta k$, same mesh (pcm)", "L2 g1, same mesh", "L2 g2, same mesh",
+         "L2 g1 vs 480", "L2 g2 vs 480", "L2 g1 vs 240", "L2 g1 vs 60"], rows, size="\\small")
+ffk = FF["diffusion"]["ff_k_ladder"]
+R.table("femffusion_ffk.tex", "|r|r|r|r|",
+        ["FEMFFUSION elements", "$k$ (printed)", "printed peak $|\\delta\\phi_1|$",
+         "corrected peak ($\\times 2^r$)"],
+        [[e, f"{ffk[e]:.7f}",
+          f"{FF['diffusion']['ff_refined_peak_printed'][e]:.4e}" if e != "60" else
+          f"{max(abs(complex(a, b)) for a, b in zip(FF['diffusion']['ref'][0]['re'], FF['diffusion']['ref'][0]['im'])):.4e}",
+          f"{FF['diffusion']['ff_refined_peak'][e]:.4e}" if e != "60" else "--"] for e in ffk])
+
+SR = [r for r in FF["sp3"]["rows"] if "spn" in r]
+R.table("femffusion_spn.tex", "|r|r|r|r|r|r|r|",
+        ["elements = \\garnet{} cells", "FEMFFUSION SPN $k$", "$\\Delta k$ (pcm)", "L2 g1", "L2 g2",
+         "FEMFFUSION/\\garnet{} $|\\delta\\phi_1|$, left / right cell", "SPN static asym."],
+        [[r["cells"], f"{r['spn']['k']:.8f}", vv.sf(r["spn"]["dk_pcm"], 2), vv.e(r["spn"]["rel_l2"][0], 2),
+          vv.e(r["spn"]["rel_l2"][1], 2),
+          f"{r['spn']['edge_ratio'][0][0]:.3f} / {r['spn']['edge_ratio'][0][1]:.3f}",
+          f"{100 * r['spn']['static_asym']:.2f}\\%"] for r in SR], size="\\small")
+
 rows = [[f"{p['f']:g}", f"{p['cos']:.4f}", f"{p['sweeps']}", vv.pf(p["converged"]),
          f"{p['seconds']:.2f}"] for p in LOC["points"]]
 R.table("localization.tex", "|r|r|r|c|r|", ["$f$ (Hz)", "cos($|\\delta\\phi_2|$, $\\phi_{0,2}$)",
@@ -82,6 +112,21 @@ for a in ("diffusion", "sp3"):
                    "3\\% / 0.1$^\\circ$",
                    max(abs(g["peak_amp_ratio"] - 1) for g in r["groups"]) < 0.03
                    and max(abs(g["peak_phase_deg"]) for g in r["groups"]) < 0.1))
+mm = np.array([DR[i]["refined"][str(DR[i]["cells"])] for i in range(4)])   # 60..480, mesh-matched
+fx = np.array([DR[i]["refined"]["480"] for i in range(4)])
+checks.append(("FEMFFUSION diffusion, same mesh 60$\\to$480: min L2 ratio per halving",
+               f"{(mm[:-1] / mm[1:]).min():.2f}", "$\\ge 3$", (mm[:-1] / mm[1:]).min() >= 3))
+checks.append(("FEMFFUSION diffusion, same mesh, 480: L2 g1 / g2",
+               f"{vv.e(mm[-1][0], 2)} / {vv.e(mm[-1][1], 2)}", "$10^{-4}$ / $1.3\\cdot10^{-4}$",
+               mm[-1][0] < 1e-4 and mm[-1][1] < 1.3e-4))
+fr = fx[:-1] / fx[1:]
+checks.append(("FEMFFUSION diffusion vs 480 elements: L2 ratios 60$\\to$120$\\to$240 / 240$\\to$480",
+               f"{fr[:2].min():.2f} / {fr[2].min():.2f}", "$\\ge 3$ / $\\ge 2$",
+               fr[:2].min() >= 3 and fr[2].min() >= 2))
+dkm = [DR[i]["dk_matched_pcm"] for i in range(4)]
+checks.append(("FEMFFUSION diffusion, same mesh: $|\\Delta k|$ at 60 / 480",
+               f"{abs(dkm[0]):.2f} / {abs(dkm[-1]):.3f} pcm", "1 / 0.1 pcm",
+               abs(dkm[0]) < 1 and abs(dkm[-1]) < 0.1))
 cos = {p["f"]: p["cos"] for p in LOC["points"]}
 checks.append(("TWIGL: shape $\\approx$ fundamental at 0.01 Hz", f"{cos[0.01]:.4f}", "$>0.99$", cos[0.01] > 0.99))
 checks.append(("TWIGL: localizes at 100 Hz (drop in cos)", f"{cos[0.01] - cos[100.0]:.4f}", "$>0.02$",
@@ -95,8 +140,21 @@ R.number("nChecks", len(checks))
 R.number("nPass", sum(c[3] for c in checks))
 R.number("ffDiffLtwo", vv.e(c60["diffusion"]["groups"][0]["rel_l2"], 1))
 R.number("ffSpLtwo", vv.e(c60["sp3"]["groups"][0]["rel_l2"], 1))
-R.number("ffDiffPlateau", vv.e(FF["diffusion"]["rows"][-1]["groups"][0]["rel_l2"], 1))
-R.number("ffSpPlateau", vv.e(FF["sp3"]["rows"][-1]["groups"][0]["rel_l2"], 1))
+R.number("ffDiffPlateau", vv.e(FF["diffusion"]["rows"][3]["groups"][0]["rel_l2"], 1))
+R.number("ffSpPlateau", vv.e(FF["sp3"]["rows"][3]["groups"][0]["rel_l2"], 1))
+R.number("jointA", vv.e(mm[0][0], 1))
+R.number("jointB", vv.e(mm[1][0], 1))
+R.number("jointC", vv.e(mm[2][0], 1))
+R.number("jointD", vv.e(mm[3][0], 1))
+R.number("jointRatioMin", f"{(mm[:-1, 0] / mm[1:, 0]).min():.1f}")
+R.number("jointRatioMax", f"{(mm[:-1, 0] / mm[1:, 0]).max():.1f}")
+R.number("fixedNineSixty", vv.e(DR[4]["refined"]["480"][0], 1))
+R.number("dkMatchedA", vv.sf(dkm[0], 2))
+R.number("dkMatchedD", vv.sf(dkm[3], 2))
+R.number("spnLtwo", vv.e(SR[-1]["spn"]["rel_l2"][0], 1))
+R.number("spnEdge", f"{SR[-1]['spn']['edge_ratio'][0][0]:.2f}")
+R.number("spnDk", vv.sf(SR[-1]["spn"]["dk_pcm"], 2))
+R.number("spnAsymZero", f"{100 * SR[0]['spn']['static_asym']:.1f}")
 R.number("cosHigh", f"{cos[1000.0]:.2f}")
 R.number("promptSlope", vv.f(TF["prompt_slope"], 5))
 R.number("runDate", PROV["date"][:10])
@@ -149,17 +207,58 @@ for j, ang in enumerate(("diffusion", "sp3")):
     axs[0, j].legend(fontsize=6.5)
 R.save_fig(fig, "femffusion_profiles")
 
+fig, axs = plt.subplots(1, 2, figsize=(10.0, 4.4))
+ax = axs[0]
+h = np.array([300 / r["cells"] for r in DR])
+styles = [("480", "o-", vv.C["blue"], "vs FEMFFUSION 480 elements"),
+          ("240", "^-", vv.C["green"], "vs FEMFFUSION 240 elements"),
+          ("60", "s--", "0.45", "vs FEMFFUSION 60 elements (former reference)")]
+for key, st, col, lab in styles:
+    ax.loglog(h, [r["refined"][key][0] for r in DR], st, color=col, ms=4, lw=1, label=lab)
+mh = [300 / r["cells"] for r in DR if str(r["cells"]) in r["refined"]]
+mv = [r["refined"][str(r["cells"])][0] for r in DR if str(r["cells"]) in r["refined"]]
+ax.loglog(mh, mv, "D-", color=vv.C["red"], ms=4, lw=1.4, label="vs FEMFFUSION on the same mesh")
+hh = np.array([5.0, 0.625])
+ax.loglog(hh, mv[0] * 0.5 * (hh / 5.0) ** 2, "k:", lw=0.8, label="slope 2")
+ax.set_xticks([5, 2.5, 1.25, 0.625, 0.3125], ["5", "2.5", "1.25", "0.625", "0.3125"])
+ax.minorticks_off()
+ax.invert_xaxis()
+ax.set(xlabel="GARNET cell size (cm)", ylabel="rel. L2 difference, $\\delta\\phi_1$",
+       title="Diffusion: GARNET vs FEMFFUSION refined references")
+ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, frameon=False)
+ax = axs[1]
+SPr = FF["sp3"]["rows"]
+ax.loglog([300 / r["cells"] for r in SPr], [r["groups"][0]["rel_l2"] for r in SPr], "s--", color="0.45",
+          ms=4, lw=1, label="vs FEMFFUSION Full-SP$_3$, 60 elements")
+ax.loglog([300 / r["cells"] for r in SR], [r["spn"]["rel_l2"][0] for r in SR], "D-", color=vv.C["orange"],
+          ms=4, lw=1, label="vs FEMFFUSION SPN ($N=3$), same mesh")
+ax.set_xticks([5, 2.5, 1.25, 0.625, 0.3125], ["5", "2.5", "1.25", "0.625", "0.3125"])
+ax.minorticks_off()
+ax.invert_xaxis()
+ax.set(xlabel="GARNET cell size (cm)", ylabel="rel. L2 difference, $\\delta\\phi_1$",
+       title="SP$_3$ (coupled Marshak): no refined reference")
+ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=1, frameon=False)
+fig.tight_layout()
+R.save_fig(fig, "femffusion_convergence")
+
 fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.2))
-for ang, c in (("diffusion", vv.C["blue"]), ("sp3", vv.C["red"])):
-    rs = FF[ang]["rows"]
-    h = [300 / r["cells"] for r in rs]
-    axs[0].loglog(h, [r["groups"][0]["rel_l2"] for r in rs], "o-", color=c, label=f"{ANG[ang]}, g1")
-    axs[0].loglog(h, [r["groups"][1]["rel_l2"] for r in rs], "s--", color=c, mfc="white",
-                  label=f"{ANG[ang]}, g2")
+axs[0].loglog(mh, [abs(r["dk_matched_pcm"]) for r in DR if r["dk_matched_pcm"] is not None], "D-",
+              color=vv.C["red"], ms=4, label="diffusion vs FEMFFUSION, same mesh")
+FLOOR = 6e-3                         # |dk| below this is drawn as a down-triangle on the floor
+sh = np.array([300 / r["cells"] for r in SR])
+sd = np.array([abs(r["spn"]["dk_pcm"]) for r in SR])
+axs[0].loglog(sh, np.maximum(sd, FLOOR), "-", color=vv.C["orange"], lw=1)
+axs[0].loglog(sh[sd >= FLOOR], sd[sd >= FLOOR], "o", color=vv.C["orange"], ms=4,
+              label="SP$_3$ vs FEMFFUSION SPN, same mesh")
+axs[0].loglog(sh[sd < FLOOR], np.full((sd < FLOOR).sum(), FLOOR), "v", color=vv.C["orange"], ms=5,
+              label=f"SP$_3$: $|\\Delta k| < {FLOOR}$ pcm")
+axs[0].axhline(0.05, color="k", ls=":", lw=0.8)
+axs[0].text(4.8, 0.055, "FEMFFUSION print resolution", fontsize=6.5, va="bottom")
 axs[0].set_xticks([5, 2.5, 1.25, 0.625], ["5", "2.5", "1.25", "0.625"])
 axs[0].minorticks_off()
-axs[0].set(xlabel="GARNET cell size (cm)", ylabel="rel. L2 difference to FEMFFUSION",
-           title="Against the fixed 60-element FEMFFUSION output")
+axs[0].invert_xaxis()
+axs[0].set(xlabel="cell size (cm)", ylabel="$|k_{\\rm GARNET} - k_{\\rm FEMFFUSION}|$ (pcm)",
+           title="Eigenvalue, both codes refined", ylim=(5e-3, 5))
 axs[0].legend(fontsize=7)
 fs = [p["f"] for p in LOC["points"]]
 axs[1].semilogx(fs, [p["cos"] for p in LOC["points"]], "o-", color=vv.C["green"])

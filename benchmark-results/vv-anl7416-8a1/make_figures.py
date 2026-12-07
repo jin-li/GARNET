@@ -29,9 +29,28 @@ STORED8 = dict(refine=8, dt=0.02, scheme="backward-euler", at_ref=S8["at_ref"],
                power=[S8["at_ref"][k] for k in sorted(S8["at_ref"], key=float)])
 
 
+# Recomputed refine-8 trace (run_refine8.py, 2026-12-04), if present; else the stored docstring values
+R8 = R.load_json("transient-refine8.json") if (R.data / "transient-refine8.json").exists() else None
+if R8 is not None:
+    RUN8 = dict(refine=8, dt=R8["dt"], scheme=R8["scheme"], at_ref=R8["at_ref"],
+                times=R8["times"][::2], power=R8["power"][::2], computed=True)
+    rows = [[t, f"{S8['at_ref'][t]:.3f}", f"{R8['at_ref'][t]:.4f}",
+             vv.sf(100 * (R8["at_ref"][t] / S8["at_ref"][t] - 1), 2)] for t in sorted(S8["at_ref"], key=float)]
+    R.table("refine8.tex", "|r|r|r|r|", ["$t$ (s)", "stored (docstring, Jul.)", "recomputed (Dec.)",
+                                         "difference (\\%)"], rows)
+    R.number("rEightDate", R8["provenance"]["date"][:10])
+    R.number("rEightCommit", R8["provenance"]["commit"])
+    R.number("rEightWall", f"{R8['seconds'] / 60:.0f}")
+    R.number("rEightInner", f"{R8['inner_iterations']}")
+    R.number("rEightMaxDiff", f"{R8['max_abs_diff_vs_stored']:.4f}")
+    R.number("rEightKzero", f"{R8['k0']:.6f}")
+else:
+    RUN8 = STORED8
+
+
 def run(refine, dt, scheme="backward-euler"):
     if refine == 8:
-        return STORED8
+        return RUN8
     return next(r for r in TR["runs"] if r["refine"] == refine and r["dt"] == dt and r["scheme"] == scheme)
 
 

@@ -18,29 +18,42 @@
 \textbf{Decision: BiCGStab stays the default} for \code{TransientSDPNSolver}
 on non-symmetric blocks (SDP$_3$ with a vacuum face); GMRES is available as
 \code{linear\_solver="gmres"}. Symmetric(-ised) blocks run CG and are not
-affected.
+affected. The decision rests on the post-O13 re-measurement
+(Section~\ref{sec:post}); the stored runs of Sections 2--3 are pre-O13.
 
 \begin{itemize}
-\item \textbf{Accuracy is set by \code{tol\_step}, not by the solver}: at
+\item \textbf{Post-O13 evidence} (2 November 2026, Section~\ref{sec:post}):
+  BiCGStab as accurate as GMRES or more (one BIBLIS row 3\pct{} less
+  accurate) in \postSaveMin--\postSaveMax\pct{} less time.
+\item \textbf{Pre-O13 runs (this record).} \textbf{Accuracy is set by \code{tol\_step}, not by the solver}: at
   $10^{-6}$ every variant sits at $4\times10^{-5}$--$4\times10^{-4}$, at
   $10^{-8}$ near $10^{-6}$; no solver is consistently closer.
-\item \textbf{GMRES saves applies but not time}: each apply costs 1.4--2.0$\times$
+\item \textbf{Pre-O13: GMRES saves applies but not time}: each apply costs 1.4--2.0$\times$
   more on CPU (restart-30 Arnoldi), so GMRES is \gmresSlowMin--\gmresSlowMax\pct{}
   slower.
-\item Tightening BiCGStab to $0.1\times$rtol adds up to 13\pct{} applies with
+\item Pre-O13: tightening BiCGStab to $0.1\times$rtol adds up to 13\pct{} applies with
   no accuracy gain.
 \end{itemize}
 
-\textbf{Caveat: these runs predate audit item O13} (fixed 2 November 2026),
-which changed the transport fixed-point step itself: before it, SP$_N$/SDP$_N$
-steps could be accepted unchanged and stop on the source change alone. The
-errors in Tables~\ref{tab:bl}--\ref{tab:bb} at \code{tol\_step} $10^{-6}$ are
-therefore pre-fix step errors. The decision was re-measured after O13 with the
+\textbf{Caveat: every stored run of this record predates audit item O13}
+(fixed 2 November 2026), which changed the transport fixed-point step itself:
+before it, SP$_N$/SDP$_N$ steps could be accepted unchanged and stop on the
+source change alone. All 22 runs of Tables~\ref{tab:bl}--\ref{tab:bb},
+Fig.~\ref{fig:et} and the reference table (18 compared configurations and 4
+GMRES \code{tol\_step} $10^{-11}$ references; 29 October 2026, commit
+\runCommit) are pre-fix: errors, inner counts and times alike. In particular
+the $4\times10^{-5}$--$4\times10^{-4}$ errors at \code{tol\_step} $10^{-6}$
+are pre-fix step errors, not the current accuracy at that tolerance, and the
+summary bullets above describe these pre-fix runs. The decision was re-measured after O13 with the
 same cores (Section~\ref{sec:post}, from
 \code{../transient-step-convergence/}): BiCGStab is as accurate as GMRES or more
 there (one BIBLIS row 3\pct{} less accurate), in \postSaveMin--\postSaveMax\pct{} less time
-(the audit text quotes 18--37\pct). CPU only; GPU per-apply costs differ and
-were not measured. Shared node (load $\approx 16$ on 256 cores); the three
+(the audit text quoted 18--37\pct{} until its correction on 4 December 2026). CPU only; GPU per-apply costs differ and
+were not measured. The post-fix runs themselves predate the 4 December 2026
+amplitude-target scaling of the SDP$_N$ step (commits 8832b1f and eac961a),
+which tightens a step only when the delayed source is small against the
+fission source (small $\Delta t$); whether it acts at the $\Delta t=0.01$~s
+used here was not checked. Pre-fix runs: shared node (load $\approx 16$ on 256 cores); the three
 timings of each configuration agree within 4\pct.
 
 \section{Setup}
@@ -54,28 +67,29 @@ from the stored histories. Inners are operator applies.
 \begin{tabular}{|l|p{0.76\textwidth}|}
 \hline
 Brantley--Larsen style & \code{test\_sdpn\_symmetric.\_bl\_problem(n)}, 1 group, vacuum on the high $x$/$y$ faces; fuel $\Sigma_a \times 0.995$ for $t>0$; $\beta=0.0065$, $\lambda=0.08$~s$^{-1}$, $v=2.2\times10^5$~cm/s; $\Delta t = 0.01$~s to 0.5~s \\
-BIBLIS & \code{build\_biblis(r)}, $17r\times17r$, 2 groups, vacuum in plane; material 1 thermal $\Sigma_a\times0.997$; $v = 1.25\times10^7 / 2.5\times10^5$~cm/s; $\Delta t=0.01$~s to 0.2~s \\
+BIBLIS & \code{build\_biblis(r)} with the then-default FEMFFUSION data (material-1 $\Sigma_{a2}=0.0750058$, since 4 December 2026 \code{xs="femffusion"}; the published default gives a diffusion $k$ 15.3~pcm lower), $17r\times17r$, 2 groups, vacuum in plane; material 1 thermal $\Sigma_a\times0.997$; $v = 1.25\times10^7 / 2.5\times10^5$~cm/s; $\Delta t=0.01$~s to 0.2~s \\
 \hline
 \end{tabular}
 
 \tablefile{ref.tex}
 
-\section{Brantley--Larsen-style core}
+\section{Brantley--Larsen-style core (pre-O13)}
 
 \begin{table}[ht]\centering\input{tables/bl}\caption{Brantley--Larsen-style
-core, SDP$_3$, 1 group.}\label{tab:bl}\end{table}
+core, SDP$_3$, 1 group. Pre-O13 runs (commit \runCommit).}\label{tab:bl}\end{table}
 
-\section{BIBLIS}
+\section{BIBLIS (pre-O13)}
 
 \begin{table}[ht]\centering\input{tables/biblis}\caption{BIBLIS, SDP$_3$, 2
-groups.}\label{tab:bb}\end{table}
+groups. Pre-O13 runs (commit \runCommit).}\label{tab:bb}\end{table}
 
 \fig{error_time.pdf}{1.0}{Error against CPU time; each line joins
-\code{tol\_step} $10^{-6}$ and $10^{-8}$.}{fig:et}
+\code{tol\_step} $10^{-6}$ and $10^{-8}$. Pre-O13 runs; the post-fix
+comparison is Section~\ref{sec:post}.}{fig:et}
 
-\section{Re-measurement after audit O13}\label{sec:post}
+\section{Re-measurement after audit O13 (the evidence for the decision)}\label{sec:post}
 
-After-fix runs of \code{transient-step-convergence/transport-before-after.json}
+These are the post-fix data the decision now rests on. After-fix runs of \code{transient-step-convergence/transport-before-after.json}
 (2 November 2026; reference: the after-fix BiCGStab run at \code{tol\_step}
 $10^{-10}$; best of 3):
 \begin{center}\input{tables/post}\end{center}

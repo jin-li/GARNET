@@ -44,7 +44,12 @@
 
 $|\Delta k|$ and the max-norm change of the normalized flux are against the
 first row of each problem (``ref.''); FGMRES counts the shifted multigroup
-operator applications.
+operator applications. The BIBLIS rows were run on 4 December 2026 (commit
+eedab93) with FEMFFUSION's cross sections, the \code{build\_biblis} default
+until later that day (now \code{xs="femffusion"}); the published
+specification, now the default, has material-1 $\Sigma_{a2} = 0.0750580$
+instead of 0.0750058 and a diffusion $k$ 15.3~pcm lower. Only the solver
+comparison matters here, not the absolute $k$.
 \tablefile{outer.tex}
 
 \fig{outer_history.pdf}{1.0}{Outer-iteration histories (iteration counts in

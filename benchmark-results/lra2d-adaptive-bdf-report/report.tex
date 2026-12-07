@@ -21,11 +21,15 @@
 \newcommand{\garnet}{\texttt{GARNET}}
 \newcommand{\code}[1]{\texttt{#1}}
 \newcommand{\pct}{\,\%}
+\input{tables/e1204_numbers}
+\newcommand{\etab}[1]{\begin{center}\input{tables/e1204_#1}\end{center}}
+\newcommand{\etabw}[1]{\begin{center}\resizebox{\textwidth}{!}{\input{tables/e1204_#1}}\end{center}}
 
 \title{\textbf{Adaptive, Variable-Order BDF for Coupled Reactor Transients}\\
 \large Accuracy and Performance on the LRA-2D Benchmark}
 \author{GARNET benchmark report}
-\date{19 August 2026}
+\date{First edition 19 August 2026 (concatenated error norm);
+edition of \eDate{} (blockwise norm, current code) in Section~\ref{sec:e1204}}
 
 \begin{document}
 \maketitle
@@ -51,7 +55,59 @@ their CPU. The report therefore separates within-host speedups, raw cross-host
 timings, temporal convergence, and spatial/model convergence.
 \end{abstract}
 
-\section*{Principal findings}
+\section*{Edition of 4 December 2026: what changed}
+
+\textbf{Read this first.} Every adaptive run of the first edition (all
+sections after this box, which are kept unchanged as the record of that
+edition) used the joined (``concatenated'') predictor error norm.
+Adaptive BDF now defaults to the blockwise norm (audit item O11): each
+field (flux groups, precursor families, temperature) must meet the tolerance
+against its own scale, and the step is accepted on the largest field defect.
+All CPU cases of this report were rerun on current code (commit
+\code{\eCommit}) with the default norm; Section~\ref{sec:e1204} gives the
+old-against-new tables. In short:
+\begin{itemize}
+\item \textbf{The tolerance now means something different.} With the old norm
+  the large temperature values dominated the scale, so the flux was
+  controlled loosely; with the blockwise norm automatic BDF5 at
+  RTOL $10^{-3}$ has a first-peak temporal error of \eBdfErr\pct{} on the
+  cell-local 3.75~cm model (first edition: $-3.11$\pct) and on the
+  assembly model \eLadErrA\pct{} (first edition: $-3.42$\pct), for about the
+  same work.
+\item \textbf{The matched-error BDF-over-BE advantage grows.} The first
+  edition's pair (BDF5 $10^{-3}$, BE $10^{-4}$, both $\approx -3$\pct) gave
+  4.80$\times$ inner work and 5.10$\times$ CPU. Now the same pair is no
+  longer matched: BE at $10^{-4}$ takes \eBeSteps{} steps and
+  \ePairInner$\times$ BDF5's inner work (\ePairWall$\times$ CPU) and is still
+  \eErrRatio$\times$ less accurate (\eBeErr\pct{} against \eBdfErr\pct).
+  Matched properly, at a first-peak error of \eMatchErrRange\pct{} (BDF5 at
+  RTOL \eMatchRtols, BE interpolated between $10^{-4}$ and
+  $5\times10^{-6}$), BE needs \eMatchInnerMin--\eMatchInnerMax$\times$ the
+  inner iterations and \eMatchWallMin--\eMatchWallMax$\times$ the CPU time
+  of BDF5. The first edition's ``5.1$\times$ faster'' headline is superseded
+  by ``about 15$\times$ at 0.2\pct{} first-peak error''.
+\item \textbf{ANL accuracy at 1~cm holds}: the four power/time observables
+  are within \eAnlMaxNew\pct{} of ANL (first edition \eAnlMaxOld\pct), the
+  temperatures within 0.16\pct. The first-peak power moves from $-0.25$ to
+  $+0.69$\pct{} of ANL: a new 1~cm RTOL $10^{-6}$ run shows that the first
+  edition's 1~cm value carried a \eFineOldPOneErr\pct{} temporal error (now
+  \eFineNewPOneErr\pct), so its closeness to ANL was partly cancellation.
+\item \textbf{Cost at paper controls} (cell-local 3.75~cm, RTOL $10^{-5}$):
+  \ePaperSteps{} steps and \ePaperWall~s (first edition 410/27, 28.62~s on a
+  less loaded host); the blockwise norm takes more, smaller steps at the same
+  RTOL.
+\item \textbf{Error-scaled rejection no longer saves work}: at RTOL $10^{-3}$
+  it now uses \eRejMore\pct{} \emph{more} inner iterations than factor-two
+  rejection (237/18 against 236/16 steps), against 5.6\pct{} fewer in the
+  first edition; factor-two rejection stays the default.
+\item \textbf{Not rerun}: the Tesla T4 GPU gate and the HP-MR transferability
+  paragraph (Section~\ref{sec:transfer}) are first-edition records (no GPU
+  here; the HP-MR question is re-examined on current code in
+  \code{../transient-acceleration/}, steps 07i/07j). Static eigenvalues do not
+  depend on the norm and are unchanged.
+\end{itemize}
+
+\section*{Principal findings (first edition, 19 August 2026)}
 
 \begin{itemize}
 \item The implementation performs genuine accept/reject control on a combined
@@ -97,7 +153,7 @@ control region. Performance is measured with four FV cells per assembly edge
 
 The reference hierarchy matters. The ``Reference'' column in Cherezov et
 al.'s Table 6 is explicitly attributed to the fine-mesh finite-difference
-ANL-7416/2 dataset of Finnemann. Those values are the primary validation data
+ANL-7416/2 dataset of Finnemann. Those values are the primary reference data
 in this report. FEMCORE is a secondary calculation using fourth-order
 B-spline finite elements and a related adaptive BDF algorithm. Agreement with
 FEMCORE alone would not establish agreement with the benchmark.
@@ -185,7 +241,7 @@ All runs use the corrected LRA definition, fully implicit endpoint constituent
 iteration, initial step $10^{-6}$ s, maximum step 0.1 s, and an exact
 event/restart at 2 s. The maximum BDF order is five. Performance and tolerance
 comparisons use the 3.75 cm mesh; the tight $10^{-6}$ BDF result is their
-fixed-model temporal reference. ANL spatial validation uses cell-local feedback
+fixed-model temporal reference. ANL spatial verification uses cell-local feedback
 at $\mathrm{RTOL}=10^{-5}$ on 15, 7.5, 3.75, 1.875, and 1 cm meshes. A tight
 cell-local 3.75 cm run verifies that $10^{-5}$ contributes only 0.059\% error
 to the first peak and negligible error to the remaining reported values.
@@ -272,7 +328,7 @@ full reporting set.
 \includegraphics[width=0.96\textwidth]{power_history.pdf}
 \caption{Complete accepted power histories with the three original ANL point
 references. The black line marks the end of linear control withdrawal. The
-1 cm cell-local curve is the spatially refined validation result; the other
+1 cm cell-local curve is the spatially refined verification result; the other
 curves support the fixed-mesh performance comparison.}
 \label{fig:power}
 \end{figure}
@@ -465,7 +521,7 @@ formed.}
 \label{fig:cpu}
 \end{figure}
 
-\subsection{Transferability of the LRA speedup}
+\subsection{Transferability of the LRA speedup}\label{sec:transfer}
 
 The fivefold LRA result is not a universal BDF-over-BE factor. A subsequent
 11-group HP-MR slow-drum test at matched \texttt{RTOL=$10^{-3}$} gives 29/8
@@ -538,7 +594,7 @@ doubling and the production-size GPU case remain required.
 
 \section{Conclusion}
 
-The corrected LRA model provides a demanding and useful validation case for
+The corrected LRA model provides a demanding and useful verification case for
 adaptive time integration: it combines a prompt-supercritical peak, delayed
 neutrons, a moving control perturbation, a feedback-driven decline, a second
 peak at the rod-stop event, and strongly nonuniform useful time scales. The new
@@ -563,6 +619,119 @@ reduction-free polynomial preconditioner. It nevertheless shows no matched
 BDF-over-BE speedup on mild HP-MR motion because rejected BDF attempts dominate
 the saved accepted-step work. Adaptive BDF stays opt-in until reference
 convergence and production-scale HP-MR gates are complete.
+
+\clearpage
+\section{Edition of 4 December 2026: blockwise error norm, current code}\label{sec:e1204}
+
+\textbf{Setup.} Every CPU case of the first edition was rerun by
+\code{run\_edition\_20261204.py} on commit \code{\eCommit} (other agents'
+uncommitted edits, listed in each JSON's provenance, are confined to
+\code{garnet/benchmarks/} files and to the SDP1/SDPN solvers in
+\code{garnet/transient.py}, none on this diffusion path), with the default
+blockwise norm and otherwise the arguments stored in the old case blocks
+(\code{examples/lra2d\_bdf\_benchmark.py}, $h_0=10^{-6}$~s, max step 0.1~s,
+maximum order 5, implicit feedback, factor-two rejection unless stated). The
+new records are \code{data-2026-12-04/*.json}; the old ones in \code{data/}
+are unchanged. Two cases add attribution: the matched pair run on current
+code with \code{error\_norm="concatenated"}. Added cases: BDF5 at RTOL
+$3\times10^{-2}$--$3\times10^{-3}$ and BE at $10^{-3}$ and
+$5\times10^{-6}$ (to bracket a matched error), and a 1~cm RTOL $10^{-6}$
+temporal check. Host: shared WSL2 laptop (same i5-1145G7 model), 2 threads
+under \code{nice}, one process at a time; wall times are indicative (the BDF5
+$10^{-3}$ wall time is the best of \eBdfRepeats{} identical runs, counts
+identical), counts are portable. Temporal errors are against the RTOL
+$10^{-6}$ run of the same edition and model.
+
+\subsection*{Norm attribution}
+
+\etab{norm.tex}
+
+On current code, the concatenated norm reproduces the first-edition BE run
+exactly (same steps and peak to all stored digits), so BE's change is the
+norm alone. For BDF5 the order-selection and fixed-point fixes since August
+(audit O12/O15) already move the first peak from $-3.11$\pct{} to about
+$-1.0$\pct{} with the old norm; the blockwise norm then removes the rest.
+
+\subsection*{Matched temporal error (cell-local, 3.75~cm)}
+
+\etabw{matched_runs.tex}
+
+\etabw{matched_ratio.tex}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.7\textwidth]{e1204_matched.pdf}
+\caption{First-peak temporal error against inner iterations, first edition
+(open) and this edition (filled). Labels: RTOL.}
+\end{figure}
+
+The first edition matched BDF5 at RTOL $10^{-3}$ with BE at $10^{-4}$
+because both missed the first peak by about 3\pct. With the blockwise norm
+BDF5's first-peak error is below 0.25\pct{} for every RTOL from
+$3\times10^{-2}$ to $10^{-3}$ (it is no longer monotone in RTOL at this
+level), while BE still needs RTOL $5\times10^{-6}$, 19\,967 steps and
+4.2 million inner iterations to reach 0.18\pct. Interpolating BE's work at
+the BDF5 errors that fall inside the BE runs gives
+\eMatchInnerMin--\eMatchInnerMax$\times$ fewer inner iterations and
+\eMatchWallMin--\eMatchWallMax$\times$ less CPU time for BDF5; the
+extrapolated rows (outside the BE runs) are indicative only. CPU ratios use
+single runs except BDF5 at $10^{-3}$ (best of \eBdfRepeats, \eBdfBestWall~s).
+
+\subsection*{Tolerance ladder (assembly zones) and spatial ladder (cell-local, RTOL $10^{-5}$)}
+
+\etabw{ladder.tex}
+
+\etabw{spatial.tex}
+
+\subsection*{ANL accuracy at 1~cm}
+
+\etabw{anl.tex}
+
+The 1~cm temporal check (RTOL $10^{-6}$, \eFineTightSteps{} steps,
+\eFineTightWall~min):
+
+\etab{fine_tight.tex}
+
+The power-at-3-s, second-peak and temperature observables are unchanged by
+the norm (to $<0.1$\pct); the first peak moved because the first edition's
+1~cm run was not temporally converged at the peak. Against ANL the
+temporally converged 1~cm FV solution is $+0.68$\pct{} in peak time and
+power, $+1.11$\pct{} at the second peak and $+1.91$\pct{} at 3~s.
+
+\subsection*{Rejection policy}
+
+\etab{rejection.tex}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.98\textwidth]{e1204_history.pdf}
+\caption{Old (dashed) against new (solid) accepted power near the first peak
+and step widths.}
+\end{figure}
+
+\subsection*{Conclusions of the first edition, rechecked}
+\begin{itemize}
+\item \emph{1~cm FV within 1.90\pct{} of ANL on all six transient
+  observables, temperatures within 0.17\pct, endpoints within 14~pcm}: holds
+  (\eAnlMaxNew\pct, 0.16\pct, 14~pcm); the first-peak power is now
+  $+0.69$\pct{} rather than $-0.25$\pct, the converged value.
+\item \emph{Matched-error BDF5 over BE: 5.10$\times$ CPU, 4.80$\times$
+  inner}: superseded; the advantage is larger, about
+  \eMatchInnerMin--\eMatchInnerMax$\times$ inner and
+  \eMatchWallMin--\eMatchWallMax$\times$ CPU at 0.2\pct{} first-peak error.
+\item \emph{RTOL $10^{-5}$ needed for the first peak; $10^{-3}$ gives
+  $-3.4$\pct}: superseded; with the blockwise norm RTOL $10^{-3}$ already
+  gives \eLadErrA\pct{} (assembly) and \eBdfErr\pct{} (cell-local).
+\item \emph{Automatic order cuts steps; accepted count close to FEMCORE's
+  399 at paper controls}: the count is now \ePaperSteps{} (FEMCORE 399/7), so
+  ``close'' no longer holds at equal RTOL; the norms differ.
+\item \emph{Raw CPU 28.62~s against FEMCORE's 29.1~s}: now \ePaperWall~s on
+  a loaded host; still not a cross-code speedup.
+\item \emph{Error-scaled rejection saves 5.6\pct{} at practical tolerance}:
+  no longer holds (\eRejMore\pct{} more work); not adopted.
+\item \emph{T4 GPU gate, HP-MR transferability}: first-edition records, not
+  rerun here.
+\end{itemize}
 
 \section*{Reproducibility}
 

@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{TWIGL 2D and Langenbuch 3D kinetics}
+\vvheader{GARNET verification}{TWIGL 2D and Langenbuch 3D kinetics}
 \input{tables/numbers}
 
 \title{\textbf{TWIGL 2D and Langenbuch (LMW) 3D Kinetics Benchmarks}\\
@@ -32,11 +32,26 @@
   there).
 \item \textbf{Langenbuch static}: $k_0$ converges to FEMFFUSION's FE3 limit
   (\lmwFine{} pcm at 5~cm cells).
-\item \textbf{Langenbuch transient}: rise-and-fall with a peak
-  $P = \lmwPeak$ at $t = \lmwTpeak$~s. The repository holds only an
-  approximate literature peak ($\approx 1.6$ near 21~s); no full published
-  trace is stored, so this transient is checked for shape and
-  convergence only.
+\item \textbf{Langenbuch transient, mesh convergence}: on 20, 10, 5 and
+  2.5~cm cells (the three fine meshes on a GH200) the peak is
+  \lmwPeakOne, \lmwPeakTwo, \lmwPeakFour, \lmwPeakEight{} at
+  $t \approx 20.8$~s. Richardson extrapolation (observed order
+  \lmwPeakOrder) gives a mesh limit $P_{\max} = \lmwPeakExt \pm \lmwPeakU$.
+  The 20~cm mesh of the unit test is \lmwTwentyBelow\pct{} below it. Steps
+  of 0.25 and 0.1~s differ by at most \lmwDtEffect{} in $P$.
+\item \textbf{Langenbuch transient, against QUANDRY}: the mesh-converged
+  trace lies \lmwGapTwenty\pct{} (20~s) and \lmwGapThirty\pct{} (30~s) above
+  the published QUANDRY trace, and +\lmwGapLateMin{} to
+  +\lmwGapLateMax\pct{} above it at 40--60~s. This gap is about 0.4\pct{}
+  of mesh uncertainty against 3\pct{} of difference, and it is
+  \textbf{not explained}. QUANDRY is itself a 10~cm nodal solution, and the
+  trace we have is a secondary transcription. It is therefore not used as
+  a test target.
+\item \textbf{Test pin}: \code{test\_langenbuch\_transient\_shape} now checks
+  \garnet's own 20~cm values ($P_{\max}$, $t_{\max}$, $P$ at 10, 20, 30,
+  60~s) to a relative $10^{-5}$. It fails on $\beta \times 1.02$, on rod
+  speeds $\times 1.05$, on $\Delta t = 0.5$~s and on backward Euler, each by
+  at least 42 times the tolerance.
 \end{itemize}
 
 \section{Problems}
@@ -49,7 +64,7 @@
 Core & 2D quarter core, $80 \times 80$~cm, seed--blanket & 3D, $220\times220\times200$~cm, 20~cm nodes \\
 Groups / families & 2 / 1 & 2 / 6 \\
 Perturbation & $\Sigma_{a2}$ of the central seed: step $\times 0.976667$, or ramp $\times(1-0.11667t)$ to 0.2~s & bank 1 withdraws at 3~cm/s from 0~s; bank 2 inserts at 3~cm/s, 7.5--47.5~s \\
-Reference & $k_0 = 0.91321$; $P(0.1)$, $P(0.5)$ & $k_0$: FEMFFUSION FE3 three-level limit; peak $\approx 1.6$ near 21~s \\
+Reference & $k_0 = 0.91321$; $P(0.1)$, $P(0.5)$ & $k_0$: FEMFFUSION FE3 three-level limit; $P(t)$: QUANDRY, 10~cm nodes (Smith 1979, as tabulated by Valavi et al.\ 2021) \\
 \garnet{} & Cartesian FV, \code{TransientSolver}, BDF2 & Cartesian FV, BDF2; static with the corners excised (FEMFFUSION geometry), transient with reflector-filled corners (benchmark default) \\
 \hline
 \end{tabular}
@@ -78,7 +93,7 @@ and increment to the finest mesh (red). Right: temporal convergence.}{fig:twc}
 
 \subsection*{Model API path}
 
-\code{tests/validation/test\_model\_twigl.py}: the same core built through
+\code{tests/benchmarks/test\_model\_twigl.py}: the same core built through
 \code{garnet.Model} (regions painted with \code{add\_box}), 4 cells per 8~cm,
 $\Delta t = 5$~ms, backward Euler:
 
@@ -90,23 +105,93 @@ generator) for TWIGL on $20\times20$ and $40\times40$ meshes are recorded in
 
 \section{Langenbuch / LMW}
 
+\subsection*{Static eigenvalue}
 \tablefile{lmw_static.tex}
+
+\subsection*{Transient runs}
+
+The 20~cm runs and the 10~cm CPU run are from \code{run\_cases.py}. The
+10, 5 and 2.5~cm GH200 runs (\lmwFineGpu, commit \code{\lmwFineCommit},
+\code{run\_fine\_mesh.py}) are in \code{data/fine-mesh-20261204/}. All of
+them use BDF2 and the default step tolerance ($10^{-6}$). The CPU and GH200
+10~cm records agree to a relative \lmwGpuCpu{} in $P_{\max}$.
 
 \tablefile{lmw_transient.tex}
 
-\fig{lmw_history.pdf}{0.7}{Langenbuch relative power; square: approximate
-literature peak.}{fig:lmw}
+\fig{lmw_history.pdf}{0.99}{Left: Langenbuch relative power on four meshes
+($\Delta t = 0.1$~s), with the QUANDRY trace (squares). Right: deviation
+from QUANDRY at its tabulated times; diamonds are the Richardson mesh
+limits with their uncertainty.}{fig:lmw}
+
+\subsection*{Mesh convergence and the QUANDRY trace}
+
+At each QUANDRY time and for the peak, the three fine meshes (refinement
+ratio 2) give an observed order $p = \log_2[(P_{10}-P_5)/(P_5-P_{2.5})]$
+and a limit $P_{2.5} + (P_{2.5}-P_5)/(2^p-1)$. The uncertainty is
+$|P_{2.5}-P_5|$. This is conservative: it is 2.5 times the Richardson
+correction for the peak. Up to 20~s the increments are monotone with
+$p = 1.8$--2.6. From 30~s on they are not asymptotic: $p < 1$ at 30~s, a
+sign change at 40~s, and a vanishing 5$\to$2.5~cm increment at 50--60~s.
+There, marked $^*$, the 2.5~cm value is kept with uncertainty
+$\max(|P_{2.5}-P_5|,\ |P_5-P_{10}|/4)$. The values are in
+\code{data/fine-mesh-20261204/richardson.json}.
+
+\tablefile{lmw_fine.tex}
+
+\fig{lmw_convergence.pdf}{0.95}{Left: peak power (and $P$ at 20~s) against
+the cell size, with the extrapolated peak and its uncertainty band;
+QUANDRY's $P(20$~s$)$ is drawn at $h \to 0$. Right: increments between
+successive meshes, with a slope-2 guide.}{fig:lmwc}
+
+The converged \garnet{} trace is above QUANDRY at every tabulated time:
++\lmwGapEarly\pct{} at 5~s, growing to \lmwGapTwenty\pct{} at 20~s
+($\lmwTwentyLimit \pm \lmwTwentyU$ against 1.669) and \lmwGapThirty\pct{} at
+30~s, then +\lmwGapLateMin{} to +\lmwGapLateMax\pct{} at 40--60~s. The mesh
+uncertainty is 0.1--0.6\pct{} and the time-step effect below
+$10^{-4}$, so neither explains a 3\pct{} gap. It is left
+\textbf{unexplained} here. The possible causes are on both sides:
+\begin{itemize}
+\item QUANDRY is itself an analytic nodal solution on 10~cm nodes, not a
+  mesh-converged one. Its static $k$ (0.99966) is 18~pcm above
+  FEMFFUSION's FE3 limit (0.99948).
+\item The trace is a secondary transcription (Valavi et al.\ 2021,
+  Table~7), not Smith's thesis. Smith (1979, MIT,
+  \code{dspace.mit.edu} handle 1721.1/15979) could not be retrieved
+  automatically and awaits a manual download.
+\item The benchmark details may differ: \garnet{} fills the four corner
+  columns with reflector (the static comparison excises them), and the
+  rod-tip cells are mixed by volume, with no cusping correction.
+\end{itemize}
+The ``literature peak'' constant (\code{PEAK\_REFERENCE} = 1.6 near 21~s)
+is a rounded value. It lies 7\pct{} below the converged peak and is no
+longer used as a check.
+
+\subsection*{Test pin}
+\label{sec:pin}
+
+\code{tests/benchmarks/test\_twigl\_langenbuch.py::test\_langenbuch\_transient\_shape}
+runs the 20~cm mesh with BDF2 at $\Delta t = 0.25$~s on the CPU through
+\code{Model.transient}. It now runs BDF2, at the same cost (about 30~s on
+one thread; backward Euler before). It asserts \garnet's own values:
+$k_0$ to $10^{-7}$, $t_{\max} = 20.75$~s, and $P_{\max}$ and $P$ at 10, 20,
+30 and 60~s to a relative $10^{-5}$. The same case reproduces to
+\lmwPathRepro{} between this path and the stored \code{TransientSolver}
+record of an older commit, and to \lmwGpuCpu{} between CPU and GH200 at
+10~cm. The step tolerance is $10^{-6}$. Each deliberate break below was run
+through the test function and fails it:
+
+\tablefile{lmw_pin.tex}
 
 \section*{Caveats}
 
 \begin{itemize}
-\item \textbf{Langenbuch transient is not mesh-converged.} The peak rises from
-  \lmwPeakOne{} (20~cm nodes) to \lmwPeakTwo{} (10~cm nodes) at $\Delta t =
-  0.25$~s; the static $k_0$ is \lmwCoarseErr{} pcm off the FE3 limit on 20~cm
-  nodes. The unit test (\code{test\_langenbuch\_transient\_shape}) checks the
-  20~cm peak against an approximate literature value with a $\pm 0.15$ band,
-  which is wider than the mesh effect itself; a published, mesh-converged
-  reference trace is needed for a quantitative comparison.
+\item \textbf{Langenbuch against QUANDRY}: a gap of about 3\pct{} at
+  20--30~s between the mesh-converged \garnet{} trace and QUANDRY remains
+  unexplained (Figure~\ref{fig:lmw}). A second, first-hand published
+  trace is needed: Smith's 1979 thesis needs a manual download. The unit
+  test is a regression pin on the 20~cm mesh, which is
+  \lmwTwentyBelow\pct{} below the mesh limit at the peak; it does not
+  check accuracy.
 \item \textbf{TWIGL references} are quoted to two decimals, so agreement
   better than $\pm 0.005$ cannot be demonstrated against them. The fast unit
   test runs 1 cell per 8~cm, \twCoarseDev{} off the reference at worst, with a
@@ -116,11 +201,17 @@ literature peak.}{fig:lmw}
 \section*{Reproducibility}
 
 Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread on a
-shared host; times are indicative). \code{make data} reruns all cases
+shared host; times are indicative). The fine-mesh Langenbuch runs are
+from 2026-12-04 on a GH200 (Slurm jobs 535458--535463, commit
+\code{\lmwFineCommit}; staging record in
+\code{data/fine-mesh-20261204/PROVENANCE.txt}); the 2.5~cm, 0.1~s run
+took \lmwFineSeconds~s. They are rerun with
+\code{slurm/stage\_and\_submit\_langenbuch\_fine.sh}, which calls
+\code{run\_fine\_mesh.py}. \code{make data} reruns all cases
 (about 20 minutes), \code{make} rebuilds this PDF from \code{data/}. The
 FEMFFUSION reference is read from
 \code{benchmark-results/garnet-vs-femffusion/data/reference/langenbuch3d.json}.
-Unit tests covered: \code{tests/validation/test\_twigl\_langenbuch.py},
-\code{tests/validation/test\_model\_twigl.py}.
+Unit tests covered: \code{tests/benchmarks/test\_twigl\_langenbuch.py},
+\code{tests/benchmarks/test\_model\_twigl.py}.
 
 \end{document}

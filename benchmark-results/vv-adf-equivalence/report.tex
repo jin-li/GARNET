@@ -4,9 +4,9 @@
 \input{tables/numbers}
 
 \title{\textbf{Assembly Discontinuity Factors and Reference Equivalence}\\
-\large Analytical slabs, Dall'Osso, Bernal and C5G7 colorsets}
+\large Analytical slabs, Dall'Osso, Bernal (provisional) and C5G7 colorsets}
 \author{\garnet{} V\&V report}
-\date{4 December 2026}
+\date{4 December 2026, Bernal ladder 5 December 2026}
 
 \begin{document}
 \sloppy
@@ -34,8 +34,13 @@
   paper's 1.04125, and the fuel-node powers match Fig.~2 to 0.0006. The
   zoning is inferred from $k$ and the node powers, not yet checked against
   the paper's text.
-\item \textbf{Bernal 3D (provisional map)}: ADF-on $k$ is \berFinest{} pcm
-  from VALKIN (\berFinestParcs{} from PARCS) at $r=\berR$; the map is a
+\item \textbf{Bernal 3D -- PROVISIONAL (map unchecked against Bernal-Garc\'ia
+  2016)}: the mesh ladder now reaches $r=\berR$ (4.8\,M cells). $k$ converges
+  at an observed order rising towards 2 (\berPoff{} ADF off, \berPon{} on,
+  \berPw{} for the ADF worth, from $r=$ \berFitTrip). Richardson limits: ADF
+  off \berLimOff{} pcm, ADF on \berLimOn{} pcm from VALKIN (\berLimOnParcs{}
+  from PARCS), ADF worth \berLimW{} pcm; at $r=\berR$ the remaining mesh
+  error is $\approx$\berErrOff{} / \berErrOn{} / \berErrW{} pcm. The map is a
   hypothesis, so this is a code exercise, not validation.
 \item \textbf{Isolated-assembly library ADFs} (C5G7, converged $s=16$
   reference) improve assembly power in one of three layouts and bias $k$ by
@@ -104,22 +109,56 @@ value. The zone assignment (which MOX row sits at the edges) was the
 earlier $-862$ pcm gap; boundary, gap and geometry variants on the old
 zoning all stayed $-853$ to $-903$ pcm (\code{docs/dallosso\_1d\_reference.md}).
 
-\section{Bernal 3D benchmark (provisional map)}
+\section{Bernal 3D benchmark (PROVISIONAL map)}
+
+\textbf{PROVISIONAL.} The core map is the figure-based reconstruction of
+\code{examples/bernal\_adf\_benchmark.py}, not yet checked against
+Bernal-Garc\'ia et al.\ (Ann.\ Nucl.\ Energy 97 (2016) 76--85); every number in
+this section changes if the map does. Differences are
+$\Delta = 10^5\,(k - k_{\rm ref})$ pcm against VALKIN 1.040374 and PARCS
+1.041186 (nodal codes, not truth). Rows $r \le 6$: run of \runDate;
+$r \ge 7$: \code{run\_bernal\_ladder.py} on \berLadderDate{} (commit
+\code{\berLadderCommit} plus uncommitted changes, CPU, one thread on a
+shared host, so the times for $r \ge 10$ are inflated by contention).
+All solves converged ($\mathrm{tol}_k = 10^{-9}$, $\mathrm{tol}_{\rm source} =
+10^{-8}$, relative eigen-residuals $< 10^{-8}$).
 
 \tablefile{bernal.tex}
 
-\fig{bernal.pdf}{0.55}{Eigenvalue against refinement. Neither $k$ nor the
-ADF worth (\berWorthTwo{} pcm at $r=2$, \berWorth{} at $r=\berR$) is
-mesh-converged at $r=6$: ADF-off $k$ turns upward after $r=3$. The distance
-to the nodal references is not a validation measure while the map is
-unverified.}{fig:bernal}
+\fig{bernal.pdf}{0.55}{Eigenvalue against refinement (log axis), provisional
+map. Dotted: Richardson limits from $r=$ \berFitTrip.}{fig:bernal}
+
+\paragraph{Mesh convergence.} After the turn at $r = 3$ (ADF off) and
+$r = 4$ (ADF on) the ladder is monotone, with increments shrinking at close
+to second order. Three-point fits $f(r) = f_\infty + C r^{-p}$ through
+successive refinements:
+
+\tablefile{bernal_rich.tex}
+
+The observed order rises steadily with $r$ (pre-asymptotic: the turn near
+$r = 3$--4 is two error terms of opposite sign trading places), so the
+coarse triples 3--6--12 (non-monotone, no fit) and 4--8--16 ($p < 1$)
+extrapolate poorly; the finest fit (\berFitTrip) and the $p = 2$ pair
+14--16 bracket the limits: ADF off \berLimOff{} pcm and ADF on \berLimOn{}
+pcm from VALKIN, ADF worth \berLimW{} pcm. The worth converges fastest. The $r = 6$
+values quoted before ($-134$ / $-212$ pcm vs VALKIN / PARCS, then computed
+as relative differences; $-139.2$ / $-220.4$ pcm in this table) put the
+ADF-on $k$ about 50~pcm below its limit, and the \berWorth{}~pcm worth
+26~pcm short of it. The $r = \berR$ solves took \berWallFin~min
+(ADF off + on, one thread) and 4.0~GB peak memory.
+
+\paragraph{Iteration floor.} Re-solving $r = \berTightR$ at
+$\mathrm{tol}_k = 10^{-10}$, $\mathrm{tol}_{\rm source} = 10^{-9}$ (inner floor
+$10^{-12}$) moves $k$ by at most \berTightDk{}, more than four orders below
+the ladder increments, so the drift with $r$ is discretisation, not iteration
+error.
 
 \subsection*{Factor contrast at $r=6$ (stored CPU record)}
 
 From \code{../adf-gh200/contrast-r6-cpu.json} (\contrastDate, Merlin7
 \code{cn002}, one thread, best of 3): Table 1 factors raised to a power $p$
 (table$^0$ = explicit unity factors) and random fields, each solved with
-GMRES and BiCGStab at Neumann degree 0--3. Its table$^1$ GMRES and table$^0$ GMRES eigenvalues equal the fresh
+GMRES and BiCGStab at Neumann degree 0--3. Its table$^1$ GMRES and table$^0$ GMRES eigenvalues equal the
 $r = 6$ ADF-on and ADF-off runs above ($|\Delta k| =$ \contrastKMatch{} and
 \contrastKMatchOff), so the stored record still describes the current code.
 
@@ -156,7 +195,9 @@ island3 ($k_{\rm ref} = \krefislandThree$, \fineislandThree{} cells):
 \section*{Reproducibility}
 
 Fresh data computed on \runDate{} at commit \code{\runCommit} (CPU, one
-thread). The $s = 2$--16 colorset and the factor-contrast records are the
+thread); Bernal ladder $r = 7$--\berLadderMax{} on \berLadderDate{}
+(\code{python run\_bernal\_ladder.py <r> [tight]}, one refinement per call,
+\code{data/bernal\_ladder/}; about 1.4~h of CPU in all). The $s = 2$--16 colorset and the factor-contrast records are the
 stored CPU runs in \code{benchmark-results/adf-gh200/} (no GPU numbers exist
 yet). From this directory: \code{make data} reruns the cases (a few minutes),
 \code{make} rebuilds figures, tables and this PDF. The test table comes from

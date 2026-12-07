@@ -75,10 +75,10 @@ make PYTHON=python                   # figures, tables, data/summary.json, PDF
 
 \paragraph{Checks in the test suite.}
 \begin{itemize}
-\item \code{tests/validation/test\_femffusion\_equivalence.py}: \garnet's
+\item \code{tests/benchmarks/test\_femffusion\_equivalence.py}: \garnet's
   IAEA-3D and Langenbuch builders pose \ffn's example inputs, node by node.
 \item \code{tests/verification/test\_femffusion\_io.py}: the XML writer round
   trip and its kinetics layout.
-\item \code{tests/validation/test\_hpmr.py}: the hex-homogenized drum option
+\item \code{tests/benchmarks/test\_hpmr.py}: the hex-homogenized drum option
   (\code{absorber="smeared"}).
 \end{itemize}

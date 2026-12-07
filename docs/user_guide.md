@@ -226,6 +226,22 @@ model API guide. The absorber area fraction of
 each triangle is computed exactly; `samples` is accepted for compatibility and
 ignored.
 
+**Mesh for worth curves and drum transients: refine ≥ 12 in the drum cells.**
+The exact area fraction keeps the absorber area right, but each cell the arc
+cuts holds a linear volume mix of the near-black absorber, which misses its
+self-shielding. How much is missed depends on how the arc sits in the cut
+cells, so `k` carries an angular ripple as the drum turns. On the 2-D HP-MR
+core (polar drums) the ripple, RMS / max, is 25 / 57 pcm at refine 4,
+18 / 50 at refine 6, 12 / 32 at refine 8 and 1.8 / 4.7 pcm at refine 12
+(2026-12-04). It grows with absorber strength. Flux-weighted mixing only
+halves it. For drum-worth curves, differential worths and drum transients,
+use refine ≥ 12, or refine only the drum band with
+`lattice.build_mesh(levels=...)` so that `refine * 2**levels >= 12` (for
+example refine 6 with `levels=1`, or refine 4 with `levels=2`; this gives the
+same drum-cell size, but its ripple was not measured separately). Below that,
+a transient that rotates the drums sees the ripple as a spurious reactivity
+oscillation.
+
 ## 3. Run steady and adjoint calculations
 
 ```python
@@ -528,7 +544,7 @@ This solves the same analytically precursor-eliminated implicit BDF step as one
 matrix-free block system using flexible GMRES. On 11-group 2-D HP-MR CPU
 gates it reduced a tightly converged step by 2.5--3.3x. The default remains
 `step_solver="fixed-point"`: the direct method still needs GPU memory and
-throughput validation, is diffusion-only, and should be compared with the
+throughput measurements, is diffusion-only, and should be compared with the
 default on a short representative interval before production use. Its
 `step_iterations` and coupled `neutron_outer_iterations` count FGMRES applies,
 not fission-source sweeps.
@@ -568,9 +584,20 @@ BDF order ramps up as accepted history becomes available. A restart time is
 a step end that belongs to the old segment: the callback must return the
 pre-event state there. Flux and precursor history is discarded before the
 step *leaving* it, which uses BDF1. Use restarts at discontinuous
-material/control frames and feedback-law corners. With constant widths,
-BDF3–6 converge only at second order because the startup steps run at full
-width; see the [transient guide](transient_api.md#time-steps-events-and-adaptive-bdf).
+material/control frames and feedback-law corners. With constant widths (the
+default `bdf_startup="uniform"`), BDF3–6 converge only at second order,
+because the BDF1, BDF2, ... startup steps run at full width; on the smooth
+kinetics ramp of `tests/verification/test_kinetics_reference.py` the
+observed orders tend to 2.0 for BDF3, BDF4, BDF5 and BDF6 alike, with the
+same error at 640 steps (7.6–7.9e-8 relative). `bdf_startup="graded"` (with a
+scalar `dt`) starts each smooth segment with short, growing steps and
+restores the full order for BDF3 and BDF4 (observed 2.97 and 4.19), at the
+cost of 8–17 extra steps. It is **refused for BDF5 and BDF6**
+(`ValueError`): their variable-step formulas diverge on growing steps. So
+fixed-step BDF5/6 are second-order methods in practice; for higher order
+use graded BDF3/4, or the adaptive controller below, which grades by its
+error control. See the
+[transient guide](transient_api.md#time-steps-events-and-adaptive-bdf).
 BDF3--6 are A(alpha)-stable, not A-stable, so they require a stability and
 time-step convergence comparison for the intended transient. Explicit step
 schedules remain the deterministic production path. An experimental adaptive
@@ -885,8 +912,10 @@ using a new design for engineering conclusions:
 8. Compare CPU and GPU results for one reduced case before a long production
    campaign.
 
-The repository separates exact verification tests from published benchmark
-validation in `tests/verification/` and `tests/validation/`.
+The repository separates exact verification tests (`tests/verification/`),
+code-to-code and analytic benchmark verification (`tests/benchmarks/`), and
+validation against Monte Carlo or experiment (`tests/validation/`); see
+[the test layout](../tests/README.md).
 
 ## Complete examples
 

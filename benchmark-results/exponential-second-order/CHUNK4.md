@@ -93,7 +93,11 @@ needed for physical frequency estimates and finite physical-state histories.
 
 The [focused verification record](chunk4-verification.xml) has 259 passes.
 The [default CPU record](chunk4-cpu.xml) has 801 passes, 12 skips and one
-example subprocess import failure from an uninstalled checkout. The
+example subprocess import failure from an uninstalled checkout
+(`test_cross_example_import_works_from_documented_entry_point`: an
+AssertionError on the return code of `examples/hpmr_adaptive_coupled_benchmark.py
+--help`, whose traceback is `ModuleNotFoundError: No module named 'garnet'`;
+not a timeout, unlike the checkpoint-8 failure of the same test). The
 [four-check example retest](chunk4-examples-verification.xml) passes with the
 absolute checkout path in `PYTHONPATH`, giving 802 distinct passing CPU
 checks across both records. Ten slow cases were excluded. The

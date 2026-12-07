@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{BIBLIS-2D and IAEA-3D}
+\vvheader{GARNET verification}{BIBLIS-2D and IAEA-3D}
 \input{tables/numbers}
 
 \title{\textbf{BIBLIS-2D and IAEA-3D Diffusion Benchmarks}\\
@@ -56,7 +56,7 @@
 Core & 17$\times$17 lattice of 23.1226~cm assemblies, octagonal, 8 two-group compositions & 17$\times$17$\times$19 lattice of 20~cm nodes, 5 compositions, partially inserted rods \\
 Boundary & vacuum (Marshak) & albedo 0.4695 on all faces \\
 $k$ reference & published 1.02511 (PANIC analytic nodal, $4\times4$ nodes per assembly; Cherezov et al., Ann.\ Nucl.\ Energy 206 (2024) 110575, Sec.~3.1.1). With FEMFFUSION's data: FEMFFUSION FE3 Richardson limit 1.025258 $\pm 0.5$ pcm & FEMFFUSION FE3 limit 1.0290729 $\pm 0.1$ pcm; published 1.02903 (ANL-7416 Suppl.~2) \\
-Power reference & published PANIC assembly powers, 193 fuel assemblies, 3 decimals (Cherezov et al.\ 2024, Fig.~2; \code{biblis.ASSEMBLY\_POWER\_PUBLISHED}) & FEMFFUSION FE3 node power map (\code{garnet-vs-femffusion/data/reference/iaea3d.json}) \\
+Power reference & published PANIC assembly powers, 193 fuel assemblies, 3 decimals (Cherezov et al.\ 2024, Fig.~2; \code{biblis.ASSEMBLY\_POWER\_PUBLISHED}) & FEMFFUSION FE3 node power map (\path{garnet-vs-femffusion/data/reference/iaea3d.json}) \\
 Mesh & $r\times r$ square cells per assembly & $r^3$ cubes per node \\
 \hline
 \end{tabular}
@@ -143,7 +143,7 @@ top of the commit above, the IAEA data are from the earlier run of the same
 day); \code{make} rebuilds this PDF. The IAEA rows with $r \ge 6$ are the
 GH200 records of \code{../garnet-vs-femffusion/data/perf/}
 (\code{244314-*-gpu-steady}, \code{246226-*-gpu-iaea-fine}; tolerance
-$10^{-7}$). Test: \code{tests/validation/test\_biblis\_iaea.py}; builders and
+$10^{-7}$). Test: \code{tests/benchmarks/test\_biblis\_iaea.py}; builders and
 constants: \code{garnet/benchmarks/biblis.py}, \code{iaea.py}.
 
 \end{document}

@@ -62,7 +62,7 @@ for n in sorted(ref_bl):
     rows.append([f"Brantley--Larsen ${n}^2$", f"{k0:.7f}", f"{ref_bl[n][-1]:.5f} (0.5 s)"])
 for r in sorted(ref_bb):
     k0 = next(x["k0"] for x in BB["runs"] if x["r"] == r)
-    rows.append([f"BIBLIS ${17 * r}^2$", f"{k0:.7f}", f"{ref_bb[r][-1]:.5f} (0.2 s)"])
+    rows.append([f"BIBLIS ${17 * r}^2$ (FEMFFUSION data)", f"{k0:.7f}", f"{ref_bb[r][-1]:.5f} (0.2 s)"])
 R.table("ref.tex", "|l|r|r|", ["case", "$k_0$", "reference $P(t_{\\rm end})$"], rows)
 
 # post-O13 re-measurement from the step-convergence record

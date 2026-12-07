@@ -5,7 +5,7 @@
 Sections (default: all): formulation hpmr sphdf table snhom. Each writes
 data/<section>.json. The cases are those of tests/verification/test_sph.py,
 test_sph_df.py, test_sphdf_table.py, test_hpmr_sn_homogenization.py and
-tests/validation/test_hpmr_sph.py, test_hpmr_sph_reference_families.py,
+tests/benchmarks/test_hpmr_sph.py, test_hpmr_sph_reference_families.py,
 rerun to record the numbers the assertions only bound.
 """
 
@@ -193,28 +193,38 @@ def hpmr():
     tight = dict(tol_k=1e-9, tol_source=1e-8)
     fams = dict(SP3=TriSP3EigenSolver, SDP1=TriSDP1EigenSolver, SDP2=TriSDP2EigenSolver)
     rows = []
-    for refine, angle in ((4, 0.0), (4, 180.0), (8, 0.0)):
-        p = build_hpmr2d(refine=refine, drum_angle_deg=angle, absorber="raster")
+    # polar (exact-area) absorber as in the tests since 2026-12-04; all three reference
+    # families at refine 4, SP3 alone for the mesh ladder 6/8/12 (factors not mesh-converged)
+    cases = [(4, 0.0), (4, 180.0)] + [(r, a) for r in (6, 8, 12) for a in (0.0, 180.0)]
+    for refine, angle in cases:
+        p = build_hpmr2d(refine=refine, drum_angle_deg=angle, absorber="polar")
         common = dict(active=p.active, mask_bc=p.mask_bc)
+        # exact-area arc: volume-mixed into the drum cells; the mix must reach the solvers, the
+        # homogenization and the region averages (as in tests/benchmarks/test_hpmr_sph.py)
+        mix = dict(mix_material=p.mix_material, mix_weight=p.mix_weight)
+        dV = p.grid.cell_volume
         with vv.Timer() as td:
             dif = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, device="cpu",
-                                          **common).solve(**tight)
+                                          **common, **mix).solve(**tight)
         for fam, cls in fams.items():
-            if refine == 8 and fam != "SP3":
+            if refine != 4 and fam != "SP3":
                 continue
             with vv.Timer() as tr:
-                ref = cls(p.grid, p.materials, p.material_map, device="cpu", **common).solve(**tight)
+                ref = cls(p.grid, p.materials, p.material_map, device="cpu", **common,
+                          **mix).solve(**tight)
             region = p.material_map
             hm, rflux, _ = flux_weighted_homogenize(ref.flux_numpy, p.materials, p.material_map, region,
-                                                    cell_volume=p.grid.cell_volume)
+                                                    cell_volume=dV, **mix)
 
             def coarse(materials):
-                r = TriDiffusionEigenSolver(p.grid, materials, region, device="cpu", **common).solve(**tight)
-                return region_average(r.flux_numpy, region), r.k_eff
+                r = TriDiffusionEigenSolver(p.grid, materials, region, device="cpu", **common,
+                                            **mix).solve(**tight)
+                return region_average(r.flux_numpy, region, cell_volume=dV, **mix), r.k_eff
             with vv.Timer() as ts_:
                 out = sph_correct(hm, region, rflux, coarse, normalization="none", k_ref=ref.k_eff,
                                   sph_regions=np.isin(np.arange(len(hm)), interior), tol=1e-7)
-            rows.append(dict(refine=refine, angle=angle, family=fam, cells=int(p.active.sum()),
+            rows.append(dict(refine=refine, angle=angle, family=fam, absorber="polar",
+                             cells=int(p.active.sum()),
                              k_diff=dif.k_eff, seconds_diff=td.s, seconds_ref=tr.s, seconds_sph=ts_.s,
                              **res(out, ref.k_eff), err_diff_pcm=(dif.k_eff - ref.k_eff) * PCM))
             print(f"  r={refine} a={angle} {fam}: diff {rows[-1]['err_diff_pcm']:+.1f} sph "

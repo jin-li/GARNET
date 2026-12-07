@@ -15,4 +15,4 @@ make data PYTHON=python   # rerun BIBLIS (r <= 32) and IAEA (r <= 4) on CPU, a f
 # one family only: OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py biblis   (~1 min)
 ```
 
-Test covered: `tests/validation/test_biblis_iaea.py`.
+Test covered: `tests/benchmarks/test_biblis_iaea.py`.

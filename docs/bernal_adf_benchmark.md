@@ -106,6 +106,12 @@ is `1e5 * (k - 1.040374) / 1.040374`, using the paper's VALKIN eigenvalue:
 | 3 | 1.04038881 | 1.03894315 | −137.5 |
 | 4 | 1.04049314 | 1.03881018 | −150.3 |
 
+Mesh ladder to r = 16 (2026-12-05, still on the provisional map, so
+provisional): k is monotone past r = 4 and converges at an observed order
+rising towards 2; Richardson limits ADF off +128 to +130 pcm, ADF on −90 to
+−88 pcm, ADF worth about −218 pcm, with Δ = 1e5 (k − 1.040374) absolute.
+Details: `benchmark-results/vv-adf-equivalence` (README, PDF, `run_bernal_ladder.py`).
+
 All eight relative algebraic residuals were below 8e-9. With the alternative
 axial-factor assumption, ADF-on k was 1.04902609, 1.04016349, 1.03887937,
 and 1.03870288 respectively. The prior four-level interpretation of the

@@ -1,0 +1,13 @@
+staged: 2026-12-04T13:13:43+01:00 by poncet_m on login001
+source: /data/user/poncet_m/GARNET
+commit: 97b1fa68ce7af049b706ef4913b0d51e475359f9 2026-12-04 13:10:21 +0100 Plan: expand the high-level model API to the solver capabilities
+
+# git status --short
+ M benchmark-results/vv-common/REVIEW_QUEUE.md
+?? benchmark-results/takeda-2d1d-mpact/
+?? claude-memory/
+?? envs/
+
+# git diff --stat HEAD
+ benchmark-results/vv-common/REVIEW_QUEUE.md | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)

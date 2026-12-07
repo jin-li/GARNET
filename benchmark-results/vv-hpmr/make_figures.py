@@ -17,7 +17,8 @@ from vvtools import plt  # noqa: E402
 
 R = vv.Report(__file__)
 J = {n: R.load_json(f"{n}.json") for n in ("absorber", "ladder2d", "worth", "symmetry", "threed",
-                                           "unstructured3d", "localrefine", "assembly", "powermap")
+                                           "unstructured3d", "localrefine", "assembly", "powermap",
+                                           "pinref", "orient", "kumar")
      if (R.data / f"{n}.json").exists()}
 COL = {"raster": vv.C["blue"], "polar": vv.C["red"], "smeared": vv.C["green"]}
 
@@ -234,6 +235,131 @@ R.number("pinMin", f"{pw.min():.3f}")
 R.number("pinTiltMax", f"{100 * max(P['tilt']):.1f}")
 R.number("pinK", f"{P['k']:.5f}")
 R.number("cellKout", f"{PM['cells']['180']['k']:.5f}")
+
+# ---------------------------------------------------------------- pin powers vs S_N
+if "pinref" in J:
+    PR = J["pinref"]
+    labels = dict(bare_unity="bare fuel compact as fuel, unity form",
+                  flat_unity="flat-mix fuel, unity form",
+                  flat_lattice="flat-mix fuel, S$_N$ lattice form (\\textbf{tested})",
+                  flat_ownership="flat-mix fuel, \\code{pin\\_powers} form")
+    rows = []
+    for key, lab in labels.items():
+        row = [lab]
+        for a in ("180", "0"):
+            m = PR["angles"][a]["models"][key]
+            row += [f"{100 * m['rms']:.1f}", f"{100 * m['max']:.0f}", f"{100 * m['peak']:.1f}",
+                    f"{100 * m['assembly']:.1f}"]
+        rows.append(row)
+    brow = ["test bound"]
+    for a in ("180", "0"):
+        b = PR["bounds"][a]
+        brow += [f"{100 * b['rms']:.1f}", f"{100 * b['max']:.0f}", f"{100 * b['peak']:.1f}",
+                 f"{100 * b['assembly']:.1f}"]
+    rows.append(brow)
+    R.table("pinref.tex", "|l|r|r|r|r|r|r|r|r|",
+            ["model (refine 4, diffusion, no SPH)", "RMS", "max", "peak", "asm.",
+             "RMS", "max", "peak", "asm."], rows, size="\\footnotesize")
+    for a, tag in (("180", "Out"), ("0", "In")):
+        A = PR["angles"][a]
+        m = A["models"]["flat_lattice"]
+        R.number(f"pr{tag}Rms", f"{100 * m['rms']:.1f}")
+        R.number(f"pr{tag}Max", f"{100 * m['max']:.0f}")
+        R.number(f"pr{tag}Peak", vv.sf(100 * (A["garnet"][A["peak_pin"]] / A["ref"][A["peak_pin"]] - 1), 1))
+        R.number(f"pr{tag}Asm", f"{100 * m['assembly']:.1f}")
+        R.number(f"pr{tag}Kref", f"{A['k_ref']:.5f}")
+        R.number(f"pr{tag}Kflat", f"{A['k_flat']:.5f}")
+        R.number(f"pr{tag}RefPeak", f"{max(A['ref']):.3f}")
+        R.number(f"pr{tag}RefMin", f"{min(A['ref']):.3f}")
+        bu = A["models"]["bare_unity"]
+        R.number(f"pr{tag}BareRms", f"{100 * bu['rms']:.1f}")
+        R.number(f"pr{tag}BareAsm", f"{100 * bu['assembly']:.0f}")
+        R.number(f"pr{tag}UnityRms", f"{100 * A['models']['flat_unity']['rms']:.2f}")
+        R.number(f"pr{tag}UnityPeak", f"{100 * A['models']['flat_unity']['peak']:.1f}")
+        R.number(f"pr{tag}OwnRms", f"{100 * A['models']['flat_ownership']['rms']:.1f}")
+    form = np.array(PR["form"])
+    R.number("prFormMin", f"{form.min():.3f}")
+    R.number("prFormMax", f"{form.max():.3f}")
+    own = np.array(PR["ownership"])
+    R.number("prOwnMin", f"{own.min():.2f}")
+    R.number("prOwnMax", f"{own.max():.2f}")
+
+    fig, axs = plt.subplots(2, 2, figsize=(8.6, 7.6))
+    for row, (a, title, lim) in enumerate((("180", "drums out (180$^\\circ$)", 15.0),
+                                           ("0", "drums in (0$^\\circ$)", 60.0))):
+        A = PR["angles"][a]
+        xy = np.array(A["xy"])
+        ref = np.array(A["ref"])
+        err = 100 * (np.array(A["garnet"]) / ref - 1)
+        sc = axs[row, 0].scatter(xy[:, 0], xy[:, 1], c=ref, s=5.0, cmap="Purples", vmin=0,
+                                 linewidths=0)
+        fig.colorbar(sc, ax=axs[row, 0], shrink=0.8, label="S$_N$ pin power / mean")
+        axs[row, 0].set_title(f"S$_N$ reference, {title}, $k$ = {A['k_ref']:.5f}", fontsize=8.5)
+        sc = axs[row, 1].scatter(xy[:, 0], xy[:, 1], c=err, s=5.0, cmap="RdBu_r", vmin=-lim, vmax=lim,
+                                 linewidths=0)
+        fig.colorbar(sc, ax=axs[row, 1], shrink=0.8, extend="both",
+                     label="GARNET / S$_N$ $-$ 1 (%)")
+        pk = A["peak_pin"]
+        axs[row, 1].plot(*xy[pk], "o", mfc="none", mec="k", ms=7, mew=0.8)
+        axs[row, 1].set_title(f"reconstruction error, {title}: RMS {np.sqrt((err ** 2).mean()):.1f}%",
+                              fontsize=8.5)
+        for ax in axs[row]:
+            ax.set(aspect="equal", xticks=[], yticks=[])
+            ax.grid(False)
+    R.save_fig(fig, "pinref_maps")
+
+# ---------------------------------------------------------------- orientation (asym1)
+if "orient" in J:
+    O = J["orient"]
+    labels = {"model": "reconstruction (tested)", "mirrored sampling": "sampled at $(-x, y)$",
+              "pin vector reversed": "pin vector reversed",
+              "pins reversed within assemblies": "pins reversed in each assembly",
+              "form pin order reversed": "form function's pin order reversed"}
+    rows = []
+    for key, lab in labels.items():
+        row = [lab]
+        for st, rn in (("180", "sn"), ("0", "sn"), ("asym1", "diffusion")):
+            m = O["states"][st]["models"][f"{rn}:{key}"]
+            row += [f"{100 * m['rms']:.1f}", f"{100 * m['max']:.0f}"]
+        rows.append(row)
+    b = O["bounds"]
+    rows.append(["test bound (asym1)", "", "", "", "", f"{100 * b['rms']:.1f}", f"{100 * b['max']:.0f}"])
+    R.table("orient.tex", "|l|r|r|r|r|r|r|",
+            ["pin map", "RMS", "max", "RMS", "max", "RMS", "max"], rows, size="\\footnotesize")
+    for st, tag in (("180", "Out"), ("0", "In")):
+        m = O["states"][st]["diffusion_vs_sn"]
+        R.number(f"or{tag}DiffRms", f"{100 * m['rms']:.1f}")
+        R.number(f"or{tag}DiffMax", f"{100 * m['max']:.0f}")
+        m = O["states"][st]["models"]["diffusion:model"]
+        R.number(f"or{tag}ModelDiffRms", f"{100 * m['rms']:.1f}")
+    m = O["states"]["asym1"]["models"]["diffusion:model"]
+    R.number("orAsymRms", f"{100 * m['rms']:.1f}")
+    R.number("orAsymMax", f"{100 * m['max']:.0f}")
+    R.number("orAsymK", f"{O['states']['asym1']['k_diffusion_ref']:.5f}")
+
+# ---------------------------------------------------------------- Kumar form functions + SPH
+if "kumar" in J:
+    K = J["kumar"]
+    rows = []
+    for a, lab in (("180", "drums out"), ("0", "drums in")):
+        A = K["angles"][a]
+        hb, ub = K["holdout_bounds"][a], K["unity_bounds"][a]
+        rows.append([lab, vv.e(abs(A["dk"]), 0),
+                     f"{100 * A['floor'][0]:.2f} / {100 * A['floor'][1]:.2f}",
+                     f"{100 * A['holdout'][0]:.2f} / {100 * A['holdout'][1]:.2f}",
+                     f"{100 * hb[0]:.2f} / {100 * hb[1]:.2f}",
+                     f"{100 * A['unity'][0]:.1f} / {100 * A['unity'][1]:.0f} / {100 * A['unity'][2]:.2f}",
+                     f"{100 * ub[0]:.1f} / {100 * ub[1]:.0f} / {100 * ub[2]:.2f}"])
+    R.table("kumar.tex", "|l|r|r|r|r|r|r|",
+            ["state", "$|\\Delta k|$", "ref. asym.", "hold-out", "bound", "$f=1$", "bound"],
+            rows, size="\\footnotesize")
+    for a, tag in (("180", "Out"), ("0", "In")):
+        R.number(f"ku{tag}HoldRms", f"{100 * K['angles'][a]['holdout'][0]:.2f}")
+    rows = []
+    for b in next(iter(K["angles"].values()))["broken"]:
+        rows.append([b] + [f"{K['angles'][a]['broken'][b][0]:.1f}" for a in ("180", "0")])
+    R.table("kumar_broken.tex", "|l|r|r|", ["defect", "worst ratio, out", "worst ratio, in"],
+            rows, size="\\footnotesize")
 
 prov = J["ladder2d"]["provenance"]
 R.number("runDate", prov["date"][:10])

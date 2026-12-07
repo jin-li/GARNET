@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{ANL-7416 Problem 8-A1 (r-z kinetics)}
+\vvheader{GARNET verification}{ANL-7416 Problem 8-A1 (r-z kinetics)}
 \input{tables/numbers}
 
 \title{\textbf{ANL-7416 Benchmark Problem 8-A1}\\
@@ -64,7 +64,12 @@ the book's solutions). Right: frozen ramp worth; the book's vertex scheme
 Deviation from Exhibit A in \%, backward Euler, $\Delta t = 0.02$~s:
 
 \tablefile{exhibit_a.tex}
-{\small $^*$refine 8: trace recorded in \code{garnet/benchmarks/anl\_bss8.py}, not recomputed here.}
+{\small $^*$refine 8 (53~760 cells): recomputed \rEightDate{} by \code{run\_refine8.py}
+(commit \code{\rEightCommit}, \rEightWall~min on 2 CPU threads, \rEightInner{} inner iterations);
+it agrees with the trace previously quoted from \code{garnet/benchmarks/anl\_bss8.py} to
+\rEightMaxDiff{} in $P/P_0$ at every Exhibit A time:}
+
+\tablefile{refine8.tex}
 
 \fig{power.pdf}{0.98}{Left: relative power. Right: deviation from Exhibit A.
 The vertex-centred re-derivation on the book's mesh (grey) follows the book;
@@ -98,8 +103,9 @@ converged worth exceeds the book scheme's.}{fig:power}
   and \garnet{} sample $P(1)$ with the full ramp applied. The Exhibit A
   digits have not been checked against a scan (ANL-7416 Suppl.~2 is
   distributed only by RSICC, package MIS-004).
-\item The refine-8 FV trace is quoted from the benchmark module docstring;
-  it was not recomputed for this report (too slow on a shared CPU thread).
+\item The refine-8 FV trace, quoted from the benchmark module comment in
+  the first edition, was recomputed on \rEightDate{} (\code{data/transient-refine8.json});
+  it reproduces the quoted values to \rEightMaxDiff{} in $P/P_0$.
 \item The unit test's band against Exhibit A is $\pm 13$\pct{}; its tight
   check is a $\pm 1$\pct{} regression pin on \garnet's own refine-2 value
   ($P(4) = 2.979$), which guards against change but not against a common
@@ -109,9 +115,11 @@ converged worth exceeds the book scheme's.}{fig:power}
 \section*{Reproducibility}
 
 Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread, shared
-host; times are indicative). \code{make data} reruns all cases, \code{make}
+host; times are indicative); the refine-8 transient on \rEightDate{} at commit
+\code{\rEightCommit} by \code{run\_refine8.py} (2 threads, separate from
+\code{make data}). \code{make data} reruns all cases, \code{make}
 rebuilds this PDF from \code{data/}. The vertex-centred scheme is
 \code{dev-refs/anl8a1\_vertex\_scheme.py}. Unit tests covered:
-\code{tests/validation/test\_anl7416\_8a1.py}.
+\code{tests/benchmarks/test\_anl7416\_8a1.py}.
 
 \end{document}

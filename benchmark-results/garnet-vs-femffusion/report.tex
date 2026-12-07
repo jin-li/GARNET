@@ -5,8 +5,11 @@
 \usepackage{longtable}
 \usepackage{tabularx}
 \usepackage{url}
-\usepackage{xcolor}
-\usepackage[hidelinks]{hyperref}
+% xcolor is missing from some local TeX installations; color.sty covers the one use.
+\IfFileExists{xcolor.sty}{\usepackage{xcolor}}{\usepackage{color}}
+% hyperref needs etoolbox.sty, which some local TeX installations lack; load it
+% only where it can load (the cluster has it). Links are the only difference.
+\IfFileExists{etoolbox.sty}{\usepackage[hidelinks]{hyperref}}{\usepackage{url}}
 \renewcommand{\UrlBreaks}{\do\/\do\_\do\.}
 
 % The node's TeX installation has no geometry/booktabs/caption packages.

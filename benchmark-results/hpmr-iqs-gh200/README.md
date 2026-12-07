@@ -3,14 +3,181 @@
 # Guarded adaptive IQS on GH200
 
 Decision date: 2026-08-20. Re-checked 2026-10-29/30 under the
-predictor–corrector IQS (audit item O3), with the decision unchanged.
+predictor–corrector IQS (audit item O3), and rerun on 2026-12-04 after the
+O12 and step-target fixes, with a converged reference (V&V review item 6).
+The decision is unchanged.
 
 Decision: **guarded adaptive IQS is the preferred method for production HP-MR
 coupled transients**, with the `0.002/0.01/0.02` guard profile.
 Fixed-cadence IQS remains a benchmark/reference mode, and full diffusion
 remains the accuracy reference.
 
-## Re-check under predictor–corrector IQS (2026-10-29, audit O3)
+## Rerun with a converged reference (2026-12-04, V&V item 6)
+
+The 2026-10-29 re-check below predates the O12 fix: its full-diffusion
+reference stalled in three windows (498 flagged steps), and the IQS runs
+used the same unfixed step. This rerun repeats the guarded 0.02 and
+fixed-cadence cases and the full-diffusion reference on code that has both
+fixes, and adds a reference at half the time step to measure the
+reference's own time-step error.
+
+**Settings.** One staged snapshot of `main` at `97b1fa6`, which contains
+O12 and `8832b1f`. `8832b1f` scales the step's amplitude target to the
+delayed source. The only tracked change in the snapshot was
+`benchmark-results/vv-common/REVIEW_QUEUE.md`
+([PROVENANCE.txt](rerun-20261204/PROVENANCE.txt)). Four jobs ran on gh-daily
+with `slurm/stage_and_submit_hpmr_iqs_gh.sh`, all on gpu002 and partly at the
+same time. All four exited with status 0. The workload is the October one: r4/nz20, 11
+groups, drums 90° → 90.345° (+0.309 $) over 1–5 s on 13 tabulated angles,
+`dt 0.05 s`, `dt_thermal 0.5 s`, maximum shape interval 2 s, adjoint every
+5, and 200 s. The references use backward Euler with `--tol-step 1e-8`; the
+IQS cases use the library default of 1e-6 (each record's
+`provenance.tol_step`). `reference-dt0.025` is the same reference at
+`--dt 0.025` to 60 s. The records, `progress.txt` files, logs, `*.done`
+statuses and the two summaries from `tools/assess_hpmr_iqs_guards.py` are in
+[rerun-20261204/](rerun-20261204/). They total 1.5 MB, so nothing was left
+out.
+
+| quantity | guarded 0.02 | fixed cadence | full diffusion | full diffusion |
+|---|---:|---:|---:|---:|
+| Slurm job (gpu002) | 531654 | 531655 | 531653 | 531656 |
+| time step, end | 0.05 s, 200 s | 0.05 s, 200 s | 0.05 s, 200 s | 0.025 s, 60 s |
+| `tol_step` | 1e-6 (default) | 1e-6 (default) | 1e-8 | 1e-8 |
+| transient wall time | 801 s | 410 s | 6,968 s | 4,058 s |
+| shape updates / IQS shape solves | 175 / 163 | 100 / 100 | — | — |
+| adjoint solves | 46 | 21 | — | — |
+| full-diffusion fallbacks | 12 | 0 | — | — |
+| predictor interval rejections | 0 | not guarded | — | — |
+| largest predictor disagreement | 0.66% (34 s) | 6.6% (6 s) | — | — |
+| peak P/P0 | 7.3762 at 37 s | 7.3742 at 37 s | 7.3798 at 37 s | 7.3805 at 37 s |
+| P/P0 at the end | 1.3203 | 1.3210 | 1.3217 | 5.5837 (60 s) |
+| **max error, every step** vs the dt 0.05 reference | **0.103%** (199.55 s) | **8.190%** (4.95 s) | — | 0.88% (4.85 s)† |
+| max error, 10 s samples | 0.103% (200 s) | 1.134% (10 s) | — | 0.126% (10 s) |
+| 2026-10-29 record, every step outside stalls | 0.181% | 8.155% | — | — |
+
+† The dt 0.025 history is compared with the dt 0.05 reference only at the
+step times the two share. The assess tool reports 2.0% at 3.825 s (its
+`max_abs_relative_error_unstalled`). That value is an interpolation
+artefact. The tool interpolates the dt 0.05 history linearly between 3.80 s
+and 3.85 s, which straddles the drum-frame switch at 3.833 s. At 3.825 s
+the dt 0.025 run has not yet seen that switch, so the interpolated value
+already holds half of the switch's prompt jump.
+
+Representative values (every one is an accepted step of both runs):
+
+| time | full diffusion | guarded IQS | error | fixed IQS | error | dt 0.025 s | error |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 s | 1.12605 | 1.12603 | −0.001% | 1.17612 | +4.447% | 1.12569 | −0.032% |
+| 5 s | 1.74609 | 1.74606 | −0.002% | 1.60473 | −8.096% | 1.74377 | −0.133% |
+| 10 s | 2.81548 | 2.81537 | −0.004% | 2.78355 | −1.134% | 2.81193 | −0.126% |
+| 20 s | 5.22596 | 5.22507 | −0.017% | 5.19134 | −0.662% | 5.22063 | −0.102% |
+| 40 s | 7.31808 | 7.31414 | −0.054% | 7.31719 | −0.012% | 7.31983 | +0.024% |
+| 60 s | 5.58063 | 5.57635 | −0.077% | 5.58900 | +0.150% | 5.58371 | +0.055% |
+| 110 s | 2.57976 | 2.57731 | −0.095% | 2.58160 | +0.071% | — | — |
+| 200 s | 1.32166 | 1.32029 | −0.103% | 1.32099 | −0.050% | — | — |
+
+### Findings
+
+- **The decision holds against a converged reference.** At every one of the
+  4,000 steps, guarded IQS stays within 0.103% of full diffusion. It is within
+  0.003% through the drum ramp and 0.036% to 30 s. After that it drifts
+  slowly and monotonically to −0.103% at 200 s. Fixed cadence is 8.19% low at
+  the end of the ramp (4.95 s), still 1.1% low at 10 s, and +0.15% at 63.5 s.
+  October gave 0.181% and 8.155%.
+- **The change since October is in the reference.** The IQS histories barely
+  moved: guarded by at most 2.0e-4 relative (4.85 s, inside the ramp, where
+  the fallbacks run full-diffusion steps), fixed by 1.7e-6. The reference
+  moved by up to 0.21% (at 199.85 s). The October post-peak "drift" of
+  guarded to −0.18% was mostly the stalled reference: at 72 s, the guarded
+  error is now −0.084%, against −0.181% in October.
+- **The comparison is like for like, not absolute.** Guarded, fixed and the
+  reference all run backward Euler at dt 0.05 s with the same 0.5 s feedback
+  splitting, so the errors above are the IQS method error at equal dt. The
+  reference has its own time-step error. Against the dt 0.025 run it reaches
+  0.88% on the first step after a drum-frame switch during the ramp (0.82%
+  at 3.85 s, 0.88% at 4.85 s) and decays within a few steps. It is then
+  0.10–0.15% from 5 to 20 s (0.15% at 14.05 s; 0.126% on the 10 s samples),
+  passes through zero near 35 s, and is +0.05% at 60 s. That is the same
+  size as the guarded method error, so the 0.103% says that guarded IQS
+  reproduces the dt 0.05 full-diffusion answer. It is not a bound on the
+  error against the exact solution. Fixed cadence's 8.2% is far above both.
+- **Cost.** Guarded took 1.95× the fixed-cadence transient time (October:
+  1.98×). Full diffusion at `tol_step` 1e-8 took 8.7× the guarded time. All
+  three ran on gpu002 at overlapping times, so the ratios carry node
+  contention. Every run is 4.4–6.5× faster than in October: the reference
+  took 6,968 s against 45,638 s, with 78,542 fixed-point sweeps against
+  713,805 and a 100× tighter `tol_step`. Guarded took 3,017 IQS sweeps
+  against 45,568. Most of this speed-up is the O12 step fix. Shape solves,
+  adjoints and fallbacks are unchanged (163/46/12, at the same 12 ramp
+  times).
+- **The predictor still does not bind:** its largest disagreement is 0.66%
+  against the 2% tolerance, and nothing was rejected.
+
+### Stall analysis: the flags are false positives
+
+`assess_hpmr_iqs_guards.py` still flags 24 steps of the dt 0.05 reference
+(1 s windows 19–20, 32–33, 40–44 and 165–171 s) and 43 of the dt 0.025 one
+(23–24, 32–34 and 38–44 s). The tool flags any step with |ΔP/P| < 2e-5. These
+steps are genuine plateaus in a staircase history, not unconverged steps:
+
+- **Where the 0.5 s staircase comes from.** It is the thermal feedback, not
+  the drums. `coupled_transient` uses Lie splitting: the cross sections are
+  re-evaluated at each thermal exchange, every `dt_thermal` = 0.5 s (400
+  feedback updates), and held fixed in between. The drums advance in steps
+  too: `hpmr_drum_ramp` returns the nearest of 13 tabulated frames, so the
+  frame changes every 1/3 s. But that happens only during the 1–5 s ramp, and
+  the drums are fixed after 5 s, where every flag sits. Near the peak each
+  feedback update makes a prompt drop of |ΔP/P| ≈ 3.4e-3 on the first
+  step after the exchange (2.8e-3 at dt 0.025). Then the delayed-neutron
+  response decays smoothly, and its per-step change crosses zero
+  (−1.5e-4, −1.6e-5, +1.8e-5, +3.2e-5 at 42.15–42.30 s).
+- **Same pattern at both time steps.** At dt 0.025 the per-step change is
+  about half as large, so more steps fall under the fixed 2e-5 threshold. That
+  is why the halved-dt run has more flags (43) and a longer run of them (14
+  steps). In the tail (165–171 s) the flagged step is always the first step
+  after an exchange. There the positive feedback jump of a cooling core
+  almost cancels the −3.6e-4 per-step decline.
+- **Unlike the October stalls.** Those were runs of steps accepted
+  unchanged, the O12 defect: 79 of the 498 flagged steps had exactly zero
+  change and 451 were below 1e-6. Of the rerun's flagged steps none is zero,
+  and 1 of 24 (dt 0.05) and 2 of 43 (dt 0.025) are below 1e-6. Those few are
+  the smooth zero crossings. The zero-change steps of the October reference
+  also sit right after the feedback prompt jumps (figure `rerun_staircase`).
+  So the tool's test was not changed to ignore plateaus after a jump, because
+  that would also hide real O12 stalls. Its docstring now records the
+  false-positive mode instead, and its output is unchanged.
+
+| full-diffusion history | flagged | exactly 0 | < 1e-6 | longest run | first step after exchange | smallest \|ΔP/P\| |
+|---|---:|---:|---:|---:|---:|---:|
+| 2026-10-29, dt 0.05 s, `tol_step` 1e-6 | 498 | 79 | 451 | 8 | 42 | 0 |
+| 2026-12-04, dt 0.05 s, `tol_step` 1e-8 | 24 | 0 | 1 | 5 | 12 | 2.2e-7 |
+| 2026-12-04, dt 0.025 s (to 60 s) | 43 | 0 | 2 | 14 | 0 | 4.9e-7 |
+
+The tool leaves its flagged 1 s windows out of the "unstalled" error. Here
+that changes nothing: the every-step maxima above include those windows and
+equal the tool's values.
+
+### Decision (kept)
+
+Guarded adaptive IQS with `0.002/0.01/0.02` stays the production HP-MR
+method, and `iqs_predictor_tol = 0.02` stays. Against a converged reference
+at equal dt its maximum error is 0.103%, against 8.19% for fixed cadence, at
+1.95× the fixed-cadence cost. The guarded error is now the same size as
+the reference's own time-step error after the ramp (0.10–0.15%, measured to
+60 s).
+
+### Reproduce
+
+```bash
+bash slurm/stage_and_submit_hpmr_iqs_gh.sh   # reference, guarded-0.02, fixed, reference-dt0.025
+python tools/assess_hpmr_iqs_guards.py \
+    benchmark-results/hpmr-iqs-gh200/rerun-20261204 --sample 1   # or --sample 10
+```
+
+## Re-check under predictor–corrector IQS (2026-10-29, audit O3) — superseded
+
+*Superseded by the 2026-12-04 rerun above: this reference and these IQS runs
+predate the O12 fix. Kept as the record of that date.*
 
 The 2026-10-29 audit made IQS a predictor–corrector: each shape interval is
 replayed, and `iqs_predictor_tol` now rejects the current interval instead of
@@ -61,18 +228,21 @@ Representative values (guarded 0.02; the 0.005 and 0.01 runs agree with it to
 
 | time | full diffusion | guarded IQS | guarded error | fixed IQS | fixed error |
 |---:|---:|---:|---:|---:|---:|
-| 1 s | 1.00000 | 1.00000 | 0.000% | 1.01142 | +1.142% |
+| 1 s* | 1.00000 | 1.00000 | 0.000% | 1.01142 | +1.142% |
 | 3 s | 1.12574 | 1.12605 | +0.028% | 1.17612 | +4.475% |
 | 5 s | 1.74538 | 1.74613 | +0.043% | 1.60473 | −8.059% |
 | 10 s | 2.81328 | 2.81544 | +0.077% | 2.78354 | −1.057% |
 | 20 s | 5.22037 | 5.22513 | +0.091% | 5.19134 | −0.556% |
-| 40 s | 7.31198 | 7.31413 | +0.029% | 7.31720 | +0.071% |
+| 40 s* | 7.31198 | 7.31413 | +0.029% | 7.31720 | +0.071% |
 | 60 s | 5.58607 | 5.57632 | −0.174% | 5.58900 | +0.052% |
 | 110 s | 2.58163 | 2.57731 | −0.168% | 2.58160 | −0.001% |
 | 160 s | 1.61852 | 1.61605 | −0.152% | 1.61767 | −0.053% |
 | 200 s* | 1.32411 | 1.32029 | −0.288% | 1.32099 | −0.235% |
 
-\* Inside a window where the reference stalls.
+\* Inside a window where the October reference stalls (1–2 s, 31–50 s,
+165–200 s; see [Reference reliability](#reference-reliability)): 1 s, 40 s
+and 200 s. The 2026-12-04 rerun above has no such stalls (its remaining
+flags are false positives, see its stall analysis) and replaces these rows.
 
 ### Findings
 

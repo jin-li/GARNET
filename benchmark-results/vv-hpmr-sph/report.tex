@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET verification and validation}{SPH equivalence}
+\vvheader{GARNET verification}{SPH equivalence}
 \input{tables/numbers}
 
 \title{\textbf{Superhomogenization (SPH) Equivalence}\\
@@ -28,12 +28,14 @@
   factors moves $k$ by \gaugeDirMax~pcm; with the pre-audit $\tilde D = D/\mu$
   by up to \gaugeInvMax~pcm.
 \item \textbf{HP-MR, three transport references} (SP$_3$, SDP$_1$, SDP$_2$):
-  uncorrected diffusion is \diffGapMin--\diffGapMax~pcm below the reference
-  with the drums inserted (refine 4 and 8) and \diffOutMin--\diffOutMax~pcm above it with the
-  drums out; SPH closes the gap to \sphGapMax~pcm in every case. The B$_4$C thermal factor is
-  \muThMin--\muThMax{} across families (spread \muSpread). The other corrected factors
-  stay within \otherInMax{} of 1 with the drums in (the tested state) but
-  reach \otherOutMax{} with the drums out, beyond the tests' 0.1 bound.
+  exact-area (polar) drum absorber. Uncorrected diffusion is \diffGapMin--\diffGapMax~pcm
+  below the reference with the drums inserted (refine 4--12) and \diffOutMin--\diffOutMax~pcm
+  above it with the drums out; SPH closes the gap to \sphGapMax~pcm in every case. At refine 4
+  the B$_4$C thermal factor is \muThMin--\muThMax{} across families (spread \muSpread); the
+  other corrected factors stay within \otherInMax{} of 1 drums in and \otherOutMax{} drums out
+  (the tests bound them relative to the fuel factor, both states).
+\item \textbf{Tri-S$_N$ assembly homogenization} (refine 4, the input of the assembly-level
+  SPH workflow): $k_\infty = \snKinf$ (\snSec~s on one CPU core).
 \item \textbf{SPH-DF} (boundary discontinuity factors) reproduces $k$, zone
   rates and boundary leakages of a pin-resolved HP-MR where flux-volume SPH is
   \dfFv~pcm off.
@@ -55,13 +57,17 @@ The JFNK and Newton fixed-$k$ solutions agree to \jfnkDiff{} in every factor.
 
 \section{HP-MR: SPH folding transport into diffusion}
 
-2-D HP-MR, centroid-raster drums, placeholder 2-group data. One SPH region per
-material; fuel, central cell, drum Be and B$_4$C corrected; Be reflector
+2-D HP-MR, exact-area (polar) drum absorber volume-mixed into the drum cells (the mix goes
+to every solve, the homogenization and the region averages), placeholder 2-group data. Refine 4
+with all three references, SP$_3$ alone at refine 6/8/12. One SPH region per
+material (the mixed arc
+fraction counts as B$_4$C); fuel, central cell, drum Be and B$_4$C corrected; Be reflector
 (vacuum face) and void uncorrected; fixed $k$, no normalization; tolerance
 $10^{-7}$.
 \tablefile{hpmr.tex}
 
-\fig{hpmr_factors.pdf}{0.85}{SPH factors minus one for the corrected materials.
+\fig{hpmr_factors.pdf}{1.0}{Left: SPH factors minus one for the corrected materials at refine 4.
+Right: the B$_4$C thermal factor against refine (SP$_3$ reference): not mesh-converged.
 The correction sits in the thermal B$_4$C factor: diffusion over-absorbs in
 the near-black arc.}{fig:hpmrmu}
 
@@ -103,19 +109,18 @@ power of the step (\tabRampEnd{} against \tabStepEnd).}{fig:tab}
   \code{normalization="none"} the eigenvalue is an input; the HP-MR tests'
   ``SPH $\Delta k < 0.1$~pcm'' only confirms convergence. The informative
   checks are the factor values, the region rates and the uncorrected gap.
-\item \textbf{HP-MR factors are not mesh-converged.} The tests run only at
-  refine 4 with the centroid-raster absorber (area $-3.3$\pct, worth 760~pcm
-  below converged; see the HP-MR report). At refine 8 the B$_4$C thermal
-  factor is \muThEight{} against \muThFour{} at refine 4, and the diffusion gap
-  grows from 62 to 89~pcm.
+\item \textbf{HP-MR factors are not mesh-converged.} Quote every factor with
+  its mesh. B$_4$C thermal factor (SP$_3$ reference) at refine 4/6/8/12:
+  \muThFour/\muThSix/\muThEight/\muThTwelve{} drums in,
+  \muThOutFour/\muThOutSix/\muThOutEight/\muThOutTwelve{} drums out; the drums-in
+  diffusion gap goes \diffInFour/\diffInSix/\diffInEight/\diffInTwelve~pcm. The tests
+  run at refine 4 and 6 (refine 8 as slow cases) with the polar absorber.
 \item \textbf{References are transport approximations} (SP$_3$, SDP$_1$,
   SDP$_2$) on placeholder 2-group data; no S$_N$ or Monte Carlo reference is
   used here (the audit's S$_N$-referenced studies ran on the GH200).
-\item The HP-MR tests bound the non-absorber factors by $|\mu-1|<0.1$ and run
-  only with the drums inserted (\otherInMax); with the drums out the same
-  pipeline gives \otherOutMax.
-\item The SPH-DF test requires flux-volume SPH to be more than 20~pcm off; it
-  measures \dfFv~pcm, so the margin is about 0.5~pcm.
+\item The SPH-DF test requires flux-volume SPH to be more than 10~pcm off (it
+  measures \dfFv~pcm) and checks that flux-volume SPH with the SPH-DF boundary
+  factors held fixed reproduces $k$ and the factors.
 \end{itemize}
 
 \section*{Reproducibility}
@@ -127,7 +132,7 @@ audit, including the S$_N$-referenced and drum-transient studies run on the
 GH200, is in \code{docs/qa/sph\_audit\_2026-11-13.md} and
 \code{docs/qa/sph\_audit\_evidence/}. Tests covered:
 \code{tests/verification/test\_sph.py}, \code{test\_sph\_df.py},
-\code{test\_sphdf\_table.py}, \code{tests/validation/test\_hpmr\_sph.py},
+\code{test\_sphdf\_table.py}, \code{tests/benchmarks/test\_hpmr\_sph.py},
 \code{test\_hpmr\_sph\_reference\_families.py}.
 
 \end{document}

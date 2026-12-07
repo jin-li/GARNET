@@ -11,6 +11,7 @@
  },
  "setup": {
   "problem": "garnet.benchmarks.biblis.build_biblis(r), 17r x 17r cells, 2 groups, vacuum in-plane",
+  "xs": "femffusion: made on 2026-10-29 with build_biblis' then-default data, FEMFFUSION's biblis.xsec (material-1 Sigma_a2 = 0.0750058); since 2026-12-04 that is build_biblis(r, xs='femffusion') and the default is the published specification (0.0750580, diffusion k 15.3 pcm lower). Annotated 2026-12-04, not rerun.",
   "order": 3,
   "perturbation": "material 1 thermal sigma_a * 0.997 for t > 0",
   "kinetics": {

@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{Reflected slab}
+\vvheader{GARNET verification}{Reflected slab}
 \input{tables/numbers}
 
 \title{\textbf{One-Group Reflected Slab}\\
@@ -48,7 +48,7 @@ exact mode. Right: eigenvalue and maximum flux error against cell size.}{fig:sla
 
 Data computed on \runDate{} at commit \code{\runCommit} (CPU, seconds).
 \code{make data} reruns, \code{make} rebuilds this PDF from \code{data/}.
-Test: \code{tests/validation/test\_reflected\_slab.py}; problem builder and
+Test: \code{tests/benchmarks/test\_reflected\_slab.py}; problem builder and
 exact eigenvalue: \code{garnet/benchmarks/reflected\_slab.py}.
 
 \end{document}

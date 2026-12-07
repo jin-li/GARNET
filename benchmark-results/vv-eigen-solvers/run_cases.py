@@ -148,8 +148,11 @@ plain = rec("bare $24^3$ box, vacuum", "power (Anderson depth 1)",
 for depth in (2, 4, 8):
     rec("bare $24^3$ box, vacuum", f"Anderson depth {depth}", *timed(lambda: sd.solve(anderson_depth=depth, **tol)),
         ref=plain, keep_history=f"box_depth{depth}")
-# SDP3 BIBLIS inner solver
-pb = build_biblis(2)
+# SDP3 BIBLIS inner solver. FEMFFUSION's cross sections, named explicitly: the
+# stored run (eedab93) predates the 2026-12-04 switch of the default to the
+# published specification (material-1 Sigma_a2 0.0750580), so a rerun with the
+# default would not reproduce its k.
+pb = build_biblis(2, xs="femffusion")
 
 
 def sdp3(**kw):
@@ -157,10 +160,10 @@ def sdp3(**kw):
                            mask_bc=pb.mask_bc, device="cpu", **kw)
 
 
-ref = rec("BIBLIS SDP$_3$ (non-symmetric)", "GMRES, tight", *timed(lambda: sdp3(linear_solver="gmres").solve(
+ref = rec("BIBLIS SDP$_3$ (non-symmetric, FEMFFUSION data)", "GMRES, tight", *timed(lambda: sdp3(linear_solver="gmres").solve(
     tol_k=1e-9, tol_source=1e-8)))
-rec("BIBLIS SDP$_3$ (non-symmetric)", "default (GMRES)", *timed(lambda: sdp3().solve(max_outer=200)), ref=ref)
-rec("BIBLIS SDP$_3$ (non-symmetric)", "BiCGStab", *timed(lambda: sdp3(linear_solver="bicgstab").solve(
+rec("BIBLIS SDP$_3$ (non-symmetric, FEMFFUSION data)", "default (GMRES)", *timed(lambda: sdp3().solve(max_outer=200)), ref=ref)
+rec("BIBLIS SDP$_3$ (non-symmetric, FEMFFUSION data)", "BiCGStab", *timed(lambda: sdp3(linear_solver="bicgstab").solve(
     max_outer=200)), ref=ref)
 # error-bound stopping
 g = Grid((60, 60, 1), (400.0, 400.0, 1.0))

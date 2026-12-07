@@ -2,8 +2,12 @@
 
     MPLCONFIGDIR=/tmp/garnet-matplotlib python make_figures.py
 
-Reads only the stored records (recheck-20261029/*/record.json, summary-1s.json,
-summary-10s.json, adaptive-fallback-r4-nz20.json); nothing is recomputed.
+Reads only the stored records; nothing is recomputed:
+- rerun-20261204/: the current record (post O12 and the 8832b1f step fix):
+  reference, guarded-0.02, fixed and the halved-dt reference-dt0.025;
+- recheck-20261029/: the superseded 2026-10-29 re-check (its reference
+  predates O12);
+- adaptive-fallback-r4-nz20.json: the August 2026 calibration.
 """
 
 from __future__ import annotations
@@ -119,7 +123,6 @@ R.number("refRatio", f"{c1['reference']['transient_seconds'] / c1['guarded-0.02'
 R.number("augGuard", f"{100 * A['comparison']['maximum_sampled_guarded_power_error_fraction_through_110s']:.3f}")
 R.number("augFixed", f"{100 * A['comparison']['maximum_sampled_fixed_power_error_fraction_through_110s']:.2f}")
 R.number("nStallSteps", sum(w[2] for w in WIN))
-R.write_numbers()
 
 # --------------------------------------------------------------- figures
 fig, axs = plt.subplots(2, 1, figsize=(8.6, 5.6), sharex=True,
@@ -173,4 +176,232 @@ axs[1].legend(fontsize=6, loc="lower right")
 axs[1].set_xscale("symlog", linthresh=10)
 axs[1].set_xlim(0, 210)
 R.save_fig(fig, "guard_activity")
+# ============================================ 2026-12-04 rerun (current record)
+RR = R.root / "rerun-20261204"
+RJOBS = {"reference": "531653-reference", "guarded-0.02": "531654-guarded-0.02",
+         "fixed": "531655-fixed", "reference-dt0.025": "531656-reference-dt0.025"}
+RREC = {k: json.loads((RR / v / "record.json").read_text()) for k, v in RJOBS.items()}
+RS1 = json.loads((RR / "summary-1s.json").read_text())
+RS10 = json.loads((RR / "summary-10s.json").read_text())
+r1, r10 = RS1["cases"], RS10["cases"]
+DT_THERMAL = RREC["reference"]["args"]["dt_thermal"]
+LAB["reference-dt0.025"] = "full diffusion, dt 0.025 s"
+COL["reference-dt0.025"] = vv.C["green"]
+rt, rp = np.array(RREC["reference"]["times"]), np.array(RREC["reference"]["power"])
+
+
+def history(rec):
+    return np.array(rec["times"]), np.array(rec["power"])
+
+
+def error_on_grid(k):
+    """Error of case k against the dt 0.05 s reference at the step times both
+    histories share (no interpolation: across a drum-frame prompt jump a
+    linear interpolation of the 0.05 s history is not a reference value)."""
+    t, p = history(RREC[k])
+    j = np.clip(np.searchsorted(rt, t - 1e-9), 0, len(rt) - 1)
+    ok = (np.abs(rt[j] - t) < 1e-9) & (t > 0)
+    return t[ok], p[ok] / rp[j[ok]] - 1.0
+
+
+def worst(t, e, lo=0.0, hi=np.inf):
+    m = (t > lo) & (t <= hi)
+    i = int(np.argmax(np.abs(e[m])))
+    return float(abs(e[m][i])), float(t[m][i])
+
+
+def stall_evidence(rec, tol):
+    """What the stall heuristic flags in one full-diffusion history, and what
+    the flagged steps look like (exact zeros = steps accepted unchanged, O12)."""
+    t, p = history(rec)
+    dt = rec["args"]["dt"]
+    c = np.diff(p) / p[1:]
+    tt = t[1:]
+    flag = np.abs(c) < tol
+    flag[:np.flatnonzero(~flag)[0]] = False
+    run = longest = 0
+    for f in flag:
+        run = run + 1 if f else 0
+        longest = max(longest, run)
+    phase = (tt - dt) / DT_THERMAL
+    first_after_exchange = np.abs(phase - np.round(phase)) < 1e-6
+    return dict(flagged=int(flag.sum()), zero=int(np.sum(flag & (c == 0.0))),
+                tiny=int(np.sum(flag & (np.abs(c) < 1e-6))), longest=longest,
+                at_exchange=int(np.sum(flag & first_after_exchange)),
+                smallest=float(np.abs(c[flag]).min()))
+
+
+def merged(windows):
+    out = []
+    for s in sorted(windows, key=lambda s: s["t_from"]):
+        if out and abs(out[-1][1] - s["t_from"]) < 1e-9:
+            out[-1][1] = s["t_to"]
+        else:
+            out.append([s["t_from"], s["t_to"]])
+    return ", ".join(f"{a:g}--{b:g}" for a, b in out) + " s"
+
+
+ERR = {k: error_on_grid(k) for k in ("guarded-0.02", "fixed", "reference-dt0.025")}
+WORST = {k: worst(*ERR[k]) for k in ERR}
+DT_LATE = worst(*ERR["reference-dt0.025"], lo=5.0)
+for k in ("guarded-0.02", "fixed"):   # same grid: the tool's every-step number is this one
+    assert abs(WORST[k][0] - r1[k]["max_abs_relative_error_unstalled"]) < 1e-12, k
+
+rcases = ("guarded-0.02", "fixed", "reference", "reference-dt0.025")
+iqs = ("guarded-0.02", "fixed")
+
+
+def ival(k, key, fmt=str):
+    return fmt(r1[k][key]) if k in iqs and r1[k][key] is not None else "--"
+
+
+fields = [
+    ("Slurm job (all on gpu002)", lambda k: r1[k]["job"]),
+    ("time step, end time", lambda k: f"{RREC[k]['args']['dt']:g} s, {RREC[k]['args']['t_end']:g} s"),
+    ("diffusion step \\code{tol\\_step}", lambda k: vv.e(r1[k]["tol_step"], 0)
+     + ("" if k.startswith("reference") else " (default)")),
+    ("transient wall time (s)", lambda k: f"{r1[k]['transient_seconds']:,.0f}".replace(",", "{,}")),
+    ("shape updates", lambda k: ival(k, "shape_updates")),
+    ("IQS shape solves", lambda k: ival(k, "iqs_shape_solves")),
+    ("adjoint solves", lambda k: ival(k, "adjoint_solves")),
+    ("full-diffusion fallbacks", lambda k: ival(k, "fallbacks")),
+    ("predictor interval rejections", lambda k: "--" if k != "guarded-0.02"
+     else str(r1[k]["interval_rejections"])),
+    ("largest predictor disagreement (\\%)", lambda k: ival(
+        k, "max_predictor_disagreement", lambda x: f"{100 * x:.2f}")),
+    ("peak $P/P_0$ (time)", lambda k: f"{r1[k]['peak_power']:.4f} ({r1[k]['peak_time']:.0f} s)"),
+    ("$P/P_0$ at the end", lambda k: f"{r1[k]['final_power']:.4f}"),
+    ("max error, every step (\\%, time)", lambda k: "--" if k == "reference" else
+     f"{100 * WORST[k][0]:.3f} ({WORST[k][1]:.2f} s){'$^\\dagger$' if k == 'reference-dt0.025' else ''}"),
+    ("max error, 10 s samples (\\%, time)", lambda k: "--" if k == "reference" else
+     f"{100 * r10[k]['max_abs_relative_error']:.3f} ({r10[k]['max_error_time']:.0f} s)"),
+    ("2026-10-29 record, every step outside stalls (\\%)", lambda k: f"{100 * c1[k]['max_abs_relative_error_unstalled']:.3f}"
+     if k in iqs else "--"),
+]
+R.table("rerun.tex", "|l|r|r|r|r|", ["quantity"] + ["guarded 0.02", "fixed cadence", "full diffusion",
+                                                    "full diffusion"],
+        [[name] + [fn(k) for k in rcases] for name, fn in fields], size="\\small")
+
+td, pd = history(RREC["reference-dt0.025"])
+rows = []
+for t in (1, 3, 5, 10, 20, 40, 60, 110, 160, 200):
+    i = int(np.argmin(np.abs(rt - t)))
+    g, f = RREC["guarded-0.02"]["power"][i], RREC["fixed"]["power"][i]
+    row = [f"{t}", f"{rp[i]:.5f}", f"{g:.5f}", vv.sf(100 * (g / rp[i] - 1), 3),
+           f"{f:.5f}", vv.sf(100 * (f / rp[i] - 1), 3)]
+    if t <= td[-1] + 1e-9:
+        j = int(np.argmin(np.abs(td - t)))
+        row += [f"{pd[j]:.5f}", vv.sf(100 * (pd[j] / rp[i] - 1), 3)]
+    else:
+        row += ["--", "--"]
+    rows.append(row)
+R.table("rerun_samples.tex", "|r|r|r|r|r|r|r|r|",
+        ["$t$ (s)", "full diffusion", "guarded 0.02", "error (\\%)", "fixed", "error (\\%)",
+         "dt 0.025 s", "error (\\%)"], rows, size="\\small")
+
+tol = RS1["stall_tol"]
+EVID = {"old": stall_evidence(REC["reference"], tol), "ref": stall_evidence(RREC["reference"], tol),
+        "half": stall_evidence(RREC["reference-dt0.025"], tol)}
+assert EVID["ref"]["flagged"] == sum(w["stalled"] for w in RS1["reference_stalls"])
+assert EVID["half"]["flagged"] == sum(w["stalled"] for w in r1["reference-dt0.025"]["stalls"])
+assert EVID["old"]["flagged"] == sum(w["stalled"] for w in STALLS)
+rows = []
+for key, name, wins in (("old", "2026-10-29, dt 0.05 s, \\code{tol\\_step} $10^{-6}$", STALLS),
+                        ("ref", "2026-12-04, dt 0.05 s, \\code{tol\\_step} $10^{-8}$", RS1["reference_stalls"]),
+                        ("half", "2026-12-04, dt 0.025 s (to 60 s)", r1["reference-dt0.025"]["stalls"])):
+    ev = EVID[key]
+    rows.append([name, merged(wins), str(ev["flagged"]), str(ev["zero"]), str(ev["tiny"]),
+                 str(ev["longest"]), str(ev["at_exchange"]), vv.e(ev["smallest"], 1)])
+R.table("rerun_stalls.tex", "|l|l|r|r|r|r|r|r|",
+        ["full-diffusion history", "flagged 1 s windows", "flagged", "$=0$", "$<10^{-6}$",
+         "longest run", "after exchange", "smallest $|\\Delta P/P|$"], rows)
+
+# Size of the per-exchange prompt jump near the peak (first step after each feedback update).
+cc = np.diff(rp) / rp[1:]
+ph = (rt[1:] - RREC["reference"]["args"]["dt"]) / DT_THERMAL
+jump = cc[(np.abs(ph - np.round(ph)) < 1e-6) & (rt[1:] > 40) & (rt[1:] <= 45)]
+
+g1, fx1 = r1["guarded-0.02"], r1["fixed"]
+R.number("rrGuardMax", f"{100 * WORST['guarded-0.02'][0]:.3f}")
+R.number("rrGuardMaxT", f"{WORST['guarded-0.02'][1]:.2f}")
+R.number("rrFixedMax", f"{100 * WORST['fixed'][0]:.2f}")
+R.number("rrFixedMaxT", f"{WORST['fixed'][1]:.2f}")
+R.number("rrGuardTen", f"{100 * r10['guarded-0.02']['max_abs_relative_error']:.3f}")
+R.number("rrFixedTen", f"{100 * r10['fixed']['max_abs_relative_error']:.2f}")
+R.number("rrRefWall", f"{r1['reference']['transient_seconds']:,.0f}".replace(",", "{,}"))
+R.number("rrGuardWall", f"{g1['transient_seconds']:.0f}")
+R.number("rrFixedWall", f"{fx1['transient_seconds']:.0f}")
+R.number("rrCostRatio", f"{g1['transient_seconds'] / fx1['transient_seconds']:.2f}")
+R.number("rrRefRatio", f"{r1['reference']['transient_seconds'] / g1['transient_seconds']:.1f}")
+R.number("rrDtGrid", f"{100 * WORST['reference-dt0.025'][0]:.2f}")
+R.number("rrDtGridT", f"{WORST['reference-dt0.025'][1]:.2f}")
+R.number("rrDtTool", f"{100 * r1['reference-dt0.025']['max_abs_relative_error_unstalled']:.1f}")
+R.number("rrDtToolT", f"{r1['reference-dt0.025']['max_error_time_unstalled']:.3f}")
+R.number("rrDtLate", f"{100 * DT_LATE[0]:.2f}")
+R.number("rrDtLateT", f"{DT_LATE[1]:.2f}")
+R.number("rrDtTen", f"{100 * r10['reference-dt0.025']['max_abs_relative_error']:.2f}")
+R.number("rrStallRef", EVID["ref"]["flagged"])
+R.number("rrStallHalf", EVID["half"]["flagged"])
+R.number("rrStallOld", EVID["old"]["flagged"])
+R.number("rrJump", vv.e(abs(jump).mean(), 1))
+R.write_numbers()
+
+# ------------------------------------------------------------- rerun figures
+fig, axs = plt.subplots(3, 1, figsize=(8.6, 7.4), sharex=True,
+                        gridspec_kw=dict(height_ratios=[1.1, 1, 1]))
+for k in ("reference", "reference-dt0.025", "fixed", "guarded-0.02"):
+    t, p = history(RREC[k])
+    axs[0].plot(t, p, color=COL[k], lw=1.6 if k == "reference" else 1.0,
+                ls="--" if k == "reference" else "-", label=LAB[k] + (" (to 60 s)" if k.endswith("025") else ""))
+for ax, ylim in ((axs[1], (-9, 2)), (axs[2], (-0.35, 0.15))):
+    for k in ("reference-dt0.025", "fixed", "guarded-0.02"):
+        t, e = ERR[k]
+        ax.plot(t, 100 * e, color=COL[k], lw=0.9, label=LAB[k])
+    ax.set_ylim(*ylim)
+    ax.axhline(0, color="k", lw=0.5)
+fb = RREC["guarded-0.02"]["fallback_times"]
+axs[1].plot(fb, np.zeros(len(fb)), "kx", ms=5, label="guarded fallbacks")
+for ax in axs:
+    ax.axvspan(1, 5, color="0.9", zorder=0, label="drum ramp" if ax is axs[0] else None)
+    ax.set_xscale("symlog", linthresh=10)
+axs[0].set(ylabel="$P/P_0$")
+axs[0].set_title("2026-12-04 rerun: 3D HP-MR r4/nz20, 11 groups, +0.309 dollar ramp (1-5 s), GH200")
+axs[1].set(ylabel="error vs full diffusion\ndt 0.05 s (%)")
+axs[2].set(ylabel="same, zoom (%)", xlabel="time (s), linear to 10 s then log")
+axs[0].legend(fontsize=7)
+axs[1].legend(fontsize=7, loc="lower right")
+R.save_fig(fig, "rerun_history")
+
+old_t, old_p = history(REC["reference"])
+fig, axs = plt.subplots(2, 2, figsize=(9.2, 5.4), sharex="col")
+for col, (lo, hi) in enumerate(((41.9, 43.6), (164.9, 166.6))):
+    for name, (t, p), c, mk in (("2026-10-29 reference (dt 0.05 s)", (old_t, old_p), vv.C["grey"], "s"),
+                                ("2026-12-04 reference (dt 0.05 s)", (rt, rp), "k", "o"),
+                                ("2026-12-04 reference (dt 0.025 s)", history(RREC["reference-dt0.025"]),
+                                 COL["reference-dt0.025"], ".")):
+        m = (t >= lo) & (t <= hi)
+        if not m.any():
+            continue
+        axs[0, col].plot(t[m], p[m], marker=mk, ms=3, lw=0.8, color=c, label=name, mfc="none")
+        c_ = np.diff(p) / p[1:]
+        tt = t[1:]
+        mm = (tt >= lo) & (tt <= hi)
+        a = np.abs(c_[mm])
+        axs[1, col].semilogy(tt[mm], np.maximum(a, 1e-9), marker=mk, ms=3, lw=0.6, color=c, mfc="none")
+        z = a == 0
+        if z.any():
+            axs[1, col].plot(tt[mm][z], np.full(z.sum(), 1e-9), "v", ms=4, color=vv.C["red"],
+                             label="exactly 0 (accepted unchanged)")
+    for ax in axs[:, col]:
+        for x in np.arange(np.ceil(lo / DT_THERMAL) * DT_THERMAL, hi, DT_THERMAL):
+            ax.axvline(x, color=vv.C["blue"], lw=0.6, ls=":")
+    axs[1, col].axhline(tol, color=vv.C["red"], lw=0.8, ls="--", label=f"stall test {tol:g}")
+    axs[1, col].set(ylim=(5e-10, 2e-2), xlabel="time (s); dotted: feedback exchanges every 0.5 s")
+    axs[1, col].set_xticks(np.arange(np.ceil(lo / DT_THERMAL) * DT_THERMAL, hi, DT_THERMAL))
+axs[0, 0].set(ylabel="$P/P_0$", title="Near the peak (flagged 42-44 s)")
+axs[0, 1].set(title="Tail (flagged 165-171 s)")
+axs[1, 0].set(ylabel="$|\\Delta P/P|$ per accepted step")
+axs[0, 0].legend(fontsize=6.5)
+axs[1, 1].legend(*axs[1, 0].get_legend_handles_labels(), fontsize=6.5, loc="lower right")
+R.save_fig(fig, "rerun_staircase")
 print("figures and tables written")

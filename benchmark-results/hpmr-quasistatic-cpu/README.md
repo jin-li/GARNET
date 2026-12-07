@@ -2,6 +2,88 @@
 
 # 2D HP-MR quasi-static CPU benchmark
 
+## Current-code rerun, 4 December 2026
+
+Same script and options (`--refine 3`, 2 groups), run on commit `97b1fa6`
+plus the uncommitted transient follow-ups in `garnet/transient.py`
+(amplitude target scaled to the delayed source; dtype-aware floor) and the
+other uncommitted `garnet/` changes of that moment, all committed minutes
+later as `eac961a`..`409c1e3` (so the code equals `409c1e3`), same CPU
+model as in August (i5-1145G7, WSL2, capped to 3 cores, one process,
+`OMP_NUM_THREADS=1`). Whole matrix 151.6 s (August 92.6 s). Records:
+`summary-2026-12-04.csv`, `histories-2026-12-04.csv`,
+`metadata-2026-12-04.json`, `provenance-2026-12-04.json`,
+`run-2026-12-04.log`, `histories-2026-12-04.png`, `tradeoffs-2026-12-04.png`.
+The rendered PDF uses these; the August files below are kept unchanged.
+
+| Case | Method | Dynamic [s] | Speedup | Max power error | Peak bias | Final shape L2 | Shape updates | Fallbacks | Adjoints | Predictor disagr. |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Slow | Full diffusion | 13.93 | 1.00x | – | – | – | 0 | 0 | 0 | – |
+|  | Adiabatic QS | 2.76 | 5.05x | 1.16% | -0.16% | 2.94e-4 | 12 | 0 | 7 | – |
+|  | Time-dependent IQS | 4.56 | 3.06x | 0.40% | +0.03% | 1.05e-5 | 12 | 0 | 7 | 0.22% |
+|  | Guarded IQS | 4.86 | 2.87x | 0.56% | +0.04% | 1.07e-5 | 13 | 0 | 6 | 0.37% |
+| Fast | Full diffusion | 15.11 | 1.00x | – | – | – | 0 | 0 | 0 | – |
+|  | Adiabatic QS | 3.87 | 3.90x | 6.23% | -0.09% | 4.43e-4 | 12 | 0 | 7 | – |
+|  | Time-dependent IQS | 4.67 | 3.23x | 2.43% | +0.03% | 4.98e-6 | 12 | 0 | 7 | 0.10% |
+|  | Guarded IQS | 5.82 | 2.59x | 0.90% | +0.01% | 1.96e-6 | 16 | 0 | 5 | 0.34% |
+| Asymmetric | Full diffusion | 47.31 | 1.00x | – | – | – | 0 | 0 | 0 | – |
+|  | Adiabatic QS | 5.96 | 7.94x | 5.17% | -0.25% | 4.61e-3 | 12 | 0 | 7 | – |
+|  | Time-dependent IQS | 12.53 | 3.77x | 2.33% | +0.02% | 5.67e-5 | 12 | 0 | 7 | 0.18% |
+|  | Guarded IQS | 18.12 | 2.61x | 0.63% | +0.02% | 1.10e-5 | 18 | 1 | 9 | 0.20% |
+
+**What changed against the August record** (the cost changes in 2 not separated by bisection):
+
+1. *The problem.* The 2-group HP-MR cold state and drum worth moved:
+   k0 1.01563 → 1.01604, symmetric worth 204.7 → 164.6 pcm (+0.315 → +0.253 $),
+   asymmetric 145.7 → 127.7 pcm; slow-ramp peak power 1.866 → 1.627.
+   **Cause: commit `aa266f7` (2026-10-29, code-audit fixes), and within it
+   `garnet/benchmarks/hpmr.py` alone.** The polar drum's absorber area
+   fractions were estimated by barycentric sub-sampling (`samples=10`, 66
+   points per cell), which biased the absorber area by −17% to +4%; they are
+   now computed exactly by triangle/annular-sector intersection
+   (`garnet.model.annular_sector_fraction`; audit
+   [code_audit_2026-10-28.md](../../docs/qa/code_audit_2026-10-28.md), row
+   "Drum absorber area fractions were biased"). Checked 2026-12-04 by
+   solving the benchmark's cold frames (refine 3, polar, all drums at 90° and
+   95°, `solve_static` settings) with the `garnet/` (or `ndgpu/`) tree of
+   each commit, extracted with `git archive`:
+
+   | commit | date | k0 (90°) | k (95°) | symmetric worth |
+   |---|---|---:|---:|---:|
+   | `6905c0c` (August benchmark) | 2026-08-11 | 1.015632 | 1.017748 | 204.7 pcm |
+   | `e09eeba` (rename) | 2026-10-23 | 1.015632 | 1.017748 | 204.7 pcm |
+   | `fad793a` | 2026-10-23 | 1.015632 | 1.017748 | 204.7 pcm |
+   | `aa266f7` (audit fixes) | 2026-10-29 | 1.016040 | 1.017742 | 164.6 pcm |
+   | `aa266f7` with `fad793a`'s `hpmr.py` | — | 1.015632 | 1.017748 | 204.7 pcm |
+   | `dd03736` | 2026-11-04 | 1.016040 | 1.017742 | 164.6 pcm |
+   | `3f056c5` (SPH audit fixes) | 2026-11-16 | 1.016040 | 1.017742 | 164.6 pcm |
+   | today's rerun (`409c1e3` code) | 2026-12-04 | 1.01604 | — | 164.6 pcm |
+
+   The other changes in `aa266f7` (solver fixes) and the later SPH/drum
+   commits do not move these values. Old and new are not the same transient,
+   so only method-relative metrics are (loosely) comparable.
+2. *Full-diffusion reference cost.* Dynamic time 9.1 → 13.9, 8.5 → 15.1,
+   13.3 → 47.3 s; inner iterations ×2.2 / ×2.1 / ×3.3. Consistent with audit
+   O12 (fixed-point step no longer stops early) and possibly today's
+   amplitude-target scaling; not separated. The rerun process got 96% of a
+   core (153 s user / 159 s wall), so this is work, not contention. Most of
+   the higher speedups come from this costlier, tighter reference; IQS and guarded-IQS inner
+   iterations also rose 1.5–1.8×.
+3. *IQS predictor–corrector* (October audit): predictor disagreement
+   2.5–12.9% → 0.1–0.4%; plain-IQS max power error down 2–9×
+   (3.46/11.53/5.18% → 0.40/2.43/2.33%).
+
+**Old conclusions that no longer hold:** plain IQS ≈ adiabatic QS in max power
+error (now 2–3× smaller than adiabatic); asymmetric guarded IQS no faster than
+full diffusion (now 2.61×, same single hard fallback, because the reference
+is 3.6× costlier); guarded IQS more accurate than plain IQS on the slow ramp
+(now 0.56% vs 0.40%). **Still holding:** adiabatic QS is the fastest; IQS
+final shape 28–89× better than adiabatic (August 21–133×); guarded IQS most
+accurate on the fast and asymmetric ramps. Single run per configuration on a
+shared laptop: times are indicative.
+
+## Original record, 11 August 2026 (kept for comparison; pre-audit code)
+
 Run on 11 August 2026 after the adjoint-weighted amplitude, conservative
 precursor-shape, predictor-cadence, and adjoint-residual corrections, using an
 Intel Core i5-1145G7 (4 cores / 8 threads), Python 3.13.5, NumPy 2.1.3, and the

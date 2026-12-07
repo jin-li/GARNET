@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{VVER-440 2D}
+\vvheader{GARNET verification}{VVER-440 2D}
 \input{tables/numbers}
 
 \title{\textbf{VVER-440 2D Hexagonal Core}\\
@@ -16,9 +16,15 @@
 \section*{Summary}
 
 \begin{itemize}
-\item $k$ approaches the FEMFFUSION diffusion reference 1.00349 from below:
-  \kFirst{} pcm at refine 1 (6 triangles per assembly), \kLast{} pcm at
-  refine \refLast.
+\item \textbf{New reference.} $k_{\rm ref} = \kRef$ is FEMFFUSION's
+  converged eigenvalue for its own \code{examples/2D\_VVER440} input: \ffConverged{}
+  independent (element degree, refinement) runs agree on it to the printed
+  0.1~pcm (Table~\ref{tab:ff}, Fig.~\ref{fig:k} centre). The former reference
+  \kOld{} is the shipped FE3 input without refinement (it prints \kAsis{}) and
+  sits \kShift{} pcm high.
+\item $k$ approaches $k_{\rm ref}$ from below: \kFirst{} pcm at refine 1
+  (6 triangles per assembly), \kFour{} pcm at refine 4, \kLast{} pcm at
+  refine \refLast{} (\kLastOld{} pcm against the former reference).
 \item Assembly powers at refine \refPrev{} are within \powPrev\pct{} (max) of
   refine \refLast. This is a self-convergence measure: no reference assembly
   powers are stored in the repository.
@@ -40,17 +46,37 @@ normalised to mean 1 over fuel.
 
 \section{Results}
 
+\subsection*{FEMFFUSION reference ladder}
+
+FEMFFUSION commit \code{\ffCommit} (deal.II 9.5.2, PETSc/SLEPc 3.19), run on
+the merlin7 cluster on 4 December 2026 (V\&V requests 0049/0051,
+\code{tools/femffusion\_reference\_ladders.py vver440}): input
+\code{2D\_VVER440\_FE3.prm} on \code{VVER440.msh} (1263 quadrilaterals, three
+per assembly), vacuum boundary, element degree and \code{N\_Refinements}
+varied, eigenvalue tolerance $10^{-8}$. The first row is the input as shipped
+(tolerance $5\cdot10^{-4}$); it reproduces the former reference 1.00349.
+Wall times are single FEMFFUSION processes on the cluster.
+
+\begin{table}[ht]
+\centering
+\tablefile{femffusion.tex}
+\caption{FEMFFUSION eigenvalue ladder; $k_{\rm ref}=\kRef$.}\label{tab:ff}
+\end{table}
+
+\subsection*{\garnet{} triangular-mesh ladder}
+
 \tablefile{ladder.tex}
 
-\fig{k_transient.pdf}{0.95}{Left: eigenvalue error against refinement. Right:
-the bulk $+0.1\$$ transient of the test suite.}{fig:k}
+\fig{k_transient.pdf}{1.0}{Left: \garnet{} eigenvalue error against refinement
+(dashed: the former reference). Centre: the FEMFFUSION ladder against its
+converged value. Right: the bulk $+0.1\$$ transient of the test suite.}{fig:k}
 
 \fig{maps.pdf}{1.0}{Assembly power at the finest mesh and the error of refine 1
 and of the second-finest mesh against it (grey: reflector).}{fig:maps}
 
 \begin{table}[ht]
 \tablefile{checks.tex}
-\caption{Checks of \code{tests/validation/test\_vver440.py}.}\label{tab:checks}
+\caption{Checks of \code{tests/benchmarks/test\_vver440.py}.}\label{tab:checks}
 \end{table}
 
 \section*{Caveats}
@@ -58,25 +84,36 @@ and of the second-finest mesh against it (grey: reflector).}{fig:maps}
 \begin{itemize}
 \item \textbf{Convergence order.} The last three refinements give an
   observed order of only \pObs{}; Richardson extrapolation with it puts
-  \garnet's mesh limit at \kLimit{} pcm from $k_{\rm ref}$. Either the
-  raster still carries a low-order geometric error or the reference is not
-  converged to the pcm level: the provenance of $k_{\rm ref} = 1.00349$
-  (FEMFFUSION element degree and refinement) is not recorded in the
-  repository, and it is quoted to 0.5 pcm.
+  \garnet's mesh limit at \kLimit{} pcm from the converged $k_{\rm ref}$
+  (it was \kLimitOld{} pcm against the former reference, so the apparent
+  closure there was partly the reference's own 4.9 pcm error). The ladder is
+  not in its asymptotic range, or the raster carries a low-order geometric
+  error; the extrapolated limit is not a measurement.
 \item \textbf{No power reference.} Assembly-power errors are
   self-convergence against refine \refLast, which is itself not converged.
+  The converged FEMFFUSION runs also print assembly powers
+  (\code{results/femffusion-refs/out/vver440/*.out}); they are not yet
+  mapped onto \garnet's sites or used here.
 \item \textbf{Skipped cases.} The two Gmsh-mesh tests need a FEMFFUSION
   checkout, which was not present; they were not run.
-\item \textbf{Weak test.} The test accepts $|k - k_{\rm ref}| < 250$ pcm at
-  refine 1 (actual \kFirst{} pcm) and checks no powers.
+\item \textbf{Test resolution.} The tests accept $|k - k_{\rm ref}| < 150$ pcm
+  at refine 1 (actual \kFirst{} pcm) and require a monotone error from below
+  with $|k - k_{\rm ref}| < 40$ pcm at refine 4 (actual \kFour{} pcm). They
+  fail on a 1\pct{} change of a fuel cross section and on a wrong reference
+  (FEMFFUSION's PARCS-deck $k$), but cannot see the 4.9~pcm change of
+  reference. No powers are checked.
 \end{itemize}
 
 \section*{Reproducibility}
 
-Data computed on \runDate{} at commit \code{\runCommit}. \code{make data}
+\garnet{} data computed on \runDate{} at commit \code{\runCommit}, when the
+reference was still 1.00349; \code{make\_figures.py} re-references every error
+to the current $k_{\rm ref}$ (the $k$ values do not depend on it). The
+FEMFFUSION ladder is \code{data/femffusion\_ladder.json}, collected from
+\code{results/femffusion-refs/out/vver440/}. \code{make data}
 reruns (a few minutes on one thread), \code{make} rebuilds this PDF. Refine
 16 (646k triangles) was not run on the CPU. Test:
-\code{tests/validation/test\_vver440.py}; builder and $k_{\rm ref}$:
+\code{tests/benchmarks/test\_vver440.py}; builder and $k_{\rm ref}$:
 \code{garnet/benchmarks/vver440.py}.
 
 \end{document}

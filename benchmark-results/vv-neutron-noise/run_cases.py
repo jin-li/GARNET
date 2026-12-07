@@ -3,9 +3,12 @@ global-to-local transition.
 
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py      # ~2-5 min on CPU
 
-Covers tests/validation/test_noise_point_kinetics.py and
-test_noise_femffusion.py, extended to a dense frequency sweep and a mesh ladder.
-Writes data/transfer.json, data/femffusion.json, data/localization.json.
+Covers tests/benchmarks/test_noise_point_kinetics.py and
+test_noise_femffusion.py, extended to a dense frequency sweep and a mesh ladder
+against FEMFFUSION's 60-element and refined (120/240/480-element) outputs.
+Reads data/femffusion_spn_ladder.json (FEMFFUSION SPN ladder, collected from
+results/femffusion-refs/out/noise/; not computed here). Writes
+data/transfer.json, data/femffusion.json, data/localization.json.
 """
 
 from __future__ import annotations
@@ -97,38 +100,89 @@ R.save_json("transfer.json", dict(provenance=vv.provenance(), sweeps=sweeps, pro
                                   prompt_f=[1e3, 1e4], tri_vs_cart=abs(a_t / a_c - 1.0)))
 
 # ---------------------------------------------------------------- FEMFFUSION
+# GARNET against FEMFFUSION's 60-element outputs (diffusion, Full-SP3) and, for
+# diffusion, against FEMFFUSION refined to 120/240/480 elements
+# (refined_diffusion_reference; printed values corrected by 2^r and compared on
+# the last sub-element of each 5 cm cell, see garnet/benchmarks/femffusion_noise.py).
+# All comparisons are on cell averages (window_average), not point values.
+# The FEMFFUSION SPN (not Full_SPN) ladder in data/femffusion_spn_ladder.json is
+# compared with GARNET's coupled-Marshak SP3 to document why it is no reference.
+from garnet.benchmarks.femffusion_noise import (K_EFF_DIFFUSION_LADDER,  # noqa: E402
+                                                REFINED_DIFFUSION_CELLS,
+                                                refined_diffusion_reference, window_average)
+
+CLO = np.arange(60) * 5.0
+CHI = CLO + 5.0
+XREF = CLO + 2.5
+FFREF = {e: refined_diffusion_reference(e) for e in REFINED_DIFFUSION_CELLS}
+SPN = R.load_json("femffusion_spn_ladder.json")
+
+
+def rel_l2(scale, d_flux, ref, lo, hi):
+    return float(np.linalg.norm(scale * window_average(d_flux, lo, hi) - ref) / np.linalg.norm(ref))
+
+
 ff = []
-XREF = (np.arange(60) + 0.5) * 5.0
 for ang in ("diffusion", "sp3"):
     rows = []
-    for cells in (60, 120, 240, 480):
+    for cells in (60, 120, 240, 480, 960):
         b = build_femffusion_1d_noise(cells=cells, angular=ang)
         with vv.Timer() as t:
             ns = NoiseSolver(b.grid, b.materials, b.material_map, kinetics=b.kinetics, bc=b.bc,
                              angular=b.angular, marshak_vacuum=b.marshak_vacuum)
             res = ns.solve(NoiseSource(d_sigma_a=b.d_sigma_a), 2 * np.pi * b.frequency_hz, tol=1e-10)
-        xc = (np.arange(cells) + 0.5) * (300.0 / cells)
-        phi1 = np.interp(XREF, xc, asnumpy(ns.flux0[0]).ravel())
+        phi1 = window_average(asnumpy(ns.flux0[0]).ravel(), CLO, CHI)
+        df = [x.ravel() for x in res.d_flux_numpy()]
         scale = np.dot(b.static_flux_ref, phi1) / np.dot(phi1, phi1)
-        df = res.d_flux_numpy()
         groups = []
         for g in range(2):
-            raw = scale * df[g].ravel()
-            d = np.interp(XREF, xc, raw.real) + 1j * np.interp(XREF, xc, raw.imag)
+            d = scale * window_average(df[g], CLO, CHI)
             ref = b.d_flux_ref[g]
             ip = int(np.argmax(np.abs(ref)))
             groups.append(dict(rel_l2=float(np.linalg.norm(d - ref) / np.linalg.norm(ref)),
                                peak_amp_ratio=float(abs(d[ip]) / abs(ref[ip])),
                                peak_phase_deg=float(np.degrees(np.angle(d[ip] / ref[ip]))),
                                garnet_re=d.real.tolist(), garnet_im=d.imag.tolist()))
-        rows.append(dict(cells=cells, k=ns.k_eff, dk_pcm=(ns.k_eff - b.k_eff_ref) * 1e5,
-                         converged=bool(res.converged), sweeps=res.sweeps, seconds=t.s, groups=groups))
-        print(f"  FEMFFUSION {ang:9s} cells={cells:4d} dk={rows[-1]['dk_pcm']:+.2f} pcm "
-              f"L2={groups[0]['rel_l2']:.2e}/{groups[1]['rel_l2']:.2e} {t.s:.1f}s", flush=True)
+        row = dict(cells=cells, k=ns.k_eff, dk_pcm=(ns.k_eff - b.k_eff_ref) * 1e5,
+                   converged=bool(res.converged), sweeps=res.sweeps, seconds=t.s, groups=groups)
+        if ang == "diffusion":
+            # against every refined FEMFFUSION reference: {elements: [L2 g1, L2 g2]}
+            row["refined"] = {}
+            for e, rf in FFREF.items():
+                sc = np.dot(rf.static_flux[0], phi1) / np.dot(phi1, phi1)
+                row["refined"][str(e)] = [rel_l2(sc, df[g], rf.d_flux[g], rf.window_lo, rf.window_hi)
+                                          for g in range(2)]
+            row["refined"]["60"] = [g["rel_l2"] for g in groups]
+            row["dk_matched_pcm"] = ((ns.k_eff - K_EFF_DIFFUSION_LADDER[cells]) * 1e5
+                                     if cells in K_EFF_DIFFUSION_LADDER else None)
+        else:
+            sp = next((r for r in SPN["rows"] if r["elements"] == cells), None)
+            if sp is not None:          # FEMFFUSION SPN (not Full_SPN), same mesh
+                sc = np.dot(sp["phi1"], phi1) / np.dot(phi1, phi1)
+                l2, edge = [], []
+                for g in range(2):
+                    ref = np.array(sp[f"d{g + 1}_re"]) + 1j * np.array(sp[f"d{g + 1}_im"])
+                    d = sc * window_average(df[g], CLO, CHI)
+                    l2.append(float(np.linalg.norm(d - ref) / np.linalg.norm(ref)))
+                    edge.append([float(abs(ref[0] / d[0])), float(abs(ref[-1] / d[-1]))])
+                ph = np.array(sp["phi1"])
+                row["spn"] = dict(elements=cells, k=sp["k"], dk_pcm=(ns.k_eff - sp["k"]) * 1e5, rel_l2=l2,
+                                  edge_ratio=edge,
+                                  static_asym=float(abs(ph[0] - ph[-1]) / ph[0]))
+        rows.append(row)
+        print(f"  FEMFFUSION {ang:9s} cells={cells:4d} dk={row['dk_pcm']:+.2f} pcm "
+              f"L2(60)={groups[0]['rel_l2']:.2e}/{groups[1]['rel_l2']:.2e} "
+              + (f"L2(480)={row['refined']['480'][0]:.2e} " if ang == "diffusion" else "")
+              + f"{t.s:.1f}s", flush=True)
     b = build_femffusion_1d_noise(cells=60, angular=ang)
-    ff.append(dict(angular=ang, k_ref=b.k_eff_ref, x=XREF.tolist(),
-                   ref=[dict(re=r.real.tolist(), im=r.imag.tolist()) for r in b.d_flux_ref],
-                   rows=rows))
+    case = dict(angular=ang, k_ref=b.k_eff_ref, x=XREF.tolist(),
+                ref=[dict(re=r.real.tolist(), im=r.imag.tolist()) for r in b.d_flux_ref], rows=rows)
+    if ang == "diffusion":
+        case["ff_k_ladder"] = {str(k): v for k, v in K_EFF_DIFFUSION_LADDER.items()}
+        case["ff_refined_peak_printed"] = {str(e): float(np.abs(FFREF[e].d_flux[0]).max() / (e // 60))
+                                           for e in FFREF}
+        case["ff_refined_peak"] = {str(e): float(np.abs(FFREF[e].d_flux[0]).max()) for e in FFREF}
+    ff.append(case)
 R.save_json("femffusion.json", dict(provenance=vv.provenance(), cases=ff))
 
 # ----------------------------------------------- global-to-local (TWIGL core)

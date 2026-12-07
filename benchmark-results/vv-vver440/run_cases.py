@@ -2,10 +2,15 @@
 
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py      # ~10 min on CPU
 
-k against the FEMFFUSION diffusion reference (garnet.benchmarks.vver440
-.K_REFERENCE = 1.00349); assembly powers against GARNET's own finest mesh (no
+k against the converged FEMFFUSION diffusion reference (garnet.benchmarks
+.vver440.K_REFERENCE = 1.003441; before 2026-12-04 the unrefined FE3 value
+1.00349, now K_FE3_R0); make_figures.py re-references the errors to the current
+K_REFERENCE, so k values computed against the former one stay usable. The
+FEMFFUSION ladder (data/femffusion_ladder.json) is collected from
+results/femffusion-refs/out/vver440/ (tools/femffusion_reference_ladders.py),
+not computed here. Assembly powers against GARNET's own finest mesh (no
 reference assembly powers are stored in the repository). Also the 60-degree
-map symmetry and the bulk +0.1$ transient of tests/validation/test_vver440.py.
+map symmetry and the bulk +0.1$ transient of tests/benchmarks/test_vver440.py.
 The Gmsh-mesh cases need a FEMFFUSION checkout (tests/_femffusion.py) and are
 run only when it is found. Writes data/vver440.json.
 """
@@ -25,7 +30,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 import vvtools as vv  # noqa: E402
 
 from garnet.benchmarks import build_vver440  # noqa: E402
-from garnet.benchmarks.vver440 import HEX_PITCH, K_REFERENCE, _hex_sites  # noqa: E402
+from garnet.benchmarks.vver440 import HEX_PITCH, K_FE3_R0, K_REFERENCE, _hex_sites  # noqa: E402
 from garnet.hexraster import hex_round, hex_site_xy, rasterize_hex_sites  # noqa: E402
 from garnet.tri import TriDiffusionEigenSolver  # noqa: E402
 from tests._femffusion import femffusion_path  # noqa: E402
@@ -88,7 +93,8 @@ for r in (1, 2, 4, 8):
                      assembly_power=ap.tolist()))
     print(f"refine={r:2d} cells={rows[-1]['cells']:7d} k={res.k_eff:.7f} err={rows[-1]['err_pcm']:+8.2f} "
           f"{t.s:7.1f}s rss={rows[-1]['rss_mb']:.0f}MB", flush=True)
-    R.save_json("vver440.json", dict(provenance=vv.provenance(), k_reference=K_REFERENCE, rows=rows))
+    R.save_json("vver440.json", dict(provenance=vv.provenance(), k_reference=K_REFERENCE,
+                                      k_fe3_r0=K_FE3_R0, rows=rows))
 
 # ------------------------------------------------- 60-degree symmetry check
 xy = {rc: np.array(hex_site_xy(*rc, 1.0)) for rc in SITES}
@@ -121,7 +127,8 @@ if Path(msh).is_file():
     with vv.Timer() as t:
         k = UnstructuredDiffusionSolver(mesh, mats, cm, alpha).solve(**TOL).k_eff
     gmsh = dict(cells=mesh.n_cells, k=k, err_pcm=(k - K_REFERENCE) * 1e5, seconds=t.s)
-R.save_json("vver440.json", dict(provenance=vv.provenance(), k_reference=K_REFERENCE, rows=rows,
+R.save_json("vver440.json", dict(provenance=vv.provenance(), k_reference=K_REFERENCE,
+                                  k_fe3_r0=K_FE3_R0, rows=rows,
                                   sites=[list(rc) for rc in ORDER],
                                   materials=[SITES[rc] for rc in ORDER],
                                   symmetry_60=sym_ok, n_sites=len(SITES), transient=transient,

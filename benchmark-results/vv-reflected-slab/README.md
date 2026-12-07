@@ -10,4 +10,4 @@ make PYTHON=python        # figures, tables and PDF from data/
 make data PYTHON=python   # rerun (seconds)
 ```
 
-Test covered: `tests/validation/test_reflected_slab.py`.
+Test covered: `tests/benchmarks/test_reflected_slab.py`.

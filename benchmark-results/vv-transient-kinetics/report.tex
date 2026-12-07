@@ -168,8 +168,18 @@ the reflective homogeneous medium:
   (e.g.\ automatic order on the step: $4\times10^{-6}$ at rtol $10^{-3}$,
   $7\times10^{-6}$ at $10^{-4}$); it is monotone from $10^{-4}$ down.
 \item \textbf{S$_N$ slow steps} agree with the diffusion reference to
-  $10^{-6}$, against $10^{-11}$ for the other models: inside the
-  $10^{-5}$ test bound, but five orders looser.
+  $10^{-6}$, against $10^{-11}$ for the other models, inside the
+  $10^{-5}$ test bound. This is the S$_N$ step working at its tolerance, not
+  a model difference or a looser default (all models use
+  \code{tol\_step} $10^{-6}$): on this uniform $2\times2$ medium the
+  diffusion-type steps are essentially exact once the amplitude test passes,
+  while the S$_N$ step keeps its within-step iteration error, plus the
+  initial $k_0$ converged to the steady default \code{tol\_k} $10^{-8}$
+  ($k_0 - k_\infty = -2.4\times10^{-9}$). Rechecked 2026-12-04 (max relative
+  deviation over 2~s): defaults $8.2\times10^{-7}$; \code{tol\_step}
+  $10^{-10}$ alone $4.1\times10^{-7}$; steady \code{tol\_k} $10^{-12}$ alone
+  $1.2\times10^{-6}$; both $2.0\times10^{-10}$. The amplitude floor is near
+  $2\times10^{-10}$ (\code{tol\_step} $10^{-12}$ does not converge).
 \item \textbf{Test documentation}: \code{test\_kinetics\_reference.py} calls the
   step ``0.615~\$''; with its six families ($\beta = 0.00745$) it is
   0.537~\$ (0.615~\$ would hold for $\beta = 0.0065$). The reference values are

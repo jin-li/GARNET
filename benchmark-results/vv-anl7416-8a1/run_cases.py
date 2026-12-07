@@ -2,7 +2,7 @@
 
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py      # ~10 min CPU
 
-Covers tests/validation/test_anl7416_8a1.py, extended to mesh and time-step
+Covers tests/benchmarks/test_anl7416_8a1.py, extended to mesh and time-step
 ladders, plus the vertex-centred re-derivation of the reference codes' scheme
 (dev-refs/anl8a1_vertex_scheme.py). Writes data/static.json, data/transient.json,
 data/vertex.json, data/divergence.json.

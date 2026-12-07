@@ -2,7 +2,7 @@
 
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py [twigl] [langenbuch]   # ~10 min CPU
 
-Covers tests/validation/test_twigl_langenbuch.py and test_model_twigl.py,
+Covers tests/benchmarks/test_twigl_langenbuch.py and test_model_twigl.py,
 extended to mesh and time-step ladders. Writes data/twigl.json and
 data/langenbuch.json (power histories, k0, CPU time, inner iterations).
 """
@@ -89,7 +89,7 @@ if "twigl" in STUDIES:
                       f"{rec['seconds']:.1f}s", flush=True)
 
     # Model API path of test_model_twigl.py (r = 4, dt = 5 ms, backward Euler)
-    from tests.validation import test_model_twigl as tm  # noqa: E402
+    from tests.benchmarks import test_model_twigl as tm  # noqa: E402
     from garnet import Material  # noqa: E402
     api = []
     for kind in ("step", "ramp"):

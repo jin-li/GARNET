@@ -1,6 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage{../vv-common/garnetvv}
-\vvheader{GARNET validation}{Frequency-domain neutron noise}
+\vvheader{GARNET verification}{Frequency-domain neutron noise}
 \input{tables/numbers}
 
 \title{\textbf{Frequency-Domain Neutron Noise}\\
@@ -25,9 +25,21 @@
 \item \textbf{FEMFFUSION 1D two-group slab} (1~Hz absorber in one cell):
   $|\Delta k| \le 1$~pcm and relative L2 differences in $\delta\phi$ of
   \ffDiffLtwo{} (diffusion) and \ffSpLtwo{} (SP$_3$, coupled Marshak) at
-  FEMFFUSION's 60-cell mesh. Refining \garnet{} alone halves the difference to a
-  plateau of \ffDiffPlateau{} / \ffSpPlateau: the residual is the
-  discretisation error of the fixed 60-element FE reference itself.
+  FEMFFUSION's 60-cell mesh.
+\item \textbf{Joint convergence (diffusion).} Against FEMFFUSION refined to
+  120, 240 and 480 elements (merlin7, 4 December 2026), the mesh-matched
+  difference falls \jointA{} $\to$ \jointB{} $\to$ \jointC{} $\to$ \jointD{}
+  (group 1, 60 $\to$ 480 cells), \jointRatioMin--\jointRatioMax$\times$ per
+  halving: both codes converge to the same field at second order. $\Delta k$
+  falls from \dkMatchedA{} to \dkMatchedD{} pcm. Against the former
+  60-element reference the difference stalls at \ffDiffPlateau{}, that
+  reference's own error. FEMFFUSION's printed refined diffusion noise needs a
+  $2^r$ correction (an output bug, Section~\ref{sec:joint}).
+\item \textbf{SP$_3$: no refined reference.} The SP$_3$ ladder ran
+  FEMFFUSION's SPN input, not the Full-SPN one behind the reference. Its
+  eigenvalue converges to \garnet's ($\Delta k = \spnDk$~pcm at 480), but its
+  flux noise stays \spnLtwo{} away at every mesh and is \spnEdge{} of
+  \garnet's in the boundary cells. A refined Full-SPN ladder is needed.
 \item \textbf{Global-to-local transition} on TWIGL: the thermal noise follows
   the static flux at low frequency and localizes around the absorber at high
   frequency (shape similarity 0.999 $\to$ \cosHigh{} at 1~kHz).
@@ -52,8 +64,8 @@ point kinetics & 1 group, $\nu\Sigma_f=\Sigma_a=0.02$, all faces reflective
   $G(\omega)=[i\omega(\Lambda+\sum_i\beta_i/(i\omega+\lambda_i))]^{-1}$, $\delta\rho$ from the
   perturbed eigenvalue \\
 FEMFFUSION 1D & 300~cm slab, 2 groups, 1 family, vacuum ends; $\delta\Sigma_a$ in
-  cell 24 at 1~Hz (FEMFFUSION \code{test/1D\_noise\_SPN}) & FEMFFUSION CG-FE degree 1,
-  60 elements, diffusion and Full-SP$_3$ \\
+  cell 24 at 1~Hz (FEMFFUSION \code{test/1D\_noise\_SPN}) & FEMFFUSION CG-FE degree 1:
+  60 elements, diffusion and Full-SP$_3$; diffusion refined to 120/240/480 \\
 TWIGL noise & TWIGL core (2 cells / 8~cm), thermal $\delta\Sigma_a=5\times10^{-4}$ in the
   central cell & qualitative: shape vs $\phi_0$ \\
 \hline
@@ -82,11 +94,80 @@ independently).}{fig:ff}
 \tablefile{femffusion.tex}
 
 L2 columns: $\|\delta\phi - \delta\phi_{\rm ref}\|_2/\|\delta\phi_{\rm ref}\|_2$
-at the 60 reference points (\garnet{} interpolated linearly for finer meshes).
-Peak columns: amplitude and phase error at the reference maximum (the
-perturbed cell). The reference is a single FE solution on 60 elements, so the
-difference cannot fall below that solution's own error; a refined FEMFFUSION
-run would be needed to show joint convergence.
+over the 60 reference cells, \garnet{} averaged over each 5~cm cell (exactly
+for the 60-cell mesh, block averages for finer ones; an earlier version of
+this report interpolated cell centres linearly and quoted $2.0\times10^{-3}$
+at 480 cells). Peak columns: amplitude and phase error at the reference
+maximum (the perturbed cell). $\Delta k$ is against the 60-element
+eigenvalues; the SP$_3$ one is now FEMFFUSION's printed 0.9827902 (the module
+held 0.982803, matching no stored output, until 4 December 2026).
+
+\subsection{Joint convergence against refined FEMFFUSION (diffusion)}
+\label{sec:joint}
+
+FEMFFUSION commit \code{1611f90}, \code{1D\_noise\_diffusion.prm} with
+\code{N\_Refinements} 1, 2, 3 (120, 240, 480 linear elements), eigenvalue and
+linear tolerance $10^{-10}$, run on merlin7 on 4 December 2026 (V\&V requests
+0049/0051). FEMFFUSION prints 60 values per group whatever the refinement. Its
+printed diffusion flux noise halves with each refinement
+(Table~\ref{tab:ffk}): in \code{NoiseDiffusion::postprocess}
+(\code{src/noise/noise\_diffusion.cc}) the integral over each sub-element is
+\emph{assigned} to the output cell while the volume is \emph{accumulated}, so
+each printed value is the integral over the last sub-element of the 5~cm cell
+divided by 5~cm. The SPN, Full-SPN and static outputs accumulate correctly.
+The refined references
+(\code{garnet.benchmarks.femffusion\_noise.refined\_diffusion\_reference}) are
+therefore the printed values times $2^r$, attributed to the window
+$[5(i{+}1) - 5/2^r,\ 5(i{+}1)]$~cm; \garnet{} is averaged over the same
+windows (exact when a window is one \garnet{} cell, otherwise a
+conservative piecewise-linear reconstruction). The corrected peaks agree to
+0.1\pct{} across refinements, and the mesh-matched difference then falls at
+second order (Table~\ref{tab:joint}, Fig.~\ref{fig:joint}); with the printed
+values or with plain 5~cm averages the comparison fails by orders of
+magnitude.
+
+\begin{table}[ht]
+\centering
+\tablefile{femffusion_ffk.tex}
+\caption{FEMFFUSION diffusion ladder: eigenvalue and peak flux noise (group 1)
+as printed and after the $2^r$ correction.}\label{tab:ffk}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\tablefile{femffusion_refined.tex}
+\caption{\garnet{} diffusion against every FEMFFUSION reference: on the same
+mesh (diagonal), against the 480- and 240-element references, and against
+the former 60-element one. 960 cells has no mesh-matched reference.}\label{tab:joint}
+\end{table}
+
+\fig{femffusion_convergence.pdf}{1.0}{Left: group-1 relative L2 difference
+of \garnet{} diffusion against the FEMFFUSION references. Mesh-matched
+(red), it follows slope 2. Against the 480-element reference (blue) it
+flattens at \fixedNineSixty{} at 960 cells, about that reference's own error.
+Against the 60-element one (grey) it stalls. Right: SP$_3$ has only the
+60-element Full-SPN reference (grey); FEMFFUSION's SPN ladder (orange) is a
+different, inconsistent solution and stays at $1.4\times10^{-2}$.}{fig:joint}
+
+\subsection{Why the SP$_3$ ladder is not a reference}
+
+The SP$_3$ ladder ran \code{1D\_noise\_sp3.prm} (\code{Transport\_Appr = SPN},
+$N=3$), not \code{1D\_noise\_fsp3.prm} (Full-SPN) whose 60-element output is
+the SP$_3$ reference. Its eigenvalue converges to \garnet's coupled-Marshak
+SP$_3$ value to 0.01~pcm. Its fields do not (Table~\ref{tab:spn}): the static
+flux of the two end cells differs by \spnAsymZero\pct{} at 60 elements, halving
+with each refinement, in a symmetric problem; the flux noise in the boundary
+cells is about 25\pct{} below both \garnet{} and FEMFFUSION's own Full-SPN
+result; and the L2 difference to \garnet{} does not fall with refinement. A
+Full-SPN ladder is needed to test SP$_3$ joint convergence.
+
+\begin{table}[ht]
+\centering
+\tablefile{femffusion_spn.tex}
+\caption{\garnet{} SP$_3$ (coupled Marshak) against FEMFFUSION's SPN ladder,
+same mesh. Static asymmetry: $|\phi_1^{\rm left} - \phi_1^{\rm right}| /
+\phi_1^{\rm left}$ of FEMFFUSION's two end cells.}\label{tab:spn}
+\end{table}
 
 \section{Global-to-local transition (TWIGL)}
 
@@ -99,23 +180,26 @@ run would be needed to show joint convergence.
 \end{minipage}
 \end{center}
 
-\fig{convergence_localization.pdf}{0.92}{Left: difference to the
-FEMFFUSION output against \garnet's cell size. Right: similarity of the
+\fig{convergence_localization.pdf}{0.92}{Left: eigenvalue difference to
+FEMFFUSION with both codes on the same mesh (diffusion; SP$_3$ against the
+SPN ladder); FEMFFUSION prints $k$ to 0.1~pcm. Right: similarity of the
 thermal noise amplitude to the static thermal flux against frequency.}{fig:conv}
 
 \section*{Review notes}
 
 \begin{itemize}
-\item \textbf{FEMFFUSION convergence claim not reproduced.} The docstring of
-  \code{test\_noise\_femffusion.py} states that the L2 difference falls from
-  $4.1\times10^{-3}$ to $1.0\times10^{-3}$ (diffusion) and from
-  $3.3\times10^{-3}$ to $0.8\times10^{-3}$ (SP$_3$) at 120 cells. Against the
-  stored 60-element reference, with \garnet{} interpolated linearly to the
-  reference points, the measured values are \ffDiffPlateau{} and
-  $9.3\times10^{-4}$ at 120 cells. They do not fall further at 240 and 480
-  cells, because the reference is a fixed 60-element FE solution. A refined
-  FEMFFUSION run (120 and 240 elements) is needed to show joint convergence;
-  how the docstring's 120-cell numbers were obtained is not recorded.
+\item \textbf{Joint convergence is diffusion-only.} The refined references
+  and the test cover diffusion. SP$_3$ is checked only at 60 cells against
+  the Full-SPN output (the plateau of \ffSpPlateau{} at 480 cells is that
+  reference's error), until a Full-SPN ladder is run.
+\item \textbf{Deliberate breaks of the joint-convergence test} (all fail, L2
+  at 480 cells against the 480-element reference, passing value
+  \jointD): the 60-element reference in place of the refined ones
+  ($1.4\times10^{-3}$); the printed values without the $2^r$ factor (7.0);
+  the factor but 5~cm averages ($2.6\times10^{-2}$); 1.1~Hz instead of 1~Hz
+  ($2.0\times10^{-3}$); both neutron velocities $+1\pct$
+  ($2.9\times10^{-4}$); $\beta_{\rm eff}$ $+1\pct$ ($9.7\times10^{-3}$); the
+  absorber moved 5~cm ($4.9\times10^{-2}$).
 \item \textbf{Weak localization test.} The TWIGL test requires the shape
   similarity to drop by more than 0.02 between 0.01 and 100~Hz; it drops by
   0.033. The transition is clear only near 1~kHz (similarity 0.38), so a
@@ -129,11 +213,13 @@ thermal noise amplitude to the static thermal flux against frequency.}{fig:conv}
 
 \section*{Reproducibility}
 
-Data computed on \runDate{} at commit \code{\runCommit} (CPU, about 20~s in
-total). From this directory: \code{make data} reruns the cases, \code{make}
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, about 35~s in
+total). The FEMFFUSION SPN ladder (\code{data/femffusion\_spn\_ladder.json}) is
+collected from \code{results/femffusion-refs/out/noise/}; the refined diffusion
+references are \code{garnet/benchmarks/data/femffusion\_noise\_refined.npz}. From this directory: \code{make data} reruns the cases, \code{make}
 rebuilds the figures, tables and this PDF from \code{data/}. Tests covered:
-\code{tests/validation/test\_noise\_point\_kinetics.py},
-\code{tests/validation/test\_noise\_femffusion.py}; the reference arrays are in
+\code{tests/benchmarks/test\_noise\_point\_kinetics.py},
+\code{tests/benchmarks/test\_noise\_femffusion.py}; the reference arrays are in
 \code{garnet/benchmarks/femffusion\_noise.py}.
 
 \end{document}

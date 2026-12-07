@@ -93,7 +93,7 @@ RAMP_SCHEMES = [
 
 
 def sec_ramp():
-    """Smooth 0.615 $ absorption ramp over 0.2 s vs a Radau (rtol 1e-12) solve."""
+    """Smooth 0.537 $ absorption ramp over 0.2 s vs a Radau (rtol 1e-12) solve."""
     ns = [20, 40, 80, 160, 320, 640]
     cases = []
     for scheme, label, kw in RAMP_SCHEMES:
@@ -109,7 +109,7 @@ def sec_ramp():
 
 # ----------------------------------------------------------------- step
 def sec_step():
-    """0.615 $ absorption step at t = 0+ with six families vs expm."""
+    """0.537 $ absorption step at t = 0+ with six families vs expm."""
     base, pert = tk._one_group(), tk._one_group(tk.STEP)
     cases = []
     for scheme, label in (("backward-euler", "BE"), ("bdf2", "BDF2"), ("crank-nicolson", "CN"),

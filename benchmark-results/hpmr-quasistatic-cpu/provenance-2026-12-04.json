@@ -1,0 +1,15 @@
+{
+ "date": "2026-12-04T14:36:48",
+ "commit": "97b1fa6",
+ "branch": "main",
+ "host": "PC15901",
+ "cpu": "x86_64",
+ "python": "3.12.3",
+ "numpy": "2.5.5",
+ "scipy": "1.18.1",
+ "threads": "1",
+ "code_state": "commit 97b1fa6 plus uncommitted garnet/ changes (transient follow-ups in garnet/transient.py: amplitude target scaled to the delayed source for diffusion, SDP1, SDPN and S_N steps, dtype-aware floor; also garnet/solver.py and garnet/benchmarks/{biblis,langenbuch,vver440}.py). Run 14:33-14:36; these changes were committed minutes later as eac961a..409c1e3 (same diffstat), so the garnet/ code equals commit 409c1e3",
+ "command": "PYTHONPATH=. OMP_NUM_THREADS=1 python examples/hpmr_quasistatic_benchmark.py --refine 3 --output-dir <scratch>; outputs copied here with suffix -2026-12-04",
+ "host_note": "WSL2 laptop CPU capped to 3 cores, shared with other work (load average 0.6-2.5 at start); one compute process; wall times are indicative",
+ "elapsed_wall_s": 159.4
+}

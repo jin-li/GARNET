@@ -4,7 +4,12 @@
 \usepackage{array}
 \usepackage{graphicx}
 \usepackage{url}
-\usepackage[hidelinks]{hyperref}
+% hyperref needs etoolbox.sty, which some local TeX installations lack. Load it
+% only where it can load (the cluster has it), so the same source builds
+% everywhere; links and PDF bookmarks are the only difference. \url comes from
+% the url package either way; \texorpdfstring is the one hyperref macro used.
+\IfFileExists{etoolbox.sty}{\usepackage[hidelinks]{hyperref}}{%
+  \providecommand{\texorpdfstring}[2]{##1}}
 \renewcommand{\UrlBreaks}{\do\/\do\_\do\.}
 
 % The node's TeX installation has no geometry/booktabs/caption packages.
@@ -457,7 +462,7 @@ $\reflMax$~pcm, the solver tolerance.
 
 A homogeneous medium with reflective boundaries has no spatial error, and its
 kinetics reduce to ordinary differential equations. A one-group medium with six
-delayed families and a reactivity ramp of 0.615\,\$ over 0.2~s is integrated by
+delayed families and a reactivity ramp of 0.537\,\$ ($\rho = 0.004$, $\beta = 0.00745$) over 0.2~s is integrated by
 \garnet{} and, independently, by a Radau solver at relative tolerance
 $10^{-12}$, giving $P(0.2\,\mathrm{s}) = \Pref$. Table~\ref{tab:kinetics} and
 Figure~\ref{fig:kinetics} give the end-of-ramp error. Each scheme reaches its
@@ -499,7 +504,11 @@ Figure~\ref{fig:validation} plots the errors.
   three refinements, computed for this report with FEMFFUSION's own BIBLIS input;
   a degree-4 solution agrees within 0.6~pcm. (A constant 1.0287 previously
   carried as the published value is \garnet's own result at two cells per
-  assembly, \biblisTwo.)
+  assembly, \biblisTwo.) These runs use FEMFFUSION's cross sections
+  (\code{build\_biblis(xs="femffusion")}, material-1 $\Sigma_{a2} =
+  0.0750058$~cm$^{-1}$). The published specification, \garnet's default since
+  4 December 2026, has 0.0750580~cm$^{-1}$, lowers $k$ by 15.3~pcm and is
+  compared with the published $k = 1.02511$ in the test suite.
 \item \textbf{IAEA-3D}~\cite{finnemann1977}: a two-group PWR core with albedo
   boundaries. Reference: the FEMFFUSION degree-3 limit $1.0290729 \pm 0.1$~pcm
   of the FEMFFUSION comparison~\cite{garnetfemffusion}.
@@ -537,9 +546,10 @@ higher accuracy.}
   values to the printed digits and continue to $-5.1$~pcm at 16 and $-1.7$~pcm at
   28 cells per node, with an observed order of 1.96 between 24 and 28.
 \item \textbf{VVER-440} converges more slowly, with order 1.4 between the two finest
-  meshes, to \vverFine~pcm. Its reference is a FEMFFUSION diffusion solution whose
-  own discretization error is not stated, so the remaining difference cannot be
-  apportioned between the two codes.
+  meshes, to \vverFine~pcm. Its reference here is the FEMFFUSION FE3 solution
+  without refinement (1.00349), which a later FEMFFUSION refinement ladder put
+  4.9~pcm above its converged value 1.003441 (now \code{K\_REFERENCE}); against
+  the converged value GARNET's Richardson limit is $+7.5$~pcm.
 \end{itemize}
 
 A single coarse result is a poor accuracy indicator when the error changes sign;

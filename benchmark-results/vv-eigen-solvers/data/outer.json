@@ -8,7 +8,8 @@
   "python": "3.12.3",
   "numpy": "2.5.5",
   "scipy": "1.18.1",
-  "threads": "1"
+  "threads": "1",
+  "biblis_xs": "femffusion: run at eedab93, before 3e44dec (2026-12-04) made the published specification the build_biblis default; the BIBLIS rows used FEMFFUSION's biblis.xsec (material-1 Sigma_a2 = 0.0750058), now build_biblis(2, xs='femffusion'). Annotated 2026-12-04, not rerun."
  },
  "runs": [
   {

@@ -671,6 +671,19 @@ underlying function for any raster and list of drum specs
 (`lat.drum_specs()`); `garnet.benchmarks.hpmr.hpmr_locally_refined_problem`
 is the HP-MR case.
 
+**Use refine ≥ 12 in the drum cells for drum-worth curves and drum
+transients.** The volume-mixed arc has the exact area, but a linear mix of a
+near-black absorber in the cells it cuts misses its self-shielding, and by an
+amount that depends on where the arc sits in those cells. `k(θ)` therefore
+ripples as the drum turns: on the 2-D HP-MR core (polar drums) the ripple,
+RMS / max, is 25 / 57 pcm at refine 4, 18 / 50 at refine 6, 12 / 32 at
+refine 8 and 1.8 / 4.7 pcm at refine 12 (2026-12-04). It scales with the
+absorber strength. Flux-weighted mixing only halves it, so mesh refinement is
+the remedy: refine ≥ 12 everywhere, or a refined drum band with
+`refine * 2**levels >= 12` (refine 6 with `levels=1`, refine 4 with
+`levels=2`; same drum-cell size, ripple not measured separately). Coarser drum cells put a spurious reactivity oscillation into
+any transient that turns the drums.
+
 ### Equivalence zones and SPH-DF for drum cores
 
 Assembly-level SPH on a vacuum-bounded drum core reproduces `k` and every
@@ -770,13 +783,15 @@ like the HP-MR; if you use it, take the settings of `hpmr_transient_bench`.
 
 ---
 
-## Worked example: the TWIGL benchmark (validated against literature)
+## Worked example: the TWIGL benchmark (verified against literature)
 
 The TWIGL seed–blanket benchmark (Hageman & Yasinsky, 1969) is a two-group,
 80 × 80 cm quarter core with three rectangular regions — a blanket, an L-shaped
 seed, and a central perturbable seed — reflective on the inner faces and
 zero-flux on the outer ones. It has published values for both the **static
-eigenvalue** and the **transient power**, so it validates the whole Model API.
+eigenvalue** and the **transient power**, so it verifies the whole Model API
+end to end (a comparison with published deterministic solutions: verification,
+not validation).
 
 ```python
 import numpy as np
@@ -827,7 +842,7 @@ Result (40 × 40 cells):
 | step P(0.5 s) | 2.131 | 2.13 | |
 
 The runnable version is `examples/twigl_benchmark.py`, and
-`tests/validation/test_model_twigl.py` guards these numbers against the published
+`tests/benchmarks/test_model_twigl.py` guards these numbers against the published
 references.
 
 ---

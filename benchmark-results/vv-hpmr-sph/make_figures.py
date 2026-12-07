@@ -68,9 +68,15 @@ R.table("hpmr.tex", "|r|r|l|r|r|r|r|r|r|r|r|",
 r4 = [r for r in H["rows"] if r["refine"] == 4 and r["angle"] == 0.0]
 mu_th = [np.array(r["factors"])[5, 1] for r in r4]
 R.number("muThFour", f"{[np.array(r['factors'])[5, 1] for r in H['rows'] if r['refine'] == 4 and r['angle'] == 0.0 and r['family'] == 'SP3'][0]:.3f}")
-R.number("muThEight", f"{[np.array(r['factors'])[5, 1] for r in H['rows'] if r['refine'] == 8 and r['family'] == 'SP3'][0]:.3f}")
-R.number("otherInMax", f"{max(np.abs(np.array(r['factors'])[[1, 2, 4]] - 1).max() for r in H['rows'] if r['angle'] == 0.0):.3f}")
-R.number("otherOutMax", f"{max(np.abs(np.array(r['factors'])[[1, 2, 4]] - 1).max() for r in H['rows'] if r['angle'] == 180.0):.3f}")
+sp3 = {(r["refine"], r["angle"]): r for r in H["rows"] if r["family"] == "SP3"}
+for word, rf in (("Six", 6), ("Eight", 8), ("Twelve", 12)):
+    R.number(f"muTh{word}", f"{np.array(sp3[(rf, 0.0)]['factors'])[5, 1]:.3f}")
+    R.number(f"muThOut{word}", f"{np.array(sp3[(rf, 180.0)]['factors'])[5, 1]:.3f}")
+    R.number(f"diffIn{word}", f"{sp3[(rf, 0.0)]['err_diff_pcm']:.0f}")
+R.number("muThOutFour", f"{np.array(sp3[(4, 180.0)]['factors'])[5, 1]:.3f}")
+R.number("diffInFour", f"{sp3[(4, 0.0)]['err_diff_pcm']:.0f}")
+R.number("otherInMax", f"{max(np.abs(np.array(r['factors'])[[1, 2, 4]] - 1).max() for r in H['rows'] if r['angle'] == 0.0 and r['refine'] == 4):.3f}")
+R.number("otherOutMax", f"{max(np.abs(np.array(r['factors'])[[1, 2, 4]] - 1).max() for r in H['rows'] if r['angle'] == 180.0 and r['refine'] == 4):.3f}")
 R.number("muThMin", f"{min(mu_th):.3f}")
 R.number("muThMax", f"{max(mu_th):.3f}")
 R.number("muSpread", f"{max(mu_th) - min(mu_th):.4f}")
@@ -80,20 +86,28 @@ R.number("diffOutMin", f"{min(r['err_diff_pcm'] for r in H['rows'] if r['angle']
 R.number("diffOutMax", f"{max(r['err_diff_pcm'] for r in H['rows'] if r['angle'] == 180.0):.0f}")
 R.number("sphGapMax", vv.e(max(abs(r["err_sph_pcm"]) for r in H["rows"]), 0))
 
-fig, ax = plt.subplots(figsize=(7.0, 3.2))
+fig, (ax, ax2) = plt.subplots(1, 2, figsize=(10.0, 3.4), gridspec_kw=dict(width_ratios=[1.6, 1]))
 corr = [1, 2, 4, 5]
 SHORT = {1: "fuel", 2: "central", 4: "drum Be", 5: "B$_4$C"}
 lab = [f"{SHORT[i]}\ng{g + 1}" for i in corr for g in range(2)]
 x = np.arange(len(lab))
-w = 0.8 / len(H["rows"])
-for j, r in enumerate(H["rows"]):
+H4 = [r for r in H["rows"] if r["refine"] == 4]
+w = 0.8 / len(H4)
+for j, r in enumerate(H4):
     mu = np.array(r["factors"])
-    ax.bar(x + (j - (len(H["rows"]) - 1) / 2) * w, [mu[i, g] - 1 for i in corr for g in range(2)], w,
-           label=f"{r['family']}, refine {r['refine']}, {r['angle']:g}$^\\circ$")
+    ax.bar(x + (j - (len(H4) - 1) / 2) * w, [mu[i, g] - 1 for i in corr for g in range(2)], w,
+           label=f"{r['family']}, {r['angle']:g}$^\\circ$")
 ax.axhline(0, color="k", lw=0.6)
 ax.set_xticks(x, [s.replace("_", " ") for s in lab])
-ax.set(ylabel="$\\mu - 1$", title="HP-MR SPH factors (fixed $k$; Be reflector and void uncorrected)")
+ax.set(ylabel="$\\mu - 1$", title="refine 4 (fixed $k$; Be reflector and void uncorrected)")
 ax.legend(fontsize=6.5, ncol=2)
+refs = sorted({rf for (rf, _) in sp3})
+for ang, mk, lab2 in ((0.0, "o-", "drums in"), (180.0, "s--", "drums out")):
+    ax2.plot(refs, [np.array(sp3[(rf, ang)]["factors"])[5, 1] for rf in refs], mk, label=lab2)
+ax2.set(xlabel="refine", ylabel="B$_4$C thermal $\\mu$ (SP$_3$ reference)", title="mesh dependence")
+ax2.set_xticks(refs)
+ax2.legend(fontsize=7)
+fig.tight_layout()
 R.save_fig(fig, "hpmr_factors")
 
 # ----------------------------------------------------------------- SPH-DF

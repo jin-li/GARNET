@@ -2,7 +2,7 @@
 
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py      # seconds
 
-Covers tests/validation/test_reflected_slab.py with a longer ladder, the exact
+Covers tests/benchmarks/test_reflected_slab.py with a longer ladder, the exact
 flux shape (cos in the core, sinh in the reflector) and the Model-API route.
 Writes data/slab.json.
 """

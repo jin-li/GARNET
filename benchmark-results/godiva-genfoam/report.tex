@@ -3,7 +3,9 @@
 \usepackage{array}
 \usepackage{graphicx}
 \usepackage{url}
-\usepackage[hidelinks]{hyperref}
+% hyperref needs etoolbox.sty, which some local TeX installations lack; load it
+% only where it can load (the cluster has it). Links are the only difference.
+\IfFileExists{etoolbox.sty}{\usepackage[hidelinks]{hyperref}}{\usepackage{url}}
 \renewcommand{\UrlBreaks}{\do\/\do\_\do\.}
 
 % The node's TeX installation has no geometry/booktabs/caption packages.
@@ -298,7 +300,7 @@ the GPU paths pass on a GH200.
   \begin{itemize}
   \item Sood P1/P2 slabs along $z$ critical within the S$_{64}$ floor;
   \item levels and LU engines equal to $10^{-17}$;
-  \item validation of octant and \genfoam{} sets;
+  \item checks of the octant and \genfoam{} sets;
   \item broken with an unsigned $z$ cosine, without the moments, or without the
     angular source.
   \end{itemize}

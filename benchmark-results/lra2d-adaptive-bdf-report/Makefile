@@ -7,6 +7,7 @@ all: adaptive-bdf-lra-benchmark.pdf
 
 figures:
 	MPLCONFIGDIR=/tmp/garnet-matplotlib PYTHONPATH=$(PYTHONPATH) $(PYTHON) make_figures.py
+	MPLCONFIGDIR=/tmp/garnet-matplotlib PYTHONPATH=$(PYTHONPATH) $(PYTHON) make_figures_20261204.py
 
 build/report.pdf: report.tex figures
 	mkdir -p build

@@ -1,0 +1,135 @@
+staged: 2026-12-04T15:37:41+01:00 by poncet_m on login001
+source: /data/user/poncet_m/GARNET
+stage: /data/scratch/shared/poncet_m/garnet-stage-langenbuch-fine/repo
+HEAD: 409c1e338079646d13a7e13d66deafaa8403b521
+commit: 409c1e338079646d13a7e13d66deafaa8403b521 2026-12-04 14:39:38 +0100 Review queue update; C5G7 presentation figure scripts
+
+# git status --short
+ M benchmark-results/carreno2024-sdpn-vv/slide/power_maps.py
+ M benchmark-results/hpmr-iqs-gh200/README.md
+ M benchmark-results/hpmr-iqs-gh200/figures/guard_activity.pdf
+ M benchmark-results/hpmr-iqs-gh200/figures/history.pdf
+ M benchmark-results/hpmr-iqs-gh200/hpmr-iqs-gh200.pdf
+ M benchmark-results/hpmr-iqs-gh200/make_figures.py
+ M benchmark-results/hpmr-iqs-gh200/report.tex
+ M benchmark-results/hpmr-iqs-gh200/tables/numbers.tex
+ M benchmark-results/hpmr-quasistatic-cpu/README.md
+ M benchmark-results/hpmr-quasistatic-cpu/figures/histories.pdf
+ M benchmark-results/hpmr-quasistatic-cpu/figures/histories.png
+ M benchmark-results/hpmr-quasistatic-cpu/figures/tradeoffs.pdf
+ M benchmark-results/hpmr-quasistatic-cpu/figures/tradeoffs.png
+ M benchmark-results/hpmr-quasistatic-cpu/hpmr-quasistatic-cpu.pdf
+ M benchmark-results/hpmr-quasistatic-cpu/make_figures.py
+ M benchmark-results/hpmr-quasistatic-cpu/report.tex
+ M benchmark-results/hpmr-quasistatic-cpu/tables/accuracy.tex
+ M benchmark-results/hpmr-quasistatic-cpu/tables/cases.tex
+ M benchmark-results/hpmr-quasistatic-cpu/tables/numbers.tex
+ M benchmark-results/hpmr-quasistatic-cpu/tables/performance.tex
+ M benchmark-results/lra2d-bdf-cpu/README.md
+ M benchmark-results/transient-acceleration/README.md
+ M benchmark-results/transient-acceleration/figures/step07i.pdf
+ M benchmark-results/transient-acceleration/make_figures.py
+ M benchmark-results/transient-acceleration/report.tex
+ M benchmark-results/transient-acceleration/step-07i-hpmr-adaptive-bdf.md
+ M benchmark-results/transient-acceleration/step-07j-hpmr-speedup-and-coupling.md
+ M benchmark-results/transient-acceleration/tables/index.tex
+ M benchmark-results/transient-acceleration/tables/numbers.tex
+ M benchmark-results/transient-acceleration/transient-acceleration.pdf
+ M benchmark-results/transient-sdpn-inner-solver/README.md
+ M benchmark-results/transient-sdpn-inner-solver/figures/error_time.pdf
+ M benchmark-results/transient-sdpn-inner-solver/report.tex
+ M benchmark-results/transient-sdpn-inner-solver/transient-sdpn-inner-solver.pdf
+ M benchmark-results/vv-common/REVIEW_QUEUE.md
+ M docs/qa/code_audit_2026-10-28.md
+ M tools/assess_hpmr_iqs_guards.py
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr-gapsn-s8.npz
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr-sn-s10.npz
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr-spn-s4.npz
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr-sqsn-s16.npz
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr-sqsn-s4.npz
+?? benchmark-results/carreno2024-sdpn-vv/slide/data/qr_modules.npy
+?? benchmark-results/carreno2024-sdpn-vv/slide/qr_reactor.py
+?? benchmark-results/hpmr-iqs-gh200/figures/rerun_history.pdf
+?? benchmark-results/hpmr-iqs-gh200/figures/rerun_history.png
+?? benchmark-results/hpmr-iqs-gh200/figures/rerun_staircase.pdf
+?? benchmark-results/hpmr-iqs-gh200/figures/rerun_staircase.png
+?? benchmark-results/hpmr-iqs-gh200/rerun-20261204/
+?? benchmark-results/hpmr-iqs-gh200/tables/rerun.tex
+?? benchmark-results/hpmr-iqs-gh200/tables/rerun_samples.tex
+?? benchmark-results/hpmr-iqs-gh200/tables/rerun_stalls.tex
+?? benchmark-results/hpmr-quasistatic-cpu/histories-2026-12-04.csv
+?? benchmark-results/hpmr-quasistatic-cpu/histories-2026-12-04.png
+?? benchmark-results/hpmr-quasistatic-cpu/metadata-2026-12-04.json
+?? benchmark-results/hpmr-quasistatic-cpu/provenance-2026-12-04.json
+?? benchmark-results/hpmr-quasistatic-cpu/run-2026-12-04.log
+?? benchmark-results/hpmr-quasistatic-cpu/summary-2026-12-04.csv
+?? benchmark-results/hpmr-quasistatic-cpu/tables/compare.tex
+?? benchmark-results/hpmr-quasistatic-cpu/tradeoffs-2026-12-04.png
+?? benchmark-results/lra2d-bdf-cpu/Makefile
+?? benchmark-results/lra2d-bdf-cpu/data/
+?? benchmark-results/lra2d-bdf-cpu/figures/
+?? benchmark-results/lra2d-bdf-cpu/lra2d-bdf-cpu.pdf
+?? benchmark-results/lra2d-bdf-cpu/make_figures.py
+?? benchmark-results/lra2d-bdf-cpu/report.tex
+?? benchmark-results/lra2d-bdf-cpu/run_cases.py
+?? benchmark-results/lra2d-bdf-cpu/tables/
+?? benchmark-results/takeda-2d1d-mpact/
+?? benchmark-results/transient-acceleration/data/
+?? benchmark-results/transient-acceleration/figures/rerun_work.pdf
+?? benchmark-results/transient-acceleration/figures/rerun_work.png
+?? benchmark-results/transient-acceleration/run_cases.py
+?? benchmark-results/transient-acceleration/tables/matched.tex
+?? benchmark-results/transient-acceleration/tables/oldnew.tex
+?? benchmark-results/transient-acceleration/tables/rerun.tex
+?? benchmark-results/vv-twigl-langenbuch/run_fine_mesh.py
+?? claude-memory/
+?? envs/
+?? slurm/run_precice_pytest.sh
+?? slurm/run_with_done.sh
+?? slurm/stage_and_submit_femffusion_refs.sh
+?? slurm/stage_and_submit_hpmr_pin_ref.sh
+?? slurm/stage_and_submit_langenbuch_fine.sh
+?? slurm/stage_and_submit_precice_hpmr.sh
+?? slurm/stage_repo.sh
+?? tools/femffusion_reference_ladders.py
+?? tools/hpmr_pin_power_reference.py
+
+# git diff --stat HEAD
+ .../carreno2024-sdpn-vv/slide/power_maps.py        |  53 +++--
+ benchmark-results/hpmr-iqs-gh200/README.md         | 171 ++++++++++++++-
+ .../hpmr-iqs-gh200/figures/guard_activity.pdf      | Bin 34626 -> 34626 bytes
+ .../hpmr-iqs-gh200/figures/history.pdf             | Bin 44354 -> 44354 bytes
+ .../hpmr-iqs-gh200/hpmr-iqs-gh200.pdf              | Bin 260167 -> 379091 bytes
+ benchmark-results/hpmr-iqs-gh200/make_figures.py   | 237 ++++++++++++++++++++-
+ benchmark-results/hpmr-iqs-gh200/report.tex        | 216 +++++++++++++++----
+ .../hpmr-iqs-gh200/tables/numbers.tex              |  22 ++
+ benchmark-results/hpmr-quasistatic-cpu/README.md   |  60 ++++++
+ .../hpmr-quasistatic-cpu/figures/histories.pdf     | Bin 40211 -> 39849 bytes
+ .../hpmr-quasistatic-cpu/figures/histories.png     | Bin 140486 -> 145167 bytes
+ .../hpmr-quasistatic-cpu/figures/tradeoffs.pdf     | Bin 21471 -> 24534 bytes
+ .../hpmr-quasistatic-cpu/figures/tradeoffs.png     | Bin 52443 -> 79619 bytes
+ .../hpmr-quasistatic-cpu/hpmr-quasistatic-cpu.pdf  | Bin 225567 -> 276613 bytes
+ .../hpmr-quasistatic-cpu/make_figures.py           |  83 +++++++-
+ benchmark-results/hpmr-quasistatic-cpu/report.tex  | 101 +++++++--
+ .../hpmr-quasistatic-cpu/tables/accuracy.tex       |  18 +-
+ .../hpmr-quasistatic-cpu/tables/cases.tex          |  10 +-
+ .../hpmr-quasistatic-cpu/tables/numbers.tex        |  43 +++-
+ .../hpmr-quasistatic-cpu/tables/performance.tex    |  24 +--
+ benchmark-results/lra2d-bdf-cpu/README.md          |  18 ++
+ benchmark-results/transient-acceleration/README.md |  49 ++++-
+ .../transient-acceleration/figures/step07i.pdf     | Bin 20017 -> 20017 bytes
+ .../transient-acceleration/make_figures.py         | 126 ++++++++++-
+ .../transient-acceleration/report.tex              |  92 +++++++-
+ .../step-07i-hpmr-adaptive-bdf.md                  |   2 +
+ .../step-07j-hpmr-speedup-and-coupling.md          |   2 +
+ .../transient-acceleration/tables/index.tex        |   4 +-
+ .../transient-acceleration/tables/numbers.tex      |  15 ++
+ .../transient-acceleration.pdf                     | Bin 220038 -> 278466 bytes
+ .../transient-sdpn-inner-solver/README.md          |  39 +++-
+ .../figures/error_time.pdf                         | Bin 22884 -> 22884 bytes
+ .../transient-sdpn-inner-solver/report.tex         |  48 +++--
+ .../transient-sdpn-inner-solver.pdf                | Bin 238485 -> 240731 bytes
+ benchmark-results/vv-common/REVIEW_QUEUE.md        |  15 +-
+ docs/qa/code_audit_2026-10-28.md                   |   4 +-
+ tools/assess_hpmr_iqs_guards.py                    |  12 ++
+ 37 files changed, 1290 insertions(+), 174 deletions(-)
