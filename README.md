@@ -7,7 +7,8 @@ results and older reports. The Python package is now `garnet`.
 
 The core solvers support:
 - Cartesian and cylindrical r-z grids, body-fitted triangular meshes, and
-  extruded triangular prisms; unstructured meshes for diffusion.
+  extruded triangular prisms; unstructured meshes for diffusion (with face
+  discontinuity factors) and SPN/SDPN ([mesh solvers](docs/mesh_solvers.md)).
 - Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3,
   and SN reference solutions on triangular/prism meshes.
 - Neutron kinetics, coupled thermal transients, and quasi-static acceleration.

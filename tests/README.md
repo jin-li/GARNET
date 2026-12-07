@@ -34,6 +34,9 @@ without a checkout, located by `_femffusion.py`: `$FEMFFUSION_DIR`, a sibling
 | `test_tri_prisms.py` | tri-z extrusion: slab limit, order, extruded-2D = 3D |
 | `test_unstructured_mesh.py` | unstructured FV ≡ structured FV on the same mesh |
 | `test_mesh_skewed.py` | second-order convergence on skewed and jittered triangulations with the non-orthogonal correction; uncorrected two-point flux is inconsistent |
+| `test_mesh_df.py`, `test_mesh_df_correction.py` | mesh face/boundary discontinuity factors vs literal matrices, direct trace elimination and a dense eigenpencil; exact transpose and adjoint `k`; unit factors = plain operator; refusal with the non-orthogonal correction |
+| `test_mesh_moments.py` | mesh diffusion/SP3/SDP1 vs dense FV pencils on unequal 2-D and 3-D cells with every boundary class; mesh SPN/SDPN = Cartesian SPN/SDPN on uniform rectangles; Marshak trace elimination; refused capabilities |
+| `test_nodal_mesh.py` | masked rectilinear meshes without vertices vs the hexahedral assembler; face closure, exact half-width distances, conservative current |
 | `test_mesh_gmsh.py` | Gmsh 2.x reader: any tag count, non-contiguous node ids, planar meshes outside xy; MSH 4, binary and higher-order files refused |
 | `test_model_api_audit.py` | `Model.from_grid` on 2-D grids, `add_box` width warning, axial region over a drum clears the absorber blend |
 | `test_transient_point_kinetics.py` | transient stack vs the exact point-kinetics ODE |

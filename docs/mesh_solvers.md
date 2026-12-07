@@ -1,0 +1,151 @@
+# Unstructured-mesh solvers: discontinuity factors and SPN/SDPN
+
+These are solver-level APIs on `garnet.mesh.MeshGrid`. `MeshModel` remains a
+steady diffusion front end; use the classes below for face discontinuity
+factors (DFs), the mesh SPN/SDPN eigenvalue solvers, or a mesh without
+vertices. All of them use the two-point flux (TPFA) of `UnstructuredDiffusionSolver`
+on the same faces, and integrate reactions and sources over the cell volumes.
+
+## Grid and boundary classes
+
+`MeshGrid(mesh, boundary_conditions="vacuum", nonorthogonal_correction=True)`
+holds the geometry shared by all groups and solves. Fields and fluxes are
+per-cell vectors, `shape = (n_cells,)`.
+
+`boundary_conditions` gives one class per boundary face. A scalar applies to
+every face; a sequence follows `mesh.bfaces` order. A class is one of:
+
+| Class | Diffusion | Mesh SPN/SDPN |
+|---|---|---|
+| `"vacuum"` | Robin, `alpha = 1/2` | Robin per moment, or coupled Marshak with `marshak_vacuum=True` |
+| `"reflective"` | No current | No current |
+| `"zero-flux"` | `phi_s = 0` (leakage `S D/d`) | Same, per moment |
+| a number `alpha >= 0` | Robin `J = alpha phi_s` (`inf` means zero flux) | Robin per moment |
+
+`MeshGrid(mesh, 0.5)` and `MeshGrid(mesh, alpha_boundary=0.5)` keep the earlier
+scalar-Robin form. The solvers' `bc=` (or `boundary_conditions=`) overrides the
+grid's classes. `TransientSolver` passes `bc=None` on a mesh grid, so the grid's
+classes apply there.
+
+Side distances `d_i`, `d_j` are the normal distances from the cell centroids to
+the face. They come from the face normals and centres that `assemble_mesh`,
+`assemble_mesh_3d` and `read_gmsh` record. A mesh may instead supply them in
+`Mesh.face_distances` (`(n_faces, 2)`, i/j order); this overrides the geometry.
+A hand-built mesh with neither splits `faces[f][3]` equally and has no
+non-orthogonal correction.
+
+## Discontinuity factors in mesh diffusion
+
+| Argument | Shape | Order and meaning |
+|---|---|---|
+| `face_df` | `(G, n_interior_faces, 2)` | `face_df[g, f, 0]` belongs to cell `mesh.faces[f][0]`, `face_df[g, f, 1]` to `mesh.faces[f][1]` |
+| `boundary_df` | `(G, n_boundary_faces)` | `mesh.bfaces` order |
+| `bcf` | `(G, n_cells)` | Per-cell multiplier of the Robin coefficient of the boundary faces a cell owns (SPH-DF boundary factors) |
+
+Factors are dimensionless, finite and positive; omitted factors are ones.
+Lengths are in the mesh units (cm) and `D` in the same units.
+
+- **Interface.** The corrected traces are continuous, `f_i phi_i,s = f_j phi_j,s`,
+  and so is the normal current. Eliminating the traces gives the face current
+  from i to j:
+
+  `J = S (f_i phi_i - f_j phi_j) / (f_i d_i / D_i + f_j d_j / D_j)`
+
+  with `S` the face measure (edge length in 2-D, area in 3-D). The same current
+  leaves one cell and enters the other, so the scheme is conservative. Unit
+  factors give the plain TPFA, bit for bit.
+- **Boundary.** The corrected trace is `f_B phi_s`, with the Robin law
+  `J = alpha f_B phi_s`. The face loss is `S a D / (D + a d)`, with
+  `a = alpha * boundary_df * bcf[owner]`. Reflective faces carry no current
+  and zero-flux faces give `S D / d`, whatever the factors.
+- **Symmetry and solvers.** Equal factors on both sides of every face keep the
+  matrix symmetric, and CG is the default. Unequal factors make it
+  nonsymmetric: the default becomes BiCGSTAB, and CG is rejected.
+  `MeshGroupOperator.apply_transpose` is the exact transpose, so the adjoint
+  eigenvalue solve works with unequal factors.
+
+Where the factors are accepted:
+
+- `MeshDiffusionEigenSolver(mesh_or_grid, materials, cell_material, face_df=, boundary_df=, bcf=)`
+  (structured-solver framework: blends, `xs_update`, adjoint, transients).
+- `UnstructuredDiffusionSolver(mesh, materials, cell_material, ..., face_df=, boundary_df=)`
+  (steady solver with the lagged correction).
+- `MeshGroupOperator(xp, grid, D, removal, face_df=(n_faces, 2), boundary_df=(n_bfaces,))`
+  and `MeshGrid.group_terms(...)` for one group.
+
+## Mesh SPN and SDPN
+
+`MeshSP1EigenSolver`, `MeshSP3EigenSolver` and `MeshSDP1EigenSolver` are the
+common cases. `MeshSPNEigenSolver(..., order=0..3)` gives SP1/SP3/SP5/SP7 and
+`MeshSDPNEigenSolver(..., order=1..3)` gives SDP1/SDP2/SDP3. They use the
+coefficient tables of the structured `SPNEigenSolver`/`SDPNEigenSolver`, with
+`MeshGroupOperator` as the spatial operator of every moment. On a mesh
+`marshak_vacuum` defaults to False: each moment takes its own Robin term on
+`"vacuum"` faces, as on the triangular grids. With `marshak_vacuum=True` the
+moments couple on those faces through the Marshak matrices, summed per owner
+cell. The SDPN block is then nonsymmetric (GMRES by default; CG is rejected),
+while SPN keeps a symmetric block.
+
+## Volume-weighted power iteration
+
+On a `MeshGrid`, power iteration integrates the fission source with the cell
+volumes (`grid.integration_weights`): the `k` update, the source change, the
+normalization and the Anderson inner products. The eigenvalue is unchanged.
+The flux is normalized to a volume-mean fission source of 1 (the structured
+grids keep a cell-mean of 1).
+
+## Limits
+
+- **Non-orthogonal correction.** It is refused with non-unit `face_df` or
+  `boundary_df`, because corrected gradients for those traces are not
+  implemented (`bcf` is supported). Use
+  `MeshGrid(..., nonorthogonal_correction=False)` or
+  `UnstructuredDiffusionSolver(..., nonorthogonal_correction=False)`: this is
+  the conservative TPFA approximation, which is inconsistent on skewed meshes.
+- **Mesh SPN/SDPN.** TPFA only: a `MeshGrid` with an active correction is
+  refused, and a bare `Mesh` gives TPFA. No face or boundary DFs, `bcf` or
+  `df`; no adjoint solve; no `active` or hybrid masks; no `spn_precondition`;
+  no symmetrizing congruence.
+- **Masks.** A mesh has no inactive cells. Expose boundary faces explicitly
+  and give them a class.
+
+## Rectilinear meshes without vertices
+
+`garnet.nodal_mesh.build_rectilinear_mesh_3d(x_edges, y_edges, z_edges, active_mask=, tags=)`
+returns a `Mesh` and a topology dictionary for a masked Cartesian grid. The
+mesh carries cell volumes, exact half-width `face_distances` and no vertices,
+so it drives the finite-volume operators but not vertex-based export. Boundary
+faces lie on the outer box or next to inactive cells
+(`topology["boundary_outer_box"]`, `topology["boundary_masked"]`); the caller
+chooses their classes.
+
+```python
+import numpy as np
+from garnet import MeshDiffusionEigenSolver, MeshSP3EigenSolver
+from garnet.nodal_mesh import build_rectilinear_mesh_3d
+
+# materials: [fuel, water] as garnet.Material
+edges = np.array([0., 10., 20., 25.])                # cm, unequal widths
+mask = np.ones((2, 3, 3), dtype=bool)                # (nz, ny, nx)
+mask[:, 2, 2] = False                                # an inactive corner column
+tags = np.zeros(mask.shape, dtype=int)
+tags[:, :, 2] = 1                                    # outer x column is water
+mesh, topology = build_rectilinear_mesh_3d(edges, edges, [0., 30., 60.],
+                                           active_mask=mask, tags=tags)
+specs = ["vacuum" if outer else "reflective"
+         for outer in topology["boundary_outer_box"]]
+
+face_df = np.ones((2, len(mesh.faces), 2))           # [g, f, 0] -> mesh.faces[f][0]
+i, j = topology["face_owners"].T
+water = mesh.cell_tag == 1
+face_df[:, water[i] & ~water[j], 0] = 1.1            # water side of fuel/water faces
+face_df[:, ~water[i] & water[j], 1] = 1.1
+
+diffusion = MeshDiffusionEigenSolver(mesh, materials, mesh.cell_tag,
+                                     boundary_conditions=specs, face_df=face_df).solve()
+sp3 = MeshSP3EigenSolver(mesh, materials, mesh.cell_tag, boundary_conditions=specs,
+                         marshak_vacuum=True).solve()
+```
+
+The checks are listed in
+[verification_validation.md](verification_validation.md#core-numerical-verification).
