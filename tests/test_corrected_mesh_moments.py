@@ -96,7 +96,7 @@ def test_skew_affine_coupled_marshak_gradient_and_current(family):
 def test_skew_reflective_constants_conservation_and_gmres_dense_solution():
     mesh = mesh_grid(4)
     op = operator(mesh, "sdpn", "reflective")
-    state = np.broadcast_to(np.array([1.3, -.7])[:, None, None, None], (2,)+op.grid.shape)
+    state = np.broadcast_to(np.array([1.3, -.7])[:, None], (2,)+op.grid.shape)
     interior, boundary = op.face_currents(state)
     np.testing.assert_allclose(interior, 0., atol=3e-15)
     np.testing.assert_allclose(boundary, 0., atol=3e-15)

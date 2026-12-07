@@ -42,7 +42,7 @@ import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
 from .grid import Grid
-from .linalg import (get_linear_solver,
+from .linalg import (clip_roundoff_negatives, get_linear_solver,
                      mixed_precision_preconditioner, neumann_preconditioner,
                      pcg, pcg_workspaces, mix_source_history as _anderson_mix)
 from .materials import Kinetics
@@ -157,6 +157,20 @@ def _require_global_kinetics(kin: Kinetics, who: str, *,
         raise NotImplementedError(
             f"{who} supports a single shared chi_delayed only; per-family "
             f"chi_delayed needs TransientSolver or the SDP1/SDPN solvers")
+
+
+_CURRENT = object()   # sentinel: TransientSolver._step_operators uses the current bcf
+
+
+def _volume_weights(grid, xp, dtype):
+    """Per-cell volume weights of the power integral, or None when all cells
+    are equal: the cell areas of a mesh (``grid.cell_weights()``), the radial
+    metric of a cylindrical grid."""
+    weights = getattr(grid, "cell_weights", None)
+    if weights is not None:
+        return xp.asarray(weights(), dtype=dtype)
+    met = getattr(grid, "cylindrical_metrics", lambda: None)()
+    return None if met is None else xp.asarray(met[0], dtype=dtype)
 
 
 def _masked_fields(xp, grid, materials, material_map, dtype, active, **kwargs):
@@ -444,6 +458,8 @@ class TransientSolver:
     bc, device, dtype, linear_solver, symmetric_operator : as for
                  DiffusionEigenSolver (symmetric_operator=False needs a
                  non-symmetric linear_solver and the default group_operator).
+                 A :class:`garnet.mesh.MeshGrid` carries its own boundary
+                 classes, so ``bc`` is ignored on it.
     """
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
@@ -475,11 +491,14 @@ class TransientSolver:
         # committed by reading this scalar.
         self.step_source_weight = 0.0
         self.kinetics = kinetics
-        self.bc = bc
+        # A mesh grid classifies its own boundary faces; its operators and
+        # eigenvalue solver take bc=None as "the grid's boundary".
+        self.bc = None if getattr(grid, "geometry", None) == "mesh" else bc
         self.active = active
         self.mask_bc = mask_bc
         self.mix_material = mix_material
         self.mix_weight = mix_weight
+        self._bcf_now = None      # boundary coefficients of the current problem_at state
         # Geometry is pluggable: the Cartesian (GroupOperator/DiffusionEigenSolver)
         # or hex (HexGroupOperator/HexDiffusionEigenSolver) pair share signatures.
         self.group_operator = group_operator
@@ -505,14 +524,25 @@ class TransientSolver:
                 raise ValueError(
                     "precond_dtype must be a floating dtype narrower than dtype")
 
-    def _step_operators(self, fields, inv_vdt, groups):
-        """Build physical FP64 operators and optional FP32 preconditioners."""
+    def _step_operators(self, fields, inv_vdt, groups, bcf=_CURRENT):
+        """Build physical FP64 operators and optional FP32 preconditioners.
+
+        ``bcf`` (G, *grid) boundary coefficients reach the group operators as
+        ``bcf=bcf[g]``; by default those of the problem_at state the fields
+        were last built from."""
         xp = self.xp
+        if bcf is _CURRENT:
+            bcf = self._bcf_now
         ops = [self.group_operator(
             xp, self.grid, fields.diffusion[g],
             fields.removal[g] + inv_vdt[g], bc=self.bc,
-            active=self.active, mask_bc=self.mask_bc, **self._op_kwargs)
+            active=self.active, mask_bc=self.mask_bc, **self._op_kwargs,
+            **({} if bcf is None else {"bcf": bcf[g]}))
             for g in range(groups)]
+        if (getattr(ops[0], "symmetric", True) is False
+                and self._linsolve is pcg):
+            raise ValueError(f"{type(ops[0]).__name__} is not symmetric here "
+                             "(e.g. a non-orthogonal mesh): use linear_solver='gmres'")
         full = [neumann_preconditioner(
             op.apply, op.inv_diag, self.precond_degree) for op in ops]
         if self.precond_dtype is None:
@@ -524,7 +554,7 @@ class TransientSolver:
             xp.asarray(fields.removal[g] + inv_vdt[g],
                        dtype=self.precond_dtype),
             bc=self.bc, active=self.active, mask_bc=self.mask_bc,
-            **self._op_kwargs)
+            **self._op_kwargs, **({} if bcf is None else {"bcf": bcf[g]}))
             for g in range(groups)]
         safe = all(bool(xp.all(xp.isfinite(op.inv_diag)))
                    and bool(xp.all(op.inv_diag > 0.0)) for op in low_ops)
@@ -579,14 +609,24 @@ class TransientSolver:
 
     def _unpack(self, spec):
         """Normalize problem_at's return to (materials, material_map,
-        mix_material, mix_weight), defaulting the blend to the static one."""
+        mix_material, mix_weight, bcf), defaulting the blend to the static one
+        and the boundary coefficients to None."""
         if len(spec) == 2:
             mats, mmap = spec
-            return mats, mmap, self.mix_material, self.mix_weight
+            return mats, mmap, self.mix_material, self.mix_weight, None
         if len(spec) == 4:
+            return tuple(spec) + (None,)
+        if len(spec) == 5:
+            bcf = spec[4]
+            if bcf is not None:
+                shape = np.shape(bcf)
+                if (len(shape) != 1 + len(self.grid.shape)
+                        or tuple(shape[1:]) != tuple(self.grid.shape)):
+                    raise ValueError(f"problem_at bcf must be (G, *grid.shape), got {shape}")
             return tuple(spec)
-        raise ValueError("problem_at must return (materials, material_map) or "
-                         "(materials, material_map, mix_material, mix_weight), "
+        raise ValueError("problem_at must return (materials, material_map), "
+                         "(materials, material_map, mix_material, mix_weight) or "
+                         "(materials, material_map, mix_material, mix_weight, bcf), "
                          f"got {len(spec)} elements")
 
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
@@ -1096,11 +1136,14 @@ class TransientSolver:
         t0 = time.perf_counter()
 
         # --- initial condition: steady state, critically adjusted ------------
-        mats, mmap, mix_m0, mix_w0 = self._unpack(self.problem_at(0.0))
+        mats, mmap, mix_m0, mix_w0, bcf0 = self._unpack(self.problem_at(0.0))
+        self._bcf_now = bcf0
         # Mix arrays only reach solvers that were given them: pluggable
         # geometries (hex, ...) never see the kwargs in the default case.
         mix_kwargs = ({} if mix_m0 is None else
                       dict(mix_material=mix_m0, mix_weight=mix_w0))
+        if bcf0 is not None:
+            mix_kwargs["bcf"] = bcf0
         # The t=0 steady state must be built with the SAME state-dependent
         # cross sections the first step will see, or the transient starts from
         # an equilibrium of a different problem and shows a spurious jump.
@@ -1182,8 +1225,7 @@ class TransientSolver:
         # weight fed to the operators follows the operator itself -- the
         # volume-weighted SPD form wants a weighted source (.rhs_weight),
         # the divergence form and Cartesian grids take the source as-is.
-        met = getattr(self.grid, "cylindrical_metrics", lambda: None)()
-        vol_w = None if met is None else xp.asarray(met[0], dtype=self.dtype)
+        vol_w = _volume_weights(self.grid, xp, self.dtype)
 
         def total_power(src):
             return float(xp.sum(src if vol_w is None else src * vol_w))
@@ -1296,6 +1338,10 @@ class TransientSolver:
 
         ops, preconds, fallback_preconds, setup_fallbacks = \
             self._step_operators(fields, time_diagonal, G)
+        if (step_solver == "monolithic" and getattr(ops[0], "symmetric", True) is False
+                and not hasattr(ops[0], "symmetric_part")):
+            raise ValueError("monolithic steps with non-symmetric group operators need "
+                             "their symmetric_part for the preconditioner")
         operator_rebuilds = 1
         time_coefficient_key = getattr(scheme, "coefficient_key", None)
         workspaces = (pcg_workspaces(ops, phi)
@@ -1358,12 +1404,12 @@ class TransientSolver:
             costs one field/operator setup per startup, not per attempt.
             """
             probe_time = t_start + 1e-6 * step_width
-            p_mats, p_map, p_mix, p_weight = self._unpack(self.problem_at(probe_time))
+            p_mats, p_map, p_mix, p_weight, p_bcf = self._unpack(self.problem_at(probe_time))
             data = _masked_fields(xp, self.grid, p_mats, p_map, self.dtype,
                                   self.active, mix_material=p_mix,
                                   mix_weight=p_weight, xs_update=last_upd)
             delayed, shift = map_kinetic_fields(data, kin, step_width, self.dtype)
-            operators = self._step_operators(data, shift, G)[0]
+            operators = self._step_operators(data, shift, G, bcf=p_bcf)[0]
             source = data.fission_source(list(phi)) / k0
             return dict(
                 time=t_start, source=source, beta=delayed,
@@ -1388,7 +1434,7 @@ class TransientSolver:
         monolithic_workspace = None
         monolithic_workspace_bytes = 0
         coarse_setups = 0
-        last = (mats, mmap, mix_m0, mix_w0)
+        last = (mats, mmap, mix_m0, mix_w0, bcf0)
         last_upd = upd0
 
         # sigma_s is indexed [g_from][g_to]: any coupling above the diagonal
@@ -1582,7 +1628,7 @@ class TransientSolver:
             time_order_n = int(getattr(
                 scheme, "order_at", lambda _n: scheme.order)(n))
             spec = self._unpack(self.problem_at(t))
-            mats, mmap, mix_m, mix_w = spec
+            mats, mmap, mix_m, mix_w, _ = spec
             upd = self.xs_update_at(t) if self.xs_update_at is not None else None
             a0_n = scheme.a0(n)
             coefficient_key = getattr(scheme, "coefficient_key", None)
@@ -1612,6 +1658,7 @@ class TransientSolver:
                         # flux stack is state and must survive the rebuild.
                         batch.update(self._batch_fields(fields, G, batch["fsrc"]))
                     last, last_upd = spec, upd
+                    self._bcf_now = spec[4]
 
             # A BDF startup transition changes the time shift and precursor
             # elimination even if the spatial material fields are unchanged.
@@ -2360,8 +2407,7 @@ class TransientSDP1Solver:
             raise RuntimeError(f"initial steady state did not converge: {steady}")
         k0 = steady.k_eff
 
-        met = getattr(self.grid, "cylindrical_metrics", lambda: None)()
-        vol_w = None if met is None else xp.asarray(met[0], dtype=self.dtype)
+        vol_w = _volume_weights(self.grid, xp, self.dtype)
 
         def total_power(src):
             return float(xp.sum(src if vol_w is None else src * vol_w))
@@ -2641,8 +2687,7 @@ class TransientSDPNSolver:
             raise RuntimeError(f"initial steady state did not converge: {steady}")
         k0 = steady.k_eff
 
-        met = getattr(self.grid, "cylindrical_metrics", lambda: None)()
-        vol_w = None if met is None else xp.asarray(met[0], dtype=self.dtype)
+        vol_w = _volume_weights(self.grid, xp, self.dtype)
 
         def total_power(src):
             return float(xp.sum(src if vol_w is None else src * vol_w))
@@ -2878,12 +2923,15 @@ class TransientSNSolver:
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  engine_cls=SNTransportSolver, bc: str = "vacuum",
                  device: str = "cpu", dtype=np.float64,
-                 step_acceleration: str = "auto", **engine_kwargs):
+                 step_acceleration: str = "auto", on_step=None, **engine_kwargs):
         _require_global_kinetics(kinetics, "TransientSNSolver")
         if step_acceleration not in self.STEP_ACCELERATIONS:
             raise ValueError(f"step_acceleration must be one of "
                              f"{self.STEP_ACCELERATIONS}")
         self.step_acceleration = step_acceleration
+        # optional callable (t, flux, power) after each accepted step (and at
+        # t = 0 with the normalized steady flux), as in TransientSolver
+        self.on_step = on_step
         self.grid = grid
         self.problem_at = problem_at
         self.kinetics = kinetics
@@ -2895,10 +2943,26 @@ class TransientSNSolver:
         self.device = device_name(self.xp)
         self.dtype = np.dtype(dtype)
 
-    def _engine(self, mats, mmap, **extra):
+    @staticmethod
+    def _problem(spec):
+        """``problem_at(t)`` -> (materials, material_map, mix_material,
+        mix_weight): a 2-tuple, or a 4-tuple with the volume blend of the
+        mixed cells (e.g. a rotating drum's absorber arc)."""
+        spec = tuple(spec)
+        if len(spec) == 2:
+            return spec + (None, None)
+        if len(spec) == 4:
+            return spec
+        raise ValueError("problem_at must return (materials, material_map) or "
+                         "(materials, material_map, mix_material, mix_weight)")
+
+    def _engine(self, prob, **extra):
+        mats, mmap, mix_material, mix_weight = prob
+        mix = ({} if mix_material is None
+               else dict(mix_material=mix_material, mix_weight=mix_weight))
         return self.engine_cls(self.grid, mats, mmap, bc=self.bc,
                                device=self.device_arg, **self.engine_kwargs,
-                               **extra)
+                               **mix, **extra)
 
     def _cmfd_step(self, eng, S, phi, ctx):
         """One CMFD acceleration of the within-step fission fixed point.
@@ -2920,6 +2984,13 @@ class TransientSNSolver:
 
         Returns the accelerated fission source, or None to fall back."""
         xp, G = self.xp, ctx["G"]
+        if getattr(eng, "cmfd_aggregate", 0) > 1 and hasattr(eng, "t_cmfd_coarse"):
+            out = eng.t_cmfd_coarse(S, phi, ctx)
+            events = getattr(self, "_cmfd_events", None)
+            if events is not None:
+                events.append(("ok", "aggregated") if out is not None
+                              else ("negative", "aggregated"))
+            return out
         facs = []
         for g in range(G):
             qext = ctx["w_fis"][g] * S + ctx["dsrc"][g]
@@ -2938,12 +3009,31 @@ class TransientSNSolver:
         nsf = ctx["nsf_h"]
         ph = [asnumpy(p).ravel().copy() for p in phi]
         Sv = asnumpy(S).ravel().copy()
+        if (getattr(eng, "cmfd_two_level", 0) > 1
+                and hasattr(eng, "t_cmfd_two_level_solve")):
+            t_g = time.perf_counter()
+            out, its = eng.t_cmfd_two_level_solve(facs, ph, S, ctx)
+            self._gmres_seconds = time.perf_counter() - t_g
+            events = getattr(self, "_cmfd_events", None)
+            if events is not None:
+                # "source-only": the coarse flux had a negative entry, so the
+                # transport flux is kept and only the fission source updated
+                tag = ("stalled" if out is None else "ok" if isinstance(out, tuple)
+                       else "source-only")
+                ev = (tag, its)
+                if tag == "source-only":
+                    ev = ev + (f"min X/max X {getattr(eng, 't_cmfd_xmin', float('nan')):.2e}",)
+                events.append(ev)
+            return out
+        if all(hasattr(f, "matrix") for f in facs):
+            return self._cmfd_krylov(facs, ph, S, ctx, eng)
         w_tot = sum(ctx["w_fis_h"])
         fixed_total = float(sum(np.sum(ctx["dsrc_h"][g]
                                        + ctx["theta"][g] * ctx["phi_old_h"][g])
                                 for g in range(G)))
         hist = []
-        for _ in range(200):
+        events = getattr(self, "_cmfd_events", None)
+        for it in range(200):
             for g in range(G):
                 q = (ctx["w_fis_h"][g] * Sv + ctx["dsrc_h"][g]
                      + ctx["theta"][g] * ctx["phi_old_h"][g])
@@ -2954,6 +3044,8 @@ class TransientSNSolver:
                 ph[g] = facs[g](q)
             S_new = sum(nsf[g] * ph[g] for g in range(G)) / ctx["k0"]
             if not np.all(np.isfinite(S_new)) or np.any(S_new < 0.0):
+                if events is not None:
+                    events.append(("negative", it + 1))
                 return None
             d = np.linalg.norm(S_new - Sv) / max(np.linalg.norm(S_new), 1e-300)
             amplitude = _amplitude_error(fixed_total,
@@ -2964,16 +3056,109 @@ class TransientSNSolver:
             if d < ctx["tol"] and amplitude < ctx["tol"]:
                 break
         else:
+            if events is not None:
+                events.append(("stalled", f"{d:.1e}/{amplitude:.1e}"))
             return None
+        if events is not None:
+            events.append(("ok", it + 1))
         return xp.asarray(Sv.reshape(asnumpy(S).shape))
+
+    def _cmfd_krylov(self, facs, ph, S, ctx, eng=None):
+        """The coarse step solved as ONE linear system over all groups,
+
+            A_g phi_g - sum_g' s(g' -> g) phi_g' - w_fis,g nuSf.phi / k0
+                = delayed_g + theta_g phi_old,g,
+
+        by GMRES, preconditioned with one downscatter pass of the groups' LU
+        back-solves (exact for the downscatter part; Krylov resolves fission
+        and upscatter). The fixed point on the fission source used otherwise
+        contracts like k_prompt and stalls near criticality (HP-MR: 200 passes
+        left an amplitude error larger than the transport iterate's). As in
+        OpenSN, an unconverged coarse solve is skipped, not applied."""
+        from scipy.sparse.linalg import LinearOperator, gmres
+        G, N = len(facs), facs[0].matrix.shape[0]
+        nsf, w_fis, sc = ctx["nsf_h"], ctx["w_fis_h"], ctx["scatter_h"]
+        k0 = ctx["k0"]
+        b = np.concatenate([ctx["dsrc_h"][g] + ctx["theta"][g] * ctx["phi_old_h"][g]
+                            for g in range(G)])
+
+        def matvec(x):
+            X = x.reshape(G, N)
+            F = sum(nsf[g] * X[g] for g in range(G)) / k0
+            out = np.empty_like(X)
+            for g in range(G):
+                y = facs[g].matrix @ X[g] - w_fis[g] * F
+                for gf in range(G):
+                    s = sc[gf][g]
+                    if gf != g and s is not None:
+                        y = y - s * X[gf]
+                out[g] = y
+            return out.ravel()
+
+        def precondition(r):
+            R = r.reshape(G, N)
+            Y = np.empty_like(R)
+            for g in range(G):
+                q = R[g].copy()
+                for gf in range(g):
+                    s = sc[gf][g]
+                    if s is not None:
+                        q = q + s * Y[gf]
+                Y[g] = facs[g](q)
+            return Y.ravel()
+
+        op = LinearOperator((G * N, G * N), matvec=matvec, dtype=float)
+        pc = LinearOperator((G * N, G * N), matvec=precondition, dtype=float)
+        counter = [0]
+        t_gmres = time.perf_counter()
+        x, info = gmres(op, b, x0=np.concatenate(ph), M=pc, rtol=ctx["coarse_rtol"],
+                        restart=40, maxiter=10,
+                        callback=lambda _: counter.__setitem__(0, counter[0] + 1),
+                        callback_type="pr_norm")
+        self._gmres_seconds = time.perf_counter() - t_gmres
+        events = getattr(self, "_cmfd_events", None)
+        X = x.reshape(G, N)
+        S_new = sum(nsf[g] * X[g] for g in range(G)) / k0
+        if info != 0 or not np.all(np.isfinite(S_new)) or np.any(S_new < 0.0):
+            if events is not None:
+                events.append(("stalled" if info != 0 else "negative", counter[0]))
+            return None
+        neg = not clip_roundoff_negatives(X)     # round-off negatives zeroed
+        if events is not None:
+            events.append(("source-only" if neg else "ok", counter[0]))
+        xp = self.xp
+        S_out = xp.asarray(S_new.reshape(asnumpy(S).shape))
+        if neg:                                # keep the transport flux
+            return S_out
+        # the coarse scalar flux replaces the transport iterate (the steady
+        # CMFD does the same): with the fission source alone, the next sweep's
+        # scattering sources come from the stale flux, which in a scattering-
+        # dominated core (HP-MR Be, YH) undoes the correction (amplitude error
+        # 5e-5 -> 0.12 after each coarse step)
+        return S_out, X
 
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               steady_kwargs: dict | None = None,
               time_scheme: str = "backward-euler", time_weight: float | None = None,
-              verbose: bool = False) -> TransientResult:
+              verbose: int = 0, rebalance: bool = False,
+              update_in_place: bool = True) -> TransientResult:
         """March from the steady S_N state at t=0 to t_end with fixed step dt
         (see :meth:`TransientSolver.solve` for the shared parameters).
+
+        verbose : 1 prints one line per step (power, sweeps, wall time, CMFD
+            outcomes); 2 also one line per within-step sweep and CMFD step.
+        rebalance : enforce whole-core neutron balance on every iterate of the
+            within-step fixed point, as :meth:`TransientSolver.solve` does
+            (the flux, angular flux and engine-held moments are rescaled by
+            the balance factor). Near criticality the plain iteration
+            contracts like the prompt multiplication factor and its source
+            change understates the amplitude error. Use with
+            ``anderson_depth=1``.
+        update_in_place : when ``problem_at`` changes, update an engine that
+            offers ``t_update_materials`` (the 2-D level-scheduled tri engine)
+            instead of rebuilding it -- for a moving control the rebuild redoes
+            the sweep schedule and corner geometry every step.
 
         time_weight : the theta-method weight w on the end-of-step operator --
             w = 1 (default) is backward Euler, w = 1/2 Crank-Nicolson. Written
@@ -3018,8 +3203,8 @@ class TransientSNSolver:
         t0 = time.perf_counter()
 
         # --- initial condition: steady S_N state, critically adjusted --------
-        mats, mmap = self.problem_at(0.0)
-        eng = self._engine(mats, mmap)
+        prob = self._problem(self.problem_at(0.0))
+        eng = self._engine(prob)
         G = eng.G
         if kin.velocities.shape[-1] != G:
             raise ValueError("kinetics.velocities must have one entry per group")
@@ -3088,15 +3273,22 @@ class TransientSNSolver:
         # (tri/prism) need Sigma_t + theta baked in at construction; the Cartesian
         # sweep takes the shifted cross section per call and reuses this instance.
         if getattr(self.engine_cls, "T_SHIFT_AT_CONSTRUCTION", False):
-            eng = self._engine(mats, mmap, sigma_t_shift=theta)
+            eng = self._engine(prob, sigma_t_shift=theta)
             ss, nsf, chi, scatter = load_fields(eng)
         eng.t_setup(theta)
 
+        def rescale(factor):
+            for g in range(G):
+                phi[g] = phi[g] * factor
+                psi[g] = psi[g] * factor
+            if hasattr(eng, "t_scale"):
+                eng.t_scale(state, factor)
+
         scale = 1.0 / total_power(S)                     # P(0) = 1
-        for g in range(G):
-            phi[g] = phi[g] * scale
-            psi[g] = psi[g] * scale
+        rescale(scale)
         S = S * scale
+        if self.on_step is not None:
+            self.on_step(0.0, phi, 1.0)
         C = [(beta[i] / lam[i]) * S for i in range(kin.n_families)]  # equilibrium
 
         # Analytic BDF precursor substitution (see garnet/timescheme.py): with
@@ -3133,7 +3325,7 @@ class TransientSNSolver:
             return [chi[g] * dsum for g in range(G)]
 
         w_fis = fission_weights(bcoef_sum)
-        last = (mats, mmap)
+        last = prob
 
         # Carried fields Psi (angular and its scalar integral), seeded from the
         # steady state; the scheme owns how they advance. One scheme instance
@@ -3156,18 +3348,23 @@ class TransientSNSolver:
 
         for n in range(1, n_steps + 1):
             t = n * dt
-            mats, mmap = self.problem_at(t)
-            if mats is not last[0] or mmap is not last[1]:
-                inner_total += eng._sweep_count - sweeps0
-                shift = (dict(sigma_t_shift=theta)
-                         if getattr(self.engine_cls,
-                                    "T_SHIFT_AT_CONSTRUCTION", False) else {})
-                eng = self._engine(mats, mmap, **shift)
+            step_t0 = time.perf_counter()
+            self._cmfd_events = []
+            prob = self._problem(self.problem_at(t))
+            if any(a is not b for a, b in zip(prob, last)):
+                if update_in_place and getattr(eng, "t_can_update", lambda: False)():
+                    eng.t_update_materials(*prob)
+                else:
+                    inner_total += eng._sweep_count - sweeps0
+                    shift = (dict(sigma_t_shift=theta)
+                             if getattr(self.engine_cls,
+                                        "T_SHIFT_AT_CONSTRUCTION", False) else {})
+                    eng = self._engine(prob, **shift)
+                    eng.t_setup(theta)
+                    sweeps0 = eng._sweep_count
                 ss, nsf, chi, scatter = load_fields(eng)
-                eng.t_setup(theta)
                 w_fis = fission_weights(bcoef_sum)
-                sweeps0 = eng._sweep_count
-                last = (mats, mmap)
+                last = prob
 
             # A multistep scheme raises a0 once it leaves its bootstrap step;
             # the shift, the DSA/CMFD factors and the precursor coefficients
@@ -3179,7 +3376,7 @@ class TransientSNSolver:
                 bcoef_sum = bcoef_sum_at(n)
                 if getattr(self.engine_cls, "T_SHIFT_AT_CONSTRUCTION", False):
                     inner_total += eng._sweep_count - sweeps0
-                    eng = self._engine(mats, mmap, sigma_t_shift=theta)
+                    eng = self._engine(prob, sigma_t_shift=theta)
                     ss, nsf, chi, scatter = load_fields(eng)
                     sweeps0 = eng._sweep_count
                 eng.t_setup(theta)
@@ -3220,6 +3417,7 @@ class TransientSNSolver:
             change_prev = np.inf
             hist: list = []
             for sweep in range(1, max_sweeps + 1):
+                sweep_t0 = time.perf_counter()
                 rtol = (rtol_floor if sweep == 1
                         else min(1e-6, max(1e-3 * change, rtol_floor)))
                 phi_new = [None] * G
@@ -3238,9 +3436,20 @@ class TransientSNSolver:
                 G_S = fission_source(phi_new) / k0
                 delta = G_S - S
                 change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
-                amplitude = _amplitude_error(fixed_total,
-                                             float(xp.sum(w_tot * delta)))
+                w_delta = float(xp.sum(w_tot * delta))
+                amplitude = _amplitude_error(fixed_total, w_delta)
                 phi, psi = phi_new, psi_new
+                denom = fixed_total - w_delta
+                if rebalance and fixed_total > 0.0 and denom > 0.0:
+                    # whole-core balance pins the amplitude (TransientSolver)
+                    f = min(max(fixed_total / denom, 0.5), 2.0)
+                    G_S = G_S * f
+                    rescale(f)
+                    delta = G_S - S
+                if verbose and verbose > 1:
+                    print(f"    sweep {sweep:3d}: change {change:.2e}, amplitude "
+                          f"{amplitude:.2e} [{time.perf_counter() - sweep_t0:.1f} s]",
+                          flush=True)
                 if change < tol_step and amplitude < tol_step:
                     S = G_S
                     break
@@ -3248,7 +3457,24 @@ class TransientSNSolver:
                     # The coarse solve collapses the slow fission modes; on
                     # fallback (non-finite/negative flux or a stalled coarse
                     # fixed point) the plain Anderson iterate is used instead.
+                    cmfd_t0 = time.perf_counter()
+                    # coarse accuracy well below the current transport change
+                    ctx["coarse_rtol"] = max(1e-12, min(1e-6, 1e-3 * change))
                     S_c = self._cmfd_step(eng, G_S, phi, ctx)
+                    if verbose and verbose > 1 and self._cmfd_events:
+                        tm = getattr(eng, "t_cmfd_times", {})
+                        parts = ", ".join(f"{k} {v:.1f}" for k, v in tm.items())
+                        print(f"      CMFD {self._cmfd_events[-1]} "
+                              f"[{time.perf_counter() - cmfd_t0:.1f} s: {parts}, gmres "
+                              f"{getattr(self, '_gmres_seconds', 0.0):.1f}]", flush=True)
+                        if tm:
+                            tm.clear()
+                    if isinstance(S_c, tuple):
+                        S_c, X = S_c
+                        new_phi = [xp.asarray(X[g].reshape(phi[g].shape)) for g in range(G)]
+                        if hasattr(eng, "t_prolong"):
+                            eng.t_prolong(state, phi, new_phi)
+                        phi = new_phi
                     if S_c is not None:
                         S = S_c
                         hist = []      # stale pairs: the map just changed
@@ -3281,8 +3507,18 @@ class TransientSNSolver:
             times.append(t)
             power.append(total_power(S))
             step_its.append(sweep)
-            if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
-                print(f"  t = {t:8.4f} s   P/P0 = {power[-1]:.5f}   ({sweep} sweeps)")
+            if self.on_step is not None:
+                self.on_step(t, phi, power[-1])
+            if verbose:
+                synchronize(xp)
+                ev = ""
+                if self._cmfd_events:
+                    kinds = [e[0] for e in self._cmfd_events]
+                    ev = (f", CMFD {kinds.count('ok')} ok / {kinds.count('source-only')} "
+                          f"source-only / {kinds.count('stalled')} stalled"
+                          f" / {kinds.count('negative')} negative, last {self._cmfd_events[-1]}")
+                print(f"  t = {t:8.4f} s   P/P0 = {power[-1]:.6f}   ({sweep} sweeps, "
+                      f"{time.perf_counter() - step_t0:.1f} s{ev})", flush=True)
 
         inner_total += eng._sweep_count - sweeps0
         synchronize(xp)

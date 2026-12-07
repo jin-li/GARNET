@@ -95,7 +95,7 @@ def test_dense_multigroup_eigenpair_physical_flux_and_full_moment_residual(famil
     assert solver._linsolve is bicgstab
     assert all(not op.symmetric for op in solver.ops)
     A,F = pencil(mesh,mats,cm,family,specs,ff,bf)
-    probe = np.random.default_rng(32).normal(size=A.shape[0]).reshape(2,2,2,1,1)
+    probe = np.random.default_rng(32).normal(size=A.shape[0]).reshape(2,2,2)
     rows = []
     for group in range(2):
         row = solver.ops[group].apply(probe[group])
@@ -112,7 +112,7 @@ def test_dense_multigroup_eigenpair_physical_flux_and_full_moment_residual(famil
     assert np.linalg.norm(A@state-F@state/result.k_eff)/np.linalg.norm(A@state) < 2e-9
     ref = vecs[:,index].real.reshape(2,2,2)
     phi = ref[:,0]-2/3*ref[:,1]
-    np.testing.assert_allclose(result.flux.reshape(2,2)/result.flux[0,0,0,0],phi/phi[0,0],rtol=2e-8,atol=2e-9)
+    np.testing.assert_allclose(result.flux.reshape(2,2)/result.flux[0,0],phi/phi[0,0],rtol=2e-8,atol=2e-9)
 
 
 @pytest.mark.parametrize('cls', [MeshSP3EigenSolver,MeshSDP1EigenSolver])
@@ -121,7 +121,7 @@ def test_unit_factors_recover_default_including_similarity(cls,marshak):
     mesh=rectangles(); kw=dict(device='cpu',marshak_vacuum=marshak,bc='vacuum' if marshak else 'reflective')
     default=cls(mesh,materials(),[0,1],**kw)
     unit=cls(mesh,materials(),[0,1],moment_df_model='common_trace',**kw)
-    u=np.arange(4.).reshape(2,2,1,1)+.7
+    u=np.arange(4.).reshape(2,2)+.7
     for ref,op in zip(default.ops,unit.ops):
         np.testing.assert_array_equal(op.apply(u),ref.apply(u))
         np.testing.assert_array_equal(op.inv_diag,ref.inv_diag)
@@ -150,7 +150,7 @@ def test_independent_face_traces_conservation_rescaling_reversal_and_subfaces(cl
     ff=np.array([[[.7,1.4]],[[1.8,.9]]])
     kw=dict(device='cpu',bc='reflective',symmetrize=False,moment_df_model='common_trace')
     solver=cls(mesh,materials(),[0,1],moment_face_df=ff,**kw)
-    u=np.array([[1.2,3.4],[.8,-.2]]).reshape(2,2,1,1)
+    u=np.array([[1.2,3.4],[.8,-.2]])
     for group,op in enumerate(solver.ops):
         Ds=[np.array([m.diffusion[group] for m in materials()]),
             np.array([1/(7*m.sigma_t[group]) for m in materials()])]

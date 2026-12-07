@@ -161,7 +161,8 @@ class CorrectedMeshGroupOperator:
         self.inv_diag = 1 / self.diag
         self.rhs_weight = xp.asarray(grid.integration_weights, dtype=dtype)
         # A fixed TPFA basis preconditions the corrected nonsymmetric problem.
-        self._tpfa = MeshGroupOperator(xp, grid, D, removal.reshape(grid.shape), bc=bc)
+        self._tpfa = MeshGroupOperator(xp, grid, D, removal.reshape(grid.shape), bc=bc,
+                                       nonorthogonal_correction=False)
         self.tpfa_apply = self._tpfa.apply
         self.tpfa_inv_diag = self._tpfa.inv_diag
 

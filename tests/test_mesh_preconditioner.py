@@ -203,7 +203,7 @@ def test_corrected_ilu_skew_heterogeneous_action_and_true_residual(family):
     assert precondition.matrix_nnz == op.host_matrix.nnz
     assert precondition.nnz > 0 and precondition.setup_seconds > 0
     with pytest.raises(ValueError, match='shape'):
-        precondition(rhs.ravel())
+        precondition(rhs[..., None])
     with pytest.raises(TypeError, match='backend'):
         precondition(rhs.tolist())
     with pytest.raises(ValueError, match='dimensions'):

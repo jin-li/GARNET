@@ -8,7 +8,9 @@ release = '0.1.0'
 extensions = ['myst_parser', 'sphinx.ext.mathjax', 'sphinx.ext.autodoc']
 source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}
 root_doc = 'index'
-exclude_patterns = ['_build', 'report.html', '*_plan.md', '*_design.md', 'development_assessments.md']
+exclude_patterns = ['_build', 'report.html', '*_plan.md', '*_design.md', 'development_assessments.md',
+                    # Upstream audit records: Markdown on GitHub, not manual pages.
+                    'qa/sph_audit_2026-11-13.md', 'qa/sph_audit_evidence/**']
 myst_heading_anchors = 4
 myst_enable_extensions = ['amsmath', 'dollarmath', 'colon_fence']
 html_theme = 'alabaster'

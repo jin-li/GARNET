@@ -235,7 +235,7 @@ class NativeScalarFV:
             tracemalloc.start()
         before = tracemalloc.get_traced_memory()[0]
         try:
-            self.grid = MeshGrid(mesh, boundary_conditions)
+            self.grid = MeshGrid(mesh, boundary_conditions, nonorthogonal_correction=False)
             self.volumes = _frozen_array(self.grid.integration_weights.reshape(-1))
             self.groups, self.preconditioners = [], []
             for group in range(g):

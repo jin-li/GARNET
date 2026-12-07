@@ -45,7 +45,7 @@ def test_two_cell_geometry_and_conservative_flux():
     np.testing.assert_allclose(mesh.face_distances[0],
         [(center - mesh.centroid[i]) @ normal, (mesh.centroid[j] - center) @ normal])
     assert np.all(mesh.face_distances > 0)
-    grid = MeshGrid(mesh, "reflective")
+    grid = MeshGrid(mesh, "reflective", nonorthogonal_correction=False)
     diffusion = np.array([2., 5.]).reshape(grid.shape)
     op = MeshGroupOperator(np, grid, diffusion, np.zeros(grid.shape))
     phi = np.array([1., 3.]).reshape(grid.shape)

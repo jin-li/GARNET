@@ -94,7 +94,8 @@ def test_lightweight_validation_retains_errors(frozen, invalid):
     elif invalid == "distance": mesh = replace(mesh, face_centers=mesh.face_centers-10*mesh.face_normals)
     elif invalid == "face_df": kw["face_df"] = np.full((len(mesh.faces), 2), 1.1)
     elif invalid == "boundary_df": kw["boundary_df"] = np.full(len(mesh.bfaces), 1.1)
-    grid = MeshGrid(mesh, "reflective")
+    # The corrected operator validates geometry itself; plain grid (no TPFA correction).
+    grid = MeshGrid(mesh, "reflective", nonorthogonal_correction=False)
     expected = {
         "D_size": "diffusion/removal require one finite value per cell; diffusion must be positive",
         "D_zero": "diffusion/removal require one finite value per cell; diffusion must be positive",

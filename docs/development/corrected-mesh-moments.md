@@ -4,7 +4,7 @@
 linear nonorthogonal finite-volume closure for the two pseudo-moments of SP3
 and SDP1. The constructor follows `SDPNGroupOperator`; `coeffs` selects the
 family and `boundary_g` selects its coupled Marshak matrix. State storage is
-`(2, n_cells, 1, 1)`, with flattened index `moment*n_cells + cell`.
+`(2, n_cells)`, with flattened index `moment*n_cells + cell`.
 
 This is a scalar material coefficient closure using diffusion, total cross
 section, and removal. It does not establish consistency with native angular
