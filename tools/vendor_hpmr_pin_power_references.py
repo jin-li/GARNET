@@ -2,6 +2,12 @@
 
     python tools/vendor_hpmr_pin_power_references.py net [OUT_DIR] [CACHE] [DEST]
     python tools/vendor_hpmr_pin_power_references.py diffusion SRC_DIR [DEST]
+    python tools/vendor_hpmr_pin_power_references.py library [OUT_DIR] [DEST]
+    python tools/vendor_hpmr_pin_power_references.py net-extend [OUT_DIR] [DEST]
+
+``library`` and ``net-extend`` add the states 22.5, 45 and asym1 (Slurm jobs
+638296 / 638295, 2026-12-07) to the 0/180 files, the 0/180 data unchanged;
+``net-extend`` stores no zone data or SPH factors for them (``zone_states``).
 
 Both read the per-state edits of tools/hpmr_pin_power_reference.py and write
 the files of :func:`garnet.benchmarks.hpmr_core_pins.hpmr_pin_power_reference`.
@@ -179,8 +185,165 @@ def net(args):
     print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} kB)")
 
 
+NEW_STATES = ("22.5", "45", "asym1")
+NEW_JOBS = {"library": "638296", "net": "638295"}
+
+
+def _edit(out_dir, label, absorption):
+    e = dict(np.load(os.path.join(out_dir, f"sn-p2416_r16_a{label}_{absorption}.npz")))
+    if not bool(e["converged"]):
+        raise SystemExit(f"{label} ({absorption}) did not converge")
+    rate = e["pin_rate_g"].sum(axis=1)
+    if not np.allclose(rate / rate.mean(), e["pin_power"], rtol=1e-10, atol=0.0):
+        raise SystemExit(f"{label}: pin rates and pin powers disagree")
+    return e
+
+
+def _new_states_provenance(out_dir, absorption):
+    summary = json.load(open(os.path.join(out_dir, f"sn-p2416_r16_{absorption}.json")))
+    prov = summary["provenance"]
+    staging = prov.get("staging", "")
+    commit = staging.split("HEAD: ")[1].split()[0] if "HEAD: " in staging else "unknown"
+    recs = summary["angles"]
+    return (
+        f" States 22.5, 45 and asym1 (drum angles "
+        f"{','.join(f'{x:g}' for x in recs['asym1']['drum_angles'])}) added "
+        f"{time.strftime('%Y-%m-%d')}: same tool, geometry, solver and tolerances "
+        f"(--angles 22.5,45 --state asym1=...), Slurm job {prov.get('job')} "
+        f"({prov.get('host')}, GH200, {prov.get('date')}), source commit {commit} "
+        "(committed, clean tree); "
+        + ", ".join(f"k({s}) = {recs[s]['k']:.7f} ({recs[s]['outers']} outers, "
+                    f"{recs[s]['seconds']:.0f} s)" for s in NEW_STATES)
+        + f". Reduced by tools/vendor_hpmr_pin_power_references.py "
+        f"{'library' if absorption == 'library' else 'net-extend'} (copied unchanged; "
+        "0 and 180 deg data unchanged).")
+
+
+def library(args):
+    """The library-absorption S_N file: 0/180 (job 535031) plus 22.5, 45, asym1."""
+    out_dir = args[0] if len(args) > 0 else os.path.join(REPO, "results", "hpmr-pin-ref", "out")
+    dest = args[1] if len(args) > 1 else os.path.join(
+        REPO, "garnet", "benchmarks", "data", "hpmr_pin_power_sn_r16.npz")
+    old = dict(np.load(dest))
+    if "states" in old:
+        raise SystemExit(f"{dest} already has per-state labels; start from the 0/180 file")
+    states = ("0", "180") + NEW_STATES
+    new = {s: _edit(out_dir, s, "library") for s in NEW_STATES}
+    for s in ("0", "180"):                     # the old states are the same solves
+        e = _edit(out_dir, s, "library")
+        i = ("0", "180").index(s)
+        if e["k"] != old["k"][i] or not np.array_equal(e["pin_power"], old["pin_power"][i]):
+            raise SystemExit(f"edit {s} differs from the vendored file")
+    for e in new.values():
+        np.testing.assert_array_equal(e["pin_xy"], old["pin_xy"])
+        np.testing.assert_array_equal(e["pin_assembly"], old["pin_assembly"])
+    angles = np.concatenate([old["angles"], [float(new[s]["angle"]) for s in NEW_STATES]])
+    drums = np.concatenate([np.repeat(old["angles"][:, None], 12, axis=1),
+                            np.stack([new[s]["drum_angles"] for s in NEW_STATES])])
+    np.savez_compressed(
+        dest, states=np.array(states), angles=angles, drum_angles=drums,
+        k=np.concatenate([old["k"], [float(new[s]["k"]) for s in NEW_STATES]]),
+        pin_power=np.concatenate([old["pin_power"],
+                                  np.stack([new[s]["pin_power"] for s in NEW_STATES])]),
+        assembly_power=np.concatenate([old["assembly_power"],
+                                       np.stack([new[s]["assembly_power"] for s in NEW_STATES])]),
+        pin_xy=old["pin_xy"], pin_assembly=old["pin_assembly"], refine=old["refine"],
+        method=old["method"], absorption=old["absorption"], worth_pcm=old["worth_pcm"],
+        provenance=str(old["provenance"]) + _new_states_provenance(out_dir, "library"))
+    print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} kB)")
+
+
+def net_extend(args):
+    """Append 22.5, 45 and asym1 (job 638295) to the net file: k, pin and
+    assembly powers, per-group pin rates (float32), production. The zone data
+    and fixed-k SPH factors stay those of 0 and 180 deg (``zone_states``)."""
+    out_dir = args[0] if len(args) > 0 else os.path.join(REPO, "results", "hpmr-pin-ref", "out")
+    dest = args[1] if len(args) > 1 else os.path.join(
+        REPO, "garnet", "benchmarks", "data", "hpmr_pin_power_sn_r16_net.npz")
+    old = dict(np.load(dest))
+    if "states" in old:
+        raise SystemExit(f"{dest} already has per-state labels; start from the 0/180 file")
+    new = {s: _edit(out_dir, s, "net") for s in NEW_STATES}
+    for e in new.values():
+        np.testing.assert_array_equal(e["pin_xy"], old["pin_xy"])
+    per_state = dict(
+        k=[float(new[s]["k"]) for s in NEW_STATES],
+        pin_power=[new[s]["pin_power"] for s in NEW_STATES],
+        assembly_power=[new[s]["assembly_power"] for s in NEW_STATES],
+        pin_rate_g=[new[s]["pin_rate_g"].astype(np.float32) for s in NEW_STATES],
+        production=[float(new[s]["production"]) for s in NEW_STATES])
+    out = dict(old)
+    for key, vals in per_state.items():
+        out[key] = np.concatenate([old[key], np.array(vals, dtype=old[key].dtype)])
+    out["states"] = np.array(("0", "180") + NEW_STATES)
+    out["angles"] = np.concatenate([old["angles"], [float(new[s]["angle"]) for s in NEW_STATES]])
+    out["drum_angles"] = np.concatenate([np.repeat(old["angles"][:, None], 12, axis=1),
+                                         np.stack([new[s]["drum_angles"] for s in NEW_STATES])])
+    out["zone_states"] = np.array(("0", "180"))
+    out["provenance"] = (str(old["provenance"]) + _new_states_provenance(out_dir, "net")
+                         + " Zone data and SPH factors: 0 and 180 deg only (zone_states).")
+    np.savez_compressed(dest, **out)
+    print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} kB)")
+
+
+SPHDF_ANGLES = (0.0, 45.0, 180.0)
+
+
+def sphdf(args):
+    """SPH-DF tables (tools/assess_sph_df_tables.py generate) at 0, 45 and 180 deg
+    into one file, float32 per angle, plus the node's zone map (fixed in space)."""
+    from garnet.benchmarks.hpmr import hpmr_sphdf_geometry
+    from garnet.equivalence import ZONE_KEYS
+
+    tables = args[0]
+    dest = args[1] if len(args) > 1 else os.path.join(
+        REPO, "garnet", "benchmarks", "data", "hpmr_sphdf_tables_r16_net.npz")
+    log = open(os.path.join(tables, "generate.log")).read() if os.path.exists(
+        os.path.join(tables, "generate.log")) else ""
+    out, names, bregs = {}, None, None
+    for a in SPHDF_ANGLES:
+        e = dict(np.load(os.path.join(tables, f"sphdf_{a:g}.npz")))
+        if not bool(e["converged"]):
+            raise SystemExit(f"table {a:g} did not converge")
+        n = tuple(str(x) for x in e["names"])
+        names = n if names is None else names
+        bregs = list(e["bregs"]) if bregs is None else bregs
+        if n != names or list(e["bregs"]) != bregs:
+            raise SystemExit("zone names or boundary zones differ between the angles")
+        for key in ZONE_KEYS + ("mu", "gamma", "form"):
+            out[f"a{a:g}_{key}"] = e[key].astype(np.float32)
+        out[f"a{a:g}_has_kf"] = e["has_kf"]
+        for key in ("k", "k_ref", "residual"):
+            out[f"a{a:g}_{key}"] = float(e[key])
+        out[f"a{a:g}_iterations"] = int(e["iterations"])
+    geo = hpmr_sphdf_geometry()
+    maps = [np.asarray(geo(a)[0].region_map) for a in SPHDF_ANGLES]
+    if any(not np.array_equal(maps[0], m) for m in maps[1:]):
+        raise SystemExit("the node zone map moves with the drum angle")
+    gen = [line for line in log.splitlines() if line.startswith("GENERATED")]
+    provenance = (
+        "SPH-DF tables of the 2-D HP-MR in drum angle (garnet.equivalence.SphDfTable "
+        "entries) at 0, 45 and 180 deg. tools/assess_sph_df_tables.py generate "
+        "ANGLES local:4:1:polar cpu CACHE TABLES with SPH_DRUM_SECTORS=8 SPH_OUTER_BE=1 "
+        "SPH_SECTOR_ALIGN=1 (node: hpmr_sphdf_geometry(), drum-band mesh refine 4 x 2, "
+        "polar arc, 176 zones = per-hex zones, boundary hexes split inner/outer, each drum "
+        "a core and 8 aligned ring sectors, absorber-free outer layers); reference: the "
+        "net-absorption refine-16 sn-p2:4:16 solves of Slurm jobs 535030 (0, 180 deg) and "
+        "638295 (45 deg) with their per-hex boundary currents (cache-net); sph_bcf_correct "
+        "tol 1e-7. Generated on CPU (x86_64) " + time.strftime("%Y-%m-%d") + " after the "
+        "drum_ring_sectors tie fix (_SECTOR_TIE): the GH200 tables of jobs 638297-638300 "
+        "used the old, round-off-decided assignment of 48 boundary cells and are not "
+        "reproducible on x86. Stored as float32 (zone constants, mu, gamma, form "
+        "functions). Generation log: " + " | ".join(gen))
+    np.savez_compressed(dest, angles=np.array(SPHDF_ANGLES), names=np.array(names),
+                        bregs=np.array(bregs, dtype=np.int16),
+                        region_map=maps[0].astype(np.int16), provenance=provenance, **out)
+    print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} kB)")
+
+
 if __name__ == "__main__":
-    modes = dict(net=net, diffusion=diffusion)
+    modes = {"net": net, "diffusion": diffusion, "library": library, "net-extend": net_extend,
+             "sphdf": sphdf}
     if len(sys.argv) < 2 or sys.argv[1] not in modes:
         raise SystemExit(__doc__)
     modes[sys.argv[1]](sys.argv[2:])

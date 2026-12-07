@@ -172,3 +172,35 @@ def test_sph_df_reproduces_k_and_rates_where_flux_volume_sph_does_not(case):
     live = c["rflux"] > c["rflux"].max() * 1e-12
     np.testing.assert_allclose((out.factors * phi * cg)[live], c["rflux"][live], rtol=1e-6)
     np.testing.assert_allclose(leak * cg, c["Jref"], rtol=1e-6)
+
+
+def test_drum_sector_assignment_is_not_decided_by_round_off(monkeypatch):
+    """Ring cells whose centroid lies exactly on an aligned sector boundary
+    (48 on the HP-MR drum-band mesh) were assigned by libm round-off, so SPH-DF
+    tables generated on a GH200 (aarch64) missed their own reference k on x86
+    by 2.9 pcm (22.5 deg) and 14 pcm (45 deg); garnet.equivalence._SECTOR_TIE
+    now sends ties to the sector above. Shifting every drum's outward azimuth
+    by +-1e-12 rad must leave the zone map unchanged; without the tie rule
+    (negative control, _SECTOR_TIE = 0) the same shift moves cells (measured:
+    the 45-deg identity then moves -39 / +122 pcm)."""
+    import math
+    import types
+
+    import garnet.equivalence as eq
+    from garnet.benchmarks.hpmr import hpmr_sphdf_geometry
+
+    geo = hpmr_sphdf_geometry()
+
+    def zone_map(eps):
+        shim = types.SimpleNamespace(**{k: getattr(math, k) for k in dir(math)
+                                        if not k.startswith("_")})
+        shim.atan2 = lambda y, x: math.atan2(y, x) + eps
+        monkeypatch.setattr(eq, "math", shim)
+        return np.asarray(geo(45.0)[0].region_map).copy()
+
+    base = zone_map(0.0)
+    for eps in (1e-12, -1e-12):
+        np.testing.assert_array_equal(zone_map(eps), base)
+    monkeypatch.setattr(eq, "_SECTOR_TIE", 0.0)
+    moved = [int((zone_map(eps) != zone_map(0.0)).sum()) for eps in (1e-12, -1e-12)]
+    assert max(moved) > 0, moved

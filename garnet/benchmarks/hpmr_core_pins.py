@@ -354,11 +354,16 @@ def hpmr_pin_power_reference(state, absorption: str = "library",
       assembly-zone constants and fluxes, and the fixed-k fuel-zone SPH
       factors of a refine-4 node (tools/vendor_hpmr_pin_power_references.py), for
       the per-group form-function workflow (Kumar et al. 2026).
-    * ``diffusion``, ``library``, "asym1" (``hpmr_pin_power_diffusion_r16.npz``):
-      the same pin-resolved core solved by DIFFUSION with out-scatter
-      transport-corrected data (``diffusion-tco`` of tools/hpmr_pin_reference.py,
-      CPU) -- not a transport reference; it exists for orientation checks on a
-      state without symmetry until the S_N one is computed.
+    * ``sn``, both absorptions, 22.5, 45 and "asym1": the same core and solver
+      (Slurm jobs 638296 library / 638295 net, 2026-12-07); library k =
+      1.0184730 / 1.0298441 / 1.0953030, net k = 1.0199104 / 1.0317603 /
+      1.1020788. The net file holds their per-group pin rates and production
+      too, but zone data and SPH factors only at 0 and 180 deg.
+    * ``diffusion``, ``library``, 0, 180 and "asym1"
+      (``hpmr_pin_power_diffusion_r16.npz``): the same pin-resolved core solved
+      by DIFFUSION with out-scatter transport-corrected data (``diffusion-tco``
+      of tools/hpmr_pin_reference.py, CPU) -- not a transport reference; kept
+      as the diffusion-vs-transport comparison of the asym1 checks.
 
     Pin power is kappa*Sigma_f*phi integrated over each fuel compact's exact
     footprint (radius ``R_FUEL``), normalized to mean 1 over the 1890 fuel
@@ -388,17 +393,21 @@ def hpmr_pin_power_reference(state, absorption: str = "library",
         drums = (d["drum_angles"][i].copy() if "drum_angles" in d.files
                  else np.full(12, angle))
         zones = None
-        if "sph_factors" in d.files:
+        # zone data and SPH factors may cover only some states (zone_states)
+        zone_states = ([str(x) for x in d["zone_states"]] if "zone_states" in d.files
+                       else labels)
+        if "sph_factors" in d.files and label in zone_states:
             from ..equivalence import zone_materials
+            j = zone_states.index(label)
             # zone_<key> of garnet.equivalence.zone_material_arrays, per state
-            arrays = {name[5:]: d[name][i] for name in d.files
+            arrays = {name[5:]: d[name][j] for name in d.files
                       if name.startswith("zone_") and name not in
-                      ("zone_names", "zone_fuel", "zone_flux", "zone_volume")}
+                      ("zone_names", "zone_fuel", "zone_flux", "zone_volume", "zone_states")}
             zones = dict(names=tuple(str(x) for x in d["zone_names"]),
                          fuel=d["zone_fuel"].astype(bool),
-                         flux=d["zone_flux"][i].copy(), volume=d["zone_volume"][i].copy(),
+                         flux=d["zone_flux"][j].copy(), volume=d["zone_volume"][j].copy(),
                          materials=zone_materials(arrays),
-                         sph_factors=d["sph_factors"][i].copy(),
+                         sph_factors=d["sph_factors"][j].copy(),
                          sph_node=str(d["sph_node"]))
         return PinPowerReference(
             angle=angle, k=float(d["k"][i]), pin_power=d["pin_power"][i].copy(),
@@ -411,7 +420,45 @@ def hpmr_pin_power_reference(state, absorption: str = "library",
             zones=zones)
 
 
+def hpmr_sphdf_table():
+    """The vendored SPH-DF table of the 2-D HP-MR in drum angle, as a
+    :class:`garnet.equivalence.SphDfTable` on its node
+    (:func:`garnet.benchmarks.hpmr.hpmr_sphdf_geometry`), and the node's zone
+    map it was generated on: ``(table, region_map, provenance)``.
+
+    Entries at 0, 45 and 180 deg (``hpmr_sphdf_tables_r16_net.npz``, float32):
+    zone constants of the net-absorption refine-16 S_N reference collapsed on
+    the 176 node zones, SPH factors ``mu``, boundary factors ``gamma`` on the
+    boundary zones ``bregs``, per-group pin form functions ``form`` (Kumar et
+    al. 2026 Eq. 4) of the 1890 fuel compacts, and the reference and node k.
+    Compare a node solve at another angle with
+    ``hpmr_pin_power_reference(angle, absorption="net")`` (22.5 and 45 deg).
+    """
+    import os
+
+    from ..equivalence import ZONE_KEYS, SphDfTable
+    from .hpmr import hpmr_sphdf_geometry
+
+    path = os.path.join(os.path.dirname(__file__), "data", "hpmr_sphdf_tables_r16_net.npz")
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"{path} is not vendored yet: generate the x86 CPU tables "
+            "(slurm/stage_and_submit_sphdf_cpu.sh), then run "
+            "tools/vendor_hpmr_pin_power_references.py sphdf <dir>")
+    entries = {}
+    with np.load(path, allow_pickle=False) as d:
+        names, bregs = d["names"], d["bregs"].astype(np.int64)
+        for a in d["angles"]:
+            pre = f"a{float(a):g}_"
+            e = {key: d[pre + key].astype(float) for key in ZONE_KEYS + ("mu", "gamma", "form")}
+            e.update(has_kf=d[pre + "has_kf"].astype(bool), names=names, bregs=bregs,
+                     k=float(d[pre + "k"]), k_ref=float(d[pre + "k_ref"]), converged=True)
+            entries[float(a)] = e
+        region_map, provenance = d["region_map"].astype(np.int64), str(d["provenance"])
+    return SphDfTable(entries, hpmr_sphdf_geometry()), region_map, provenance
+
+
 __all__ = ["HPMR_DRUM_STATES", "PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
            "PinPowerReference",
            "build_hpmr2d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
-           "hpmr_pin_power_reference", "R_FUEL"]
+           "hpmr_pin_power_reference", "hpmr_sphdf_table", "R_FUEL"]
