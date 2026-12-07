@@ -37,5 +37,15 @@ excised); GARNET's ladder there is not asymptotic (-9.0 / -12.4 / -4.4 pcm at
 5 / 2.5 / 1.25 cm, GH200, ../garnet-vs-femffusion). Transient: Smith's Table 6-13
 reference is for his specification (fissile top-reflector rod positions), an
 offset of about -0.6 to -0.75 % against GARNET's default; like for like is
-`build_langenbuch(top_reflector_rods="fuel")`, converged run prepared
-(`GARNET_LMW_TOP=fuel slurm/stage_and_submit_langenbuch_fine.sh`), not run.
+`build_langenbuch(top_reflector_rods="fuel")`.
+
+**Like for like, run 2026-12-07** (GH200 jobs 645662-64, Smith's composition,
+BDF2, dt 0.1 s, refine 2/4/8; `data/smith-composition-gh200-20261207/`):
+Richardson limit vs Smith's Table 6-13 reference, -0.21 % (5 s), -0.43 % (10 s),
+-1.38 % (20 s), -1.65 % (30 s), -1.71 % (50 s), -1.52 % (60 s); 40 s not
+extrapolable (non-monotone ladder), refine 8 there -2.27 %. Before the peak the
+ladder is converged to ~0.1 %; from 30 s it is not asymptotic (order 0.8 at
+30 s), so the 30-40 s values carry extra uncertainty. So with the same
+specification GARNET sits 1.4-1.7 % below Smith's reference after the peak,
+somewhat outside the ~1 % Smith states for it. Not yet in the PDF.
+k0 at refine 2/4/8: 1.0006772 / 0.9995428 / 0.9995134.
