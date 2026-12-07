@@ -304,9 +304,12 @@ angles. The S$_N$ references at 22.5 and 45$^\circ$ and SPH-DF tables at
 (\code{benchmark-results/vv-common/REVIEW\_QUEUE.md}, ``Open investigations''):
 tables generated on the GH200 missed their own reference on x86 because of a
 round-off tie in the drum-sector zoning (fixed; x86 tables regenerated), and
-linearly interpolated SPH-DF tables gave a \emph{worse} $k$ than no equivalence
-(22.5$^\circ$ from 0/45: $-446$ against $+346$~pcm; 45$^\circ$ from 0/180:
-$-1238$ against $-510$~pcm).
+at the only spacings available, 45 and 180$^\circ$, linearly interpolated
+SPH-DF tables gave a worse $k$ than no equivalence (22.5$^\circ$ from 0/45:
+$-446$ against $+346$~pcm; 45$^\circ$ from 0/180: $-1238$ against
+$-510$~pcm). Coarse tables were already known to fail with this zoning (SPH
+audit: 670~pcm at 30$^\circ$; 5$^\circ$ recommended); the comparison at
+5$^\circ$ is still to be made.
 
 \section*{Caveats}
 \begin{itemize}

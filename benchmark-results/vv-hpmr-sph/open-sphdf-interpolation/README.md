@@ -1,4 +1,4 @@
-# OPEN: SPH-DF tables in drum angle (HP-MR) — investigation parked 2026-12-07
+# OPEN: SPH-DF tables in drum angle (HP-MR), identity test and 5-degree check — parked 2026-12-07
 
 Status: **not finished, parked on purpose** (user, 2026-12-07). Tracked as the
 first item of "Open investigations" in
@@ -8,7 +8,18 @@ first look, kept so the work can resume without redoing it.
 
 ## What is known
 
-1. **Interpolated SPH-DF is worse in k than no equivalence.** Linear
+**Context (added 2026-12-07, read first).** The spacings tested below are 45 deg
+(22.5 from 0/45) and 180 deg (45 from 0/180), because only those tables
+existed. The control-drums skill (section 4.5, from the November audit)
+already records that coarse tables fail with the sector zoning: 5 deg tables
+keep k within 38 pcm and pin RMS 0.22 %, 10 deg give 121 pcm, 30 deg 670 pcm,
+the error coming from the drum-sector cross sections. So the numbers below are
+consistent with that and are not a new failure of SPH-DF. What is new: at
+these coarse spacings SPH-DF also loses to no equivalence in k. The open
+question is whether SPH-DF beats no equivalence at the recommended 5 deg
+spacing on x86 tables with the fixed zoning.
+
+1. **At 45/180 deg spacing, interpolated SPH-DF is worse in k than no equivalence.** Linear
    interpolation of the SPH-DF tables (zone constants, SPH factors `mu`,
    boundary factors `gamma`, per-group form functions) between table angles,
    node `local:4:1:polar`, sector zoning `SPH_DRUM_SECTORS=8 SPH_OUTER_BE=1
@@ -59,9 +70,11 @@ first look, kept so the work can resume without redoing it.
 2. Add the identity test (a table at its own angle reproduces its reference
    k and pins) to `tests/verification/test_hpmr_assembly_pin_power.py`; mark
    it slow or use the `SphDfNode` path (the mesh path is ~60 s per solve).
-3. Investigate why interpolation loses to no equivalence: attribute the error
-   per quantity (`tools/assess_sph_df_tables.py attribute`), try finer table
-   spacing (the 7.5 deg grid of the tool) and the `SPH_INTERP` variants
-   (`corrected`, `shielded`), and re-measure on the x86 tables.
+3. Re-measure interpolation at the spacing the skill recommends (5 deg,
+   or the tool's 7.5 deg grid; needs S_N references at the table midpoints,
+   a GH200 job), on x86 tables with the fixed zoning, against no
+   equivalence too; `tools/assess_sph_df_tables.py attribute` to see which
+   quantity carries the error. If SPH-DF still loses to no equivalence at
+   5 deg, that is a real finding.
 4. Then decide what the drum-angle tables in the control-drums workflow should
    use, and only then write an interpolation test with breaks that fail by > 3x.
