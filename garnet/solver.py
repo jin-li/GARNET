@@ -802,7 +802,8 @@ class _PowerIterationSolver:
             raise ValueError('max_group_sweeps must be a positive integer')
         if not np.isfinite(k_guess) or k_guess <= 0:
             raise ValueError('k_guess must be finite and positive')
-        if adjoint and getattr(self.grid, "geometry", None) == "mesh":
+        if (adjoint and getattr(self.grid, "geometry", None) == "mesh"
+                and not getattr(self, "_mesh_adjoint_verified", False)):
             raise ValueError("mesh adjoints require a separately verified volume inner product")
         weights = self.integration_weights
         def integral(field):
@@ -1715,12 +1716,21 @@ class _MeshSolverMixin:
         if boundary_conditions is not None and bc is not None:
             raise ValueError("pass boundary_conditions or bc, not both")
         specs = boundary_conditions if boundary_conditions is not None else bc
+        # A MeshGrid keeps its own non-orthogonal correction setting; a bare
+        # Mesh gives the plain two-point (TPFA) discretization.
         if isinstance(mesh, MeshGrid):
-            grid = mesh if specs is None else MeshGrid(mesh.mesh, specs)
+            grid = (mesh if specs is None else
+                    MeshGrid(mesh.mesh, specs, mesh.nonorthogonal_correction))
         elif isinstance(mesh, Mesh):
-            grid = MeshGrid(mesh, "vacuum" if specs is None else specs)
+            grid = MeshGrid(mesh, "vacuum" if specs is None else specs,
+                            nonorthogonal_correction=False)
         else:
             raise TypeError("mesh solver expects a Mesh or MeshGrid")
+        if (grid.nonorthogonal and self.mesh_discretization == "tpfa"
+                and not isinstance(self, DiffusionEigenSolver)):
+            raise ValueError("the implicit non-orthogonal correction is diffusion-only; use "
+                             "MeshGrid(..., nonorthogonal_correction=False) or "
+                             "mesh_discretization='corrected' for mesh moment solvers")
         if model is not None:
             from .mesh import _mesh_df
             if any(spec not in ("reflective", "zero-flux", "vacuum")
@@ -1751,7 +1761,9 @@ class _MeshSolverMixin:
         super().__init__(grid, materials, material_map=mapping,
                          bc=grid.boundary_conditions, **kwargs)
         if self._linsolve is pcg and any(not op.symmetric for op in self.ops):
-            raise ValueError("CG cannot solve a nonsymmetric mesh moment operator; use bicgstab or gmres")
+            raise ValueError("CG cannot solve a nonsymmetric mesh operator (unequal face factors "
+                             "or the non-orthogonal correction); use linear_solver='gmres' "
+                             "or 'bicgstab'")
 
         if self.mesh_discretization == "corrected":
             if self.mesh_preconditioner_model == "tpfa_ilu":
@@ -1796,16 +1808,33 @@ class _MeshSolverMixin:
 
 
 class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
-    """Integrated mesh diffusion; flux shape is ``(G,n_cells,1,1)``.
+    """Integrated mesh diffusion; flux shape is ``(G, n_cells)``.
+
+    The mesh runs in the structured-solver framework: material maps, per-cell
+    blends (``mix_material``, ``mix_weight``: linear cross sections, harmonic
+    D), ``xs_update``, and the initial state of
+    :class:`garnet.transient.TransientSolver` (with
+    ``group_operator=MeshGroupOperator``).
 
     ``face_df`` has shape ``(G,n_interior_faces,2)`` in face i/j order;
     ``boundary_df`` has shape ``(G,n_boundary_faces)``. Both default to ones.
     Factors are finite and positive. Unequal face factors require a
     nonsymmetric solver; the default chooses BiCGSTAB, otherwise CG.
+    ``bcf`` (G, n_cells) multiplies the Robin coefficient of every boundary
+    face by its owner cell's value (the boundary factors of
+    :func:`garnet.sph.sph_bcf_correct`); it and ``boundary_df`` multiply.
+
+    A bare :class:`~garnet.mesh.Mesh` gives plain TPFA. A
+    :class:`~garnet.mesh.MeshGrid` keeps its non-orthogonal correction setting:
+    on a non-orthogonal mesh the implicit correction makes the operator
+    nonsymmetric, so pass ``linear_solver="gmres"``. The adjoint solves with
+    the exact transpose of every nonsymmetric operator. For steady solves
+    :class:`~garnet.mesh.UnstructuredDiffusionSolver` is the faster path
+    (lagged correction, CG).
     """
 
     def __init__(self, mesh, materials, cell_material=None, *, face_df=None,
-                 boundary_df=None, linear_solver=None, **kwargs):
+                 boundary_df=None, linear_solver=None, bcf=None, **kwargs):
         from .mesh import _mesh_df
         raw_mesh = mesh.mesh if isinstance(mesh, MeshGrid) else mesh
         if not isinstance(raw_mesh, Mesh):
@@ -1813,6 +1842,16 @@ class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
         G = materials.n_groups if isinstance(materials, Material) else materials[0].n_groups
         self.face_df = _mesh_df(face_df, (G, len(raw_mesh.faces), 2), "face_df")
         self.boundary_df = _mesh_df(boundary_df, (G, len(raw_mesh.bfaces)), "boundary_df")
+        if bcf is not None:
+            if kwargs.get("mesh_discretization", "tpfa") != "tpfa":
+                raise ValueError("bcf is supported only by the TPFA mesh discretization")
+            bcf = np.asarray(asnumpy(bcf), dtype=float)
+            if bcf.shape != (G, raw_mesh.n_cells):
+                raise ValueError(f"bcf must be (G, n_cells) = {(G, raw_mesh.n_cells)}, "
+                                 f"got {np.shape(bcf)}")
+            if np.any(bcf < 0) or not np.all(np.isfinite(bcf)):
+                raise ValueError("bcf must be finite and non-negative")
+        self.bcf = bcf
         nonsymmetric = np.any(self.face_df[..., 0] != self.face_df[..., 1])
         if linear_solver is None:
             linear_solver = ("gmres" if kwargs.get("mesh_discretization") == "corrected"
@@ -1820,16 +1859,36 @@ class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
         if nonsymmetric and get_linear_solver(linear_solver) is pcg:
             raise ValueError("CG cannot solve a nonsymmetric mesh diffusion DF operator; use bicgstab or gmres")
         super().__init__(mesh, materials, cell_material, linear_solver=linear_solver, **kwargs)
+        # TPFA adjoints solve the exact algebraic transpose. The volume weights
+        # are cell-diagonal and commute with the cell-local fission and
+        # scattering blocks, so the transposed source needs no extra weight.
+        self._mesh_adjoint_verified = self.mesh_discretization == "tpfa"
 
     def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
-        operator_cls = MeshGroupOperator
         if self.mesh_discretization == "corrected":
             from .corrected_mesh import CorrectedMeshGroupOperator
-            operator_cls = CorrectedMeshGroupOperator
-        self.ops = [operator_cls(self.xp, grid, diffusion[g], removal[g], bc=bc,
+            self.ops = [CorrectedMeshGroupOperator(
+                self.xp, grid, diffusion[g], removal[g], bc=bc,
+                symmetric=self.symmetric_operator,
+                face_df=self.face_df[g], boundary_df=self.boundary_df[g])
+                for g in range(self.n_groups)]
+            return
+        bcf = self.bcf
+        self._transpose_preconds = None
+        self.ops = [MeshGroupOperator(self.xp, grid, diffusion[g], removal[g], bc=bc,
                                       symmetric=self.symmetric_operator,
-                                      face_df=self.face_df[g], boundary_df=self.boundary_df[g])
+                                      face_df=self.face_df[g], boundary_df=self.boundary_df[g],
+                                      bcf=None if bcf is None else bcf[g])
                     for g in range(self.n_groups)]
+
+    def _linear_components(self, g, adjoint):
+        op = self.ops[g]
+        if adjoint and self.mesh_discretization == "tpfa" and not op.symmetric:
+            if getattr(self, "_transpose_preconds", None) is None:
+                self._transpose_preconds = [neumann_preconditioner(
+                    o.apply_transpose, o.inv_diag, self._precond_degree) for o in self.ops]
+            return op.apply_transpose, self._transpose_preconds[g]
+        return super()._linear_components(g, adjoint)
 
 
 class MeshSDPNEigenSolver(_MeshSolverMixin, SDPNEigenSolver):

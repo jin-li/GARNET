@@ -15,7 +15,8 @@ from .griffin_xs import (read_library as read_griffin_library,
                         volume_homogenize)
 from .grid import Grid
 from .hex import HexDiffusionEigenSolver, HexGrid, offset_to_axial
-from .materials import Kinetics, Material, ONE_GROUP_DEMO, PWR_TWO_GROUP
+from .materials import (Kinetics, Material, ONE_GROUP_DEMO, PWR_TWO_GROUP,
+                        net_absorption, transport_corrected)
 from .diffusion_kinetics import DiffusionKinetics, project_diffusion_kinetics
 from .kinetics_data import RegionalKineticsData, read_regional_kinetics
 from .nem_kinetics import (NEMAdjointResult, NEMEffectiveKinetics,
@@ -35,6 +36,7 @@ from .noise import (NoiseResult, NoiseSolver, NoiseSource,
 from .perturbation import first_order_reactivity
 from .power import fission_energy_xs, power_density
 from .quasistatic import (EffectiveKinetics, FixedShapeQuasiStaticResult,
+                          adiabatic_point_kinetics,
                           PointKineticsResult, QuasiStaticResult,
                           advance_point_kinetics,
                           equilibrium_precursors,
@@ -57,11 +59,13 @@ from .hybrid_sn import HybridSNDiffusionSolver, HybridSNResult
 from .hybrid_tri_sn import HybridTriSNDiffusionSolver
 from .ldfe import ldfe_quadrature_2d, ldfe_sphere, mirror_maps
 from .sn import SNResult, SNTransportSolver, quadrature_2d
-from .tri_sn import TriSNTransportSolver
-from .sph import (SphResult, flux_weighted_homogenize, production_weight,
-                  region_average,
-                  sph_correct, sph_correct_monolithic,
-                  sph_get_correct)
+from .tri_sn import TriSNTransportSolver, sn_effective_kinetics
+from .drum_mesh import TriMeshProblem, refine_drum_band
+from .equivalence import (EquivalenceZones, NodeCells, SphDfNode, SphDfState, SphDfTable,
+                          drum_core_zones, inherit_zones)
+from .sph import (SphResult, apply_sph_factors, flux_weighted_homogenize,
+                  region_average, sph_correct, sph_correct_monolithic,
+                  sph_bcf_correct, sph_get_correct, sph_kinetics)
 from .tri import (TriDiffusionEigenSolver, TriGrid, TriSDP1EigenSolver,
                   TriSDP2EigenSolver, TriSDP3EigenSolver, TriSP1EigenSolver,
                   TriSP3EigenSolver, TriSP5EigenSolver, TriSP7EigenSolver)
@@ -189,10 +193,21 @@ __all__ = [
     "assemble_mesh_3d",
     "flux_weighted_homogenize",
     "region_average",
-    "production_weight",
     "sph_correct",
+    "sph_kinetics",
+    "transport_corrected",
+    "net_absorption",
+    "apply_sph_factors",
     "sph_correct_monolithic",
     "sph_get_correct",
+    "sph_bcf_correct",
+    "EquivalenceZones",
+    "NodeCells",
+    "SphDfNode",
+    "TriMeshProblem",
+    "drum_core_zones",
+    "inherit_zones",
+    "refine_drum_band",
     "SphResult",
     "SNTransportSolver",
     "TriSNTransportSolver",
@@ -209,4 +224,8 @@ __all__ = [
     "read_griffin_library",
     "read_griffin_material",
     "volume_homogenize",
+    "SphDfTable",
+    "SphDfState",
+    "sn_effective_kinetics",
+    "adiabatic_point_kinetics",
 ]

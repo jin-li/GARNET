@@ -23,7 +23,7 @@ def mats():
 
 
 def operator(mesh, factors, boundary=None, specs="reflective", removal=(.07, .12)):
-    grid = MeshGrid(mesh, specs)
+    grid = MeshGrid(mesh, specs, nonorthogonal_correction=False)
     return MeshGroupOperator(np, grid, np.array([.8, 1.7]).reshape(grid.shape),
                              np.asarray(removal).reshape(grid.shape),
                              face_df=factors, boundary_df=boundary)
