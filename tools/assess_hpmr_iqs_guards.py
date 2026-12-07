@@ -30,7 +30,7 @@ delayed-neutron response whose per-step change can pass through zero, or a
 first step where the jump cancels the trend. The 2026-12-04 rerun reference
 (after the O12 fix) has 24 flagged steps of this kind out of 4000, none exactly
 zero; the pre-fix 2026-10-29 one had 498, 79 of them exactly zero and 451
-below 1e-6 (benchmark-results/hpmr-iqs-gh200, stall analysis). Inspect the
+below 1e-6 (vv/studies/hpmr-iqs-gh200, stall analysis). Inspect the
 flagged steps before reading a window as a stall: O12 stalls are runs of
 (near-)zero changes, and they too follow a prompt jump, so ignoring
 plateaus after a jump would hide them.

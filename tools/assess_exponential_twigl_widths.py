@@ -45,7 +45,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--refinements',nargs='+',type=int,default=[2,4])
     parser.add_argument('--kinds',nargs='+',choices=['step','ramp'],default=['step','ramp'])
-    parser.add_argument('--output',type=Path,default=ROOT/'benchmark-results/exponential-second-order/chunk7-twigl-widths.json')
+    parser.add_argument('--output',type=Path,default=ROOT/'vv/studies/exponential-second-order/chunk7-twigl-widths.json')
     args = parser.parse_args()
     if any(r<1 for r in args.refinements):
         parser.error('refinements must be positive')

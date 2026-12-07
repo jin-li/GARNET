@@ -11,7 +11,7 @@ is *verification*. *Validation* is reserved for comparison with experimental
 data or with extremely high-quality references such as Monte Carlo.
 
 The stored studies behind these tests (data, scripts and PDF reports) are
-indexed in [benchmark-results/README.md](../benchmark-results/README.md).
+indexed in [vv/README.md](../vv/README.md).
 
 ## `verification/` — is the *mathematics* solved correctly?
 
@@ -90,7 +90,7 @@ measurement or a Monte Carlo result, so this is verification, not validation.
 The problem definitions **and their reference values** live together in
 `garnet/benchmarks/` (e.g. `garnet.benchmarks.twigl.P_REFERENCE`); tests
 import them from there, so there is a single source of truth for every
-published number. Stored studies are in `benchmark-results/vv-*/`.
+published number. Stored studies are in `vv/vv-*/`.
 
 | File | Benchmark | Reference |
 |---|---|---|
@@ -153,4 +153,4 @@ python -m pytest tests --run-legacy             # both sets
 The usual `slow` marker still applies. `-o addopts=` includes slow cases;
 `--run-legacy` controls archived collection independently. See the
 [transient guide](../docs/transient_api.md#test-migration-and-evidence) and
-[V&V report](../docs/verification_validation.md#transient-api-and-cylindrical-check).
+[V&V report](../docs/qa/check_log_2026-10.md#transient-api-and-cylindrical-check).

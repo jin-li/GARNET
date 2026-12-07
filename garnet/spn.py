@@ -203,7 +203,7 @@ _SDPN_C = {
     # (Marshak vacuum), these tables give k = 0.80392 against the published
     # 0.80402 (-9.9 pcm); the FEMFFUSION tables give 0.80402 (-0.2 pcm), so
     # the paper's SDP3 results were computed with them, and the printed (A.6)
-    # gives +23.6 pcm. See benchmark-results/carreno2024-sdpn-vv/.
+    # gives +23.6 pcm. See vv/validation/carreno2024-sdpn/.
     3: [
         [[1.0, -2.0 / 3.0, 8.0 / 15.0, -16.0 / 35.0],
          [-2.0 / 3.0, 4.0 / 9.0, -16.0 / 45.0, 32.0 / 105.0],

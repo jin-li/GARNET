@@ -15,7 +15,7 @@ of the perturbed state (eigen-solves, no time stepping), and the return
 to zero reactivity once a perturbation is removed. Weighted by the adjoint
 of the perturbed state, the inverse-kinetics reactivity equals the static
 worth exactly up to the step error, which makes that comparison a
-prediction rather than a pinned measurement (benchmark-results/vv-c5g7-td,
+prediction rather than a pinned measurement (vv/verification/code-to-code/c5g7-td,
 dt_ratio.py).
 """
 
@@ -220,7 +220,7 @@ def test_td0_1_prompt_drop_matches_static_worth():
     adjoint of the rodded state returns its static worth 1 - k0/k1
     (-3505 pcm) whatever the flux shape (see _adjoint_weighted_reactivity),
     so the ratio is 1 up to the step error. Measured ratio at t = 0.2 s vs dt
-    (data/dt_ratio.json in benchmark-results/vv-c5g7-td, 2026-12-04):
+    (data/dt_ratio.json in vv/verification/code-to-code/c5g7-td, 2026-12-04):
     1.0056 / 1.0027 / 1.0013 / 1.0006 / 1.0002 at dt = 0.04 / 0.02 / 0.01 /
     0.005 / 0.0025 s (first order, limit 1.000). At dt = 0.02 s the settled
     times (0.04-0.2 s) read 1.0014-1.0037; pinned at 1.0025 +- 0.0025.

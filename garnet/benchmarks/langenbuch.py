@@ -43,7 +43,7 @@ examples/3D_Langenbuch, corners excised, zero-flux boundaries, bars at their
 initial heights) poses the same problem as ``excise_corners=True`` with the
 default composition. GARNET's ladder on it is not asymptotic: 0.9993945 /
 0.9993593 / 0.9994402 at refine 4 / 8 / 16 (GH200, -9.0 / -12.4 / -4.4 pcm),
-see benchmark-results/garnet-vs-femffusion (observed order 0.9, re-entrant
+see vv/verification/code-to-code/garnet-vs-femffusion (observed order 0.9, re-entrant
 staircase corners). A 10-pcm-level difference at refine <= 16 is GARNET's
 own mesh error, not a model difference.
 """
@@ -67,7 +67,7 @@ LANGENBUCH_KINETICS = Kinetics(
 # (bank-1 withdrawal), then falls as bank 2 inserts. A rounded value only:
 # the tabulated trace below has 1.669 at t = 20 s, and GARNET's mesh limit is
 # P_max = 1.7257 +- 0.0069 at t = 20.8 s (Richardson from 10/5/2.5 cm cells,
-# benchmark-results/vv-twigl-langenbuch). Used only as a loose time window.
+# vv/verification/code-to-code/twigl-langenbuch). Used only as a loose time window.
 PEAK_REFERENCE = (21.0, 1.6)
 
 # Published LMW total-power traces, relative to t = 0 (mean power density
@@ -100,7 +100,7 @@ POWER_REFERENCE_QUANDRY_CUSP = {0.0: 1.000, 5.0: 169.1 / 150, 10.0: 202.0 / 150,
 # GARNET (Richardson from 10/5/2.5 cm, BDF2, GH200 2026-12-04) sits +1.2 to
 # +3.3 % above it -- the "unexplained gap" of earlier records, explained by
 # this trace's cusping error: against POWER_REFERENCE_SMITH the same GARNET
-# trace is within -0.2 to -1.6 % (see benchmark-results/vv-twigl-langenbuch).
+# trace is within -0.2 to -1.6 % (see vv/verification/code-to-code/twigl-langenbuch).
 # Kept for the record; not a test target.
 POWER_REFERENCE_QUANDRY = {0.0: 1.000, 5.0: 1.114, 10.0: 1.313, 20.0: 1.669,
                            30.0: 1.340, 40.0: 0.793, 50.0: 0.494, 60.0: 0.379}

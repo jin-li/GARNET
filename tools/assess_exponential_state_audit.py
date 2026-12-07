@@ -78,7 +78,7 @@ def main():
         'reference_decisions': 'Step doubling; unchanged archived checkpoint-four counts checked at identical controls',
         'audit_filter': 'Only safe second-order history with actual half-width ratio in [0.25,2]; startup/events/safeguards excluded',
         'reference': 'Independent physical two-mode kinetics matrix', 'records': []}
-    previous = json.loads((ROOT / 'benchmark-results/exponential-second-order/chunk4-adaptive.json').read_text())
+    previous = json.loads((ROOT / 'vv/studies/exponential-second-order/chunk4-adaptive.json').read_text())
     for name, (rho, duration, event) in CASES.items():
         _, _, reference = problem(name)
         fuel = Material(name='fuel', diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035])
@@ -122,7 +122,7 @@ def main():
                     'oracle failures',row['oracle_failed_state_checks'],
                     'history misses',row['history_pass_oracle_fail'],flush=True)
     report['smooth_ramp_verification'] = [smooth_ramp(scheme) for scheme in ('ftm2', 'ftm-bdf2')]
-    output = ROOT / 'benchmark-results/exponential-second-order/chunk6-state-audit.json'
+    output = ROOT / 'vv/studies/exponential-second-order/chunk6-state-audit.json'
     output.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
 
 

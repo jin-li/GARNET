@@ -168,7 +168,7 @@ SPH data, moving control drums, and coupled calculations.
 - [Examples](examples/) and a [GPU walkthrough](notebooks/colab_coupled_transient_gpu_latest.ipynb).
 
 ## Verification and validation
-**Start here: [benchmark-results/README.md](benchmark-results/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
+**Start here: [vv/README.md](vv/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
 
 **GARNET** code is AI generated. For that reason, there is greater emphasis on V&V and regression testing. Results of major test cases are examined with human eyes. 
 
@@ -184,23 +184,23 @@ published deterministic results, self-convergence) are *verification*;
 
 | Evidence | Report or study |
 |---|---|
-| Diffusion, SPN/SDPN, S_N, mesh convergence, adjoints, and SPH | [Core numerical verification](docs/verification_validation.md#core-numerical-verification) · [analytic records](benchmark-results/README.md#verification-analytic-exact-and-self-convergence) |
-| BIBLIS, IAEA-3D, VVER-440, TWIGL, Langenbuch, ANL kinetics, C5G7-TD, and noise (code-to-code) | [Reactor benchmark comparisons](docs/verification_validation.md#reactor-benchmark-comparisons) · [benchmark records](benchmark-results/README.md#verification-code-to-code-reactor-benchmarks) |
-| Conduction, feedback, energy balance, and coupling | [Thermal and coupling checks](docs/verification_validation.md#thermal-and-coupling-checks) · [coupling records](benchmark-results/README.md#verification-coupling-and-multiphysics) |
-| Adaptive BDF, LRA-2D accuracy, and matched-error cost | [Rendered study (PDF)](benchmark-results/lra2d-adaptive-bdf-report/adaptive-bdf-lra-benchmark.pdf) · [data and reproduction](benchmark-results/lra2d-adaptive-bdf-report/) |
-| 2D/1D transport on Takeda model 1 against MPACT on equal terms | [Rendered study (PDF)](benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) · [data and reproduction](benchmark-results/takeda-2d1d-mpact/) |
-| 3-D HP-MR guarded quasi-static transients on GH200 | [Accuracy study and recorded results](benchmark-results/hpmr-iqs-gh200/) |
-| T4 GPU accuracy and performance | [3-D transient study](benchmark-results/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md) · [optimization studies](benchmark-results/transient-acceleration/) |
-| SPH equivalence for control-drum cores (HP-MR) | [SPH audit](docs/qa/sph_audit_2026-11-13.md) · [SPH record (PDF)](benchmark-results/vv-hpmr-sph/vv-hpmr-sph.pdf) |
+| Diffusion, SPN/SDPN, S_N, mesh convergence, adjoints, and SPH | [Core numerical verification](docs/verification_validation.md#core-numerical-verification) · [analytic records](vv/README.md#verification-analytic-exact-and-self-convergence) |
+| BIBLIS, IAEA-3D, VVER-440, TWIGL, Langenbuch, ANL kinetics, C5G7-TD, and noise (code-to-code) | [Reactor benchmark comparisons](docs/verification_validation.md#reactor-benchmark-comparisons) · [benchmark records](vv/README.md#verification-code-to-code-reactor-benchmarks) |
+| Conduction, feedback, energy balance, and coupling | [Thermal and coupling checks](docs/verification_validation.md#thermal-and-coupling-checks) · [coupling records](vv/README.md#verification-coupling-and-multiphysics) |
+| Adaptive BDF, LRA-2D accuracy, and matched-error cost | [Rendered study (PDF)](vv/verification/code-to-code/lra2d-adaptive-bdf/lra2d-adaptive-bdf.pdf) · [data and reproduction](vv/verification/code-to-code/lra2d-adaptive-bdf/) |
+| 2D/1D transport on Takeda model 1 against MPACT on equal terms | [Rendered study (PDF)](vv/validation/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) · [data and reproduction](vv/validation/takeda-2d1d-mpact/) |
+| 3-D HP-MR guarded quasi-static transients on GH200 | [Accuracy study and recorded results](vv/studies/hpmr-iqs-gh200/) |
+| T4 GPU accuracy and performance | [3-D transient study](vv/studies/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md) · [optimization studies](vv/studies/transient-acceleration/) |
+| SPH equivalence for control-drum cores (HP-MR) | [SPH audit](docs/qa/sph_audit_2026-11-13.md) · [SPH record (PDF)](vv/verification/code-to-code/hpmr-sph/hpmr-sph.pdf) |
 | October 2026 code audit: findings, fixes, moved results, and open items | [Audit note](docs/qa/code_audit_2026-10-28.md) · [summary in the V&V report](docs/verification_validation.md#core-solver-code-audit) |
 
 **Validation** (Monte Carlo or experiment; [details](tests/validation/README.md))
 
 | Evidence | Report or study |
 |---|---|
-| OECD/NEA C5G7: k against MCNP/OpenMC (1.18655), pin powers against the NEA MCNP solution | [SP_N/SDP_N study (PDF)](benchmark-results/carreno2024-sdpn-vv/carreno2024-sdpn-vv.pdf) · [test](tests/validation/test_c5g7.py) |
-| Godiva critical sphere (k = 1.000) with GeN-Foam's S_N data | [Godiva study (PDF)](benchmark-results/godiva-genfoam/godiva-genfoam.pdf) |
-| Takeda model 1 against the Takeda–Ikeda Monte Carlo eigenvalues (2D/1D transport) | [Takeda study (PDF)](benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) |
+| OECD/NEA C5G7: k against MCNP/OpenMC (1.18655), pin powers against the NEA MCNP solution | [SP_N/SDP_N study (PDF)](vv/validation/carreno2024-sdpn/carreno2024-sdpn.pdf) · [test](tests/validation/test_c5g7.py) |
+| Godiva critical sphere (k = 1.000) with GeN-Foam's S_N data | [Godiva study (PDF)](vv/validation/godiva-genfoam/godiva-genfoam.pdf) |
+| Takeda model 1 against the Takeda–Ikeda Monte Carlo eigenvalues (2D/1D transport) | [Takeda study (PDF)](vv/validation/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) |
 
 These checks cover the numerical methods and the stated benchmark models.
 HP-MR demonstration cross sections and homogenization choices still need

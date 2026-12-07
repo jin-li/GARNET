@@ -16,7 +16,7 @@ TOL = dict(tol_k=1e-8, tol_source=1e-7)
 
 # All-drum worth (1/k(0 deg) - 1/k(180 deg)) * 1e5 of the 2-D placeholder core,
 # mesh-converged with the exact-area polar absorber (V&V report
-# benchmark-results/vv-hpmr, ladder2d.json, one CPU thread, tol_k=1e-8):
+# vv/verification/code-to-code/hpmr, ladder2d.json, one CPU thread, tol_k=1e-8):
 #   polar  refine  4 / 6 / 8 / 12 / 16 : 2648.9 / 2705.3 / 2720.7 / 2715.2 / 2713.7
 #   raster refine  4 / 6 / 8 / 12 / 16 : 1953.2 / 2688.4 / 2661.8 / 2678.4 / 2692.2
 # The polar values from refine 6 on lie within 9 pcm of the refine-16 value; the

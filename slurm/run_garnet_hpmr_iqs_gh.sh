@@ -6,7 +6,7 @@
 # on the sbatch command line.
 #
 # Every case runs examples/hpmr_coupled_transient.py on the calibrated 3-D
-# HP-MR drum transient of benchmark-results/hpmr-iqs-gh200 (refine 4, nz 20,
+# HP-MR drum transient of vv/studies/hpmr-iqs-gh200 (refine 4, nz 20,
 # 11 groups, +0.3077 $ requested over 4 s from t = 1 s, dt_thermal 0.5 s).
 # GARNET_IQS_CASE selects the treatment:
 #   reference          full transient diffusion, dt 0.05 s to 200 s, tight

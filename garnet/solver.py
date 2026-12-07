@@ -469,7 +469,7 @@ class _PowerIterationSolver:
                    is the setting to use: on a GH200 degree 3 was 1.21-1.31x
                    faster than degree 0 at matched accuracy on IAEA-3D (2.8e6,
                    9.5e6 cells) and HP-MR 3-D (4.3e6 cells), degree 1 1.19-1.30x,
-                   degree 2 no gain (benchmark-results/neumann-precond-gpu;
+                   degree 2 no gain (vv/studies/neumann-precond-gpu;
                    cf. E et al., NED 320 (2017)). On a CPU every degree >= 1 is
                    slower than Jacobi, hence the default 0. The splitting is damped automatically so odd degrees stay
                    SPD on the SP5/SP7 blocks too (see neumann_preconditioner).
@@ -697,7 +697,7 @@ class _PowerIterationSolver:
         ``"fixed"`` (default): classic Wielandt, ``k_s = k + wielandt_shift``
         frozen after the first outer (re-anchored only if k climbs past half
         the offset). It was 9-25% faster than "adaptive" on every HP-MR mesh,
-        CPU and GH200 (benchmark-results/garnet-vs-femffusion).
+        CPU and GH200 (vv/verification/code-to-code/garnet-vs-femffusion).
         ``"adaptive"``: ``k_s = k + delta`` at every outer, with
         ``delta`` starting at ``wielandt_shift`` and steered so a shifted solve
         costs about ``_ADAPTIVE_TARGET_ITERATIONS`` FGMRES iterations (cheap
@@ -1259,7 +1259,7 @@ class SDPNEigenSolver(_PowerIterationSolver):
         # Robin everywhere, the default before 2026-10-30, kept for comparison:
         # it is 52-73 pcm low on the leaky Brantley-Larsen core and depends on
         # the moment variables it is applied to
-        # (benchmark-results/carreno2024-sdpn-vv). True requires Marshak.
+        # (vv/validation/carreno2024-sdpn). True requires Marshak.
         # Marshak makes every SDPN block non-symmetric (GMRES), which costs
         # SDP2 its CG path (about 6x slower on Brantley-Larsen); the SPN
         # family's Marshak g is symmetric and keeps CG.

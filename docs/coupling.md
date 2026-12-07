@@ -354,7 +354,7 @@ term; a zeroed feedback is **bit-identical** to no hook at all.
 
 Record: 6/6 passed on merlin7 CPU node cn014, 2026-12-04 (job 11858160,
 preCICE 3.5.0). The JUnit file and the participant traces are in
-`benchmark-results/vv-precice-coupling/data/hpmr-20261204/`. Both
+`vv/verification/coupling/precice-coupling/data/hpmr-20261204/`. Both
 constant-relaxation runs (2-D and 3-D) take 33 coupling iterations and IQN-ILS
 takes 6, all converged to a relative residual of 1e-10. The internal driver is
 run with `max_iter` equal to the preCICE count, so the equal iteration count in
@@ -431,7 +431,7 @@ sub-problem, not of the coupled one, and the global error falls only linearly
 as `dt_thermal` is halved. Better neutron or source integration cannot by
 itself remove that splitting error; refine `dt_thermal` independently (and
 check convergence in it) when the feedback acts on the time scale of interest. The
-[prototype comparison](../benchmark-results/exponential-prototype/README.md)
+[prototype comparison](../vv/studies/exponential-prototype/README.md)
 includes slow/fast feedback and two exchange cadences. The separate LRA driver
 also supports FTM with fully implicit adiabatic heating, integrating heat
 increments rather than applying an exponential transform to absolute temperature.
@@ -516,7 +516,7 @@ back towards `shape_dt` after calm intervals, in which the disagreement is
 below one quarter of the tolerance. Before 2026-10-29 the guard only halved
 *subsequent* intervals and never replayed one. The HP-MR guard profile was
 re-checked under the new behaviour and kept
-([record](../benchmark-results/hpmr-iqs-gh200/README.md)). See the
+([record](../vv/studies/hpmr-iqs-gh200/README.md)). See the
 [quasi-static plan](quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix).
 `iqs_substeps>1` also makes a macro corrector traverse cached intermediate
 `problem_at` states, but is primarily a convergence control: the HP-MR CPU

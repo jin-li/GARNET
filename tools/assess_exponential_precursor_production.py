@@ -329,7 +329,7 @@ def main():
     parser.add_argument('--parts', nargs='+', choices=['kinetics', 'localized', 'twigl'],
                         default=['kinetics', 'localized', 'twigl'])
     parser.add_argument('--workers', type=int, default=4)
-    parser.add_argument('--output', type=Path, default=ROOT / 'benchmark-results/exponential-second-order/chunk8-precursor-production.json')
+    parser.add_argument('--output', type=Path, default=ROOT / 'vv/studies/exponential-second-order/chunk8-precursor-production.json')
     args = parser.parse_args()
     tasks = ([('kinetics', name) for name in KINETICS_CASES] if 'kinetics' in args.parts else [])
     tasks += [('localized',)] if 'localized' in args.parts else []

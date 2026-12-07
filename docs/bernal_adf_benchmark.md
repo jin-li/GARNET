@@ -45,7 +45,7 @@ API, transient, SPN, triangular/hexagonal, unstructured, or cylindrical solvers.
 when `adf` is omitted. A separate fused GPU kernel is provided for directed
 face weights. It has not yet run on a GPU; the GH200 verification and
 benchmark jobs are prepared in
-[benchmark-results/adf-gh200](../benchmark-results/adf-gh200/README.md).
+[vv/studies/adf-gh200](../vv/studies/adf-gh200/README.md).
 
 ## Reconstructing the example
 
@@ -190,7 +190,7 @@ is `1e5 * (k - 1.040374) / 1.040374`, using the paper's VALKIN eigenvalue:
 Mesh ladder to r = 16 (2026-12-05, on the OLD map, superseded): k is monotone past r = 4 and converges at an observed order
 rising towards 2; Richardson limits ADF off +128 to +130 pcm, ADF on −90 to
 −88 pcm, ADF worth about −218 pcm, with Δ = 1e5 (k − 1.040374) absolute.
-Details: `benchmark-results/vv-adf-equivalence` (README, PDF, `run_bernal_ladder.py`).
+Details: `vv/verification/code-to-code/adf-equivalence` (README, PDF, `run_bernal_ladder.py`).
 
 All eight relative algebraic residuals were below 8e-9. With the alternative
 axial-factor assumption, ADF-on k was 1.04902609, 1.04016349, 1.03887937,

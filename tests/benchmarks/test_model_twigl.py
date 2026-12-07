@@ -37,7 +37,7 @@ def _twigl(r=4):
 
 def test_twigl_static_eigenvalue_matches_literature():
     # Published static k = 0.91321 (5 digits, +-0.5 pcm rounding). Measured FV
-    # error (benchmark-results/vv-twigl-langenbuch/data/twigl.json, 2026-12-04):
+    # error (vv/verification/code-to-code/twigl-langenbuch/data/twigl.json, 2026-12-04):
     # h = 8 / 4 / 2 / 1 / 0.5 cm -> +26.3 / -20.9 / -11.0 / -3.4 / -0.9 pcm.
     # The 8 cm mesh lies on the other side of the reference; from 4 cm on the
     # error approaches it from below with ratios 1.9, 3.2, 3.7 per halving,

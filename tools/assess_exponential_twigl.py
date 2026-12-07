@@ -352,7 +352,7 @@ def main():
     parser.add_argument('--no-controls', action='store_true')
     parser.add_argument('--spatial-refinement', type=int, default=8)
     parser.add_argument('--skip-spatial', action='store_true')
-    parser.add_argument('--output', type=Path, default=ROOT / 'benchmark-results/exponential-second-order/chunk7-twigl.json')
+    parser.add_argument('--output', type=Path, default=ROOT / 'vv/studies/exponential-second-order/chunk7-twigl.json')
     args = parser.parse_args()
     if (any(r < 1 for r in args.refinements) or args.spatial_refinement < 1
             or any(not np.isfinite(t) or t <= 0 for t in args.rtols)):

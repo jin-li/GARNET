@@ -6,7 +6,7 @@ k and assembly powers are checked against the published PANIC reference, and
 BIBLIS with FEMFFUSION's own cross sections (xs="femffusion") against
 FEMFFUSION's converged FE3 k; IAEA-3D k and node powers against FEMFFUSION's
 FE3 results. Mesh ladders and the stored GH200 IAEA ladder (r <= 28):
-benchmark-results/vv-biblis-iaea/.
+vv/verification/code-to-code/biblis-iaea/.
 """
 
 import json
@@ -170,7 +170,7 @@ def _iaea_errors(r):
 
     Node power = nuSigma_f-weighted power density per 20 cm node, divided by the
     core-average density over all active cells (FEMFFUSION's normalisation, as in
-    benchmark-results/vv-biblis-iaea/run_cases.py). The relative error is taken
+    vv/verification/code-to-code/biblis-iaea/run_cases.py). The relative error is taken
     over the 3009 fuel nodes of the reference map; returns (dk, max, rms, per-node rel).
     """
     p = build_iaea(cells_per_node=r)
@@ -204,8 +204,8 @@ def _load_iaea_fe3_map():
 # and powers are checked against one consistent solution. The published 1.02903
 # is rounded to 1 pcm and sits 4.3 pcm lower; that difference is below the
 # 5 pcm bands here, so the tests cannot tell the two apart and do not try to.
-IAEA_FE3_JSON = (Path(__file__).resolve().parents[2] / "benchmark-results"
-                 / "garnet-vs-femffusion" / "data" / "reference" / "iaea3d.json")
+IAEA_FE3_JSON = (Path(__file__).resolve().parents[2] / "vv" / "verification"
+                 / "code-to-code" / "garnet-vs-femffusion" / "data" / "reference" / "iaea3d.json")
 _k_json, IAEA_FE3_NODE_POWER = _load_iaea_fe3_map()
 IAEA_K_FE3 = IAEA_K_FEMFFUSION_FE3
 assert abs(_k_json - IAEA_K_FE3) < 1e-7

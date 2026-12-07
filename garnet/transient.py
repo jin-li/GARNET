@@ -2422,8 +2422,8 @@ class TransientSolver:
                         # genuine map evaluation, and restarting from Picard
                         # instead cost up to 16 % more applies (SDP3) and 2.2x
                         # the sweeps (S_N, tol_step 1e-10), never saving more
-                        # than 1.1 % (benchmark-results/transient-step-
-                        # convergence, 2026-12-05). The restart-on-growth
+                        # than 1.1 % (vv/studies/transient-step-convergence,
+                        # 2026-12-05). The restart-on-growth
                         # safeguard below still applies to that sweep.
                         confirming = True
                         fission_source = G_S
@@ -2999,7 +2999,7 @@ class TransientSDPNSolver:
         # error at rtol 0.1*src_err; here the inner rtol is 1e-3 of the source
         # change, and BiCGStab converged every step on BIBLIS and a
         # Brantley-Larsen-style core with the same trajectory error as GMRES
-        # in 27-32% less CPU time (benchmark-results/transient-sdpn-inner-solver).
+        # in 27-32% less CPU time (vv/studies/transient-sdpn-inner-solver).
         if linear_solver is None:
             linear_solver = "cg" if symmetric else "bicgstab"
         self._linsolve = get_linear_solver(linear_solver)

@@ -8,7 +8,7 @@
 #
 #   bash slurm/stage_and_submit_langenbuch_fine.sh
 #
-# Every case runs benchmark-results/vv-twigl-langenbuch/run_fine_mesh.py: the
+# Every case runs vv/verification/code-to-code/twigl-langenbuch/run_fine_mesh.py: the
 # transient of that report's run_cases.py (TransientSolver, BDF2, corners as
 # reflector, to 60 s) at refine R (20/R cm cells) and step DT on the GPU,
 # writing P(t) at the QUANDRY times (0, 5, 10, 20, 30, 40, 50, 60 s), the
@@ -67,7 +67,7 @@ for case_name in "${cases[@]}"; do
         --time="$limit" --job-name="lmw-$case_name" --chdir="$results/logs" \
         --output="$results/logs/$case_name-%j.log" --export=ALL \
         "$stage/slurm/run_with_done.sh" "$results/out/$case_name.done" \
-        "$python_bin" -u benchmark-results/vv-twigl-langenbuch/run_fine_mesh.py \
+        "$python_bin" -u vv/verification/code-to-code/twigl-langenbuch/run_fine_mesh.py \
             --refine "$refine" --dt "$dt" --t-end 60 --device gpu --out "$results/out" \
             --top-reflector-rods "$top")"
     id="${id%%;*}"

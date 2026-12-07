@@ -78,7 +78,7 @@ _XS = {
 # Converged diffusion limit of this exact problem (same data, albedo 0.4695):
 # FEMFFUSION FE3 refinements 0/1/2, +-0.1 pcm; the GARNET GH200 mesh ladder
 # extrapolates to 1.0290729 +- 0.8 pcm. Stored with the FE3 node-power map in
-# benchmark-results/garnet-vs-femffusion/data/reference/iaea3d.json.
+# vv/verification/code-to-code/garnet-vs-femffusion/data/reference/iaea3d.json.
 K_FEMFFUSION_FE3 = 1.0290729
 
 # Published 3D benchmark eigenvalue (IAEA Benchmark Problem 11-A2). It is

@@ -84,12 +84,12 @@ Phases 0-3, including the guarded time-dependent IQS core, are now executable:
   IQS shape improvement, residual/fallback behavior, and a reduced HP-MR
   coupled drum ramp against the full diffusion transient.
 - The three-case 2-D HP-MR CPU matrix in
-  `benchmark-results/hpmr-quasistatic-cpu` found and now guards the coarse-
+  `vv/studies/hpmr-quasistatic-cpu` found and now guards the coarse-
   predictor precursor-overwrite defect. After correction, plain IQS matches
   adiabatic power while giving a substantially better final spatial shape;
   guarded IQS reduces maximum history error to 1.3-3.0% on the tested ramps.
 - The 200 s, r4 x 20-layer, 11-group HP-MR GH200 calibration in
-  `benchmark-results/hpmr-iqs-gh200` completed with 129 IQS shape solves and two
+  `vv/studies/hpmr-iqs-gh200` completed with 129 IQS shape solves and two
   hard full-diffusion fallbacks. Against the preserved full-diffusion reference
   through 110 s, guarded IQS reduced maximum sampled power error from 5.708% to
   0.173% for a 25.5% increase in transient wall time over fixed-cadence IQS.
@@ -116,7 +116,7 @@ inheriting HP-MR-specific error limits.
 
 The detailed configuration, counters, timing, sampled reference comparison,
 and limitations are recorded in
-[`benchmark-results/hpmr-iqs-gh200`](../benchmark-results/hpmr-iqs-gh200/README.md).
+[`vv/studies/hpmr-iqs-gh200`](../vv/studies/hpmr-iqs-gh200/README.md).
 This profile was calibrated under the explicit-shape IQS that preceded the
 2026-10-29 predictor–corrector fix. It was re-checked on the GH200 under the
 new IQS and kept: 0.181% maximum error where the full-diffusion reference is

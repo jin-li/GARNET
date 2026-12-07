@@ -13,7 +13,7 @@ level: six distinct homogenized pin types plus the pure water reflector. The
 outer vacuum boundary is modeled as zero flux by default, which is accurate
 here because a full assembly-width of water separates it from the fuel: it is
 within 1.4 pcm of the vacuum condition (``outer_bc="vacuum"``) for every
-SPN/SDPN order (benchmark-results/carreno2024-sdpn-vv).
+SPN/SDPN order (vv/validation/carreno2024-sdpn).
 
 Expect k_eff within a few hundred pcm of the transport reference — the
 residual is the physics gap (diffusion + volume homogenization vs. transport),
@@ -208,7 +208,7 @@ def build_c5g7_2d(cells_per_pin: int = 2,
     covered fraction in closed form, so every pin holds exactly pi r^2 of fuel.
     False restores the 16 x 16-point sampling used before 2026-10-30, which
     misstates the fuel area by -0.66% at cells_per_pin = 4 and +0.06% at 8 and
-    moves k by +226 and -22 pcm (benchmark-results/carreno2024-sdpn-vv).
+    moves k by +226 and -22 pcm (vv/validation/carreno2024-sdpn).
 
     outer_bc: boundary on the two outer faces. The benchmark specifies
     "vacuum"; the default "zero-flux" keeps earlier results unchanged.

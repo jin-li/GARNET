@@ -148,7 +148,7 @@ def test_float32_transient_steps_converge_at_small_dt(dt, t_end):
 
 
 def _bl20_absorption_step():
-    """bl20 of benchmark-results/transient-step-convergence: 20x20 2D
+    """bl20 of vv/studies/transient-step-convergence: 20x20 2D
     Brantley-Larsen-style fuel-bar core with vacuum faces (the SDP3 block is
     non-symmetric, so the default inner solver is BiCGStab), fuel absorption
     -0.5 % at t = 0."""
@@ -182,7 +182,7 @@ def test_sdpn_step_not_accepted_on_anderson_zero_crossing():
     passed both halves of the stopping test while the step was unconverged.
     Each of steps 11-20 was accepted that way, at sweep 13. The SDP1/SDPN
     steps now confirm with one clean Picard sweep, as TransientSolver does
-    (benchmark-results/transient-step-convergence, 2026-12-04 follow-up).
+    (vv/studies/transient-step-convergence, 2026-12-04 follow-up).
     The inner solves were not at fault: every BiCGStab exit met its rtol on
     the true residual ||b - Ax|| (worst 0.9996 rtol).
 
@@ -260,8 +260,8 @@ def test_sn_step_not_accepted_on_anderson_dip():
 def test_failed_confirmation_keeps_anderson_history(solver):
     """After a failed confirmation sweep every step loop keeps its Anderson
     history (the confirmation pair is appended to it) instead of restarting
-    from Picard. Study of 2026-12-05 (benchmark-results/transient-step-
-    convergence, "Anderson history after a failed confirmation"): over
+    from Picard. Study of 2026-12-05 (vv/studies/transient-step-convergence,
+    "Anderson history after a failed confirmation"): over
     diffusion, SP3, SDP1, SDP3 and S_N on bl20, TWIGL (ramp) and a 12^3 core,
     keeping never cost more than 1.1 % operator applies, saved up to 16 %
     (SDP3) and 2.2x the sweeps (S_N at tol_step 1e-10), at the same accuracy.

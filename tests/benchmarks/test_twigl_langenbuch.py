@@ -54,7 +54,7 @@ def test_langenbuch_rod_maps():
 
 
 # GARNET's own LMW trace on the 20 cm test mesh (BDF2, dt = 0.25 s, CPU):
-# benchmark-results/vv-twigl-langenbuch/data/langenbuch.json, refine 1.
+# vv/verification/code-to-code/twigl-langenbuch/data/langenbuch.json, refine 1.
 LMW_20CM_K0 = 1.0053482
 LMW_20CM_PEAK = (20.75, 1.604708)   # (t, P/P0) at the maximum
 LMW_20CM_POWER = {10.0: 1.282067, 20.0: 1.596192, 30.0: 1.337294, 60.0: 0.4407122}
@@ -65,7 +65,7 @@ def test_langenbuch_transient_shape():
 
     A regression pin, not an accuracy check: on this mesh the solution is far
     from mesh-converged. Mesh ladder (BDF2, dt = 0.1 s; GH200 2026-12-04 for
-    10/5/2.5 cm, benchmark-results/vv-twigl-langenbuch/data/fine-mesh-20261204,
+    10/5/2.5 cm, vv/verification/code-to-code/twigl-langenbuch/data/fine-mesh-20261204,
     Richardson limit and uncertainty in richardson.json there):
 
         h (cm)        20      10      5       2.5     mesh limit   Smith ref.

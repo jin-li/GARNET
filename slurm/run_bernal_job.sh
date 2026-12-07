@@ -15,7 +15,7 @@
 set -euo pipefail
 
 what="${1:?usage: run_bernal_job.sh cases | ladder R [tight]}"
-here="$GARNET_REPO/benchmark-results/vv-adf-equivalence"
+here="$GARNET_REPO/vv/verification/code-to-code/adf-equivalence"
 dest="${BERNAL_DEST:?set BERNAL_DEST}"
 cd "$here"
 "$BERNAL_PYTHON" -c "import numpy, scipy, matplotlib; print('numpy', numpy.__version__, 'scipy', scipy.__version__, 'matplotlib', matplotlib.__version__)"

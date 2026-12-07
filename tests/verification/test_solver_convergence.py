@@ -51,7 +51,7 @@ def test_explicit_bicgstab_sdp3_keeps_anderson_working(biblis):
 
 
 # Wielandt-shifted (0.1, fixed) IAEA-3D SDP3 k at tol_k=1e-11 (24 outers;
-# benchmark-results/vv-eigen-solvers, 2026-12-04).
+# vv/verification/analytic/eigen-solvers, 2026-12-04).
 IAEA_SDP3_K = 1.032772778376973
 
 

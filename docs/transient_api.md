@@ -108,7 +108,7 @@ it is first order, because its first explicit half uses the t=0 steady state.
 Experimental `time_scheme="ftm2"` and `"ftm-bdf2"` also use this interface
 with fixed or explicit widths. The latter supplies a damped, full-state
 transformed BDF2 recurrence. Both refuse `adaptive_bdf`; see the
-[damping checkpoint](../benchmark-results/exponential-second-order/CHUNK3.md)
+[damping checkpoint](../vv/studies/exponential-second-order/CHUNK3.md)
 for safeguards, precursor differences and the measured limits.
 
 For neutron/precursor adaptation, use the separate opt-in controller:
@@ -204,10 +204,10 @@ there was insufficient safe second-order history. In `"history"` mode,
 `local_error_blocks` contains the selected history or fallback full/fine
 defects; in audit mode it always contains the full/fine reference defects.
 Trials, callbacks, rollback and accepted two-half-step states keep their
-existing meaning. The [estimator checkpoint](../benchmark-results/exponential-second-order/CHUNK6.md)
+existing meaning. The [estimator checkpoint](../vv/studies/exponential-second-order/CHUNK6.md)
 records same-trial calibration and matched physical error/work comparisons.
 
-The [TWIGL assessment](../benchmark-results/exponential-second-order/CHUNK7.md)
+The [TWIGL assessment](../vv/studies/exponential-second-order/CHUNK7.md)
 also checks spatial fields and region powers. Its ramp shows that a smaller
 `adaptive_bdf['max_dt']` can satisfy the linear-output budget with less work
 than tightening `rtol` at a larger cap. Select output resolution independently
@@ -219,9 +219,9 @@ and thermal coupling. Local midpoint checks do not certify every interior
 point or accumulated integration error. Keep physical output budgets separate
 from either local tolerance. A jump in the recorded power itself needs
 two-sided event output, which is not implemented by this continuous chord.
-The [adaptive checkpoint](../benchmark-results/exponential-second-order/CHUNK4.md)
+The [adaptive checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
 records the original rapid-growth interpolation limit, and the
-[output checkpoint](../benchmark-results/exponential-second-order/CHUNK5.md)
+[output checkpoint](../vv/studies/exponential-second-order/CHUNK5.md)
 records its resolution and the remaining cost comparison.
 
 Constructor settings such as `dtype` belong in `solver_kwargs`. Common
@@ -343,7 +343,7 @@ replays (default 4). It is also rejected when the corrector's own end power
 differs from the accepted power by more than `iqs_predictor_tol`. Before
 29 October 2026 that tolerance only shortened the *next* interval. The HP-MR
 guard profile was re-checked under the new behaviour and kept
-([record](../benchmark-results/hpmr-iqs-gh200/README.md)). `result.counters` reports
+([record](../vv/studies/hpmr-iqs-gh200/README.md)). `result.counters` reports
 `iqs_corrector_iterations` (replays), `iqs_max_iteration_change_ppm`,
 `iqs_interval_rejections`, split into `iqs_predictor_interval_reductions` and
 `iqs_unconverged_rejections`, and `iqs_predictor_interval_recoveries`. It also
@@ -374,4 +374,4 @@ The [new workflow tests](../tests/verification/test_transient_model_api.py)
 cover common results, callbacks, event schedules, adaptive-step rejection,
 time-zero compatibility, physical annular volumes, and full/quasi-static
 cylindrical coupling. Recorded results and reproduction details are in the
-[V&V report](verification_validation.md#transient-api-and-cylindrical-check).
+[V&V report](qa/check_log_2026-10.md#transient-api-and-cylindrical-check).

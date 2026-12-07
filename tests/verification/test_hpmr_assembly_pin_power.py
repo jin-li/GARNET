@@ -309,7 +309,7 @@ def test_reconstruction_is_shape_times_form():
 # 14.4 % (lattice refine 2; 8.4 % at refine 3) instead of 3.6 %; it is kept
 # only as a negative control.
 #
-# Measured (2026-12-04, CPU, see benchmark-results/vv-hpmr section "pinref"):
+# Measured (2026-12-04, CPU, see vv/verification/code-to-code/hpmr section "pinref"):
 #   drums out (180): pin RMS 3.59 %, max 13.7 %, peak pin -0.2 %, assembly 3.4 %
 #   drums in  (0)  : pin RMS 18.0 %, max 120 %,  peak pin -6.9 %, assembly 6.8 %
 # Drums in, the error is that of diffusion on assembly constants without SPH

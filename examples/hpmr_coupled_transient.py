@@ -100,7 +100,7 @@ ap.add_argument("--iqs-predictor-tol", type=float, default=None,
                      "disagrees with the amplitude march by this relative amount "
                      "(guarded IQS default: 0.02; re-checked on the GH200 under the "
                      "predictor-corrector IQS, where 0.01 and 0.02 never bind; see "
-                     "benchmark-results/hpmr-iqs-gh200)")
+                     "vv/studies/hpmr-iqs-gh200)")
 ap.add_argument("--unguarded-iqs", action="store_true",
                 help="disable the preferred HP-MR IQS residual, fallback, and "
                      "predictor guards for fixed-cadence benchmark comparisons")

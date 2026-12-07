@@ -500,7 +500,7 @@ the guarded error was 0.181% where the full-diffusion reference is reliable,
 against 8.2% for fixed cadence, at 2.0× the fixed-cadence time. The HPMR example applies this guard
 profile automatically when IQS is selected; pass `--unguarded-iqs` only for
 fixed-cadence benchmark comparisons. See
-[`benchmark-results/hpmr-iqs-gh200`](../benchmark-results/hpmr-iqs-gh200/README.md).
+[`vv/studies/hpmr-iqs-gh200`](../vv/studies/hpmr-iqs-gh200/README.md).
 For expensive adjoint solves, combine a larger `adjoint_every` with
 `adjoint_residual_tol`: the former limits maximum adjoint age and the latter
 refreshes early when the amplitude-free transposed-eigenproblem residual is too
@@ -626,7 +626,7 @@ state through `adaptive_error_state`. Each field must pass the tolerance
 against its own scale (`error_norm="blockwise"`, the default);
 `error_norm="concatenated"` reproduces the paper's joined-state norm, under
 which the field with the largest values in its own units decides
-([measured effect](../benchmark-results/adaptive-bdf-error-norm/)). The LRA driver uses that seam for its
+([measured effect](../vv/studies/adaptive-bdf-error-norm/)). The LRA driver uses that seam for its
 fully implicit temperature. With `automatic_order=True`, the orders
 `q-1/q/q+1` compete by proposed safe width, each scored by the full-state
 defect an order-k step of this width would show (`BDF.error_constants`).
@@ -660,7 +660,7 @@ precursor model analytically. It supports fixed or explicit nonuniform widths;
 `adaptive_bdf` remains BDF-only. `ftm_kwargs={"frequency": 0.0}` is a useful
 analytic-precursor control and differs from BE. Rates with
 `abs(frequency * dt) > 0.5` use actual BE for that step. The
-[prototype study](../benchmark-results/exponential-prototype/README.md)
+[prototype study](../vv/studies/exponential-prototype/README.md)
 compares BE, adaptive BE/BDF and thermal coupling at declared error budgets.
 This first-order prototype has not earned a production performance promotion.
 
@@ -673,7 +673,7 @@ between steps; unsafe frequencies fall back to BE and report order one.
 This scheme uses ordinary endpoint heat quadrature and leaves the heat-transfer
 solver unchanged. Its second-order result applies to smooth neutron problems;
 prompt events can ring, and coupled thermal accuracy is a separate question.
-See the [first development checkpoint](../benchmark-results/exponential-second-order/README.md)
+See the [first development checkpoint](../vv/studies/exponential-second-order/README.md)
 for verification and a neutron solve-count comparison against BE, CN and BDF.
 
 FTM2 also accepts `ftm_kwargs={"startup_be_steps": 2}` for actual BE steps
@@ -685,7 +685,7 @@ monolithic steps, cannot use a prescribed frequency, and currently refuses
 implicit feedback. The result records `step_frequency_refinements` and
 `step_frequency_log_defects`; existing solve/Krylov counters include all
 repetitions. Iteration convergence is separate from time accuracy. See the
-[prompt-event checkpoint](../benchmark-results/exponential-second-order/CHUNK2.md)
+[prompt-event checkpoint](../vv/studies/exponential-second-order/CHUNK2.md)
 for controls, shared-mesh comparisons and remaining stability work.
 
 For research comparisons, FTM2 also accepts
@@ -694,7 +694,7 @@ delayed-neutron production quadratically in physical time through the last
 three accepted endpoints (PARCS style), or `"linear-physical"`. Neither
 depends on the frequency. The quadratic history starts and restarts as linear,
 and `result.step_precursor_productions` reports the model used per step. The
-[eighth checkpoint](../benchmark-results/exponential-second-order/CHUNK8.md)
+[eighth checkpoint](../vv/studies/exponential-second-order/CHUNK8.md)
 found the same accepted steps and work as the default linear transformed
 production, with precursor accuracy better or worse by regime; it is not a
 recommended setting.
@@ -730,19 +730,19 @@ against the endpoint line in each physical field and in power, restricting
 macro widths for linear output without an extra spatial solve. This output
 tolerance is separate from the integration tolerance and does not certify
 accumulated error. See the [adaptive API details](transient_api.md),
-[fourth checkpoint](../benchmark-results/exponential-second-order/CHUNK4.md)
-and [output checkpoint](../benchmark-results/exponential-second-order/CHUNK5.md).
+[fourth checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
+and [output checkpoint](../vv/studies/exponential-second-order/CHUNK5.md).
 
 `adaptive_ftm={"rtol": 1e-4, "output_rtol": 1e-4, "estimator": "history"}`
 selects an experimental quadratic physical-history state check. Smooth
 second-order attempts use two half-step solves; startup, events and unsafe
 histories retain step doubling. `"estimator": "history-audit"` records both
 defects while retaining reference decisions. The output check remains
-independent. See the [estimator checkpoint](../benchmark-results/exponential-second-order/CHUNK6.md)
+independent. See the [estimator checkpoint](../vv/studies/exponential-second-order/CHUNK6.md)
 for physical error and solve-count comparisons; fewer solves do not establish
 a runtime speedup or a gain over adaptive BDF.
 
-The [TWIGL spatial assessment](../benchmark-results/exponential-second-order/CHUNK7.md)
+The [TWIGL spatial assessment](../vv/studies/exponential-second-order/CHUNK7.md)
 compares independently measured power, shape, region power, integrated power
 and final precursor errors. At the declared 0.1% temporal budget, tuned
 adaptive BDF uses less work than the tested transforms on the step; with
@@ -751,7 +751,7 @@ still changes the 40×40 thermal-group shape by about 1.10%, so these temporal
 results do not establish 0.1% spatial accuracy or earn a production speedup
 claim.
 
-The [damping checkpoint](../benchmark-results/exponential-second-order/CHUNK3.md)
+The [damping checkpoint](../vv/studies/exponential-second-order/CHUNK3.md)
 records independent verification and 196 error/work configurations. Adaptive
 BDF remains the strongest tested comparator. The two-stage transformed
 SDIRK2 candidate remains a dense research driver because its extra stages

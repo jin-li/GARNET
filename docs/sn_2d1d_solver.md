@@ -388,7 +388,7 @@ Findings:
 ## Takeda model 1: equal terms with MPACT
 
 The rendered report, with figures, the stored run records and a `make`
-rebuild, is [benchmark-results/takeda-2d1d-mpact](../benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf).
+rebuild, is [vv/validation/takeda-2d1d-mpact](../vv/validation/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf).
 This section keeps the working record.
 
 The one benchmark on which MPACT's 2D/1D closures were compared head to head
@@ -493,7 +493,7 @@ corrections add (above), so from n = 20, dz = 1: −1401 + 111 + 34 ≈ −1256
 (diffusion) and −895 + 112 + 34 ≈ −749 (SP3); from n = 10, dz = 0.25:
 −1394 + 8 + 127 ≈ −1259 and −885 + 8 + 125 ≈ −752. The ± 20 pcm is the
 spread of the two routes plus the uncertainty of the extrapolated tails.
-(Computed exactly in the [Takeda report](../benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf):
+(Computed exactly in the [Takeda report](../vv/validation/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf):
 the two routes' mean, −1258 / −749. Before these runs the estimate was
 −1250 / −745 ± 30.) The two largest
 runs (3.5 M prisms) first crashed in a CuPy reduction past 2³¹ values,

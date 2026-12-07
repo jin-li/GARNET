@@ -12,7 +12,7 @@ References:
   analytic        closed-form eigenvalue of the same discrete-free problem
   BIBLIS          FEMFFUSION FE3, refinements 0/1/2 extrapolated (data/biblis_femffusion.json);
                   run with FEMFFUSION's own cross sections, build_biblis(xs="femffusion")
-  IAEA-3D         FEMFFUSION FE3 three-level limit (benchmark-results/garnet-vs-femffusion)
+  IAEA-3D         FEMFFUSION FE3 three-level limit (vv/verification/code-to-code/garnet-vs-femffusion)
   VVER-440        FEMFFUSION 2-D diffusion (garnet.benchmarks.vver440.K_REFERENCE)
   TWIGL           Hageman & Yasinsky (1969) static k and P(t)
   kinetics ramp   Radau integration of the infinite-medium kinetics ODEs

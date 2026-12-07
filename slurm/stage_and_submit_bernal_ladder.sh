@@ -3,7 +3,7 @@
 # Bernal 3D ADF benchmark on merlin7 CPU with the map checked against the paper
 # (examples/bernal_adf_benchmark.paper_map, 2026-12-07: the inner corners
 # (a,b) = (4,4) are reflector, not fuel). Reruns every Bernal record of
-# benchmark-results/vv-adf-equivalence: run_cases.py bernal (r = 1-6 and the
+# vv/verification/code-to-code/adf-equivalence: run_cases.py bernal (r = 1-6 and the
 # axial-ADF variant, ~1.5 min) and run_bernal_ladder.py r = 7, 8, 10, 12, 14,
 # 16 plus the r = 7 tight-tolerance check. One single-thread job per step, all
 # independent. Run on a Merlin login node:
@@ -13,11 +13,11 @@
 # Expected time (2026-12-05 old-map ladder, 2 local threads, ADF off + on):
 # r7 1.4 min, r8 2.4, r10 5.4, r12 8.1, r14 15, r16 52 min; one thread here,
 # so r14/r16 go to the daily partition (4 h limit), the rest to hourly.
-# Output: benchmark-results/vv-adf-equivalence/data/{bernal.json,
+# Output: vv/verification/code-to-code/adf-equivalence/data/{bernal.json,
 # bernal_ladder/r<R>.json, r7_tight.json} in the project (overwriting the
 # old-map records, which stay in git history); markers and logs in
 # results/bernal-ladder/{out/<step>.done, logs/}. Then, on the workstation:
-#   cd benchmark-results/vv-adf-equivalence && make PYTHON=...   (figures, tables, PDF)
+#   cd vv/verification/code-to-code/adf-equivalence && make PYTHON=...   (figures, tables, PDF)
 #
 # vvtools imports matplotlib, which envs/precice lacks: the jobs put the x86
 # cp312 matplotlib copied to results/followups-20261207/bernal/pysite on
@@ -41,7 +41,7 @@ mkdir -p "$results/out" "$results/logs"
 rm -f "$results"/out/*.done
 stage="$(bash "$project/slurm/stage_repo.sh" bernal-ladder)"
 export GARNET_REPO="$stage" BERNAL_PYTHON="$python_bin" \
-    BERNAL_DEST="$project/benchmark-results/vv-adf-equivalence/data" \
+    BERNAL_DEST="$project/vv/verification/code-to-code/adf-equivalence/data" \
     PYTHONPATH="$pysite" MPLCONFIGDIR="$results/mplconfig"
 
 submit() {   # submit STEP PARTITION LIMIT ARGS...

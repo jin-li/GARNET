@@ -3,7 +3,7 @@
 Run from the repository root::
 
     python3 tools/assess_transient_numerics.py \
-        --output benchmark-results/transient-numerics-assessment/analytic-probes.json
+        --output vv/studies/transient-numerics-assessment/analytic-probes.json
 
 Standard-library only. These are independent point-kinetics and norm-formula
 calculations, not executions or performance measurements of GARNET. The FTM

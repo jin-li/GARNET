@@ -57,7 +57,7 @@ def provisional_map():
     """The map used until 2026-12-07 (figure interpretation before the paper
     was available). Differs from :func:`paper_map` only at (a, b) = (4, 4),
     which it made fuel (material 2) instead of reflector (material 6); kept
-    for the record and for the old ladder in benchmark-results."""
+    for the record and for the old ladder in vv."""
     m = np.zeros((11, 11, 10), dtype=int)
     for x in range(11):
         for y in range(11):

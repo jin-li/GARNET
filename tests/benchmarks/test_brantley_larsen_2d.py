@@ -16,7 +16,7 @@ SDP3 (test_marshak_converges_to_paper). It reproduces the full ordering,
 including the headline SDPN-beats-SPN-at-equal-DoF result. The per-moment Robin
 vacuum, kept for comparison (marshak_vacuum=False), is 53-54 pcm lower for
 every method and 73 pcm lower for SDP1. The V&V report is
-benchmark-results/carreno2024-sdpn-vv/.
+vv/validation/carreno2024-sdpn/.
 """
 
 import numpy as np

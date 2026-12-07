@@ -7,7 +7,7 @@ DRAFT, staged on main because the 2D-1D-transport-v2 worktree is not mounted loc
 Date: 4 December 2026. Branch: `2D-1D-transport-v2` (tip `abf10d0`, 2 December 2026).
 Status: **plan only.** No geometry, input, code or run exists yet. This plan follows the
 literature search of 2 December 2026; its status and source list are in
-`benchmark-results/vv-common/SVEA_OPTIMA2_STATUS.md` on `main`.
+`vv/common/SVEA_OPTIMA2_STATUS.md` on `main`.
 
 ## 0. Source key
 
@@ -155,7 +155,7 @@ GARNET names are as on `2D-1D-transport-v2` at `abf10d0`. **Gx** marks a gap tha
 | R0 | 2D pin cell, reflective, four void states | `sn.SNTransportSolver` (Cartesian, `bc="reflective"`, `quadrature_2d`, `ldfe`) | k∞ vs OpenMC-MG (discretization) and OpenMC-CE (data); h and quadrature refinement (benchmark skill) | ≤ 20 pcm vs MG after refinement | G1 |
 | R1 | 2D quarter lattice: one sub-bundle, a quarter of the diamond, half-wings, the channel and half the gap, reflective | as R0, with cut cells | k∞ and pin powers vs OpenMC-MG/CE; area check of every material vs analytic areas | MG: ≤ 50 pcm, pin RMS ≤ 0.5%; CE: report only | G1, G3 |
 | R2 | 2D full lattice ×3 (96/92/84) × void states | as R1; `pin_power.pin_footprints`, `cell_footprints`, `footprint_flux` for pin powers | as R1; void reactivity per zone (Δk 0→40→70%) vs CE | Void coefficient within 5% of CE | G1, G3 |
-| R3 | 3D single assembly, 2D/1D: per-layer material maps (96/92/84 lattices; void and density by layer) | `cart_2d1d.CartSN2D1DSolver` (implicit axial coupling, `axial_solver="sp3"` or `axial_discretization="nodal"`, `AggregatedCMFD` from `_coarse_cmfd`) | k, axial power and 3D pin powers vs OpenMC-MG and CE 3D; dz refinement near the part-length rod ends (Jarrett's "transport boundary layer"); MPACT-style Takeda comparison as the precedent (`benchmark-results/takeda-2d1d-mpact`) | MG: ≤ 100 pcm, pin max ≤ 2% | G2, G5, G6 |
+| R3 | 3D single assembly, 2D/1D: per-layer material maps (96/92/84 lattices; void and density by layer) | `cart_2d1d.CartSN2D1DSolver` (implicit axial coupling, `axial_solver="sp3"` or `axial_discretization="nodal"`, `AggregatedCMFD` from `_coarse_cmfd`) | k, axial power and 3D pin powers vs OpenMC-MG and CE 3D; dz refinement near the part-length rod ends (Jarrett's "transport boundary layer"); MPACT-style Takeda comparison as the precedent (`vv/validation/takeda-2d1d-mpact`) | MG: ≤ 100 pcm, pin max ≤ 2% | G2, G5, G6 |
 | R4 | Homogenized assembly and 2×2 colorset | `sph.flux_weighted_homogenize`, `sph_correct` / `sph_df_correct`; `adf.assembly_face_factors`; `pin_power.group_form_functions` and `reconstruct_group_form_functions` (Kumar 2026 Eq. 4); diffusion / SP_N / SDP_N on the node mesh; colorset pattern as in `docs/c5g7_colorset_adf.md` | node-level k and assembly powers vs the heterogeneous 2D/1D colorset (R3 solver) and OpenMC | Assembly power ≤ 1%, reconstructed pin max ≤ 2% | G7 for controlled cases |
 | R5 | 4×4 mini-core (as GRS), prescribed void map first, feedback later | R3 or R4; `feedback.TabulatedFeedback` (temperature tables); `coupling.CouplingContext` | vs OpenMC 3D (prescribed void); later vs GRS-814 trends | — | G8 |
 

@@ -139,7 +139,7 @@ def main():
     parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
     parser.add_argument('--rtols', nargs='+', type=float, default=[1e-3, 1e-4, 1e-5, 1e-6, 1e-7])
     parser.add_argument('--output', type=Path, default=ROOT / (
-        'benchmark-results/exponential-second-order/chunk4-adaptive.json'))
+        'vv/studies/exponential-second-order/chunk4-adaptive.json'))
     args = parser.parse_args()
     sources = ['garnet/timescheme.py', 'garnet/transient.py', 'garnet/_model_support.py',
                'garnet/_exponential.py', 'tools/assess_exponential_adaptive.py',
