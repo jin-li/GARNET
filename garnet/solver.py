@@ -200,8 +200,17 @@ class Fields:
         # The per-material tables, for xs_update hooks that evaluate each
         # material's law separately before blending (ThermalFeedback).
         self.materials = mats
+        self._lin = lin
         if xs_update is not None:
             xs_update(self)
+
+    def sigma_moment(self, order):
+        """Per-group per-cell P_l removal Sigma_l = Sigma_t - Sigma_s,l[g->g]
+        (:meth:`garnet.Material.sigma_moment`), linearly blended like the other
+        cross sections; built on request only (anisotropic SPN solves), after
+        any xs_update -- which sees, and can change, only the isotropic fields."""
+        table = np.array([m.sigma_moment(order) for m in self.materials])  # (M, G)
+        return [self._lin(table[:, g]) for g in range(self.n_groups)]
 
     def exclude_inactive(self, active):
         """Remove the group-coupling sources of excised (inactive) cells.
@@ -1044,11 +1053,25 @@ class SP3EigenSolver(_PowerIterationSolver):
     # "sdp1" (simplified double-P1); see SP3GroupOperator. Same solve otherwise.
     _sp_variant = "sp3"
 
-    def __init__(self, *args, marshak_vacuum: bool | None = None, **kwargs):
+    def __init__(self, *args, marshak_vacuum: bool | None = None,
+                 anisotropic_scattering: bool = False, **kwargs):
+        # anisotropic_scattering: False (default) is the isotropic data model
+        # -- D1 from the material's (transport-corrected) diffusion
+        # coefficient, Sigma_2 = Sigma_3 = Sigma_t. True builds every moment
+        # slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l of the
+        # materials' ``sigma_s_moments`` (Material.sigma_moment): D1 =
+        # 1/(3 Sigma_1) (the material's ``diffusion`` is then not used),
+        # D2 from Sigma_3, the phi2 reaction from Sigma_2. Needs the true
+        # ``total``. Exact in one group; with several groups only within-group
+        # moments enter (Material.sigma_moment). Verified against the
+        # semi-analytic SP3 solutions of Babcsany & Kis (2020)
+        # (tests/verification/test_sp3_semianalytic.py).
+        self._anisotropic = bool(anisotropic_scattering)
         # marshak_vacuum: vacuum-face treatment of the block (see
         # SP3GroupOperator's ``marshak``). None (default) = the coupled
         # Brantley-Larsen Marshak condition wherever it is available (SP3 on
-        # Cartesian grids, also on active-mask vacuum faces) and the per-moment
+        # Cartesian grids, also on active-mask vacuum faces; on r-z grids only
+        # with marshak_vacuum=True, so the r-z default is unchanged) and the per-moment
         # alpha = 1/2 Robin term elsewhere (SDP1, hybrid); True = require the
         # coupled form; False = per-moment Robin everywhere (the pre-2026
         # behaviour). The coupled form is symmetric, so CG is unaffected.
@@ -1059,13 +1082,25 @@ class SP3EigenSolver(_PowerIterationSolver):
         if not self.symmetric_operator:
             raise ValueError("symmetric_operator=False is diffusion-only: the "
                              "SP3 block symmetrization assumes SPD moment operators")
-        self.ops = [SP3GroupOperator(self.xp, grid, diffusion[g], sigma_t[g],
+        D1, sig2, sig3 = self._sp3_moment_data(diffusion)
+        self.ops = [SP3GroupOperator(self.xp, grid, D1[g], sigma_t[g],
                                      removal[g], bc=bc, variant=self._sp_variant,
                                      active=self.active, mask_bc=self.mask_bc,
                                      hybrid_mask=self.hybrid_mask,
                                      hybrid_confine=self.hybrid_confine,
-                                     marshak=self._marshak)
+                                     marshak=self._marshak,
+                                     sigma2=sig2[g], sigma3=sig3[g])
                     for g in range(self.n_groups)]
+
+    def _sp3_moment_data(self, diffusion):
+        """(D1, Sigma_2, Sigma_3) per group: the isotropic data model
+        (diffusion, None, None) unless ``anisotropic_scattering``."""
+        G = self.n_groups
+        if not getattr(self, "_anisotropic", False):
+            return diffusion, [None] * G, [None] * G
+        f = self.fields
+        s1, s2, s3 = (f.sigma_moment(order) for order in (1, 2, 3))
+        return [1.0 / (3.0 * s1[g]) for g in range(G)], s2, s3
 
     def _initial_state(self):
         state = []
@@ -1152,7 +1187,19 @@ class SDPNEigenSolver(_PowerIterationSolver):
 
     def __init__(self, *args, linear_solver: str | None = None,
                  marshak_vacuum: bool | None = None, symmetrize: bool | None = None,
-                 spn_precondition: int | bool = 0, **kwargs):
+                 spn_precondition: int | bool = 0,
+                 anisotropic_scattering: bool = False, **kwargs):
+        # anisotropic_scattering: as for SP3EigenSolver -- True builds every
+        # moment slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l
+        # (D_0 = 1/(3 Sigma_1), D_i = 1/((4i+3) Sigma_{2i+1}), the reactions
+        # from Sigma_{2m}) instead of the isotropic model (material D,
+        # Sigma_l = Sigma_t for l >= 2). Valid for SPN and SDPN alike: the
+        # SymPy derivation keeps a separate Sigma_l per Legendre order and
+        # both families' tables come out free of them
+        # (test_sdpn_derivation.py::test_tables_hold_for_per_order_cross_sections).
+        # The SDP3 congruence (auto-CG) path assumes one Sigma_t field for
+        # every higher moment, so anisotropic SDP3 runs the plain form.
+        self._anisotropic = bool(anisotropic_scattering)
         # marshak_vacuum: vacuum-face treatment. None (default) applies the
         # exact moment-coupled Marshak condition -n.D grad U = (g (x) I) U, the
         # boundary of Carreno et al. (2024), wherever it is available and has a
@@ -1226,10 +1273,14 @@ class SDPNEigenSolver(_PowerIterationSolver):
             elif hybrid:
                 symmetrize = False
             else:
-                symmetrize = (not self.marshak_vacuum and
-                              _congruence_available(self._order, grid, bc,
-                                                    active, mask_bc,
-                                                    coeffs=self._coeffs))
+                symmetrize = (not self.marshak_vacuum and not self._anisotropic
+                              and _congruence_available(self._order, grid, bc,
+                                                        active, mask_bc,
+                                                        coeffs=self._coeffs))
+        if symmetrize and r is None and self._anisotropic:
+            raise ValueError("the symmetrizing-congruence path assumes one "
+                             "Sigma_t for every higher moment; anisotropic "
+                             "scattering needs symmetrize=False")
         if hybrid and symmetrize and r is None:
             raise ValueError("hybrid_mask cannot use the symmetrizing-congruence "
                              "path (it mixes moments across the whole domain); "
@@ -1280,6 +1331,7 @@ class SDPNEigenSolver(_PowerIterationSolver):
                 coeffs=self._coeffs) for g in range(self.n_groups)]
             return
         bg = self._g_coeffs[self._order] if self.marshak_vacuum else None
+        diffusion, sig_m = self._spn_moment_data(diffusion)
         self.ops = [SDPNGroupOperator(self.xp, grid, diffusion[g], sigma_t[g],
                                       removal[g], order=self._order, bc=bc,
                                       active=self.active, mask_bc=self.mask_bc,
@@ -1287,7 +1339,8 @@ class SDPNEigenSolver(_PowerIterationSolver):
                                       coeffs=self._coeffs, boundary_g=bg,
                                       symmetrize=self._symmetrize,
                                       hybrid_mask=self.hybrid_mask,
-                                      hybrid_confine=self.hybrid_confine)
+                                      hybrid_confine=self.hybrid_confine,
+                                      sigma_moments=sig_m[g])
                     for g in range(self.n_groups)]
         if self._spn_precond:
             # Matched-order standard-SPN companion blocks (symmetric tables,
@@ -1299,8 +1352,22 @@ class SDPNEigenSolver(_PowerIterationSolver):
                 mask_bc=self.mask_bc, op_cls=self._moment_op_cls,
                 coeffs=_SPN_C, boundary_g=bg_spn,
                 hybrid_mask=self.hybrid_mask,
-                hybrid_confine=self.hybrid_confine)
+                hybrid_confine=self.hybrid_confine, sigma_moments=sig_m[g])
                 for g in range(self.n_groups)]
+
+    def _spn_moment_data(self, diffusion):
+        """(D_0 per group, {l: Sigma_l} per group) -- (diffusion, None) in the
+        isotropic data model, else D_0 = 1/(3 Sigma_1) and the P_l removals
+        l = 2 .. 2N+1 of :meth:`Fields.sigma_moment`."""
+        G = self.n_groups
+        if not self._anisotropic:
+            return diffusion, [None] * G
+        f = self.fields
+        orders = range(2, 2 * (self._order + 1))
+        tables = {l: f.sigma_moment(l) for l in orders}
+        s1 = f.sigma_moment(1)
+        return ([1.0 / (3.0 * s1[g]) for g in range(G)],
+                [{l: tables[l][g] for l in orders} for g in range(G)])
 
     # Spatial stencil for each moment (overridden by the triangular solver).
     _moment_op_cls = None

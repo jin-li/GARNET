@@ -421,7 +421,8 @@ def _marshak_applies(grid, bc, active=None, mask_bc=BC_VACUUM, op_cls=None,
                      hybrid=False):
     """True when the coupled Marshak vacuum is available and has a face to act
     on: a Cartesian, non-cylindrical grid with the GroupOperator stencil (the
-    triangular and cylindrical stencils have no coupled face term), no hybrid
+    triangular stencil has no coupled face term; the r-z one has, but only the
+    SP3 block applies it, and only on request, marshak=True), no hybrid
     mask, and a vacuum box face or, with an active mask, a vacuum mask
     boundary. The SPN/SDPN solvers apply Marshak by default exactly when this
     holds and fall back to the per-moment Robin term otherwise."""
@@ -475,10 +476,20 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
     With the two-point boundary current J_i = (2 D_i/d)(U_c,i - U_s,i) and
     J_i = sum_j g_ij U_s,j, eliminating the surface value U_s gives the leakage
     per unit volume K = (1/d) g (diag(a) + g)^-1 diag(a), a_i = 2 D_i/d. For one
-    moment this is exactly robin_face_term with alpha = g_00. Cartesian only.
+    moment this is exactly robin_face_term with alpha = g_00.
+
+    Cylindrical (r-z) grids: the moment operators are the per-volume
+    equations times the cell radius (GroupOperator), so each face term takes
+    its face's metric weight exactly as GroupOperator's Robin faces do -- the
+    outer radius on the radial x_hi face, the cell radius on the z faces; the
+    r = 0 axis (zero area) and the azimuthal y seam carry none. Box faces
+    only (no active-mask vacuum faces on r-z grids).
     """
-    if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
-        raise NotImplementedError("Marshak vacuum not implemented for cylindrical grids")
+    metrics = getattr(grid, "cylindrical_metrics", lambda: None)()
+    if metrics is not None and active is not None and mask_bc is not None \
+            and _face_valid(mask_bc) == BC_VACUUM:
+        raise NotImplementedError("coupled Marshak on active-mask faces is "
+                                  "Cartesian only")
     M = len(D_list)
     gm = xp.asarray(g, dtype=D_list[0].dtype)                # (M, M)
     spacing = tuple(grid.spacing)
@@ -491,6 +502,8 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
     out = []
     for axis in range(3):
         for side in (0, 1):
+            if metrics is not None and (axis == 1 or (axis == 0 and side == 0)):
+                continue        # azimuthal seam / r = 0 axis: no surface
             faces = np.zeros(shape, dtype=bool)
             boundary = [slice(None)] * 3
             boundary[axis] = 0 if side == 0 else -1
@@ -512,6 +525,10 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
             Minv = xp.linalg.inv(gm + a[..., None] * eye)    # (diag(a) + g)^-1
             gMinv = xp.matmul(gm, Minv)                      # (n, M, M)
             K = (1.0 / d) * gMinv * a[..., None, :]          # K_ij = (1/d) a_j (gMinv)_ij
+            if metrics is not None:
+                weight = (float(metrics[3]) if axis == 0 else
+                          xp.asarray(metrics[0], dtype=K.dtype)[index[0], 0, 0])
+                K = K * (weight if axis == 0 else weight[:, None, None])
             out.append((index, K))
     return out
 
@@ -564,7 +581,7 @@ class SDPNGroupOperator:
                  active=None, mask_bc=BC_VACUUM, op_cls=None, coeffs=None,
                  boundary_g=None, theta=None, symmetrize=False,
                  hybrid_mask=None, hybrid_mask_bc=BC_REFLECTIVE,
-                 hybrid_confine=False):
+                 hybrid_confine=False, sigma_moments=None):
         coeffs = coeffs if coeffs is not None else _SDPN_C
         if order not in coeffs:
             raise ValueError(f"order must be one of {sorted(coeffs)}, got {order!r}")
@@ -615,8 +632,19 @@ class SDPNGroupOperator:
         # the matching source theta * time_weights . U_old per row.
         self.time_weights = [[sum(c[m][i][j] for m in range(M))
                               for j in range(M)] for i in range(M)]
-        # Sigma_{2m-2}: m=1 -> removal (Sigma_0), m>=2 -> Sigma_t.
-        sig_even = [removal] + [sigma_t] * (M - 1)
+        # Sigma_{2m-2}: m=1 -> removal (Sigma_0), m>=2 -> Sigma_t (isotropic
+        # data model) or, with ``sigma_moments`` ({l: Sigma_l field}, the P_l
+        # removals Sigma_t - Sigma_s,l of anisotropic scattering), Sigma_{2m-2}.
+        # The same per-order slots hold for SPN and SDPN: the SymPy derivation
+        # of both families (tests/verification/test_sdpn_derivation.py) keeps
+        # a separate Sigma_l per Legendre order and its tables come out free of
+        # every Sigma_l (test_tables_hold_for_per_order_cross_sections).
+        sm = {} if sigma_moments is None else dict(sigma_moments)
+
+        def sig_l(l):
+            return sm.get(l, sigma_t)
+
+        sig_even = [removal] + [sig_l(2 * m) for m in range(1, M)]
 
         def A(i, j):
             a = c[0][i][j] * sig_even[0]
@@ -634,7 +662,7 @@ class SDPNGroupOperator:
         # vacuum faces made reflective.
         # Excised (active-mask) core/void faces with mask_bc vacuum take the
         # same coupled term, so the moment operators see them as reflective too.
-        D_list = [D1 if i == 0 else 1.0 / ((4 * (i + 1) - 1) * sigma_t)
+        D_list = [D1 if i == 0 else 1.0 / ((4 * (i + 1) - 1) * sig_l(2 * i + 1))
                   for i in range(M)]
         bc_mom = normalize_bc(bc)
         mask_bc_mom = mask_bc
