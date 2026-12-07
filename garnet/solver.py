@@ -65,6 +65,8 @@ class Result:
     # Wielandt-shifted solves only: FGMRES applications of the shifted
     # multigroup operator, summed over the outers (0 on the plain path).
     multigroup_iterations: int = 0
+    # coarse-mesh CMFD (solve(cmfd=...)) only: shifted coarse multigroup solves.
+    cmfd_iterations: int = 0
 
     @property
     def flux_numpy(self) -> np.ndarray:
@@ -630,7 +632,8 @@ class _PowerIterationSolver:
               adjoint: bool = False, anderson_depth: int = 8,
               state0=None, wielandt_shift: float | None = None,
               wielandt_mode: str = "fixed",
-              multigroup_kwargs: dict | None = None) -> Result:
+              multigroup_kwargs: dict | None = None,
+              cmfd: dict | None = None) -> Result:
         """Run power iteration until |dk| < tol_k and the relative L2 change of
         the normalized fission source < tol_source.
 
@@ -702,6 +705,17 @@ class _PowerIterationSolver:
         It paid on the two-group IAEA adjoint (40% fewer inner iterations
         than fixed), where cheap shifted solves let the shift shrink.
 
+        cmfd : None (default), or a dict switching on the coarse-mesh CMFD
+        of :mod:`garnet._diffusion_cmfd` (Cartesian DiffusionEigenSolver,
+        forward): ``blocks`` (bx, by, bz) cells per coarse cell (required),
+        ``shift`` (relative Wielandt shift of the coarse eigensolve, 0.03),
+        ``backend`` ("auto"/"host"/"device"), ``precond`` ("auto"/"amg"/"lu"),
+        ``options`` (StackedCMFD options). After every outer -- group sweep
+        or, with ``wielandt_shift``, shifted solve -- the coarse
+        drift-corrected eigenproblem replaces the iterate (flux-ratio
+        prolongation) and k; Anderson mixing is off while it runs. Same
+        eigenpair. ``result.cmfd_iterations`` / ``self.cmfd_seconds``.
+
         multigroup_kwargs : tunes the shifted solve: ``scatter_sweeps`` (2 with
         upscatter, else 1), ``inner_rtol`` (0.1), ``inner_maxiter`` (200),
         ``restart`` (20), ``maxiter`` (200) and ``rtol_cap`` (0.1, the
@@ -718,6 +732,20 @@ class _PowerIterationSolver:
                 raise ValueError("wielandt_shift must be a positive, finite delta_k")
         elif multigroup_kwargs:
             raise ValueError("multigroup_kwargs applies only with wielandt_shift")
+        cm = None
+        if cmfd is not None:
+            if adjoint:
+                raise ValueError("cmfd is forward-only")
+            from ._diffusion_cmfd import DiffusionCoarseCMFD
+            opts = dict(cmfd)
+            key = repr(sorted(opts.items()))
+            if getattr(self, "_dcmfd", (None, None))[0] != key:
+                blocks = opts.pop("blocks")
+                self._dcmfd = (key, DiffusionCoarseCMFD(self, blocks, **opts))
+            cm = self._dcmfd[1]
+            anderson_depth = 1                  # the CMFD does the outer acceleration
+        self.cmfd_seconds = 0.0
+        cmfd_shifted0 = 0 if cm is None else cm.c.cmfd.iterations["shifted"]
         synchronize(xp)
         t0 = time.perf_counter()
 
@@ -869,6 +897,24 @@ class _PowerIterationSolver:
                 total_new = xp.sum(fsrc_new)
                 k_new = k * float(total_new / total)
 
+            if cm is not None:
+                # coarse-mesh CMFD on the fine iterate: currents of the fine
+                # stencil, drift-corrected coarse eigensolve, flux-ratio prolongation
+                tcm = time.perf_counter()
+                phis = [self._phi(state[g]) for g in range(G)]
+                tol_c = min(1e-4, max(1e-10, 0.01 * src_err))
+                phi_c, k_c, ok_c = cm.update(phis, k_new, tol_c)
+                if ok_c:
+                    for g in range(G):
+                        state[g] = xp.asarray(phi_c[g], dtype=self.dtype)
+                    if batch is not None:
+                        batch["phi"][...] = xp.stack([state[g] for g in range(G)])
+                    fsrc_new = fission_source()
+                    total_new = xp.sum(fsrc_new)
+                    k_new = k_c
+                synchronize(xp)
+                self.cmfd_seconds += time.perf_counter() - tcm
+
             diff = fsrc_new / total_new - fsrc / total
             src_err = float(xp.sqrt(xp.sum(diff * diff) / xp.sum((fsrc_new / total_new) ** 2)))
             dk = abs(k_new - k)
@@ -956,6 +1002,8 @@ class _PowerIterationSolver:
             k_history=k_hist,
             source_error_history=err_hist,
             multigroup_iterations=mg_total,
+            cmfd_iterations=(0 if cm is None
+                             else cm.c.cmfd.iterations["shifted"] - cmfd_shifted0),
         )
 
 
@@ -1024,6 +1072,7 @@ class DiffusionEigenSolver(_PowerIterationSolver):
                 expected = (self.n_groups, *shape)
                 if any(a.shape != expected for a in pair):
                     raise ValueError(f"adf axis {axis} factors must have shape {expected}")
+        self._bc = bc                        # for the coarse-mesh CMFD (_diffusion_cmfd)
         self.ops = [GroupOperator(self.xp, grid, diffusion[g], removal[g], bc=bc,
                                   active=self.active, mask_bc=self.mask_bc,
                                   symmetric=self.symmetric_operator,

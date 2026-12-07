@@ -188,6 +188,7 @@ published deterministic results, self-convergence) are *verification*;
 | BIBLIS, IAEA-3D, VVER-440, TWIGL, Langenbuch, ANL kinetics, C5G7-TD, and noise (code-to-code) | [Reactor benchmark comparisons](docs/verification_validation.md#reactor-benchmark-comparisons) · [benchmark records](benchmark-results/README.md#verification-code-to-code-reactor-benchmarks) |
 | Conduction, feedback, energy balance, and coupling | [Thermal and coupling checks](docs/verification_validation.md#thermal-and-coupling-checks) · [coupling records](benchmark-results/README.md#verification-coupling-and-multiphysics) |
 | Adaptive BDF, LRA-2D accuracy, and matched-error cost | [Rendered study (PDF)](benchmark-results/lra2d-adaptive-bdf-report/adaptive-bdf-lra-benchmark.pdf) · [data and reproduction](benchmark-results/lra2d-adaptive-bdf-report/) |
+| 2D/1D transport on Takeda model 1 against MPACT on equal terms | [Rendered study (PDF)](benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) · [data and reproduction](benchmark-results/takeda-2d1d-mpact/) |
 | 3-D HP-MR guarded quasi-static transients on GH200 | [Accuracy study and recorded results](benchmark-results/hpmr-iqs-gh200/) |
 | T4 GPU accuracy and performance | [3-D transient study](benchmark-results/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md) · [optimization studies](benchmark-results/transient-acceleration/) |
 | SPH equivalence for control-drum cores (HP-MR) | [SPH audit](docs/qa/sph_audit_2026-11-13.md) · [SPH record (PDF)](benchmark-results/vv-hpmr-sph/vv-hpmr-sph.pdf) |
@@ -199,7 +200,7 @@ published deterministic results, self-convergence) are *verification*;
 |---|---|
 | OECD/NEA C5G7: k against MCNP/OpenMC (1.18655), pin powers against the NEA MCNP solution | [SP_N/SDP_N study (PDF)](benchmark-results/carreno2024-sdpn-vv/carreno2024-sdpn-vv.pdf) · [test](tests/validation/test_c5g7.py) |
 | Godiva critical sphere (k = 1.000) with GeN-Foam's S_N data | [Godiva study (PDF)](benchmark-results/godiva-genfoam/godiva-genfoam.pdf) |
-| Takeda model 1 against the Takeda–Ikeda Monte Carlo eigenvalues (2D/1D transport) | on branch `2D-1D-transport-v2` |
+| Takeda model 1 against the Takeda–Ikeda Monte Carlo eigenvalues (2D/1D transport) | [Takeda study (PDF)](benchmark-results/takeda-2d1d-mpact/takeda-2d1d-mpact.pdf) |
 
 These checks cover the numerical methods and the stated benchmark models.
 HP-MR demonstration cross sections and homogenization choices still need
@@ -221,7 +222,7 @@ and the [test layout](tests/README.md) for the split into verification
 (exact references), benchmarks (code-to-code/analytic benchmark verification)
 and validation (Monte Carlo or experiment).
 
-Licensed under the [Apache v2.0](LICENSE).
+Licensed under the [Apache v2.0 license](LICENSE).
 
 ## References
 

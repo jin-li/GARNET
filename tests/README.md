@@ -42,6 +42,9 @@ without a checkout, located by `_femffusion.py`: `$FEMFFUSION_DIR`, a sibling
 | `test_hpmr_assembly_pin_power.py` | pin-resolved HP-MR assembly: deck pin counts and packing; exact per-cell constituent areas sum to the analytic pin areas; mixed fractions converge; pin-power reconstruction |
 | `test_pin_power_3d.py` | pin powers from 3-D prismatic fluxes: per layer, one layer or axially integrated; bad shapes rejected |
 | `test_tri_prisms.py` | tri-z extrusion: slab limit, order, extruded-2D = 3D |
+| `test_axial_diffusion.py` | independent column matrices, diffusion-operator equivalence, Robin slab convergence, mixed boundaries, and conservative axial currents |
+| `test_sn_2d1d.py` | planar S_N / axial diffusion: independent fixed-source/angular eigenproblems, dimensional limits, upscatter, signed sources, step/SCB currents, thin layers, blended fission spectra, normalized currents and convergence reporting |
+| `test_tri_sn_2d1d.py` | CMFD 2D/1D on stacked planes: dense isotropic and P2 (Legendre-kernel) angular eigenproblems, 2D limit (step/SCB, P0/P2), prototype fixed point, axial-D rules, thin-layer outer counts, GPU = CPU |
 | `test_unstructured_mesh.py` | unstructured FV ≡ structured FV on the same mesh |
 | `test_mesh_skewed.py` | second-order convergence on skewed and jittered triangulations with the non-orthogonal correction; uncorrected two-point flux is inconsistent |
 | `test_mesh_gmsh.py` | Gmsh 2.x reader: any tag count, non-contiguous node ids, planar meshes outside xy; MSH 4, binary and higher-order files refused |
