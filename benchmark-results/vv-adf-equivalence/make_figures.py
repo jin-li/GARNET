@@ -426,7 +426,7 @@ if RICH:
 ax.axhline(dpcm(BER["parcs"], BER["valkin"]), color=vv.C["green"], lw=1, label="PARCS")
 ax.axhline(0, color="0.4", lw=0.8)
 ax.set(xlabel="subdivisions per node axis $r$", ylabel="$k$ vs VALKIN (pcm)",
-       title="Bernal 3D (PROVISIONAL map)")
+       title="Bernal 3D (map checked against the paper)")
 ax.set_ylim(-250, 900)
 ax.set_xscale("log")
 ax.set_xticks(ns, [str(n) for n in ns])

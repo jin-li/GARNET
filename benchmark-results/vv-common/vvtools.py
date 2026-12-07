@@ -106,10 +106,22 @@ def provenance() -> dict:
             return ""
     import numpy
     import scipy
+    commit, branch = git("rev-parse", "--short", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
+    if not commit:
+        # A copy staged for a cluster job by slurm/stage_repo.sh has no .git;
+        # its PROVENANCE.txt records the HEAD it was staged from (and any
+        # uncommitted changes, listed in that file).
+        try:
+            for line in open(os.path.join(REPO, "PROVENANCE.txt")):
+                if line.startswith("HEAD: "):
+                    commit, branch = line.split()[1][:7], "staged"
+                    break
+        except OSError:
+            pass
     return {
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
-        "commit": git("rev-parse", "--short", "HEAD"),
-        "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "commit": commit,
+        "branch": branch,
         "host": platform.node(), "cpu": platform.processor() or platform.machine(),
         "python": platform.python_version(), "numpy": numpy.__version__, "scipy": scipy.__version__,
         "threads": os.environ.get("OMP_NUM_THREADS", "default"),

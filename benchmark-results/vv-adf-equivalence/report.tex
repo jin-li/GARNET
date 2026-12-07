@@ -4,9 +4,9 @@
 \input{tables/numbers}
 
 \title{\textbf{Assembly Discontinuity Factors and Reference Equivalence}\\
-\large Analytical slabs, Dall'Osso, Bernal (provisional) and C5G7 colorsets}
+\large Analytical slabs, Dall'Osso, Bernal and C5G7 colorsets}
 \author{\garnet{} V\&V report}
-\date{4 December 2026, Bernal ladder 5 December 2026}
+\date{4 December 2026; Bernal map checked and ladder rerun 7 December 2026}
 
 \begin{document}
 \sloppy
@@ -36,14 +36,17 @@
   way (high-Pu M1 at the edges), which with its own Table~1 gives
   $-862$~pcm; the paper is internally inconsistent, and only the swapped
   placement reproduces its published results.
-\item \textbf{Bernal 3D -- PROVISIONAL (map unchecked against Bernal-Garc\'ia
-  2016)}: the mesh ladder now reaches $r=\berR$ (4.8\,M cells). $k$ converges
-  at an observed order rising towards 2 (\berPoff{} ADF off, \berPon{} on,
-  \berPw{} for the ADF worth, from $r=$ \berFitTrip). Richardson limits: ADF
-  off \berLimOff{} pcm, ADF on \berLimOn{} pcm from VALKIN (\berLimOnParcs{}
-  from PARCS), ADF worth \berLimW{} pcm; at $r=\berR$ the remaining mesh
-  error is $\approx$\berErrOff{} / \berErrOn{} / \berErrW{} pcm. The map is a
-  hypothesis, so this is a code exercise, not validation.
+\item \textbf{Bernal 3D -- map checked against Bernal-Garc\'ia et al.\
+  (2016); open discrepancy of about 200~pcm.} Two map errors were fixed on
+  7 December (inner corners, centre-column height). The mesh ladder reaches
+  $r=\berR$ (4.8\,M cells), order \berPoff{} / \berPon{} (ADF off / on).
+  Richardson limits: ADF off \berLimOff{} pcm, ADF on \berLimOn{} pcm from
+  VALKIN (\berLimOnParcs{} from PARCS), ADF worth \berLimW{} pcm, converged
+  to a few pcm. With the paper's ADFs GARNET is about 200~pcm below every
+  eigenvalue the paper publishes, including its own finite-volume results,
+  which approach VALKIN; without ADFs it is within 15~pcm of VALKIN. The
+  geometry matches the paper's figures; the cause is not determinable from
+  the publication (Section~\ref{sec:bernal}).
 \item \textbf{Isolated-assembly library ADFs} (C5G7, converged $s=16$
   reference) improve assembly power in one of three layouts and bias $k$ by
   5--20 pcm: no general benefit on the two-point stencil.
@@ -111,24 +114,42 @@ value. The zone assignment (which MOX row sits at the edges) was the
 earlier $-862$ pcm gap; boundary, gap and geometry variants on the old
 zoning all stayed $-853$ to $-903$ pcm (\code{docs/dallosso\_1d\_reference.md}).
 
-\section{Bernal 3D benchmark (PROVISIONAL map)}
+\section{Bernal 3D benchmark}\label{sec:bernal}
 
-\textbf{PROVISIONAL.} The core map is the figure-based reconstruction of
-\code{examples/bernal\_adf\_benchmark.py}, not yet checked against
-Bernal-Garc\'ia et al.\ (Ann.\ Nucl.\ Energy 97 (2016) 76--85); every number in
-this section changes if the map does. Differences are
+\textbf{Map.} \code{paper\_map()} in \code{examples/bernal\_adf\_benchmark.py},
+checked on 7 December 2026 against Bernal-Garc\'ia et al.\ (Ann.\ Nucl.\ Energy
+97 (2016) 76--85): Table~1 (cross sections, ADFs), 1170 nodes of 20~cm on 10
+levels, materials 4/5 at bottom/top, zero-flux boundaries, the same ADF on the
+north, east, south and west faces (none axially), and the reference
+eigenvalues match. Two map errors of the earlier reconstruction were fixed:
+the inner corners $(a,b)=(4,4)$ are material~6, not fuel (Figs.~5 and 8), and
+the centre control column spans 6 levels (4--9), not 7 (Fig.~5, which shows
+levels 2--9). The other control positions (the $(2,2)$ columns, 6 levels; the
+columns on the $x$ and $y$ axes, 4 levels) agree with Figs.~5 and 6.
+\code{test\_bernal\_map\_matches\_the\_paper} pins the map.
+
+\textbf{Open discrepancy.} With the paper's ADFs the converged GARNET
+eigenvalue is about 200~pcm below VALKIN and 280~pcm below PARCS, and below
+the paper's own finite-volume results with ADFs, which approach VALKIN as the
+mesh is refined (its Table~2: $+78$, $-51$, $-15$, $+11$~pcm for Meshes 1--4).
+Without ADFs GARNET is within 15~pcm of VALKIN. The paper does not report an
+ADF-off result, so its ADF effect cannot be read off; GARNET's ADF interface
+condition is the paper's Eqs.~(9)--(10) and is verified on analytic slabs
+(\code{docs/adf\_slab\_reference.md}). Whether the authors' ADF treatment is
+weaker than the stated one, or some input differs that neither figures nor
+text reveal, cannot be decided from the publication. The rows below are for
+the checked map. Differences are
 $\Delta = 10^5\,(k - k_{\rm ref})$ pcm against VALKIN 1.040374 and PARCS
 1.041186 (nodal codes, not truth). Rows $r \le 6$: run of \runDate;
 $r \ge 7$: \code{run\_bernal\_ladder.py} on \berLadderDate{} (commit
-\code{\berLadderCommit} plus uncommitted changes, CPU, one thread on a
-shared host, so the times for $r \ge 10$ are inflated by contention).
+\code{\berLadderCommit}, merlin7 CPU, one thread per job).
 All solves converged ($\mathrm{tol}_k = 10^{-9}$, $\mathrm{tol}_{\rm source} =
 10^{-8}$, relative eigen-residuals $< 10^{-8}$).
 
 \tablefile{bernal.tex}
 
-\fig{bernal.pdf}{0.55}{Eigenvalue against refinement (log axis), provisional
-map. Dotted: Richardson limits from $r=$ \berFitTrip.}{fig:bernal}
+\fig{bernal.pdf}{0.55}{Eigenvalue against refinement (log axis), map checked
+against the paper. Dotted: Richardson limits from $r=$ \berFitTrip.}{fig:bernal}
 
 \paragraph{Mesh convergence.} After the turn at $r = 3$ (ADF off) and
 $r = 4$ (ADF on) the ladder is monotone, with increments shrinking at close
@@ -142,12 +163,10 @@ $r = 3$--4 is two error terms of opposite sign trading places), so the
 coarse triples 3--6--12 (non-monotone, no fit) and 4--8--16 ($p < 1$)
 extrapolate poorly; the finest fit (\berFitTrip) and the $p = 2$ pair
 14--16 bracket the limits: ADF off \berLimOff{} pcm and ADF on \berLimOn{}
-pcm from VALKIN, ADF worth \berLimW{} pcm. The worth converges fastest. The $r = 6$
-values quoted before ($-134$ / $-212$ pcm vs VALKIN / PARCS, then computed
-as relative differences; $-139.2$ / $-220.4$ pcm in this table) put the
-ADF-on $k$ about 50~pcm below its limit, and the \berWorth{}~pcm worth
-26~pcm short of it. The $r = \berR$ solves took \berWallFin~min
-(ADF off + on, one thread) and 4.0~GB peak memory.
+pcm from VALKIN, ADF worth \berLimW{} pcm. The worth converges fastest.
+Tightening the tolerances tenfold at $r = 7$ leaves $k$ unchanged to eight
+digits, so the drift is discretisation, not iteration error. The $r = \berR$
+solves took \berWallFin~min (ADF off + on, one thread).
 
 \paragraph{Iteration floor.} Re-solving $r = \berTightR$ at
 $\mathrm{tol}_k = 10^{-10}$, $\mathrm{tol}_{\rm source} = 10^{-9}$ (inner floor
