@@ -97,6 +97,70 @@ def test_vver440_bulk_transient():
     assert 1.08 < P[-1] < 1.20                        # ~0.1$ delayed-supercritical rise
 
 
+# --- the original Chao & Shatilla problem: published k and assembly powers -----
+#
+# build_vver440(xs="chao-shatilla"): the same map with the five original
+# compositions (Fayez, UPV PhD thesis, riunet 10251/65353, section 2.3.6, Table
+# 2.15), against the published reference of that thesis: k = 1.00970 (its
+# reference [74], Chao & Shatilla 1995) and the 1/12-sector assembly powers of
+# Fig. 2.15 (CHAO_SHATILLA_SECTOR_POWER: Fayez FEM p = 6 and the reference
+# column). GARNET converges to the REFERENCE column at second order (max / RMS
+# over the 35 fissile sector assemblies, measured 2026-12-07):
+#
+#   refine   k - 1.00970   vs reference          vs Fayez p = 6
+#     4       -29.6 pcm    1.81 % / 0.87 %       1.71 % / 0.83 %
+#     8        -8.0 pcm    0.456 % / 0.226 %     0.393 % / 0.196 %
+#    16        -1.7 pcm    0.073 % / 0.041 %     0.212 % / 0.093 %
+#
+# while against Fayez's column it stalls at ~0.2 % (his own Table 2.16 gives
+# 0.22 % max between the two columns). Weighting GARNET's power by nuSigma_f
+# instead of Sigma_f moves it TOWARDS Fayez's column (0.137 % / 0.066 % at
+# refine 16), so his p = 6 map may be nu-weighted: hypothesis, not checked.
+# Hence the reference column, with Sigma_f weighting (kappa_fission).
+
+
+def _chao_shatilla(refine):
+    from garnet.benchmarks.vver440 import (CHAO_SHATILLA_SECTOR_POWER, K_CHAO_SHATILLA,  # noqa: F401
+                                           chao_shatilla_sector_sites, vver440_assembly_powers)
+    p = build_vver440(refine=refine, xs="chao-shatilla")
+    res = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, active=p.active,
+                                  mask_bc=p.mask_bc, device="cpu").solve(tol_k=1e-9, tol_source=1e-8)
+    assert res.converged
+    ap = vver440_assembly_powers(p, res.flux_numpy, refine)
+    e = np.array([ap[rc] / ref - 1.0 for rc, (_, _, ref) in chao_shatilla_sector_sites() if ref > 0])
+    assert e.size == 35
+    return res.k_eff - K_CHAO_SHATILLA, float(np.abs(e).max()), float(np.sqrt((e ** 2).mean()))
+
+
+def test_vver440_chao_shatilla_k_and_assembly_powers():
+    # Refine 4 and 8 (~25 s). Bounds = refine-8 measurement + ~10 % (table
+    # above): |dk| < 9 pcm, max < 0.50 %, RMS < 0.25 %; refine 4 -> 8 cuts the
+    # max error >= 3x (measured 4.0x). Deliberate breaks at refine 8
+    # (2026-12-07), each fails: fuel types 1 and 2 swapped (-200 pcm, 42 %
+    # max); fuel-3 thermal nuSigma_f +1 % (+295 pcm, 10 %); the default
+    # FEMFFUSION data (-636 pcm, 5.3 %); the control positions counted in the
+    # power mean (2.5 %, 5x); the figure read one site outward (67 %).
+    # Weighting the power by nuSigma_f instead of Sigma_f is NOT caught here
+    # (0.62 % / 0.32 %, 1.2-1.3x the bounds): see the slow refine-16 test.
+    dk4, mx4, _ = _chao_shatilla(4)
+    dk8, mx8, rms8 = _chao_shatilla(8)
+    assert abs(dk8) < 9.0e-5, dk8
+    assert mx8 < 0.0050 and rms8 < 0.0025, (mx8, rms8)
+    assert mx4 / mx8 >= 3.0, (mx4, mx8)
+    assert abs(dk8) < abs(dk4), (dk4, dk8)
+
+
+@pytest.mark.slow
+def test_vver440_chao_shatilla_assembly_powers_refine16():
+    # Refine 16 (~4 min on 3 CPU threads): |dk| < 2 pcm (measured -1.7), max <
+    # 0.08 % and RMS < 0.045 % against the reference column (measured 0.073 % /
+    # 0.041 %). Here nuSigma_f weighting fails by 3.3x on the max (0.263 %),
+    # the control positions in the mean by 26x (2.12 %).
+    dk, mx, rms = _chao_shatilla(16)
+    assert abs(dk) < 2.0e-5, dk
+    assert mx < 0.0008 and rms < 0.00045, (mx, rms)
+
+
 _MSH_REL = "examples/2D_VVER440/VVER440.msh"
 _MSH = femffusion_path(_MSH_REL)
 

@@ -79,6 +79,50 @@ checks = [
 if G:
     checks.append([f"Gmsh mesh ({G['cells']} cells): $k-k_{{\\rm ref}}$ (pcm, test $<100$)",
                    vv.f(G["err_pcm"], 1), "$<100$", vv.pf(abs(G["err_pcm"]) < 100)])
+# ------------------------------------------- original Chao & Shatilla data (Fayez)
+CS = R.load_json("chao_shatilla.json") if (R.data / "chao_shatilla.json").exists() else None
+if CS:
+    CR = {r["refine"]: r for r in CS["rows"]}
+    rows_cs = [[f"{r['refine']}", f"{r['cells']}", f"{r['k']:.6f}", vv.sf(r["dk_ref_pcm"], 1),
+                f"{100 * r['vs_ref']['max']:.3f}", f"{100 * r['vs_ref']['rms']:.3f}",
+                f"{100 * r['vs_fayez']['max']:.3f}", f"{100 * r['vs_fayez']['rms']:.3f}",
+                f"{r['seconds']:.1f}"] for r in CS["rows"]]
+    R.table("chao_shatilla.tex", "|r|r|r|r|r|r|r|r|r|",
+            ["refine", "cells", "$k$", "$k - 1.00970$ (pcm)", "max, ref.", "RMS, ref.",
+             "max, Fayez", "RMS, Fayez", "CPU (s)"], rows_cs, size="\\small")
+    lab = {"nu_weighting": "power weighted by $\\nu\\Sigma_f$ instead of $\\Sigma_f$",
+           "control_in_mean": "control positions counted in the normalization",
+           "read_one_site_outward": "figure read one site outward"}
+    brk = [[lab[k]] + [f"{100 * CR[rf]['broken'][k]['max']:.3f} / {100 * CR[rf]['broken'][k]['rms']:.3f}"
+                       for rf in (8, 16) if rf in CR] for k in lab]
+    brk.insert(0, ["correct (Sigma_f, fissile mean)".replace("Sigma_f", "$\\Sigma_f$")] +
+               [f"{100 * CR[rf]['vs_ref']['max']:.3f} / {100 * CR[rf]['vs_ref']['rms']:.3f}"
+                for rf in (8, 16) if rf in CR])
+    R.table("chao_shatilla_broken.tex", "|l|" + "r|" * (len(brk[0]) - 1),
+            ["assembly powers vs reference, max / RMS (\\%)"] + [f"refine {rf}" for rf in (8, 16) if rf in CR],
+            brk, size="\\small")
+    r8 = CR.get(8)
+    if r8:
+        checks.append(["Chao \\& Shatilla data, refine 8: $|k-1.00970|$ (pcm, test $<9$)",
+                       vv.f(abs(r8["dk_ref_pcm"]), 1), "$<9$", vv.pf(abs(r8["dk_ref_pcm"]) < 9)])
+        checks.append(["Chao \\& Shatilla, refine 8: assembly power max / RMS (\\%, test 0.50 / 0.25)",
+                       f"{100 * r8['vs_ref']['max']:.3f} / {100 * r8['vs_ref']['rms']:.3f}", "0.50 / 0.25",
+                       vv.pf(r8["vs_ref"]["max"] < 0.005 and r8["vs_ref"]["rms"] < 0.0025)])
+    r16 = CR.get(16)
+    if r16:
+        checks.append(["Chao \\& Shatilla, refine 16 (slow): max / RMS (\\%, test 0.08 / 0.045)",
+                       f"{100 * r16['vs_ref']['max']:.3f} / {100 * r16['vs_ref']['rms']:.3f}", "0.08 / 0.045",
+                       vv.pf(r16["vs_ref"]["max"] < 0.0008 and r16["vs_ref"]["rms"] < 0.00045)])
+    last = CS["rows"][-1]
+    R.number("csRefLast", last["refine"])
+    R.number("csDkLast", vv.sf(last["dk_ref_pcm"], 1))
+    R.number("csMaxLast", f"{100 * last['vs_ref']['max']:.3f}")
+    R.number("csRmsLast", f"{100 * last['vs_ref']['rms']:.3f}")
+    R.number("csFayezMaxLast", f"{100 * last['vs_fayez']['max']:.2f}")
+    R.number("csNuFayezMaxLast", f"{100 * last['broken']['nu_weighting_vs_fayez']['max']:.3f}")
+else:
+    for key in ("csRefLast", "csDkLast", "csMaxLast", "csRmsLast", "csFayezMaxLast", "csNuFayezMaxLast"):
+        R.number(key, "--")
 R.table("checks.tex", "|l|r|r|c|", ["check", "value", "expected", ""], checks)
 
 R.number("kFirst", vv.f(rows[0]["err_pcm"], 0))
