@@ -29,7 +29,7 @@ Cases (all diffusion, all posed exactly as FEMFFUSION's inputs pose them):
 
 Node powers are written in FEMFFUSION's layout and normalization: power density
 (Sigma_f-weighted) per 20 cm node [z][y][x] for the Cartesian cases (GARNET's
-first axis is FEMFFUSION's y, see tests/validation/test_femffusion_equivalence.py)
+first axis is FEMFFUSION's y, see tests/benchmarks/test_femffusion_equivalence.py)
 and per FEMFFUSION plane and hexagon [plane][hex] for the HP-MR, divided by the
 core-volume average power density (FEMFFUSION's ``norm``). Holes are null.
 

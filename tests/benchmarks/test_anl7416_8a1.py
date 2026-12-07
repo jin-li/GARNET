@@ -14,7 +14,7 @@ trace to ~3%, but its coarse-mesh ramp worth (0.398 $) sits well below the
 mesh-converged value (0.4195 $), while the cell-centered FV stencil on the
 same coarse mesh overshoots it (0.454 $). A delayed-supercritical power
 excursion amplifies a worth difference strongly, so the k-eigenvalue is
-validated tightly against the book while the power trace is validated in
+verified tightly against the book while the power trace is verified in
 three parts: ramp phase within a few %, the whole trace against Exhibit A
 within the discretization band (+-13%), and -- the tight check -- the trace's
 inverse-kinetics reactivity in units of each scheme's OWN static ramp worth,

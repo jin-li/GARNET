@@ -75,14 +75,20 @@ _XS = {
     5: (0.222222, 0.010, 0.000, 0.020, 0.833333, 0.130, 0.135),  # rodded fuel
 }
 
-# Published 3D benchmark eigenvalue (IAEA Benchmark Problem 11-A2).
-K_REFERENCE = 1.02903
-
 # Converged diffusion limit of this exact problem (same data, albedo 0.4695):
 # FEMFFUSION FE3 refinements 0/1/2, +-0.1 pcm; the GARNET GH200 mesh ladder
 # extrapolates to 1.0290729 +- 0.8 pcm. Stored with the FE3 node-power map in
 # benchmark-results/garnet-vs-femffusion/data/reference/iaea3d.json.
 K_FEMFFUSION_FE3 = 1.0290729
+
+# Published 3D benchmark eigenvalue (IAEA Benchmark Problem 11-A2). It is
+# rounded to 1 pcm and is not quite converged: it sits 4.3 pcm below the
+# converged limit above. Kept for comparison with the literature only.
+K_PUBLISHED = 1.02903
+
+# Reference eigenvalue: the converged limit (decided 2026-12-05), not the
+# published value.
+K_REFERENCE = K_FEMFFUSION_FE3
 
 
 def _material(mid: int) -> Material:

@@ -24,6 +24,8 @@ from garnet.benchmarks.biblis import (SIGMA_A2_MAT1_FEMFFUSION,
                                       SIGMA_A2_MAT1_PUBLISHED,
                                       assembly_power_published)
 from garnet.benchmarks.iaea import K_FEMFFUSION_FE3 as IAEA_K_FEMFFUSION_FE3
+from garnet.benchmarks.iaea import K_PUBLISHED as IAEA_K_PUBLISHED
+from garnet.benchmarks.iaea import K_REFERENCE as IAEA_K_REFERENCE
 
 TOL = dict(tol_k=1e-8, tol_source=1e-7)
 
@@ -194,8 +196,8 @@ def _load_iaea_fe3_map():
     return ref["k"], node
 
 
-# Reference choice: the FEMFFUSION FE3 limit 1.0290729 (+-0.1 pcm), not the
-# published 1.02903. The FE3 limit is the converged solution of this exact
+# Reference choice (iaea.K_REFERENCE since 2026-12-05): the FEMFFUSION FE3
+# limit 1.0290729 (+-0.1 pcm), not the published 1.02903 (iaea.K_PUBLISHED). The FE3 limit is the converged solution of this exact
 # diffusion problem (same transcribed cross sections, albedo 0.4695), it is
 # independently reproduced by GARNET's own GH200 mesh ladder (limit 1.0290729
 # +- 0.8 pcm, r = 1..28), and it comes with the node-power map used below, so k
@@ -207,6 +209,14 @@ IAEA_FE3_JSON = (Path(__file__).resolve().parents[2] / "benchmark-results"
 _k_json, IAEA_FE3_NODE_POWER = _load_iaea_fe3_map()
 IAEA_K_FE3 = IAEA_K_FEMFFUSION_FE3
 assert abs(_k_json - IAEA_K_FE3) < 1e-7
+
+
+def test_iaea_reference_constants():
+    # K_REFERENCE is the converged FE3 limit (decided 2026-12-05); the published
+    # value is kept as K_PUBLISHED and is 4.3 pcm below it (not quite converged).
+    assert IAEA_K_REFERENCE == IAEA_K_FEMFFUSION_FE3 == 1.0290729
+    assert IAEA_K_PUBLISHED == 1.02903
+    assert abs((IAEA_K_REFERENCE - IAEA_K_PUBLISHED) * 1e5 - 4.29) < 0.01
 
 # Measured cell-centred FV errors (CPU, this file's solver tolerances; the
 # stored GH200 ladder reproduces k to < 0.02 pcm and the power errors to

@@ -29,22 +29,46 @@ from ..tri import TriGrid
 HEX_PITCH = 14.7  # cm, flat-to-flat / centre-to-centre
 VVER_KINETICS = Kinetics(velocities=[1.25e7, 2.5e5], beta=[0.0065], decay=[0.07841])
 
-# FEMFFUSION 2D diffusion reference eigenvalue for this core.
-# Provenance (searched 2026-12-04): the value enters the repository in its first
-# commit (c3b3733, 2026-07-08) labelled only "FEMFFUSION FE3 diffusion"; no run
-# record, element degree or refinement is stored. It is not in the FEMFFUSION
-# repository (examples/2D_VVER440 ships no output; README and src/test.cc give no
-# 2D VVER-440 eigenvalue) nor in the FEMFFUSION Validation Report (2022), which
-# covers only the 3D AER VVER-440. Most likely (inferred, unverified) it is a run
-# of FEMFFUSION's examples/2D_VVER440/2D_VVER440_FE3.prm: FE degree 3,
-# N_Refinements 0, vacuum BC, EPS_Tolerance 5e-4 on the VVER440.msh mesh. The
-# PARCS deck in the same FEMFFUSION folder is a different model (other cross
-# sections, albedo 0.5; k = 1.009703 in its stored output) and is no check.
-# Published Chao & Shatilla (1995) results are not openly available, and the
-# FEMFFUSION map's materials 6-8 (near-copies of 2/1/5) suggest an adapted case,
-# so no published k or assembly powers are used here. GARNET's tri-mesh ladder
-# extrapolates to +2.6 pcm from this value (benchmark-results/vv-vver440).
-K_REFERENCE = 1.00349
+# FEMFFUSION 2D diffusion reference eigenvalue for this core: the mesh- and
+# degree-converged value of FEMFFUSION's own examples/2D_VVER440 input.
+#
+# Provenance: FEMFFUSION commit 1611f90fb14f0f1c0119f327234bfefba015e806
+# (2025-07-28; deal.II 9.5.2, PETSc 3.19.6, SLEPc 3.19.2), run on merlin7
+# (cn011) on 2026-12-04 (V&V requests 0049/0051, tools/
+# femffusion_reference_ladders.py vver440; outputs in
+# results/femffusion-refs/out/vver440/). Input 2D_VVER440_FE3.prm on
+# VVER440.msh (1263 quadrilaterals, 3 per assembly), vacuum BC, with FE degree
+# and N_Refinements varied and EPS_Tolerance 1e-8 (FEMFFUSION_LADDER below;
+# FEMFFUSION prints k with 7 significant digits, 0.1 pcm). Six independent
+# (degree, refinement) pairs agree on 1.003441, so the reference is converged
+# to the printed digit (+-0.05 pcm).
+K_REFERENCE = 1.003441
+
+# FEMFFUSION ladder behind K_REFERENCE: (FE degree, N_Refinements, cells, DoFs, k).
+FEMFFUSION_LADDER = (
+    (3, 0, 1263, 23186, 1.003492),
+    (3, 1, 5052, 91838, 1.003443),
+    (3, 2, 20208, 365546, 1.003441),
+    (3, 3, 80832, 1458578, 1.003441),
+    (4, 0, 1263, 41018, 1.003444),
+    (4, 1, 5052, 162866, 1.003441),
+    (4, 2, 20208, 649058, 1.003441),
+    (5, 0, 1263, 63902, 1.003441),
+    (5, 1, 5052, 254102, 1.003441),
+)
+
+# The value this module used until 2026-12-04 (first repository commit c3b3733,
+# labelled "FEMFFUSION FE3 diffusion"): the shipped 2D_VVER440_FE3.prm as is
+# (FE degree 3, no refinement, EPS_Tolerance 5e-4) prints 1.003495 in the run
+# above, so it is that single unrefined FE3 solve, 4.9 pcm above the converged
+# K_REFERENCE (5.4 pcm for the unrounded 1.003495). Kept for comparisons only.
+K_FE3_R0 = 1.00349
+
+# The PARCS deck in the same FEMFFUSION folder is a different model (other
+# cross sections, albedo 0.5; k = 1.009703 in its stored output) and is no
+# check. Published Chao & Shatilla (1995) results are not openly available, and
+# the FEMFFUSION map's materials 6-8 (near-copies of 2/1/5) suggest an adapted
+# case, so no published k or assembly powers are used here.
 
 # Row-staggered (offset) assembly map; "." is outside the core.
 _OFFSET = [

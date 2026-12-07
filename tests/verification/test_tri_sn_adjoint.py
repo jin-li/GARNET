@@ -10,9 +10,12 @@ production swapped, at reversed direction. Checks:
 * several groups with upscatter, P2 transfer moments, a volume-mixed absorber:
   the adjoint k equals the forward k to the solver tolerance, while the
   adjoint flux differs from the forward flux;
-* negative controls: an adjoint without the transposition, with only P0
-  transposed, or without the fission swap misses k by 300-14 000 pcm, so the
-  k test can fail;
+* negative controls: an adjoint without the transposition, or with only P0
+  transposed, misses k by -10 986 and +277 pcm, so the k test can fail. An
+  adjoint without the fission swap has exactly the k of the one without the
+  transposition (the two broken operators are transposes of each other; both
+  -10 986 pcm), so that control checks the importance instead: used in the
+  first-order perturbation estimate below it misses by 99 %;
 * perturbation reciprocity: for perturbations of down- and upscatter
   transfer, within-group scattering and nu*Sigma_f, the first-order estimate
   -<phi+, (dS + dF/k) phi> / <phi+, F phi> matches the direct change of 1/k
@@ -154,16 +157,31 @@ def _broken(kind):
     return make
 
 
-@pytest.mark.parametrize("kind,margin", [("no transposition", 1e-2), ("P0 transposed only", 1e-3),
-                                         ("fission not swapped", 1e-2)])
+@pytest.mark.parametrize("kind,margin", [("no transposition", 1e-2), ("P0 transposed only", 1e-3)])
 def test_broken_adjoints_miss_k(kind, margin, monkeypatch):
     """Negative controls: each ingredient of the transform matters, so the k
-    test above can fail (P0 only: ~300 pcm; the others ~14 000 pcm)."""
+    test above can fail (P0 only: +277 pcm; no transposition: -10 986 pcm)."""
     mats = [_fuel(), REFL, ABS]
     _, rf = _solve(mats, False)
     monkeypatch.setattr(TriSNTransportSolver, "_make_adjoint", _broken(kind))
     _, ra = _solve(mats, True)
     assert abs(ra.k_eff - rf.k_eff) > margin
+
+
+def test_adjoint_without_fission_swap_has_the_wrong_importance(monkeypatch):
+    """Negative control on the importance, not on k: without the chi/nu*Sigma_f
+    swap the adjoint k equals that of the untransposed one to 6e-16 (both
+    -10 986 pcm; the two broken operators are transposes of each other), so a
+    k control would duplicate the one above. Its flux is a wrong importance:
+    as the weight of the first-order estimate of a down-transfer perturbation
+    (eps = 1e-4) it misses the direct change of 1/k by 99.3 %, against
+    9.8e-4 with the correct adjoint (2026-12-04)."""
+    sf, rf = _base("step", False)
+    monkeypatch.setattr(TriSNTransportSolver, "_make_adjoint", _broken("fission not swapped"))
+    _, rb = _solve([_fuel(), REFL, ABS], True)
+    error, = _first_order_errors("step", PERTURBATIONS["down-transfer"], sf, rf, rb,
+                                 epsilons=(1e-4,))
+    assert error > 0.5
 
 
 PERTURBATIONS = {"down-transfer": dict(transfer={(0, 2): 1.0}),
@@ -175,9 +193,16 @@ PERTURBATIONS = {"down-transfer": dict(transfer={(0, 2): 1.0}),
                          + [pytest.param("scb", c, marks=pytest.mark.slow)
                             for c in ("upscatter", "nu-fission")])
 def test_first_order_perturbation_with_the_adjoint_is_second_order_accurate(scheme, case):
-    perturbation = PERTURBATIONS[case]
     sf, rf = _base(scheme, False)
     _, ra = _base(scheme, True)
+    errors = _first_order_errors(scheme, PERTURBATIONS[case], sf, rf, ra)
+    assert errors[1] < 1.2e-3
+    assert errors[0] / errors[1] == pytest.approx(10.0, rel=0.05)      # second order
+
+
+def _first_order_errors(scheme, perturbation, sf, rf, ra, epsilons=(1e-3, 1e-4)):
+    """Relative error of -<phi+, (dS + dF/k) phi> / <phi+, F phi> against the
+    direct change of 1/k, for the perturbation scaled by each epsilon."""
     G = sf.G
     phi = [np.asarray(rf.flux[g]).reshape(-1) for g in range(G)]
     adj = [np.asarray(ra.flux[g]).reshape(-1) for g in range(G)]
@@ -185,7 +210,7 @@ def test_first_order_perturbation_with_the_adjoint_is_second_order_accurate(sche
     fission = sum(sf.nsf[g].reshape(-1) * phi[g] for g in range(G))
     denom = sum((adj[g] * sf.chi[g].reshape(-1) * fission).sum() for g in range(G))
     errors = []
-    for eps in (1e-3, 1e-4):
+    for eps in epsilons:
         scaled = {k: {i: eps * v for i, v in d.items()} for k, d in perturbation.items()}
         sp, rp = _solve([_fuel(**scaled), REFL, ABS], False, scheme)
         assert np.allclose(sp.st, sf.st)                  # only isotropic terms change
@@ -203,8 +228,7 @@ def test_first_order_perturbation_with_the_adjoint_is_second_order_accurate(sche
         predicted = -(dS + lam * dF) / denom
         direct = 1.0 / rp.k_eff - lam
         errors.append(abs(predicted - direct) / abs(direct))
-    assert errors[1] < 1.2e-3
-    assert errors[0] / errors[1] == pytest.approx(10.0, rel=0.05)      # second order
+    return errors
 
 
 V_KIN = np.array([2.0e9, 4.0e7, 3.0e5])

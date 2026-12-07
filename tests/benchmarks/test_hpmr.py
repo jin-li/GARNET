@@ -84,12 +84,41 @@ def test_worth_reference_rejects_raster_staircase():
     assert abs(worth_pcm - HPMR2D_DRUM_WORTH_PCM) > 10 * WORTH_TOL_PCM
 
 
-def test_single_drum_mirror_symmetry():
-    # One corner drum inserted vs its diametral opposite: identical cores up
-    # to the lattice point symmetry, so identical k.
-    a, b = np.zeros(12), np.zeros(12)
-    a[0], b[3] = 180.0, 180.0
-    assert _k(4, a) == pytest.approx(_k(4, b), abs=1e-10)
+# Spread allowed within a symmetry class of single-withdrawn-drum cores.
+# Measured 4.4e-16 (both classes, raster refine 4, tol_k 1e-8): the symmetric
+# images run the same iteration to round-off, so 1e-13 is 200x that floor.
+SYMMETRY_TOL = 1e-13
+
+
+def test_single_drum_symmetry_classes():
+    """One drum withdrawn (180 deg), the other 11 inserted, for each drum.
+
+    The core's 6-fold rotation (with its mirrors) maps the 12 drum sites onto
+    two classes of 6: the ring-3 corners (drums 1-6) and the ring-4 mid-edges
+    (drums 7-12). Within a class the 6 cores are images of each other, so k
+    must agree to round-off; the two classes are different cores and must not.
+
+    Measured (2026-12-04): spread 4.4e-16 in each class; corner drum worth
+    207.5 pcm, mid-edge 174.2 pcm against all drums in, so the classes differ
+    by 33.2 pcm. Broken on purpose: each drum's arc azimuth measured from
+    atan2(x, y) instead of atan2(y, x) (a transposed frame that keeps the
+    point symmetry) spreads the classes by 4.8e-3 and 1.7e-3, 1e10 times the
+    tolerance, while the former check (drum 1 against its diametral opposite,
+    drum 4) still passed it exactly (difference 0.0). Assigning the angles to
+    the drums in reversed order swaps the classes and fails the ordering.
+    """
+    ks = []
+    for d in range(12):
+        a = np.zeros(12)
+        a[d] = 180.0
+        ks.append(_k(4, a))
+    ks = np.array(ks)
+    assert np.ptp(ks[:6]) < SYMMETRY_TOL
+    assert np.ptp(ks[6:]) < SYMMETRY_TOL
+    # not a no-op: the classes differ (33 pcm) and the corner drum is worth more
+    assert 1e5 * (ks[:6].mean() - ks[6:].mean()) > 20.0
+    # and withdrawing any one drum raises k (174-207 pcm)
+    assert 1e5 * (ks.min() - _k(4, 0.0)) > 100.0
 
 
 def test_scalar_angle_broadcasts():
@@ -97,8 +126,19 @@ def test_scalar_angle_broadcasts():
 
 
 def test_k_stable_under_refinement():
-    # Drums-out (angle 180, withdrawn) k moves < 100 pcm from refine 4 to 6.
-    assert abs(_k(4, 180.0) - _k(6, 180.0)) < 1e-3
+    """Drums-out (180 deg) k moves less than 40 pcm from refine 4 to 6.
+
+    Measured (2026-12-04, raster absorber): k = 1.0303722 / 1.0300579 /
+    1.0303074 / 1.0304576 at refine 4 / 6 / 8 / 12, i.e. -31.4 pcm from 4 to
+    6 and within 8.6 pcm of refine 4 at 8 and 12. The sequence is not
+    monotone -- the centroid staircase of the arc (area -3.3 % at refine 4,
+    +29 % at 6) dominates over the O(h^2) diffusion error -- so the refine-6
+    value is the largest excursion and the bound is that excursion plus the
+    8.6 pcm of the finer meshes. The former bound (100 pcm) let a 2.5 %
+    cell-size error through. Broken on purpose: a triangle side 1 % too small
+    at refine 6 moves k by -57.6 pcm (1.4x the bound); 0.5 % by -44.4 pcm.
+    """
+    assert abs(_k(4, 180.0) - _k(6, 180.0)) < 40e-5
 
 
 def _k_polar(refine, drum_angle_deg, samples=10):

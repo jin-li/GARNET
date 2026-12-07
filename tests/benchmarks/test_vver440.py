@@ -5,6 +5,12 @@ The body-fitted triangular mesh (6 r^2 cells/assembly) and the unstructured
 Gmsh mesh (FEMFFUSION's own VVER440.msh, when a checkout is present) must
 both land near K_REFERENCE; the bulk transient exercises the tri operator
 inside TransientSolver.
+
+K_REFERENCE = 1.003441 is FEMFFUSION's converged value (FE degree 3-5 and up
+to 3 refinements agree to 0.1 pcm; ladder in garnet/benchmarks/vver440.py).
+Until 2026-12-04 the reference was the unrefined FE3 solve 1.00349
+(K_FE3_R0), 4.9 pcm higher; that shift is below what these mesh-limited
+tolerances resolve (re-measured against both, see the test comments).
 """
 
 import numpy as np
@@ -18,17 +24,41 @@ from tests._femffusion import femffusion_path, requires_femffusion
 
 def test_vver440_triangular_geometry_and_k():
     # build_vver440 returns the corrected hexagonal geometry on a body-fitted
-    # triangular mesh. k converges to the FEMFFUSION diffusion reference:
-    # -111/-92/-37/-14 pcm at refine 1/2/4/8. (The old hand-placed hex was a
-    # sheared parallelogram, ~1900 pcm off; a later placement that shifted odd
-    # rows a full pitch sat at ~-420 pcm and did not converge.) Tolerance is
-    # ~2x the refine-1 discretization error.
+    # triangular mesh. k converges to the converged FEMFFUSION reference
+    # 1.003441: -105.9/-87.1/-32.0/-9.0 pcm at refine 1/2/4/8 (2026-12-04;
+    # -110.8/-92.0/-36.9/-13.9 against the former 1.00349). (The old
+    # hand-placed hex was a sheared parallelogram, ~1900 pcm off; a later
+    # placement that shifted odd rows a full pitch sat at ~-420 pcm and did not
+    # converge.) Tolerance 150 pcm = 1.4x the refine-1 discretization error
+    # (was 250 pcm); it cannot see the 4.9 pcm reference change.
     p = build_vver440(refine=1)
     assert int(p.active.sum()) == 421 * 6            # 6 triangles per assembly
     res = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, active=p.active,
                                   mask_bc=p.mask_bc, device="cpu").solve(tol_k=1e-8, tol_source=1e-7)
     assert res.converged
-    assert res.k_eff == pytest.approx(K_REFERENCE, abs=2.5e-3)
+    assert res.k_eff == pytest.approx(K_REFERENCE, abs=1.5e-3)
+
+
+def test_vver440_triangular_k_converges_to_femffusion():
+    # Refine 1 -> 2 -> 4: the error against the converged FEMFFUSION k must
+    # shrink monotonically from below and reach |k - k_ref| < 40 pcm at refine 4
+    # (measured -105.9 / -87.1 / -32.0 pcm; 6 s on one thread). Deliberate
+    # breaks (2026-12-04): reference = FEMFFUSION's PARCS-deck k 1.009703 ->
+    # -658 pcm at refine 4, fails; thermal nuSigma_f of fuel 1 +1% -> refine-4
+    # error +149 pcm, fails here (the 150 pcm refine-1 test still passes);
+    # fuel-2 thermal absorption +1% -> -278 pcm, both tests fail. The former
+    # reference 1.00349 still passes (-36.9 pcm): a 5 pcm shift is below what
+    # this mesh range resolves.
+    errs = []
+    for refine in (1, 2, 4):
+        p = build_vver440(refine=refine)
+        res = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map, active=p.active,
+                                      mask_bc=p.mask_bc, device="cpu").solve(tol_k=1e-8,
+                                                                             tol_source=1e-7)
+        assert res.converged
+        errs.append(res.k_eff - K_REFERENCE)
+    assert errs[0] < errs[1] < errs[2] < 0.0          # monotone, from below
+    assert abs(errs[2]) < 4.0e-4                      # refine 4: within 40 pcm
 
 
 def test_vver440_map_is_60_degree_symmetric():
@@ -78,7 +108,7 @@ def test_vver440_msh_matches_femffusion():
     mesh, mats, cm, alpha = build_vver440_msh(_MSH)
     assert mesh.n_cells == 1263
     res = UnstructuredDiffusionSolver(mesh, mats, cm, alpha).solve(tol_k=1e-7)
-    assert res.k_eff == pytest.approx(K_REFERENCE, abs=1e-3)   # FEMFFUSION FE3 diffusion
+    assert res.k_eff == pytest.approx(K_REFERENCE, abs=1e-3)   # FEMFFUSION, converged (not re-measured: no checkout here)
 
 
 @requires_femffusion(_MSH_REL)

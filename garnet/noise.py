@@ -37,7 +37,7 @@ coupling is closed by the same Anderson-accelerated Gauss-Seidel sweep.
 Validation: for a homogeneous, fully reflected (leakage-free) reactor a
 spatially uniform delta-Sigma_a fluctuation drives a spatially flat response
 whose amplitude follows the zero-power reactor transfer function exactly (see
-:func:`zero_power_transfer_function` and tests/validation/test_noise_*), which
+:func:`zero_power_transfer_function` and tests/benchmarks/test_noise_*), which
 pins the i w/v term, the delayed-neutron feedback in chi_eff(w), and the source
 construction against point-kinetics theory.
 

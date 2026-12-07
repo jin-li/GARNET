@@ -1,4 +1,4 @@
-"""Frequency-domain neutron noise validated against point-kinetics theory.
+"""Frequency-domain neutron noise verified against point-kinetics theory.
 
 For a homogeneous, fully reflected (leakage-free) reactor the fundamental mode
 is spatially flat, so a spatially uniform absorption fluctuation drives a flat
@@ -152,9 +152,22 @@ def test_localized_source_global_to_local_transition():
     """A localized absorber in a heterogeneous near-critical core: the complex
     fixed point converges at every frequency (Anderson near criticality), and
     the response shape follows the static fundamental at low frequency (global
-    point-kinetics response) but progressively localizes around the
-    perturbation as the frequency rises -- the hallmark global-to-local
-    transition of neutron noise."""
+    point-kinetics response) but localizes around the perturbation as the
+    frequency rises -- the global-to-local transition of neutron noise.
+
+    TWIGL (Lambda = 3.2e-5 s, beta = 0.0075, beta/Lambda = 234 1/s ~ 37 Hz).
+    Cosine similarity of |d phi_2| with the static phi_2, measured at
+    cells_per_8cm = 2 (4 in brackets): 0.01 Hz 0.9989 (0.9987), 10 Hz 0.9951
+    (0.9947), 100 Hz 0.966 (0.961), 300 Hz 0.791 (0.772), 1 kHz 0.384 (0.361),
+    3 kHz 0.147, 10 kHz 0.062. The transition is centred near 1 kHz, so the
+    test brackets it there: still global at 10 Hz, and 0.25 < cos < 0.5 at
+    1 kHz. The bracket pins the transition frequency to better than a factor
+    of two. Negative controls (group speeds scaled in the solver's Kinetics,
+    2026-12-04), each failing the 1 kHz bracket: speeds x2 (the i w/v term
+    halved) give cos(1 kHz) = 0.623, speeds x0.5 give 0.211, speeds x1e6 (no
+    i w/v term) leave it global at 0.995. The 100 Hz check this replaces
+    (drop > 0.02, measured 0.033) sat on the shoulder of the transition.
+    """
     from garnet.benchmarks import build_twigl
     p = build_twigl("none", cells_per_8cm=2)
     mats, mmap = p.problem_at(0.0)
@@ -170,10 +183,11 @@ def test_localized_source_global_to_local_transition():
         return float(np.dot(d, phi0) / (np.linalg.norm(d) * np.linalg.norm(phi0)))
 
     cos = {}
-    for f in (0.01, 1.0, 100.0):
+    for f in (0.01, 10.0, 1000.0):
         res = ns.solve(src, 2.0 * np.pi * f, tol=1e-8)
         assert res.converged
         cos[f] = shape_similarity(res)
 
     assert cos[0.01] > 0.99                 # low frequency: fundamental shape
-    assert cos[100.0] < cos[0.01] - 0.02    # localizes as frequency rises
+    assert cos[10.0] > 0.99                 # still global below beta/Lambda
+    assert 0.25 < cos[1000.0] < 0.5         # localized at 1 kHz (0.384)

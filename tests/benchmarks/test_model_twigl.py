@@ -1,6 +1,6 @@
 """The TWIGL benchmark built through the Model API, checked against literature.
 
-This is an end-to-end validation of the high-level Model API -- region painting,
+This is an end-to-end verification of the high-level Model API -- region painting,
 boundary conditions, the steady solve, kinetics and the transient -- against the
 published TWIGL seed-blanket references (Hageman & Yasinsky, 1969): the static
 eigenvalue and the transient power at 0.1 s / 0.5 s for the step and ramp

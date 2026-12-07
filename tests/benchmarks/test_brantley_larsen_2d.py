@@ -1,4 +1,4 @@
-"""SPN / SDPN validation against Carreno et al. (2024) Table 6 / Fig. 3.
+"""SPN / SDPN verification against Carreno et al. (2024) Table 6 / Fig. 3.
 
 The 2D one-group Brantley-Larsen problem: three fuel bars (1 cm wide, 9 cm tall)
 at x in [1,2],[4,5],[7,8], y in [0,9], in a 10x10 cm moderator square;

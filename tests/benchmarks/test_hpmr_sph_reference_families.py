@@ -12,7 +12,7 @@ field.
 This module checks that each family drives the pipeline to convergence and folds
 its own transport self-shielding into coarse TriDiffusion (fixed-k SPH, the
 vacuum-facing Be reflector uncorrected), with the assertions of
-tests/validation/test_hpmr_sph.py (``check_sph``): reaction rates of the
+tests/benchmarks/test_hpmr_sph.py (``check_sph``): reaction rates of the
 corrected regions from a re-solve with the returned materials, the uncorrected
 reflector's rates, the gauge-invariant factor ratios, the per-group level and
 the absorber's thermal factor. Both drum states are tested. The three families

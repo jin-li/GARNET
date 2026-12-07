@@ -41,8 +41,10 @@ LANGENBUCH_KINETICS = Kinetics(
 )
 
 # Literature reference: relative power peaks ~1.6x near t = 21 s
-# (bank-1 withdrawal), then falls as bank 2 inserts. (Approximate; the
-# tabulated trace below has 1.669 at t = 20 s.)
+# (bank-1 withdrawal), then falls as bank 2 inserts. A rounded value only:
+# the tabulated trace below has 1.669 at t = 20 s, and GARNET's mesh limit is
+# P_max = 1.7257 +- 0.0069 at t = 20.8 s (Richardson from 10/5/2.5 cm cells,
+# benchmark-results/vv-twigl-langenbuch). Used only as a loose time window.
 PEAK_REFERENCE = (21.0, 1.6)
 
 # Published LMW total-power trace, relative to t = 0: QUANDRY (analytic nodal,
@@ -52,10 +54,14 @@ PEAK_REFERENCE = (21.0, 1.6)
 # (bank 1 out at 3 cm/s for 0 <= t <= 26.666 s, bank 2 in at 3 cm/s for
 # 7.5 <= t <= 47.5 s); static k of that reference 0.99966 (their Table 6).
 # Secondary transcription: Smith's thesis (dspace.mit.edu, handle 1721.1/15979)
-# was not retrievable automatically. Not yet a test target: GARNET's stored
-# traces (benchmark-results/vv-twigl-langenbuch) differ from it by -4.4 % at
-# 20 s / +16 % at 60 s with 20 cm cells and +1.1 % / +4.4 % with 10 cm cells,
-# i.e. the coarse-mesh error dominates and finer meshes are needed first.
+# was not retrievable automatically (needs a manual download). Not a test
+# target: GARNET differs from it by -4.4 % at 20 s / +16 % at 60 s with 20 cm
+# cells and +1.1 % / +4.4 % with 10 cm cells; mesh-converged (Richardson from
+# 10/5/2.5 cm, BDF2, GH200 2026-12-04, benchmark-results/vv-twigl-langenbuch)
+# GARNET sits +1.2 % (5 s), +3.3 % (20 s), +3.1 % (30 s) and +1.9-2.5 %
+# (40-60 s) above it, with a mesh uncertainty of 0.1-0.6 %. That ~3 % gap is
+# unexplained (QUANDRY is itself a 10 cm nodal solution; this is a secondary
+# transcription), so tests pin GARNET's own trace instead.
 POWER_REFERENCE_QUANDRY = {0.0: 1.000, 5.0: 1.114, 10.0: 1.313, 20.0: 1.669,
                            30.0: 1.340, 40.0: 0.793, 50.0: 0.494, 60.0: 0.379}
 

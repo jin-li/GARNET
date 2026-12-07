@@ -4,7 +4,7 @@ invariants.
 On a Cartesian grid of quads the unstructured FV must reproduce the
 structured Cartesian solver (same discretization, same mesh), and reflective
 boundaries must give k = k_inf regardless of geometry. The VVER-440 Gmsh-mesh
-validation lives in tests/validation/test_vver440.py.
+validation lives in tests/benchmarks/test_vver440.py.
 """
 
 import numpy as np
