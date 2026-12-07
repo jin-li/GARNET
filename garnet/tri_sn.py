@@ -4058,12 +4058,23 @@ class TriSNTransportSolver:
             self.xp.cuda.Stream.null.synchronize()
 
     def solve(self, tol_k: float = 1e-7, tol_source: float = 1e-6,
-              max_outer: int = 500, verbose: bool = False) -> SNResult:
+              max_outer: int = 500, verbose: bool = False, phi0=None) -> SNResult:
+        """k-eigenvalue solve. ``phi0`` (G, *grid.shape), optional: the
+        starting scalar flux (e.g. the previous coupling iterate's), in place
+        of the flat guess. Only the flux is warm-started -- k still starts at
+        1, so the first outer does real work on new cross sections (seeding k
+        as well can stop the power iteration before the flux responds; see
+        docs/coupling.md, "Warm starting")."""
         t0 = time.perf_counter()
         G, N = self.G, self.N
         sweeps0 = self._sweep_count
         self.t_groups = self.t_cmfd = self.t_power = 0.0   # component wall times
-        phi = [np.where(self._act_flat, 1.0, 0.0) for _ in range(G)]
+        if phi0 is None:
+            phi = [np.where(self._act_flat, 1.0, 0.0) for _ in range(G)]
+        else:
+            phi = [np.where(self._act_flat,
+                            np.asarray(asnumpy(phi0[g]), dtype=float).reshape(-1), 0.0)
+                   for g in range(G)]
         nsf = [self.nsf[g].reshape(-1) for g in range(G)]
         chi = [self.chi[g].reshape(-1) for g in range(G)]
         ss = [self.ss_self[g].reshape(-1) for g in range(G)]

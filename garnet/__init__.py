@@ -63,12 +63,22 @@ try:
                             TransientSDP3Solver, TransientSDPNSolver,
                             TransientSNSolver, TransientSPNSolver,
                             TransientSolver)
+    from .sn_stepper import SNTransientStepper
 except ModuleNotFoundError as exc:
     # Keep steady-state imports usable even if the transient helper module
     # is missing from a staged checkout. The transient path can be restored
     # separately without blocking CPU smoke tests.
     if exc.name != "garnet.multigroup":
         raise
+
+from .rollback import Checkpointable, RollbackController, StateCheckpointMixin, Steppable
+from .coupling_backends import (CellFieldMap, MooseExternalApp, PreciceAdapter,
+                                moose_reference_loop)
+from .steady_steppers import (ConductionStepper, ConductionTransientStepper, EigenStepper,
+                              SNEigenStepper)
+from .kinetics_stepper import KineticsStepper
+from .spn_stepper import SDPNTransientStepper
+from .diffusion_stepper import DiffusionTransientStepper
 
 __version__ = "0.1.0"
 
@@ -112,6 +122,22 @@ __all__ = [
     "TransientSDP3Solver",
     "TransientSPNSolver",
     "TransientSNSolver",
+    "SNTransientStepper",
+    "Checkpointable",
+    "Steppable",
+    "RollbackController",
+    "StateCheckpointMixin",
+    "SNEigenStepper",
+    "EigenStepper",
+    "ConductionTransientStepper",
+    "KineticsStepper",
+    "SDPNTransientStepper",
+    "DiffusionTransientStepper",
+    "ConductionStepper",
+    "CellFieldMap",
+    "PreciceAdapter",
+    "MooseExternalApp",
+    "moose_reference_loop",
     "TransientResult",
     "BDF",
     "BDF2",
