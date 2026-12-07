@@ -458,6 +458,8 @@ class TransientSolver:
     bc, device, dtype, linear_solver, symmetric_operator : as for
                  DiffusionEigenSolver (symmetric_operator=False needs a
                  non-symmetric linear_solver and the default group_operator).
+                 A :class:`garnet.mesh.MeshGrid` carries its own boundary
+                 classes, so ``bc`` is ignored on it.
     """
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
@@ -489,7 +491,9 @@ class TransientSolver:
         # committed by reading this scalar.
         self.step_source_weight = 0.0
         self.kinetics = kinetics
-        self.bc = bc
+        # A mesh grid classifies its own boundary faces; its operators and
+        # eigenvalue solver take bc=None as "the grid's boundary".
+        self.bc = None if getattr(grid, "geometry", None) == "mesh" else bc
         self.active = active
         self.mask_bc = mask_bc
         self.mix_material = mix_material

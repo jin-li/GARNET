@@ -44,6 +44,7 @@ from .linalg import (FGMRESWorkspace, bicgstab, fgmres, get_linear_solver,
                      gmres, neumann_preconditioner, pcg,
                      mix_source_history as _anderson_source)
 from .materials import Material
+from .mesh import Mesh, MeshGrid, MeshGroupOperator
 from .sp3 import SP3GroupOperator
 from .spn import (CongruentSDPNOperator, SDPNGroupOperator, _SDPN_C, _SDPN_G,
                   _SPN_C, _SPN_G, _congruence_available, _diag_similarity,
@@ -534,6 +535,8 @@ class _PowerIterationSolver:
         # isotropic source must carry the same per-cell metric factor
         # (None on Cartesian grids -- the source is used as-is).
         self._src_weight = getattr(self.ops[0], "rhs_weight", None)
+        weights = getattr(grid, "integration_weights", None)
+        self.integration_weights = None if weights is None else xp.asarray(weights, dtype=self.dtype)
         self.preconds = [neumann_preconditioner(op.apply, op.inv_diag,
                                                 int(precond_degree))
                          for op in self.ops]
@@ -704,6 +707,15 @@ class _PowerIterationSolver:
                 raise ValueError("wielandt_shift must be a positive, finite delta_k")
         elif multigroup_kwargs:
             raise ValueError("multigroup_kwargs applies only with wielandt_shift")
+        if (adjoint and getattr(self.grid, "geometry", None) == "mesh"
+                and not getattr(self, "_mesh_adjoint_verified", False)):
+            raise ValueError("mesh adjoints require a separately verified volume inner product")
+        # Grids with cell volumes (MeshGrid) integrate the fission source with
+        # them; the structured grids keep the plain cell sum.
+        weights = self.integration_weights
+        def integral(field):
+            return xp.sum(field if weights is None else weights * field)
+        norm_measure = self.grid.n_cells if weights is None else xp.sum(weights)
         synchronize(xp)
         t0 = time.perf_counter()
 
@@ -742,7 +754,7 @@ class _PowerIterationSolver:
             return kernels.group_accumulate(xp, out, batch["production_weights"], batch["phi"])
 
         fsrc = fission_source()
-        total = xp.sum(fsrc)
+        total = integral(fsrc)
         if float(total) <= 0:
             raise RuntimeError("initial fission source is zero")
         k = float(k_guess)
@@ -810,7 +822,7 @@ class _PowerIterationSolver:
                     batch["phi"][...] = xp.stack([self._phi(state[g], adjoint)
                                                   for g in range(G)])
                 fsrc_new = fission_source()
-                total_new = xp.sum(fsrc_new)
+                total_new = integral(fsrc_new)
                 k_new = 1.0 / (lam_s + (lam - lam_s) * float(total / total_new))
             else:
                 for g in range(G):
@@ -843,15 +855,15 @@ class _PowerIterationSolver:
                     inner_total += n_it
 
                 fsrc_new = fission_source()
-                total_new = xp.sum(fsrc_new)
+                total_new = integral(fsrc_new)
                 k_new = k * float(total_new / total)
 
             diff = fsrc_new / total_new - fsrc / total
-            src_err = float(xp.sqrt(xp.sum(diff * diff) / xp.sum((fsrc_new / total_new) ** 2)))
+            src_err = float(xp.sqrt(integral(diff * diff) / integral((fsrc_new / total_new) ** 2)))
             dk = abs(k_new - k)
 
             # Normalize so the mean fission source stays at 1 (avoids drift).
-            scale = self.grid.n_cells / total_new
+            scale = norm_measure / total_new
             for g in range(G):
                 state[g] *= scale
             if batch is not None:
@@ -907,10 +919,10 @@ class _PowerIterationSolver:
                 hist.append((fsrc_in, raw_fission_source))
                 if len(hist) > anderson_depth:
                     hist.pop(0)
-                fsrc = _anderson_source(hist, raw_fission_source, xp)
-                fsrc = fsrc * (self.grid.n_cells / float(xp.sum(fsrc)))
+                fsrc = _anderson_source(hist, raw_fission_source, xp, weights=weights)
+                fsrc = fsrc * (norm_measure / float(integral(fsrc)))
             prev_src_err = src_err
-            total = xp.sum(fsrc)
+            total = integral(fsrc)
 
         synchronize(xp)
         if shifted is not None:
@@ -1384,3 +1396,173 @@ class SP7EigenSolver(SPNEigenSolver):
     """Standard SP7 k-eigenvalue solver (4-moment block)."""
 
     _order = 3
+
+
+class _MeshSolverMixin:
+    """Mesh setup and explicit capability gates for the shared drivers."""
+
+    def __init__(self, mesh, materials, cell_material=None, *,
+                 boundary_conditions=None, bc=None, material_map=None, **kwargs):
+        face_df = kwargs.pop("face_df", None)
+        boundary_df = kwargs.pop("boundary_df", None)
+        if (face_df is not None or boundary_df is not None) and not isinstance(self, DiffusionEigenSolver):
+            raise ValueError("mesh moment discontinuity factors are unsupported; scalar DF is diffusion-only")
+        if kwargs.get("active") is not None or kwargs.get("hybrid_mask") is not None or kwargs.get("hybrid_confine", False):
+            raise ValueError("mesh active/hybrid masks are unsupported; classify exposed faces explicitly")
+        if kwargs.pop("df", None) is not None or kwargs.pop("bcf", None) is not None:
+            raise ValueError("mesh moment discontinuity factors are unsupported (DF-off only)")
+        if kwargs.get("spn_precondition", 0):
+            raise ValueError("mesh SPN companion preconditioning is not yet verified")
+        if boundary_conditions is not None and bc is not None:
+            raise ValueError("pass boundary_conditions or bc, not both")
+        specs = boundary_conditions if boundary_conditions is not None else bc
+        # A MeshGrid keeps its own non-orthogonal correction setting; a bare
+        # Mesh gives the plain two-point (TPFA) discretization.
+        if isinstance(mesh, MeshGrid):
+            grid = (mesh if specs is None else
+                    MeshGrid(mesh.mesh, specs, mesh.nonorthogonal_correction))
+        elif isinstance(mesh, Mesh):
+            grid = MeshGrid(mesh, "vacuum" if specs is None else specs,
+                            nonorthogonal_correction=False)
+        else:
+            raise TypeError("mesh solver expects a Mesh or MeshGrid")
+        if grid.nonorthogonal and not isinstance(self, DiffusionEigenSolver):
+            raise ValueError("the implicit non-orthogonal correction is diffusion-only; use "
+                             "MeshGrid(..., nonorthogonal_correction=False) for mesh "
+                             "moment solvers")
+        if cell_material is not None and material_map is not None:
+            raise ValueError("pass cell_material or material_map, not both")
+        mapping = cell_material if cell_material is not None else material_map
+        if mapping is not None:
+            mapping = np.asarray(mapping)
+            if mapping.size != grid.n_cells:
+                raise ValueError("cell_material must have one entry per mesh cell")
+            mapping = mapping.reshape(grid.shape)
+        if isinstance(self, SDPNEigenSolver):
+            coeffs = self._coeffs if self._coeffs is not None else _SDPN_C
+            if self._order not in coeffs:
+                raise ValueError(f"order must be one of {sorted(coeffs)}")
+            if kwargs.get("symmetrize") and _diag_similarity(coeffs[self._order]) is None:
+                raise ValueError("mesh symmetrizing congruence lacks integrated reaction/source weighting")
+        super().__init__(grid, materials, material_map=mapping,
+                         bc=grid.boundary_conditions, **kwargs)
+        if self._linsolve is pcg and any(not op.symmetric for op in self.ops):
+            raise ValueError("CG cannot solve a nonsymmetric mesh operator (unequal face factors "
+                             "or the non-orthogonal correction); use linear_solver='gmres' "
+                             "or 'bicgstab'")
+
+
+class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
+    """Integrated mesh diffusion; flux shape is ``(G, n_cells)``.
+
+    The mesh runs in the structured-solver framework: material maps, per-cell
+    blends (``mix_material``, ``mix_weight``: linear cross sections, harmonic
+    D), ``xs_update``, and the initial state of
+    :class:`garnet.transient.TransientSolver` (with
+    ``group_operator=MeshGroupOperator``).
+
+    ``face_df`` has shape ``(G,n_interior_faces,2)`` in face i/j order;
+    ``boundary_df`` has shape ``(G,n_boundary_faces)``. Both default to ones.
+    Factors are finite and positive. Unequal face factors require a
+    nonsymmetric solver; the default chooses BiCGSTAB, otherwise CG.
+    ``bcf`` (G, n_cells) multiplies the Robin coefficient of every boundary
+    face by its owner cell's value (the boundary factors of
+    :func:`garnet.sph.sph_bcf_correct`); it and ``boundary_df`` multiply.
+
+    A bare :class:`~garnet.mesh.Mesh` gives plain TPFA. A
+    :class:`~garnet.mesh.MeshGrid` keeps its non-orthogonal correction setting:
+    on a non-orthogonal mesh the implicit correction makes the operator
+    nonsymmetric, so pass ``linear_solver="gmres"``. The adjoint solves with
+    the exact transpose of every nonsymmetric operator. For steady solves
+    :class:`~garnet.mesh.UnstructuredDiffusionSolver` is the faster path
+    (lagged correction, CG).
+    """
+
+    def __init__(self, mesh, materials, cell_material=None, *, face_df=None,
+                 boundary_df=None, linear_solver=None, bcf=None, **kwargs):
+        from .mesh import _mesh_df
+        raw_mesh = mesh.mesh if isinstance(mesh, MeshGrid) else mesh
+        if not isinstance(raw_mesh, Mesh):
+            raise TypeError("mesh solver expects a Mesh or MeshGrid")
+        G = materials.n_groups if isinstance(materials, Material) else materials[0].n_groups
+        self.face_df = _mesh_df(face_df, (G, len(raw_mesh.faces), 2), "face_df")
+        self.boundary_df = _mesh_df(boundary_df, (G, len(raw_mesh.bfaces)), "boundary_df")
+        if bcf is not None:
+            bcf = np.asarray(asnumpy(bcf), dtype=float)
+            if bcf.shape != (G, raw_mesh.n_cells):
+                raise ValueError(f"bcf must be (G, n_cells) = {(G, raw_mesh.n_cells)}, "
+                                 f"got {np.shape(bcf)}")
+            if np.any(bcf < 0) or not np.all(np.isfinite(bcf)):
+                raise ValueError("bcf must be finite and non-negative")
+        self.bcf = bcf
+        nonsymmetric = np.any(self.face_df[..., 0] != self.face_df[..., 1])
+        if linear_solver is None:
+            linear_solver = "bicgstab" if nonsymmetric else "cg"
+        if nonsymmetric and get_linear_solver(linear_solver) is pcg:
+            raise ValueError("CG cannot solve a nonsymmetric mesh diffusion DF operator; use bicgstab or gmres")
+        super().__init__(mesh, materials, cell_material, linear_solver=linear_solver, **kwargs)
+        # TPFA adjoints solve the exact algebraic transpose. The volume weights
+        # are cell-diagonal and commute with the cell-local fission and
+        # scattering blocks, so the transposed source needs no extra weight.
+        self._mesh_adjoint_verified = True
+
+    def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
+        bcf = self.bcf
+        self._transpose_preconds = None
+        self.ops = [MeshGroupOperator(self.xp, grid, diffusion[g], removal[g], bc=bc,
+                                      symmetric=self.symmetric_operator,
+                                      face_df=self.face_df[g], boundary_df=self.boundary_df[g],
+                                      bcf=None if bcf is None else bcf[g])
+                    for g in range(self.n_groups)]
+
+    def _linear_components(self, g, adjoint):
+        op = self.ops[g]
+        if adjoint and not op.symmetric:
+            if getattr(self, "_transpose_preconds", None) is None:
+                self._transpose_preconds = [neumann_preconditioner(
+                    o.apply_transpose, o.inv_diag, self._precond_degree) for o in self.ops]
+            return op.apply_transpose, self._transpose_preconds[g]
+        return super()._linear_components(g, adjoint)
+
+
+class MeshSDPNEigenSolver(_MeshSolverMixin, SDPNEigenSolver):
+    """General integrated mesh SDPN using the existing coefficient tables.
+
+    ``order=1`` is SDP1, ``order=2`` SDP2 and ``order=3`` SDP3. The last
+    supports only the plain nonsymmetric path. Coupled Marshak vacuum is
+    selected by ``marshak_vacuum=True``; default scalar Robin is also available.
+    """
+
+    _moment_op_cls = MeshGroupOperator
+
+    def __init__(self, *args, order=1, **kwargs):
+        self._order = order
+        super().__init__(*args, **kwargs)
+
+
+class MeshSPNEigenSolver(MeshSDPNEigenSolver):
+    """General integrated mesh SPN: order 0/1/2/3 gives SP1/SP3/SP5/SP7."""
+
+    _coeffs = _SPN_C
+    _g_coeffs = _SPN_G
+
+
+class MeshSP1EigenSolver(MeshSPNEigenSolver):
+    """One-moment mesh SP1, equivalent to integrated mesh diffusion."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, order=0, **kwargs)
+
+
+class MeshSP3EigenSolver(MeshSPNEigenSolver):
+    """Mesh SP3 through the general order-1 SPN block (coupled Marshak ready)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, order=1, **kwargs)
+
+
+class MeshSDP1EigenSolver(MeshSDPNEigenSolver):
+    """Mesh SDP1 through the general order-1 SDPN block."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, order=1, **kwargs)
