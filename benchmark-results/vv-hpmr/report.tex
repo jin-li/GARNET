@@ -41,8 +41,9 @@ vendored 11-group library.
   core with an S$_N$ lattice form function reconstructs the 1890 pin powers to
   \prOutRms\pct{} RMS (worst \prOutMax\pct, peak pin \prOutPeak\pct) with the
   drums out and \prInRms\pct{} RMS (worst \prInMax\pct) with them in; no SPH.
-  On a drum state without symmetry (pin-resolved \emph{diffusion} reference)
-  mirrored or reversed pin maps fail by a wide margin.
+  On a drum state without symmetry (\code{asym1}, its own S$_N$ reference)
+  the reconstruction is \orAsymRms\pct{} RMS off, and mirrored or reversed pin
+  maps fail by a wide margin.
 \item \textbf{Per-group form functions with SPH.} Against the net-absorption
   S$_N$ reference the Kumar et al.\ workflow (fixed-$k$ fuel-zone SPH, not
   SPH-DF) reproduces the reference exactly
@@ -222,18 +223,33 @@ symmetry.
 
 State \code{asym1} (\code{HPMR\_DRUM\_STATES}): drum 1 inserted (0$^\circ$),
 drum 7 at 90$^\circ$, the other ten withdrawn; no mirror or rotation of the
-core maps it onto itself. No S$_N$ reference of it exists yet (planned on
-the GH200); the reference is the same pin-resolved refine-16 core solved by
-\emph{diffusion} with out-scatter transport-corrected pin data (library
-absorption, CPU, $k = \orAsymK$), vendored as
-\code{hpmr\_pin\_power\_reference("asym1", method="diffusion")}. It is a
-different model from the tested one (pins resolved, no form function) but
-not transport: at 0/180$^\circ$ it differs from S$_N$ by \orOutDiffRms\pct{}
-/ \orInDiffRms\pct{} RMS (worst \orOutDiffMax\pct{} / \orInDiffMax\pct), and
-the tested reconstruction is \orOutModelDiffRms\pct{} / \orInModelDiffRms\pct{}
-RMS off it. The bound is a regression against this reference, not an
-accuracy. Columns: pin RMS and worst pin error (\%) against S$_N$ at 180 and
-0$^\circ$, and against the diffusion reference for \code{asym1}:
+core maps it onto itself. Reference: the pin-resolved refine-16 S$_N$ solve
+of this state, the same core and solver as at 0/180$^\circ$ (library
+absorption, GH200 job 638296, 7 December 2026, $k = \orAsymK$;
+\code{hpmr\_pin\_power\_reference("asym1")}). The tested reconstruction is
+\orAsymRms\pct{} RMS off it (worst pin \orAsymMax\pct, worst assembly
+\orAsymAsm\pct). As at 0$^\circ$, the error comes from diffusion on assembly
+constants next to the inserted drum; the bound (measured $+10$\pct) pins it so
+that it cannot grow, not as an accuracy.
+
+Until 7 December the reference was the same pin-resolved core solved by
+\emph{diffusion} with transport-corrected pin data ($k = \orAsymKDiff$, kept as
+\code{method="diffusion"}). It differs from S$_N$ by \orOutDiffRms\pct{} /
+\orInDiffRms\pct{} / \orAsymDiffRms\pct{} RMS at 180$^\circ$ / 0$^\circ$ /
+\code{asym1} (worst \orOutDiffMax\pct{} / \orInDiffMax\pct{} /
+\orAsymDiffMax\pct, next to the inserted drums), and against it the tested
+reconstruction was \orAsymDiffModelRms\pct{} RMS off (worst
+\orAsymDiffModelMax\pct); its bounds measured agreement with another
+approximate model, not with transport.
+
+Columns: pin RMS and worst pin error (\%) against S$_N$ at 180$^\circ$,
+0$^\circ$ and \code{asym1}, against the diffusion reference for \code{asym1},
+and the worst ratio of the \code{asym1} S$_N$ errors to the test bounds
+(pin RMS, max, peak pin, assembly). The orientation defects exceed a bound by
+a factor 9.5 to 42; at 0/180$^\circ$ the mirrored sampling is invisible (the
+cores are mirror-symmetric). The form function's pin order reversed is not
+caught (1.01): the infinite-lattice form function is nearly symmetric, so this
+defect is almost a no-op.
 \tablefile{orient.tex}
 
 \section{Per-group form functions with SPH (Kumar et al.\ 2026)}\label{sec:kumar}
@@ -269,11 +285,28 @@ and pinned only so that it cannot grow. Hold-out and $f=1$ as RMS / max (\%):
 Deliberate defects, worst ratio of a checked quantity to its bound (the test
 requires $>3$ at one state at least):
 \tablefile{kumar_broken.tex}
-Not tested here: SPH-DF (the supported method; its boundary factors need the
-S$_N$ partial currents, which the stored flux does not give), interpolation
-between table angles (needs references at 22.5 and 45$^\circ$), and a
-mirrored node frame ($x\to-x$ is a symmetry of both states). All three wait
-for GH200 runs.
+\textbf{Orientation of the footprint path on \code{asym1}.} Form functions
+tabulated at 180$^\circ$ (its SPH-corrected node) applied to the \code{asym1}
+node built from the same zone constants, against the \code{asym1}
+net-absorption S$_N$ reference (job 638295, $k = \kaK$). The form functions,
+constants and SPH factors belong to another drum state and drum 1 is inserted,
+so the error (\kaRms\pct{} RMS) is that of the drums-in diffusion node next to
+a black arc: pinned, not an accuracy. What the check adds is the frame: at
+0/180$^\circ$ $x\to-x$ maps the core onto itself, here it moves the inserted
+drum to the other side, so mirrored footprints fail. Mirroring only when
+generating the form functions still passes, because the 180$^\circ$ state is
+mirror-symmetric:
+\tablefile{kumar_asym.tex}
+
+Not tested here: SPH-DF (the supported method) and interpolation between table
+angles. The S$_N$ references at 22.5 and 45$^\circ$ and SPH-DF tables at
+0/22.5/45/180$^\circ$ now exist (December 2026), but two findings are open
+(\code{benchmark-results/vv-common/REVIEW\_QUEUE.md}, ``Open investigations''):
+tables generated on the GH200 missed their own reference on x86 because of a
+round-off tie in the drum-sector zoning (fixed; x86 tables regenerated), and
+linearly interpolated SPH-DF tables gave a \emph{worse} $k$ than no equivalence
+(22.5$^\circ$ from 0/45: $-446$ against $+346$~pcm; 45$^\circ$ from 0/180:
+$-1238$ against $-510$~pcm).
 
 \section*{Caveats}
 \begin{itemize}

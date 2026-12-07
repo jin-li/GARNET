@@ -4,7 +4,8 @@
     OMP_NUM_THREADS=1 PYTHONPATH=../.. python run_cases.py [section ...]
 
 Sections (default: all): absorber ladder2d worth symmetry threed unstructured3d
-localrefine assembly powermap pinref orient kumar. Each writes data/<section>.json.
+localrefine assembly powermap pinref orient kumar kumarasym. Each writes
+data/<section>.json.
 
 The 2-group cross sections are the placeholder set of garnet.benchmarks.hpmr
 (behaviour, not absolute reactivity); the power-map section also uses the
@@ -376,12 +377,15 @@ def orient():
     """Reconstruction orientation on a drum state without symmetry (asym1).
 
     Model: the refine-4 flat-mix core with the S_N lattice form function of
-    pinref; reference: the pin-resolved refine-16 DIFFUSION solve (vendored,
-    hpmr_pin_power_reference(state, method="diffusion")), also at 0/180 where
-    it is compared with S_N. Defects: sampling at (-x, y), the pin vector
-    reversed, the pins reversed within each assembly, the form function's pin
-    order reversed. Mirrors test_hpmr_assembly_pin_power.py::
-    test_pin_powers_asymmetric_state and test_orientation_defects.
+    pinref; reference: the pin-resolved refine-16 S_N solve at every state
+    (hpmr_pin_power_reference(state), library absorption; asym1 from job
+    638296, 2026-12-07). The pin-resolved DIFFUSION solve (method="diffusion",
+    the asym1 reference until 2026-12-07) is kept as a second column and
+    compared with S_N. Defects: sampling at (-x, y), the pin vector reversed,
+    the pins reversed within each assembly, the form function's pin order
+    reversed, and the core flux of another drum state (all out). Mirrors
+    test_hpmr_assembly_pin_power.py::test_pin_powers_asymmetric_state and
+    test_orientation_defects_fail_on_the_asymmetric_state.
     """
     sys.path.insert(0, str(HERE.parents[1] / "tests" / "verification"))
     import test_hpmr_assembly_pin_power as tp
@@ -389,26 +393,56 @@ def orient():
     form, _ = tp._lattice_form_functions()
     names = ("rms", "max", "peak", "assembly")
     out = dict(bounds=dict(zip(names, tp.ASYM_BOUNDS)), states={})
+    core180, flux180 = tp._homogenized_core_flux(180.0)
     for state in ("180", "0", "asym1"):
         drums = (np.array(HPMR_DRUM_STATES[state]) if state in HPMR_DRUM_STATES
                  else float(state))
+        sn = hpmr_pin_power_reference(state if state in HPMR_DRUM_STATES else float(state))
         dref = hpmr_pin_power_reference(state, method="diffusion")
         with vv.Timer() as t:
             core, flux = tp._homogenized_core_flux(drums)
-        rec = dict(k_diffusion_ref=dref.k, seconds=t.s, models={})
-        refs = {"diffusion": dref}
-        if state != "asym1":
-            sn = hpmr_pin_power_reference(float(state))
-            refs["sn"] = sn
-            rec["diffusion_vs_sn"] = dict(zip(names, tp._pin_errors(dref.pin_power, sn)))
-        for rname, ref in refs.items():
-            for key, p in tp._orientation_variants(core, flux, form).items():
+        rec = dict(k_sn_ref=sn.k, k_diffusion_ref=dref.k, seconds=t.s, models={},
+                   diffusion_vs_sn=dict(zip(names, tp._pin_errors(dref.pin_power, sn))))
+        variants = tp._orientation_variants(core, flux, form)
+        if state == "asym1":
+            variants["other drum state"] = tp._reconstruct(core180, flux180, form)
+        for rname, ref in (("sn", sn), ("diffusion", dref)):
+            for key, p in variants.items():
                 rec["models"][f"{rname}:{key}"] = dict(zip(names, tp._pin_errors(p, ref)))
         out["states"][state] = rec
         print(f"  orient {state}: " + "; ".join(
-            f"{k} {100 * m['rms']:.2f}/{100 * m['max']:.1f}" for k, m in rec["models"].items()),
-            flush=True)
+            f"{k} {100 * m['rms']:.2f}/{100 * m['max']:.1f}" for k, m in rec["models"].items()
+            if k.startswith("sn:")), flush=True)
     save("orient", out)
+
+
+def kumarasym():
+    """Kumar footprint path on asym1: 180-deg form functions applied to the
+    asym1 node, against the asym1 net S_N reference (job 638295), with the
+    mirrored-frame and wrong-state defects of
+    test_kumar_mirrored_footprints_fail_on_the_asymmetric_state."""
+    sys.path.insert(0, str(HERE.parents[1] / "tests" / "verification"))
+    import test_hpmr_assembly_pin_power as tp
+    from garnet.benchmarks.hpmr_core_pins import hpmr_pin_power_reference
+    from garnet.pin_power import group_form_functions, reconstruct_group_form_functions
+    ref = hpmr_pin_power_reference("asym1", absorption="net")
+    with vv.Timer() as t:
+        s = tp._kumar_state(180.0)
+        cases = {"model": tp._kumar_asym_pins(s),
+                 "mirrored at application": tp._kumar_asym_pins(s, mirror_application=True),
+                 "mirrored at generation and application":
+                     tp._kumar_asym_pins(s, mirror_generation=True, mirror_application=True),
+                 "mirrored at generation only": tp._kumar_asym_pins(s, mirror_generation=True)}
+        f = group_form_functions(s["ref"].pin_rate_g, s["zone_of_pin"], s["table"], s["phi"])
+        cases["node flux of the all-out state"] = reconstruct_group_form_functions(
+            f, s["zone_of_pin"], s["table"], s["phi"])
+    names = ("rms", "max", "assembly")
+    out = dict(k_ref=ref.k, bounds=dict(zip(names, tp.KUMAR_ASYM_BOUNDS)), seconds=t.s,
+               cases={k: dict(zip(names, tp._asym_errors(p, ref))) for k, p in cases.items()})
+    for k, m in out["cases"].items():
+        print(f"  kumarasym {k}: {100 * m['rms']:.2f} / {100 * m['max']:.1f} / "
+              f"{100 * m['assembly']:.2f}", flush=True)
+    save("kumarasym", out)
 
 
 def kumar():
@@ -439,7 +473,8 @@ def kumar():
 
 SECTIONS = dict(absorber=absorber, ladder2d=ladder2d, worth=worth, symmetry=symmetry, threed=threed,
                 unstructured3d=unstructured3d, localrefine=localrefine, assembly=assembly,
-                powermap=powermap, pinref=pinref, orient=orient, kumar=kumar)
+                powermap=powermap, pinref=pinref, orient=orient, kumar=kumar,
+                kumarasym=kumarasym)
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or SECTIONS:

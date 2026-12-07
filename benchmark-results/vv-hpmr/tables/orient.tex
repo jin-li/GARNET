@@ -1,14 +1,15 @@
 {\footnotesize
-\begin{tabular}{|l|r|r|r|r|r|r|}
+\begin{tabular}{|l|r|r|r|r|r|r|r|r|r|}
 \hline
-pin map & RMS & max & RMS & max & RMS & max \\
+pin map & RMS & max & RMS & max & RMS & max & RMS & max & /bound \\
 \hline
-reconstruction (tested) & 3.6 & 14 & 18.0 & 120 & 7.0 & 23 \\
-sampled at $(-x, y)$ & 3.6 & 14 & 18.0 & 120 & 37.1 & 268 \\
-pin vector reversed & 6.2 & 35 & 23.3 & 134 & 37.7 & 268 \\
-pins reversed in each assembly & 15.6 & 68 & 60.9 & 369 & 20.9 & 141 \\
-form function's pin order reversed & 4.6 & 16 & 18.5 & 120 & 7.6 & 24 \\
-test bound (asym1) &  &  &  &  & 7.7 & 26 \\
+reconstruction (tested) & 3.6 & 14 & 18.0 & 120 & 6.8 & 133 & 7.0 & 23 & 0.91 \\
+sampled at $(-x, y)$ & 3.6 & 14 & 18.0 & 120 & 48.7 & 656 & 37.1 & 268 & 9.52 \\
+pin vector reversed & 6.2 & 35 & 23.3 & 134 & 49.2 & 656 & 37.7 & 268 & 9.55 \\
+pins reversed in each assembly & 15.6 & 68 & 60.9 & 369 & 25.6 & 379 & 20.9 & 141 & 42.48 \\
+form function's pin order reversed & 4.6 & 16 & 18.5 & 120 & 7.6 & 133 & 7.6 & 24 & 1.01 \\
+core flux of the all-out state & -- & -- & -- & -- & 37.1 & 567 & 25.7 & 225 & 8.26 \\
+test bound (asym1, S$_N$) &  &  &  &  & 7.5 & 147 &  &  & 1 \\
 \hline
 \end{tabular}
 }

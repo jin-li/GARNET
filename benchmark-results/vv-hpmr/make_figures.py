@@ -18,7 +18,7 @@ from vvtools import plt  # noqa: E402
 R = vv.Report(__file__)
 J = {n: R.load_json(f"{n}.json") for n in ("absorber", "ladder2d", "worth", "symmetry", "threed",
                                            "unstructured3d", "localrefine", "assembly", "powermap",
-                                           "pinref", "orient", "kumar")
+                                           "pinref", "orient", "kumar", "kumarasym")
      if (R.data / f"{n}.json").exists()}
 COL = {"raster": vv.C["blue"], "polar": vv.C["red"], "smeared": vv.C["green"]}
 
@@ -314,28 +314,36 @@ if "orient" in J:
     labels = {"model": "reconstruction (tested)", "mirrored sampling": "sampled at $(-x, y)$",
               "pin vector reversed": "pin vector reversed",
               "pins reversed within assemblies": "pins reversed in each assembly",
-              "form pin order reversed": "form function's pin order reversed"}
+              "form pin order reversed": "form function's pin order reversed",
+              "other drum state": "core flux of the all-out state"}
+    b = O["bounds"]
     rows = []
     for key, lab in labels.items():
         row = [lab]
-        for st, rn in (("180", "sn"), ("0", "sn"), ("asym1", "diffusion")):
-            m = O["states"][st]["models"][f"{rn}:{key}"]
-            row += [f"{100 * m['rms']:.1f}", f"{100 * m['max']:.0f}"]
+        for st, rn in (("180", "sn"), ("0", "sn"), ("asym1", "sn"), ("asym1", "diffusion")):
+            m = O["states"][st]["models"].get(f"{rn}:{key}")
+            row += [f"{100 * m['rms']:.1f}", f"{100 * m['max']:.0f}"] if m else ["--", "--"]
+        m = O["states"]["asym1"]["models"].get(f"sn:{key}")
+        row.append(f"{max(m[n] / b[n] for n in b):.2f}" if m else "--")
         rows.append(row)
-    b = O["bounds"]
-    rows.append(["test bound (asym1)", "", "", "", "", f"{100 * b['rms']:.1f}", f"{100 * b['max']:.0f}"])
-    R.table("orient.tex", "|l|r|r|r|r|r|r|",
-            ["pin map", "RMS", "max", "RMS", "max", "RMS", "max"], rows, size="\\footnotesize")
-    for st, tag in (("180", "Out"), ("0", "In")):
+    rows.append(["test bound (asym1, S$_N$)", "", "", "", "", f"{100 * b['rms']:.1f}", f"{100 * b['max']:.0f}",
+                 "", "", "1"])
+    R.table("orient.tex", "|l|r|r|r|r|r|r|r|r|r|",
+            ["pin map", "RMS", "max", "RMS", "max", "RMS", "max", "RMS", "max", "/bound"], rows,
+            size="\\footnotesize")
+    for st, tag in (("180", "Out"), ("0", "In"), ("asym1", "Asym")):
         m = O["states"][st]["diffusion_vs_sn"]
         R.number(f"or{tag}DiffRms", f"{100 * m['rms']:.1f}")
         R.number(f"or{tag}DiffMax", f"{100 * m['max']:.0f}")
-        m = O["states"][st]["models"]["diffusion:model"]
-        R.number(f"or{tag}ModelDiffRms", f"{100 * m['rms']:.1f}")
-    m = O["states"]["asym1"]["models"]["diffusion:model"]
-    R.number("orAsymRms", f"{100 * m['rms']:.1f}")
+    m = O["states"]["asym1"]["models"]["sn:model"]
+    R.number("orAsymRms", f"{100 * m['rms']:.2f}")
     R.number("orAsymMax", f"{100 * m['max']:.0f}")
-    R.number("orAsymK", f"{O['states']['asym1']['k_diffusion_ref']:.5f}")
+    R.number("orAsymAsm", f"{100 * m['assembly']:.1f}")
+    m = O["states"]["asym1"]["models"]["diffusion:model"]
+    R.number("orAsymDiffModelRms", f"{100 * m['rms']:.2f}")
+    R.number("orAsymDiffModelMax", f"{100 * m['max']:.1f}")
+    R.number("orAsymK", f"{O['states']['asym1']['k_sn_ref']:.5f}")
+    R.number("orAsymKDiff", f"{O['states']['asym1']['k_diffusion_ref']:.5f}")
 
 # ---------------------------------------------------------------- Kumar form functions + SPH
 if "kumar" in J:
@@ -360,6 +368,26 @@ if "kumar" in J:
         rows.append([b] + [f"{K['angles'][a]['broken'][b][0]:.1f}" for a in ("180", "0")])
     R.table("kumar_broken.tex", "|l|r|r|", ["defect", "worst ratio, out", "worst ratio, in"],
             rows, size="\\footnotesize")
+
+# ---------------------------------------------------------------- Kumar path on asym1
+if "kumarasym" in J:
+    KA = J["kumarasym"]
+    b = KA["bounds"]
+    labs = {"model": "180$^\\circ$ form functions on the asym1 node (tested)",
+            "mirrored at application": "footprints at $(-x, y)$ when applying",
+            "mirrored at generation and application": "footprints at $(-x, y)$ in both steps",
+            "mirrored at generation only": "footprints at $(-x, y)$ when generating only",
+            "node flux of the all-out state": "node flux of the all-out state"}
+    rows = [[lab, f"{100 * KA['cases'][k]['rms']:.2f}", f"{100 * KA['cases'][k]['max']:.0f}",
+             f"{100 * KA['cases'][k]['assembly']:.1f}",
+             f"{max(KA['cases'][k][n] / b[n] for n in b):.2f}"] for k, lab in labs.items()]
+    rows.append(["test bound", f"{100 * b['rms']:.2f}", f"{100 * b['max']:.0f}",
+                 f"{100 * b['assembly']:.1f}", "1"])
+    R.table("kumar_asym.tex", "|l|r|r|r|r|", ["pin map", "pin RMS (\\%)", "pin max (\\%)",
+                                             "assembly max (\\%)", "/bound"], rows,
+            size="\\footnotesize")
+    R.number("kaRms", f"{100 * KA['cases']['model']['rms']:.2f}")
+    R.number("kaK", f"{KA['k_ref']:.5f}")
 
 prov = J["ladder2d"]["provenance"]
 R.number("runDate", prov["date"][:10])
