@@ -64,6 +64,8 @@ for r in D["hpmr_suite"]:
     rows.append([esc(r["file"]), r["host"], r["timestamp"][:16].replace("T", " "), st])
 rows.append(["data/hpmr-20261204/junit.xml (job 11858160)", "cn014 (merlin7 CPU)", "2026-12-04 15:42",
              "passed (6/6)"])
+rows.append(["data/hpmr-gh200-20261207/junit.xml (job 639457)", "GH200 (gmerlin7)", "2026-12-07 10:30",
+             "passed (6/6)"])
 R.table("hpmr_suite.tex", "|l|l|l|l|", ["record", "node", "date", "test\\_coupled\\_precice"], rows)
 
 a = D["archived_sn_steady"]
@@ -219,6 +221,45 @@ h, lab = axs[0, 0].get_legend_handles_labels()
 fig.legend(h, lab, loc="lower center", ncol=3, fontsize=7.5, bbox_to_anchor=(0.5, -0.04))
 fig.tight_layout(rect=(0, 0.03, 1, 1))
 R.save_fig(fig, "hpmr_convergence")
+
+# ------------------------------------------------------------------ HP-MR on a GH200 (2026-12-07)
+# Copied from results/precice-hpmr-gh200/ (gmerlin7, job 639457, envs/precice-aarch64,
+# preCICE 3.5.0 from source, CuPy 13.6; participants and internal driver on device "auto").
+HG = R.data / "hpmr-gh200-20261207"
+gj = HG.joinpath("junit.xml").read_text()
+gsuite = dict(re.findall(r'(\w+)="([^"]*)"', re.search(r"<testsuite ([^>]*)>", gj).group(1)))
+gcases = [dict(name=n, seconds=float(t), status="passed" if body in ("/>", "") else
+               ("skipped" if "<skipped" in body else "failed"))
+          for n, t, body in re.findall(r'<testcase classname="[^"]*" name="([^"]+)" time="([^"]+)"\s*(/>|>.*?</testcase>)',
+                                       gj, re.S)]
+assert len(gcases) == 6 and all(c["status"] == "passed" for c in gcases), gcases
+gprops = dict(re.findall(r'<property name="([^"]+)" value="([^"]*)"', gj))
+G = {}
+for key, label, d, *_ in RUNS:
+    n, t = read_csv(HG / d / "neutronics.csv"), read_csv(HG / d / "thermal.csv")
+    G[key] = dict(n=n, k=np.array([float(r["k_eff"]) for r in n]),
+                  tmax=np.array([float(r["T_max"]) for r in t]),
+                  step_s=float(np.median([float(r["seconds"]) for r in n])))
+rows = [["record", "data/hpmr-20261204 (job 11858160)", "data/hpmr-gh200-20261207 (job 639457)"],
+        ["node", f"{suite['hostname']} (merlin7 CPU)", f"{gsuite['hostname']} (GH200)"],
+        ["tests passed / pytest time (s)", f"{len(cases)}/{len(cases)} / {float(suite['time']):.0f}",
+         f"{len(gcases)}/{len(gcases)} / {float(gsuite['time']):.0f}"]]
+for key, label, *_ in RUNS:
+    t_, g_ = T[key], G[key]
+    rows.append([f"{label}: iterations", f"{len(t_['k'])}", f"{len(g_['k'])}"])
+    rows.append([f"{label}: final $k$, $|k_{{\\rm GH200}}-k_{{\\rm CPU}}|$", f"{t_['k'][-1]:.12f}",
+                 f"{g_['k'][-1]:.12f} ({vv.e(abs(g_['k'][-1] - t_['k'][-1]), 1) if g_['k'][-1] != t_['k'][-1] else '0'})"])
+    rows.append([f"{label}: neutronics step (s, median)", f"{t_['step_s']:.3f}", f"{g_['step_s']:.3f}"])
+rows.append(["lockstep 2-D / 3-D: max $|\\Delta k|$ preCICE vs internal",
+             "$<10^{-10}$ (asserted)", f"{gprops['lockstep_2d_max_dk']} / {gprops['lockstep_3d_max_dk']}"])
+rows.append(["lockstep 2-D / 3-D: max $|\\Delta T_{\\max}|$ (K, in)", "--",
+             f"{gprops['lockstep_2d_max_dTmax_in_K']} / {gprops['lockstep_3d_max_dTmax_in_K']}"])
+R.table("hpmr_gh200.tex", "|p{0.42\\textwidth}|r|r|", ["", "merlin7 CPU", "GH200"], rows, size="\\small")
+R.number("ghPassed", f"{sum(c['status'] == 'passed' for c in gcases)}/{len(gcases)}")
+R.number("ghTotal", f"{float(gsuite['time']):.0f}")
+R.number("ghHost", gsuite["hostname"])
+R.number("ghDkCpu", vv.e(max(abs(G[k]["k"][-1] - T[k]["k"][-1]) for k in G) or 1e-16, 1))
+R.number("ghLockDk", f"{max(float(gprops['lockstep_2d_max_dk']), float(gprops['lockstep_3d_max_dk'])):.1e}")
 
 R.number("nSnPassed", D["sn_runs"][0]["log"]["passed"])
 R.number("runDate", D["provenance"]["date"][:10])

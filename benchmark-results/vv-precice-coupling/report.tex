@@ -35,11 +35,15 @@
   takes \hpmrIqn{}. IQN-ILS and constant relaxation end on the same $k$ to all
   12 printed decimals. The data crossing preCICE is bit-exact at every
   iteration of all three runs. These numbers match \code{docs/coupling.md}.
-  The lockstep value $5\times10^{-13}$ quoted there is not in the record: the
-  test does not write the internal $k$ history. The record shows only that
-  $\max|\Delta k|<10^{-10}$ held.
-\item The HP-MR record is from a CPU node. This test has not yet run through
-  preCICE on a GH200: the stored GH200 suite runs skipped it.
+  The lockstep value $5\times10^{-13}$ quoted there is not in this record
+  (the test of 4 December did not yet write the internal $k$ history).
+\item \textbf{HP-MR diffusion on a GH200} (7~December 2026): \ghPassed{} in
+  \ghTotal~s on \ghHost{} (job 639457, \code{envs/precice-aarch64}, preCICE
+  3.5.0 built from source, CuPy 13.6; \code{data/hpmr-gh200-20261207/}). Same
+  iteration counts as on the CPU; final $k$ within \ghDkCpu{} of the CPU run.
+  The test now writes both couplings' histories (\code{lockstep.csv}): max
+  $|\Delta k|$ between preCICE and the internal coupling \ghLockDk{}
+  (Section~\ref{sec:gh200}).
 \item $^\dagger$ The S$_N$ preCICE tests and \code{examples/precice\_sn} exist
   on branch \code{time-rollback-coupling}, not on \code{main}; the records were
   produced from a frozen copy of that branch.
@@ -125,6 +129,20 @@ unrecorded value. The ``6 iterations vs 33'' now says that 33 is the
 constant-relaxation count, not the Anderson count. A paragraph citing this
 record was added below the table.
 
+\subsection*{GH200 run (7 December 2026)}\label{sec:gh200}
+
+The same test on one GH200 with the aarch64 preCICE environment. The
+participants and the internal driver use device \code{auto}, so they solve on
+the GPU when CuPy finds one; the log does not print the device. The staged
+tree was HEAD 07391bf plus uncommitted docstring and record edits that do not
+touch the coupling path (its \code{PROVENANCE.txt}). Since 4 December the test
+writes both couplings' per-iteration $k$ and $T_{\max}$ (\code{lockstep.csv})
+and compares $T_{\max}$ values, not only array shapes.
+
+\begin{center}
+\tablefile{hpmr_gh200.tex}
+\end{center}
+
 \subsection*{All records of \code{test\_coupled\_precice}}
 
 \tablefile{hpmr_suite.tex}
@@ -134,15 +152,13 @@ record was added below the table.
 \begin{itemize}
 \item \textbf{HP-MR preCICE test: recorded (resolved).} 6/6 passed on
   merlin7 cn014 (job 11858160). The iteration counts in
-  \code{docs/coupling.md} (33 and 6) now trace to this record. Still open:
-  (i)~no GH200 preCICE run of this test (\code{envs/precice-aarch64}); the GH200
-  full-suite runs skip it. (ii)~The lockstep test does not store the internal
-  $k$ history, so the measured $\max|\Delta k|$ (quoted as
-  $5\times10^{-13}$ in \code{docs/coupling.md}) is not reproducible from a
-  record. Writing it next to the traces would close this. (iii)~In
-  \code{test\_lockstep\_with\_the\_internal\_driver} the $T_{\max}$ check
-  compares only array shapes (neutronics-read against thermal-written $T$), so
-  it adds no numerical check.
+  \code{docs/coupling.md} (33 and 6) now trace to this record. Closed on
+  7 December: (i)~the GH200 run (job 639457, \ghPassed{}); (ii)~the lockstep
+  test writes the internal $k$ history (\code{lockstep.csv}), and the GH200
+  record gives $\max|\Delta k|$ = \ghLockDk{}, matching the
+  $5\times10^{-13}$ of \code{docs/coupling.md}; (iii)~the $T_{\max}$ check
+  compares values per iteration to $10^{-6}$~K (measured
+  $\le 4.9\times10^{-10}$~K).
 \item \textbf{Record copy.} \code{data/hpmr-20261204/} holds the JUnit file, the
   pytest and done logs, \code{PROVENANCE.txt}, and for each of the three
   participant runs the two CSV traces, the preCICE iteration and convergence logs
