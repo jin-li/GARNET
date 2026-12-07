@@ -137,7 +137,7 @@ def test_dense_multigroup_eigenpencil_and_full_residual(family, solver_cls, ande
     assert np.linalg.norm(residual)/np.linalg.norm(A@state) < 2e-9
     ref = vecs[:,index].real
     np.testing.assert_allclose(state/state[0], ref/ref[0], rtol=2e-8, atol=2e-9)
-    fission = sum(mats[m].nu_sigma_f[g]*result.flux[g,n,0,0]*mesh.area[n]
+    fission = sum(mats[m].nu_sigma_f[g]*result.flux[g,n]*mesh.area[n]
                   for g in range(2) for n,m in enumerate(cm))
     assert abs(fission/mesh.area.sum()-1) < 2e-12
 
@@ -169,8 +169,10 @@ def test_uniform_cartesian_operator_and_eigenvalue_agreement(family, order, boun
     cart = type("OrderSolver", (cart_cls,), {"_order":order})(Grid((n,1,1),(n*width,height,1)),materials(),
           material_map=np.array([0,1,0]).reshape(n,1,1),bc=(boundary,"reflective","reflective"),**kw)
     u = np.arange((order+1)*n,dtype=float).reshape((order+1,n,1,1))*.13+.5
+    # Mesh fields are per-cell vectors; the Cartesian pencil keeps (n,1,1).
     for a,b in zip(m.ops,cart.ops):
-        np.testing.assert_allclose(a.apply(u),width*height*b.apply(u),rtol=2e-13,atol=2e-13)
+        np.testing.assert_allclose(a.apply(u.reshape(order+1,n)),
+                                   width*height*b.apply(u).reshape(order+1,n),rtol=2e-13,atol=2e-13)
     mr, cr = [s.solve(tol_k=1e-9,tol_source=1e-8) for s in (m,cart)]
     assert mr.converged and cr.converged
     assert abs(mr.k_eff-cr.k_eff) < 2e-8
@@ -217,9 +219,15 @@ def test_unsupported_capabilities_rejected(kwargs,match):
 
 
 def test_adjoint_and_invalid_geometry_rejected():
+    # TPFA diffusion adjoints solve the exact transpose (same k); unverified
+    # mesh moment adjoints remain rejected.
     solver = MeshDiffusionEigenSolver(rectangles(),materials(),[0,1],device="cpu")
+    forward = solver.solve(tol_k=1e-12,tol_source=1e-11)
+    adjoint = solver.solve(adjoint=True,tol_k=1e-12,tol_source=1e-11)
+    assert adjoint.k_eff == pytest.approx(forward.k_eff, abs=1e-10)
+    moments = MeshSP3EigenSolver(rectangles(),materials(),[0,1],device="cpu")
     with pytest.raises(ValueError,match="adjoints"):
-        solver.solve(adjoint=True)
+        moments.solve(adjoint=True)
     mesh = rectangles()
     mesh.face_distances[0,0] = 0
     with pytest.raises(ValueError,match="face_distances"):
@@ -266,7 +274,7 @@ def test_unequal_three_dimensional_multigroup_pencil_and_scalar_flux(family,solv
     assert np.linalg.norm(A@state-F@state/result.k_eff)/np.linalg.norm(A@state) < 2e-9
     reference = vecs[:,index].real.reshape((2,-1,2))
     phi = reference[:,0] if family == "diffusion" else reference[:,0]-2/3*reference[:,1]
-    np.testing.assert_allclose(result.flux.reshape(2,2)/result.flux[0,0,0,0],
+    np.testing.assert_allclose(result.flux.reshape(2,2)/result.flux[0,0],
                                phi/phi[0,0],rtol=2e-8,atol=2e-9)
     # Full source balance after projection back to scalar flux: F contains the
     # physical scalar fission density and reaction rows are integrated once.

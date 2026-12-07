@@ -13,7 +13,7 @@ from .stencil import face_alpha
 class CorrectedMeshMomentOperator:
     """Coupled gradient reconstruction and homogeneous Marshak trace elimination.
 
-    Unknowns have shape ``(2, n_cells, 1, 1)``. Geometry and scalar material
+    Unknowns have shape ``(2, n_cells)``. Geometry and scalar material
     coefficients define a fixed linear stencil; no angular transport data are
     inferred. This stencil is generally nonsymmetric and requires GMRES.
     """

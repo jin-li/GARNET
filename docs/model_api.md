@@ -67,6 +67,38 @@ bottom first, and reports their number in `n_planes`; a 2-D file has
 They also reject incomplete fission data, such as a positive `nuFission`
 without a `FissionSpectrum`.
 
+`sigma_s_moments` (optional, shape `(L+1, G, G)`, `[l][g_from][g_to]`) carries
+the Legendre scattering moments P0…PL without the `(2l+1)` factor; moment 0
+must equal `sigma_s`. `read_material` fills it from a Griffin ISOXML library,
+which stores the TRUE total cross section in `Total` (Σa + ΣP0 out-scatter),
+not a transport cross section, so its `diffusion = 1/(3 Total)` carries no
+transport correction. Two ways to use the moments:
+
+- `TriSNTransportSolver(..., scattering_order=L)` scatters anisotropically up to
+  order `L` (2-D, both sweep engines).
+- `transport_corrected(material, method)` returns isotropic data with
+  Σtr = Σt − c, `D = 1/(3Σtr)` and the within-group P0 reduced by `c`, where
+  `c = Σ_g' Σs1(g→g')` (`"outscatter"`, the default) or `Σs1(g→g)`
+  (`"diagonal"`). The balance (removal, transfers, absorption, fission) is
+  unchanged. A within-group P0 that would go negative is clipped at zero with a
+  `RuntimeWarning`; the HP-MR YH moderator needs this in group 8 under
+  `"outscatter"`.
+
+`blend_materials` blends the moments linearly, and a constituent without them
+counts as isotropic. SPH scaling multiplies them by the factor like every other
+cross section.
+
+Every GARNET solver removes `Σa + Σ_{g'≠g} Σs(g→g')` from a group
+(`Material.removal`), while a transport code given the total and the P0 matrix
+removes `Σt − Σs(g→g)`. They agree only when `Σa + Σ_g' Σs0(g→g') = Σt`. A
+library whose scattering matrix counts (n,2n) with its multiplicity and whose
+total counts it once breaks this. The HP-MR library does so for Be, by 0.0146
+/cm in the fastest group, and with its stored absorption GARNET loses the
+(n,2n) gain. `net_absorption(material)` sets `Σa = Σt − Σ_g' Σs0(g→g')`,
+which can be negative. `Material` accepts a negative absorption while the
+removal stays positive in every group. Use it only on data whose `sigma_t` is
+the true total.
+
 Use `fuel.replace(sigma_a=fuel.sigma_a * 1.01)` to change selected constants.
 It returns a validated copy, retains the other fields (including
 `kappa_fission`), and copies array data so the original material is independent.
@@ -511,6 +543,20 @@ per-cell `cell_volume` array to `flux_weighted_homogenize` and to
 `region_average`, the coarse-solve region average. On r-z grids that array is
 `grid.cell_volumes`. The default of 1 is correct only on a uniform grid.
 
+`sph_correct` takes `normalization="flux-volume"` (default; needs
+`region_volume`, the third return of `flux_weighted_homogenize`) for reflective
+generation geometries, or `normalization="none"` with `k_ref` for
+vacuum-bounded ones. `sph_regions` restricts the correction to a subset of
+regions, such as the fuel. `SphResult.converged` is `residual <= tol`,
+measured at the returned factors. For transients, pass the kinetics through
+`sph_kinetics(kinetics, sph_result.factors)`, which returns per-material
+speeds `v / mu`; the user guide has a complete generation example.
+`apply_sph_factors(materials, factors)` applies tabulated factors to
+tabulated zone materials of another state. Per-group pin form functions
+(Kumar et al. 2026) are in `garnet.pin_power`: `pin_footprints`,
+`footprint_flux`, `group_form_functions` and
+`reconstruct_group_form_functions`.
+
 ### Thermal coupling
 
 Thermal data and analytic feedback can be keyed by material names instead of
@@ -604,6 +650,125 @@ the absorber blend in those layers. The report's neutron balance accounts for th
 absorber. This reproduces `garnet.benchmarks.build_hpmr2d`'s polar drum model
 exactly; see `examples/hpmr_hexlattice.py`, which builds the full HP-MR
 microreactor — 55 assemblies and 12 drums — and sweeps the worth curve.
+
+### Refining the drum band (`build_mesh`)
+
+A 1 cm absorber arc needs drum cells of about 2 cm or less before the model is
+smooth in drum angle, but the rest of the core does not. `build_mesh` keeps the
+raster of `build()` everywhere and splits every cell in the band the arcs sweep
+into `4**levels` sub-triangles, for all rotations at once:
+
+```python
+problem = lat.build_mesh(levels=1)            # drums at refine * 2, rest at refine
+mats, cells = problem.solver_materials()      # per-cell blend of the volume-mixed arc
+result = garnet.UnstructuredDiffusionSolver(problem.mesh, mats, cells).solve()
+```
+
+It returns a `garnet.TriMeshProblem` for `UnstructuredDiffusionSolver`. Its
+coarse-to-fine interfaces are conservative hanging nodes. The arc stays
+volume-mixed at its exact area fraction (`absorber="centroid"` paints whole
+cells instead), and `levels=0` reproduces the raster solve exactly. The mesh is
+2-D, vacuum-bounded and needs at least one drum. `refine_drum_band` is the
+underlying function for any raster and list of drum specs
+(`lat.drum_specs()`); `garnet.benchmarks.hpmr.hpmr_locally_refined_problem`
+is the HP-MR case.
+
+### Equivalence zones and SPH-DF for drum cores
+
+Assembly-level SPH on a vacuum-bounded drum core reproduces `k` and every
+zone's rate at every drum angle with **SPH plus boundary discontinuity
+factors** (`sph_bcf_correct`, Labouré et al. 2019) on the zones of
+`garnet.equivalence`:
+
+- one zone per hex site;
+- every non-fuel hex on the vacuum boundary split into an inner zone and an
+  outer zone, the outer one being the first row of node cells;
+- each drum hex a core plus `n` ring sectors fixed in space;
+- each drum's outer layer kept free of absorber.
+
+The arc moves through the sectors as the drum turns, so the zone constants
+change continuously with angle. No boundary zone holds absorber, which is what
+keeps SPH-DF solvable at every angle.
+
+```python
+from garnet import (SphDfNode, drum_core_zones, flux_weighted_homogenize,
+                    inherit_zones, sph_bcf_correct)
+from garnet.pin_power import tri_cell_centroids
+
+node_model = lat.build()                     # or lat.build_mesh(levels=1)
+zones, cells, boundary, drums = drum_core_zones(lat, node_model, n_sectors=8)
+
+# Reference: a nested finer raster (refine an integer multiple), e.g. an S_N solve.
+fine = lat_fine.build()
+ref_zones = inherit_zones(zones, cells, tri_cell_centroids(fine.raster),
+                          fine.active.shape, fine.active, fine.mix_material,
+                          absorber_ids=[d["absorber_id"] for d in drums])
+hm, ref_flux, ref_vol = flux_weighted_homogenize(
+    ref.flux_numpy, fine.materials, fine.material_map, ref_zones.region_map,
+    cell_volume=fine.grid.cell_volume, mix_material=fine.mix_material,
+    mix_weight=fine.mix_weight, mix_region_map=ref_zones.mix_region_map)
+# J_ref: (B, G) reference outgoing current of each boundary zone, e.g.
+# garnet.equivalence.reference_boundary_currents(sn_solver, sn_result, ref_zones, boundary)
+
+node = SphDfNode.raster(zones, boundary, node_model.grid, node_model.active,
+                        node_model.mix_weight, node_model.mask_bc)
+# or SphDfNode.mesh(zones, boundary, problem) for a drum-band mesh
+out = sph_bcf_correct(hm, ref_flux, J_ref, node, region_volume=ref_vol)
+# out.corrected_materials, out.factors (SPH), out.bcf (boundary factors per zone, group)
+```
+
+- **Containment transfer.** `inherit_zones` gives every reference cell the zone
+  of the node cell that contains it. It is exact when the reference refines
+  the node mesh by an integer factor (a multiple of `2**levels` for a
+  drum-band mesh).
+- **Two node solvers.** `SphDfNode` wraps `TriDiffusionEigenSolver` (raster) or
+  `UnstructuredDiffusionSolver` (mesh), both with per-cell boundary
+  coefficients `bcf`. It returns the zone fluxes, `k` and each boundary zone's
+  leakage. `UnstructuredDiffusionSolver.boundary_leakage` is the mesh tally.
+- **Tables in drum angle.** Interpolate the zone constants, SPH factors,
+  boundary factors and per-group form functions linearly. With 8 sectors and
+  the 5° tables of the HP-MR study, `k` stayed within 38 pcm and pin RMS within
+  0.4 % between table points.
+- **Coarser tables lose accuracy quickly** (15°: 171 pcm, 30°: 670 pcm). The
+  sector constants go from reflector to near-black within one sector of
+  rotation.
+
+The method, its feasibility conditions and the HP-MR measurements are in
+`docs/qa/sph_audit_2026-11-13.md` §10.6 and the control-drums skill.
+
+### Drum transients with tabulated SPH-DF on the drum-band mesh
+
+`SphDfTable` holds SPH-DF entries at several drum angles, interpolates them
+linearly, and produces the node state at any angle. `MeshGrid` lets
+`TransientSolver` run on the drum-band mesh, the default node.
+
+```python
+from garnet import (MeshDiffusionEigenSolver, MeshGrid, MeshGroupOperator, SphDfTable,
+                    TransientSolver)
+from garnet.benchmarks.hpmr import hpmr_sphdf_geometry
+from garnet.benchmarks.hpmr_thermal import hpmr_kinetics_11g
+
+geometry_at = hpmr_sphdf_geometry(refine=4, levels=1)        # angle -> (zones, mix_weight)
+table = SphDfTable.load("sphdf_tables_sec8ba_local41polar", geometry_at)
+q = geometry_at.problem(90.0)
+grid = MeshGrid(q.mesh, q.alpha_boundary)
+
+theta = lambda t: 90.0 + 2.5 * min(t / 2.0, 1.0)             # drum angle in degrees
+solver = TransientSolver(grid, table.problem_at(theta),
+                         table.kinetics(hpmr_kinetics_11g(), 90.0),   # v/mu at theta0
+                         group_operator=MeshGroupOperator,
+                         eig_solver=MeshDiffusionEigenSolver, linear_solver="gmres")
+result = solver.solve(t_end=20.0, dt=0.05, tol_step=1e-6, step_solver="monolithic")
+```
+
+Monolithic steps are about six times faster than fixed-point steps here. The
+default fixed-point step (Anderson, no rebalance) stalls on a near-critical core
+like the HP-MR; if you use it, take the settings of `hpmr_transient_bench`.
+
+- **What `problem_at(t)` returns.** It may return a fifth element, `bcf` (G, *grid.shape), with the boundary coefficients (boundary discontinuity factors) at that time. `SphDfTable.problem_at` returns them with the materials and the absorber blend.
+- **GMRES on hanging-node meshes.** The mesh operator applies the non-orthogonal correction implicitly. On a mesh with hanging nodes it is not symmetric: use `linear_solver="gmres"`. Monolithic steps precondition with the operator's symmetric part.
+- **Kinetics.** `table.kinetics` freezes the SPH speeds v/μ at one angle.
+- **Quasi-static S_N reference.** `sn_effective_kinetics(forward_solver, forward, adjoint_solver, adjoint, kinetics)` gives β_eff and Λ of an S_N state, using an `adjoint=True` solve. `adiabatic_point_kinetics(k_of_angle, theta, parameters0, t_end, dt)` marches the amplitude with ρ(t) = 1 − k0/k(θ(t)).
 
 ---
 

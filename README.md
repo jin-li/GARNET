@@ -1,4 +1,4 @@
-# GARNET♦️: A GPU-native Advanced Reactor NEutronics Toolkit
+# **GARNET**♦️: A GPU-native Advanced Reactor Neutronics Toolkit
 
 **GARNET**️ is a Python-based reactor physics solver for multigroup neutron diffusion and simplified transport (SPN/SDPN). It is a GPU-focused code; the employed methods are meant to simplify GPU implementation and optimise performance. The code is written with CuPy (CUDA Python) for GPU with an automatic numpy fallback for testing on CPU. The main application is homogenized full-core transient analysis.
 
@@ -8,9 +8,10 @@ results and older reports. The Python package is now `garnet`.
 The core solvers support:
 - Cartesian and cylindrical r-z grids, body-fitted triangular meshes, and
   extruded triangular prisms; unstructured meshes for diffusion.
-- Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3.
+- Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3,
+  and SN reference solutions on triangular/prism meshes.
 - Neutron kinetics, coupled thermal transients, and quasi-static acceleration.
-- SPH correction and cross-section readers for Griffin and FEMFFUSION data.
+- SPH correction, including boundary discontinuity factors (hybrid SPH-DF), and cross-section readers for Griffin and FEMFFUSION data.
 
 ## Built for GPU
 
@@ -98,14 +99,15 @@ SPH data, moving control drums, and coupled calculations.
 - [Transient and r-z workflows](docs/transient_api.md): timed controls, adaptive BDF, progress callbacks, and reusable results.
 - [Thermal coupling](docs/coupling.md): conduction, feedback, energy balance,
   and preCICE integration.
-- [Finite-volume theory report](docs/report.html): discretization and solver
-  derivations, with the original July 2026 benchmark snapshot.
+- [Theory report](docs/theory/garnet-theory.pdf): equations, finite-volume
+  discretization, eigenvalue and transient algorithms, with recomputed
+  verification and validation ([LaTeX source and data](docs/theory/)).
 - [Examples](examples/) and a [GPU walkthrough](notebooks/colab_coupled_transient_gpu_latest.ipynb).
 
 ## Verification and validation
-**GARNET** code is AI generated. For that reason, there is greater emphasis on qualification via verification and validation. Results of major V&V tests are examined with human eyes.
+**GARNET** code is AI generated. For that reason, there is greater emphasis on V&V and regression testing. Results of major test cases are examined with human eyes.
 
-More than 1,000 automated test cases cover analytic solutions, spatial and
+More than 1,500 tests cover analytic solutions, spatial and
 temporal convergence, conservation, and published reactor benchmarks. The
 [V&V report](docs/verification_validation.md) maps each core feature to its
 tests, states the acceptance criteria, and records dated CPU results.
@@ -118,6 +120,7 @@ tests, states the acceptance criteria, and records dated CPU results.
 | Adaptive BDF, LRA-2D accuracy, and matched-error cost | [Rendered study (PDF)](benchmark-results/lra2d-adaptive-bdf-report/adaptive-bdf-lra-benchmark.pdf) · [data and reproduction](benchmark-results/lra2d-adaptive-bdf-report/) |
 | 3-D HP-MR guarded quasi-static transients on GH200 | [Accuracy study and recorded results](benchmark-results/hpmr-iqs-gh200/) |
 | T4 GPU accuracy and performance | [3-D transient study](benchmark-results/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md) · [optimization studies](benchmark-results/transient-acceleration/) |
+| SPH equivalence for control-drum cores (HP-MR) | [SPH audit](docs/qa/sph_audit_2026-11-13.md) |
 | October 2026 code audit: findings, fixes, moved results, and open items | [Audit note](docs/qa/code_audit_2026-10-28.md) · [summary in the V&V report](docs/verification_validation.md#core-solver-code-audit) |
 
 These checks cover the numerical methods and the stated benchmark models.

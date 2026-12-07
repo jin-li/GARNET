@@ -40,7 +40,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..backend import asnumpy
-from ..hexraster import TriRaster, hex_site_xy, rasterize_hex_sites
+from ..drum_mesh import TriMeshProblem, refine_drum_band
+from ..equivalence import EquivalenceZones
+from ..hexraster import (TriRaster, cell_sites, hex_site_xy, point_sites,
+                         rasterize_hex_sites)
 from ..materials import Kinetics, Material
 from ..tri import TriGrid
 
@@ -132,7 +135,9 @@ def hpmr_materials_builtin(fuel, three_d=False):
                         nu_sigma_f=d[f"{n}.nsf"], sigma_s=d[f"{n}.ss"],
                         chi=chi if chi.sum() > 0 else None,
                         kappa_fission=(d[f"{n}.kf"]
-                                       if d[f"{n}.kf"].sum() > 0 else None))
+                                       if d[f"{n}.kf"].sum() > 0 else None),
+                        sigma_s_moments=(d[f"{n}.ssL"]
+                                         if f"{n}.ssL" in d.files else None))
 
     G = int(d["G"])
     void = Material(name="void", diffusion=[1.0] * G, sigma_a=[0.0] * G,
@@ -356,6 +361,65 @@ def _smear_drums(materials):
     return mats
 
 
+@dataclass
+class HpmrMeshProblem(TriMeshProblem):
+    """A 2-D HP-MR on an unstructured (locally refined) triangular mesh: a
+    :class:`garnet.drum_mesh.TriMeshProblem` that also records the drum
+    angles. cell_material is the base material of each cell; with the
+    volume-mixed absorber, drum cells carry ``mix_material = DRUM_ABSORBER`` and
+    the exact arc area fraction ``mix_weight`` (else -1 / 0). The unstructured
+    solver takes one material per cell, so :meth:`solver_materials` expands
+    every mixed cell into its own blended material by the raster solvers'
+    rules.
+    """
+
+    drum_angle_deg: np.ndarray = None
+
+
+def hpmr_drum_specs(drum_angle_deg) -> list:
+    """Drum specs of the 2-D HP-MR for :func:`garnet.drum_mesh.refine_drum_band`
+    and :mod:`garnet.equivalence`: centre, absorber radii, arc direction and
+    half-angle, absorber material, hex site."""
+    angles = np.broadcast_to(np.asarray(drum_angle_deg, dtype=float), (len(_DRUM_SITES),))
+    drum_xy, arc_az = _drum_geometry(angles)
+    return [dict(centre=(float(x), float(y)), inner=DRUM_ABSORBER_INNER, outer=DRUM_RADIUS,
+                 arc_az=float(az), arc_half=math.radians(DRUM_ARC_HALF_DEG),
+                 absorber_id=DRUM_ABSORBER, site=tuple(rc))
+            for (x, y), az, rc in zip(drum_xy, arc_az, _DRUM_SITES)]
+
+
+def hpmr_locally_refined_problem(refine: int = 3, drum_angle_deg=0.0, levels: int = 1,
+                                 band_margin: float = 1.5, absorber: str = "polar",
+                                 materials=None, normal_distances: bool = True) -> HpmrMeshProblem:
+    """Locally refined 2-D HP-MR: the drum absorber band split ``levels`` times.
+
+    Coarse triangular lattice (``refine``) everywhere; each coarse cell whose
+    centroid lies in the annular band the B4C arc sweeps (radius in
+    [DRUM_ABSORBER_INNER - band_margin, DRUM_RADIUS + band_margin] of a drum)
+    is split into 4**levels sub-triangles, so the drums are resolved at
+    refine * 2**levels for any rotation. Coarse-to-fine interfaces are hanging
+    nodes, handled conservatively by :func:`garnet.mesh.assemble_mesh`. The
+    HP-MR case of :func:`garnet.drum_mesh.refine_drum_band`.
+
+    absorber : "polar" (default) volume-mixes the exact arc area fraction into
+        every drum cell (:func:`absorber_fraction_map`'s geometry), smooth in
+        drum angle; "centroid" paints a cell B4C when its centroid is in the
+        arc (the staircase of :func:`hpmr_locally_refined_mesh`).
+    normal_distances : passed to :func:`garnet.mesh.assemble_mesh`; False keeps
+        the legacy centroid-distance TPFA geometry.
+    """
+    angles = np.broadcast_to(np.asarray(drum_angle_deg, dtype=float),
+                             (len(_DRUM_SITES),))
+    mats = _placeholder_materials() if materials is None else list(materials)
+    raster = hpmr_raster(refine, angles, paint_absorber=False)   # drums = DRUM_BE
+    q = refine_drum_band(raster, mats, hpmr_drum_specs(angles), levels=levels,
+                         band_margin=band_margin, absorber=absorber, refine=refine,
+                         drum_cell=lambda m: m == DRUM_BE,
+                         normal_distances=normal_distances)
+    return HpmrMeshProblem(**{f: getattr(q, f) for f in q.__dataclass_fields__},
+                           drum_angle_deg=np.array(angles))
+
+
 def hpmr_locally_refined_mesh(refine: int = 3, drum_angle_deg=0.0,
                               refine_drums: bool = True, band_margin: float = 1.5,
                               materials=None):
@@ -373,71 +437,19 @@ def hpmr_locally_refined_mesh(refine: int = 3, drum_angle_deg=0.0,
 
     Returns ``(mesh, cell_material, materials, alpha_boundary)`` for
     :class:`garnet.mesh.UnstructuredDiffusionSolver`. With ``refine_drums=False``
-    the mesh is uniform (the coarse-baseline / global-fine reference).
-    Both meshes retain this benchmark's historical centroid-distance TPFA
-    geometry. This preserves its established refinement comparison, without
-    claiming a nonorthogonal flux correction on skew hanging interfaces.
+    the mesh is uniform (the coarse-baseline / global-fine reference). This is
+    :func:`hpmr_locally_refined_problem` with one level and the centroid
+    (staircase) absorber; that function also offers more levels and the
+    volume-mixed absorber. Unlike that function, this one retains the
+    benchmark's historical centroid-distance TPFA geometry. This preserves its
+    established refinement comparison, without claiming a nonorthogonal flux
+    correction on skew hanging interfaces.
     """
-    from ..mesh import assemble_mesh
-
-    angles = np.broadcast_to(np.asarray(drum_angle_deg, dtype=float),
-                             (len(_DRUM_SITES),))
-    mats = _placeholder_materials() if materials is None else list(materials)
-    raster = hpmr_raster(refine, angles, paint_absorber=False)   # drums = DRUM_BE
-    mm = raster.material_map
-    drum_xy, arc_az = _drum_geometry(angles)
-    drum_xy = np.asarray(drum_xy)
-    arc_half = math.radians(DRUM_ARC_HALF_DEG)
-    lo, hi = DRUM_ABSORBER_INNER - band_margin, DRUM_RADIUS + band_margin
-
-    def absorber_material(cc):
-        """DRUM_ABSORBER if the point is in a drum's arc, else DRUM_BE."""
-        d2 = (drum_xy[:, 0] - cc[0]) ** 2 + (drum_xy[:, 1] - cc[1]) ** 2
-        d = int(d2.argmin()); rr = math.sqrt(d2[d])
-        if DRUM_ABSORBER_INNER < rr <= DRUM_RADIUS:
-            dphi = (math.atan2(cc[1] - drum_xy[d, 1], cc[0] - drum_xy[d, 0])
-                    - arc_az[d] + math.pi) % (2 * math.pi) - math.pi
-            if abs(dphi) <= arc_half:
-                return DRUM_ABSORBER
-        return DRUM_BE
-
-    node_at, coords = {}, []
-    def node(p):
-        k = (round(float(p[0]), 6), round(float(p[1]), 6))
-        i = node_at.get(k)
-        if i is None:
-            i = len(coords); node_at[k] = i; coords.append([float(p[0]), float(p[1])])
-        return i
-
-    cells, cmat = [], []
-    ni, nj, _ = mm.shape
-    for a in range(ni):
-        for b in range(nj):
-            for t in (0, 1):
-                if mm[a, b, t] == 0:
-                    continue
-                V = raster.cell_vertices(a, b, t)
-                cc = V.mean(0)
-                base = int(mm[a, b, t])
-                # material by centroid: absorber arc overlaid on drum-body cells,
-                # everything else its lattice material (raster). Refinement only
-                # changes the *resolution* at which this is sampled.
-                mat_of = (lambda p: absorber_material(p)) if base == DRUM_BE \
-                    else (lambda p: base)
-                rmin = math.sqrt(float(((drum_xy - cc) ** 2).sum(1).min()))
-                if refine_drums and lo <= rmin <= hi:
-                    M = [(V[i] + V[(i + 1) % 3]) / 2 for i in range(3)]
-                    subs = [(V[0], M[0], M[2]), (M[0], V[1], M[1]),
-                            (M[2], M[1], V[2]), (M[0], M[1], M[2])]
-                    for tri in subs:
-                        cells.append(tuple(node(p) for p in tri))
-                        cmat.append(mat_of(np.mean(tri, 0)))
-                else:
-                    cells.append(tuple(node(p) for p in V))
-                    cmat.append(mat_of(cc))
-
-    mesh = assemble_mesh(np.array(coords), cells, cmat, normal_distances=False)
-    return mesh, np.array(cmat), mats, 0.5
+    p = hpmr_locally_refined_problem(refine, drum_angle_deg,
+                                     levels=1 if refine_drums else 0,
+                                     band_margin=band_margin, absorber="centroid",
+                                     materials=materials, normal_distances=False)
+    return p.mesh, p.cell_material, p.materials, p.alpha_boundary
 
 
 @dataclass
@@ -525,6 +537,189 @@ def build_hpmr2d(refine: int = 4, drum_angle_deg=0.0,
                        drum_angle_deg=np.array(angles),
                        mix_material=mix_material, mix_weight=mix_weight,
                        raster=raster)
+
+
+# Homogenization / SPH zones of an HP-MR raster or mesh: the generic
+# :class:`garnet.equivalence.EquivalenceZones` (region_map, mix_region_map,
+# names, material, fuel, site).
+HpmrZones = EquivalenceZones
+
+
+def _site_lookup(sites, rows, cols):
+    """Index of each cell's hex site in ``sites`` (-1 if not one of them)."""
+    keys = np.array([(R + 1000) * 4096 + (C + 1000) for R, C in sites])
+    order = np.argsort(keys)
+    cell_key = (np.asarray(rows) + 1000) * 4096 + (np.asarray(cols) + 1000)
+    pos = np.clip(np.searchsorted(keys[order], cell_key), 0, len(keys) - 1)
+    hit = keys[order][pos] == cell_key
+    return np.where(hit, order[pos], -1)
+
+
+def _zones_from_sites(rows, cols, mmap, mix_material, merge_drum, per_hex=False):
+    """Zone map from per-cell hex sites and base materials (see
+    :func:`hpmr_assembly_zones`)."""
+    mmap = np.asarray(mmap)
+    zone_of_material = np.full(max(int(mmap.max()) + 1, len(MATERIAL_NAMES)), -1,
+                               dtype=np.int64)
+    if not per_hex:
+        if merge_drum:
+            others = (VOID, CENTRAL, BE_REFLECTOR, DRUM_BE)
+            names = ("void", "central", "be_reflector", "drum")
+        else:
+            others = (VOID, CENTRAL, BE_REFLECTOR, DRUM_BE, DRUM_ABSORBER)
+            names = tuple(MATERIAL_NAMES[m] for m in others)
+        zone_of_material[list(others)] = np.arange(len(others))
+        if merge_drum:
+            zone_of_material[DRUM_ABSORBER] = zone_of_material[DRUM_BE]
+        region = zone_of_material[mmap]
+        absorber_zone = np.full(mmap.shape, zone_of_material[DRUM_ABSORBER])
+        material = list(others)
+        sites = [None] * len(others)
+    else:
+        # One zone per hex of the outer ring: each Be reflector hex, and each
+        # drum's body and absorber arc separately (or together with
+        # merge_drum), as Laboure et al. (2019) give every hexagon its own
+        # equivalence region.
+        nbe, nd = len(_BE_SITES), len(_DRUM_SITES)
+        names = (("void", "central") + tuple(f"be_reflector{s}" for s in _BE_SITES)
+                 + (tuple(f"drum{s}" for s in _DRUM_SITES) if merge_drum else
+                    tuple(f"drum_be{s}" for s in _DRUM_SITES)
+                    + tuple(f"drum_absorber{s}" for s in _DRUM_SITES)))
+        zone_of_material[[VOID, CENTRAL]] = [0, 1]
+        region = zone_of_material[mmap]
+        be_idx = _site_lookup(_BE_SITES, rows, cols)
+        drum_idx = _site_lookup(_DRUM_SITES, rows, cols)
+        sel = (mmap == BE_REFLECTOR) & (be_idx >= 0)
+        region[sel] = 2 + be_idx[sel]
+        body_zone = np.where(drum_idx >= 0, 2 + nbe + drum_idx, -1)
+        absorber_zone = (body_zone if merge_drum
+                         else np.where(drum_idx >= 0, 2 + nbe + nd + drum_idx, -1))
+        sel = (mmap == DRUM_BE) & (drum_idx >= 0)
+        region[sel] = body_zone[sel]
+        sel = (mmap == DRUM_ABSORBER) & (drum_idx >= 0)
+        region[sel] = absorber_zone[sel]
+        material = ([VOID, CENTRAL] + [BE_REFLECTOR] * nbe
+                    + [DRUM_BE] * nd + ([] if merge_drum else [DRUM_ABSORBER] * nd))
+        sites = ([None, None] + list(_BE_SITES) + list(_DRUM_SITES)
+                 + ([] if merge_drum else list(_DRUM_SITES)))
+    nother = len(names)
+    fuel_idx = _site_lookup(_FUEL_SITES, rows, cols)
+    fuel_cells = (fuel_idx >= 0) & (mmap != VOID)
+    region[fuel_cells] = nother + fuel_idx[fuel_cells]
+    if np.any(region < 0):
+        raise ValueError("cells outside the fuel sites carry a material with no "
+                         "zone; mesh and site list are inconsistent")
+    mix_region = None
+    if mix_material is not None:
+        mm = np.asarray(mix_material)
+        mix_region = np.where(mm == DRUM_ABSORBER, absorber_zone,
+                              np.where(mm >= 0, region, -1)).astype(np.int64)
+        if np.any((mm == DRUM_ABSORBER) & (mix_region < 0)):
+            raise ValueError("absorber mixed into a cell outside the drum sites")
+    names = names + tuple(f"fuel{s}" for s in _FUEL_SITES)
+    material = np.array(material + [FUEL] * len(_FUEL_SITES), dtype=np.int64)
+    return HpmrZones(region_map=region, mix_region_map=mix_region, names=names,
+                     material=material, fuel=material == FUEL,
+                     site=tuple(sites + list(_FUEL_SITES)))
+
+
+def hpmr_assembly_zones(problem: HpmrProblem, merge_drum: bool = False,
+                        per_hex: bool = False) -> HpmrZones:
+    """One zone per fuel assembly and one per other material.
+
+    Zones 0-4 are the void, central block, Be reflector, drum body and drum
+    absorber (material order without the fuel); zones 5.. are the fuel
+    assemblies in :data:`HPMR_FUEL_SITES` order. A fuel zone is every cell of
+    its hexagon whatever its material, so a pin-resolved core
+    (:mod:`garnet.benchmarks.hpmr_core_pins`) gets the same zones, and its
+    volume-mixed pin constituents stay in their assembly's zone. The numbering
+    depends only on the core layout, not on ``refine``, so a reference raster
+    and a coarser node raster of the same core share it: this is the zone map
+    of the assembly-level SPH workflow (one equivalence zone per fuel assembly,
+    as in Kumar et al., Ann. Nucl. Energy 230 (2026) 112111).
+
+    merge_drum : one "drum" zone for drum body and absorber together (zones
+        0-3, fuel from 4): the hex-homogenized drum, whose flux-weighted
+        constants a ``absorber="smeared"`` node raster uses (Kumar et al.'s
+        homogenized-drum variant).
+    per_hex : one zone per hex of the outer ring instead of one per material:
+        each of the 12 Be reflector hexes, and each of the 12 drums' body and
+        absorber arc ("be_reflector(R, C)", "drum_be(R, C)",
+        "drum_absorber(R, C)"; zones 2.., fuel after them). The drums sit in
+        two environments (ring-3 corners, ring-4 mid-edges), which pooled
+        zones force to share one factor; Laboure et al. (Ann. Nucl. Energy 128
+        (2019) 443, HTTR) give every hexagon its own equivalence region.
+        ``site`` then holds the hex of every zone but the void and the
+        central block.
+    """
+    if problem.raster is None or np.asarray(problem.material_map).ndim != 3:
+        raise ValueError("hpmr_assembly_zones needs a 2-D problem from build_hpmr2d")
+    rows, cols = cell_sites(problem.raster, PITCH)
+    return _zones_from_sites(rows, cols, problem.material_map, problem.mix_material,
+                             merge_drum, per_hex)
+
+
+def hpmr_mesh_zones(problem, merge_drum: bool = False, per_hex: bool = False) -> HpmrZones:
+    """:func:`hpmr_assembly_zones` for an unstructured HP-MR mesh
+    (:func:`hpmr_locally_refined_problem`), same numbering; arrays are per cell
+    (n_cells,)."""
+    rows, cols = point_sites(np.asarray(problem.mesh.centroid)[:, :2], PITCH)
+    return _zones_from_sites(rows, cols, problem.cell_material, problem.mix_material,
+                             merge_drum, per_hex)
+
+
+def hpmr_drum_sector_zones(problem, n_sectors: int = 8, r_inner: float = 10.25,
+                           aligned: bool = True, **options):
+    """Baseline SPH-DF zones of a 2-D HP-MR node model (raster from
+    :func:`build_hpmr2d` or drum-band mesh from
+    :func:`hpmr_locally_refined_problem`): per-hex zones, every boundary hex
+    split inner/outer, each drum a core and ``n_sectors`` ring sectors with an
+    absorber-free outer layer (:mod:`garnet.equivalence`).
+
+    options pass through to :func:`garnet.equivalence.drum_ring_sectors`
+    (``outer_arc_to_sector`` default True, ``outer_sectors``); ``drum_outer=
+    False`` splits only the Be hexes, leaving the drum sectors on the boundary.
+    Returns (zones, NodeCells, boundary zones, {zone: outer zone}).
+    """
+    from ..equivalence import (NodeCells, boundary_zones, drum_ring_sectors,
+                               split_boundary_layer)
+    if hasattr(problem, "mesh"):
+        cells = NodeCells.from_mesh(problem.mesh)
+        base = hpmr_mesh_zones(problem, merge_drum=True, per_hex=True)
+    else:
+        cells = NodeCells.from_raster(problem.raster, problem.active)
+        base = hpmr_assembly_zones(problem, merge_drum=True, per_hex=True)
+    drum_outer = options.pop("drum_outer", True)
+    split = [i for i, n in enumerate(base.names)
+             if n.startswith("be_reflector") or (drum_outer and n.startswith("drum"))]
+    zs, outer_of = split_boundary_layer(base, cells, split=split)
+    options.setdefault("outer_arc_to_sector", True)
+    zs = drum_ring_sectors(zs, cells, hpmr_drum_specs(problem.drum_angle_deg), outer_of,
+                           n_sectors=n_sectors, r_inner=r_inner, aligned=aligned, **options)
+    return zs, cells, boundary_zones(zs, cells), outer_of
+
+
+def hpmr_sphdf_geometry(refine: int = 4, levels: int = 1, absorber: str = "polar",
+                        n_sectors: int = 8, r_inner: float = 10.25, **options):
+    """``geometry_at(angle) -> (zones, mix_weight)`` of the baseline SPH-DF node
+    for :class:`garnet.equivalence.SphDfTable`: the drum-band refined mesh
+    (:func:`hpmr_locally_refined_problem`; ``levels=0`` the refine-``refine``
+    triangles as a mesh) zoned by :func:`hpmr_drum_sector_zones`. The mesh and
+    zone map are the same at every angle; the zones' absorber blend moves.
+    ``geometry_at.problem(angle)`` returns the node problem itself (its
+    ``mesh`` for :class:`garnet.mesh.MeshGrid`)."""
+    def problem(angle):
+        return hpmr_locally_refined_problem(refine=refine, levels=levels,
+                                            drum_angle_deg=float(angle), absorber=absorber)
+
+    def geometry_at(angle):
+        q = problem(angle)
+        zones = hpmr_drum_sector_zones(q, n_sectors=n_sectors, r_inner=r_inner,
+                                       **dict(options))[0]
+        return zones, q.mix_weight
+
+    geometry_at.problem = problem
+    return geometry_at
 
 
 def hpmr_transport_mask(problem: HpmrProblem, region: str = "drum") -> np.ndarray:

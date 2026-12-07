@@ -48,12 +48,13 @@ the operator). CPU/numpy reference, not the GPU path.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import NamedTuple
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import LinearOperator, factorized, gmres
+from scipy.sparse.linalg import LinearOperator, factorized, gmres, splu
 
 from . import kernels
 from .backend import asnumpy, get_backend
@@ -151,6 +152,51 @@ def _topological_sweep_levels(dependency_sources, dependency_targets, active_cel
     return level_by_direction
 
 
+class CoarseGroupFactor:
+    """A group's coarse (CMFD) operator for a transient step: callable as its
+    LU back-solve, with the assembled ``matrix`` for Krylov coarse solves."""
+
+    def __init__(self, solve, matrix):
+        self.solve, self.matrix = solve, matrix
+
+    def __call__(self, b):
+        return self.solve(b)
+
+
+def _inv3(A, xp):
+    """Batched inverse of 3x3 matrices (..., 3, 3) in closed form (adjugate over
+    determinant): a few elementwise kernels on any backend."""
+    a, b, c = A[..., 0, 0], A[..., 0, 1], A[..., 0, 2]
+    d, e, f = A[..., 1, 0], A[..., 1, 1], A[..., 1, 2]
+    g, h, i = A[..., 2, 0], A[..., 2, 1], A[..., 2, 2]
+    c00, c01, c02 = e * i - f * h, f * g - d * i, d * h - e * g
+    det = a * c00 + b * c01 + c * c02
+    out = xp.empty_like(A)
+    out[..., 0, 0], out[..., 0, 1], out[..., 0, 2] = c00, c * h - b * i, b * f - c * e
+    out[..., 1, 0], out[..., 1, 1], out[..., 1, 2] = c01, a * i - c * g, c * d - a * f
+    out[..., 2, 0], out[..., 2, 1], out[..., 2, 2] = c02, b * g - a * h, a * e - b * d
+    out /= det[..., None, None]
+    return out
+
+
+def _check_user_quadrature(q):
+    """Validate a user 3-D ordinate set (see ``quadrature``)."""
+    mu, eta, xi, w = (np.asarray(a, dtype=float).reshape(-1) for a in q)
+    if not (mu.size == eta.size == xi.size == w.size) or mu.size < 2:
+        raise ValueError("quadrature needs equal-length mu, eta, xi, w")
+    if np.max(np.abs(mu * mu + eta * eta + xi * xi - 1.0)) > 1e-10:
+        raise ValueError("quadrature directions must be unit vectors")
+    if np.any(w <= 0.0):
+        raise ValueError("quadrature weights must be positive")
+    if np.any(np.abs(xi) < 1e-12):
+        raise ValueError("quadrature directions with xi = 0 do not stream axially")
+    pts = np.round(np.stack([mu, eta, xi], 1), 12)
+    neg = {tuple(p) for p in np.round(-np.stack([mu, eta, xi], 1), 12)}
+    if any(tuple(p) not in neg for p in pts):
+        raise ValueError("quadrature must be closed under Omega -> -Omega")
+    return mu, eta, xi, w / w.sum()
+
+
 class TriSNTransportSolver:
     """S_N transport k-eigenvalue solver on a triangular mesh.
 
@@ -163,6 +209,39 @@ class TriSNTransportSolver:
                     outside it are excised; active cells facing them see the
                     ``bc`` boundary law. Defaults to all-active.
     n_polar, n_azi: product-quadrature sizes (n_azi a multiple of 4).
+    axial_corners : SCB on prisms only. 2 (default): each prism is split into
+                    six corner sub-prisms, three in-plane corners times a lower
+                    and an upper half, the halves coupled through an internal
+                    mid-height face carrying their average -- corner balance in
+                    z as in-plane, second order in z. 1: three corner
+                    sub-prisms spanning the full height, axial caps upwinded
+                    (step in z, first order; the scheme before 2026-11-22).
+    cmfd_reuse    : 3-D CMFD with the LU solver: 0 (default) refactorizes every
+                    group's drift matrix at every outer. n > 0 keeps each
+                    group's last factorization as the preconditioner of a GMRES
+                    solve on the new matrix (started from the old LU's
+                    solution) and refactorizes only when a solve needs more than
+                    n iterations or fails. The drift correction settles as the
+                    outers converge, so the stale LU becomes nearly exact: at
+                    1e5 cells a 3-D LU costs ~30 s per group, a GMRES iteration
+                    one LU solve (~0.1 s).
+    level_cache   : SCB on prisms, levels engine: keep every group's corner-block
+                    inverses ("all", default) or only the group being swept
+                    ("group"; one table refilled in place on a group switch, so
+                    captured CUDA graphs stay valid). The tables hold nc^2
+                    values per (ordinate, prism): 36 for six corners, 128
+                    directions and 1e5 prisms make 3.7 GB per group.
+    quadrature    : 3-D only: a user ordinate set (mu, eta, xi, w) in place of
+                    the product set, e.g. :func:`garnet.sn.octant_quadrature`
+                    or :func:`garnet.genfoam.read_quadrature_set`. Unit
+                    directions, positive weights (normalized to 1), closed
+                    under Omega -> -Omega, no xi = 0.
+    quadrature_check : with anisotropic scattering, a set that does not
+                    integrate the P_L harmonics exactly is refused ("raise",
+                    default) or accepted with a warning ("warn"). The moment
+                    source sum_k R_lk(O) R_lk(O') equals P_l(O.O') for any two
+                    directions, so the discrete operator is then that of a
+                    direction-pair code (GeN-Foam) on the same set.
     bc            : "vacuum" (default) or "periodic" (torus / infinite medium).
     scheme        : spatial differencing. "step" (default) -- upwind, robustly
                     non-negative, first-order. "scb" -- simple corner balance, a
@@ -176,6 +255,40 @@ class TriSNTransportSolver:
                     unlike the earlier edge-average scheme -- reaches second-order
                     convergence, resolving the HP-MR drum worth at far coarser mesh
                     than step. Costs ~3x the unknowns of step.
+    scattering_order : 0 (default) for isotropic scattering, whose total
+                    cross section must then be transport-corrected data
+                    (:func:`garnet.materials.transport_corrected`) if the
+                    physical scattering is anisotropic. L > 0 scatters
+                    anisotropically with the Legendre moments P1..PL of
+                    ``Material.sigma_s_moments`` and the TRUE total cross
+                    section, as Griffin's ``NA = L``. 2-D only; both engines.
+                    The flux is carried as real spherical-harmonic moments
+                    (in 2-D only those even in the z cosine survive:
+                    (L+1)(L+2)/2 of them, scalar flux included), the
+                    within-group iteration updates all of them, DSA
+                    accelerates the scalar flux with D = 1/(3(Sigma_t -
+                    Sigma_s1,gg)), and CMFD rescales the higher moments with
+                    the scalar flux.
+    adjoint       : solve the adjoint k-eigenproblem instead (same k). The
+                    adjoint angular flux is psi+(r, O) = psit(r, -O), where
+                    psit solves a forward problem with every group-to-group
+                    transfer transposed, Sigma_s,l(g -> g') -> Sigma_s,l(g' -> g)
+                    in every Legendre order (the kernel depends on O.O' only),
+                    the fission spectrum and production swapped (spectrum
+                    nu*Sigma_f, production chi in the fissile cells), and the
+                    total and within-group terms unchanged; vacuum boundaries
+                    map to vacuum since the quadrature is symmetric. ``flux``
+                    is then the adjoint scalar flux (and the odd moments of
+                    psit are those of psi+ with the sign flipped). For the
+                    step scheme this is the exact discrete adjoint: the step
+                    streaming matrix of direction O, transposed, is that of -O
+                    (the outgoing and incoming face terms of a closed cell are
+                    equal), and the scattering moments are symmetric in the
+                    quadrature-weighted inner product. In one group the
+                    problem is self-adjoint: the adjoint scalar flux equals
+                    the forward one. Bilinear weights such as
+                    <phi+, nu*Sigma_f phi> use the scalar fluxes for any
+                    isotropic operator (fission, isotropic scattering).
     """
 
     ACCELERATIONS = ("dsa", "dsa-gmres", "gmres", "si")
@@ -189,7 +302,12 @@ class TriSNTransportSolver:
                  lu_cache: str = "all",
                  dsa_rtol: float = 1e-4, dsa_maxiter: int = 100,
                  cmfd_solver: str = "lu", sigma_t_shift=None,
-                 graphs: bool = True):
+                 graphs: bool = True, scattering_order: int = 0,
+                 adjoint: bool = False, cmfd_aggregate: int = 0,
+                 cmfd_split_material: bool = False, cmfd_two_level: int = 0,
+                 quadrature=None, quadrature_check: str = "raise",
+                 axial_corners: int = 2, level_cache: str = "all",
+                 cmfd_reuse: int = 0):
         if len(grid.shape) not in (3, 4) or grid.shape[2] != 2:
             raise ValueError("tri-S_N grid shape must be (nr, nc, 2) or "
                              "(nr, nc, 2, nz) for extruded prisms")
@@ -262,17 +380,6 @@ class TriSNTransportSolver:
         self.active = (np.ones(grid.shape, bool) if active is None
                        else np.asarray(active).reshape(grid.shape))
 
-        # Per-cell fields via the validated Fields blend, so the optional polar
-        # volume-mixing (mix_material/mix_weight) that dilutes the thin B4C arc
-        # into the drum cells applies to S_N exactly as it does to diffusion:
-        # cross sections mix linearly, D harmonically, chi by fission share. With
-        # Sigma_t = 1/(3D) (no explicit total) the linear Sigma_t mix equals the
-        # harmonic-D mix, so S_N stays P1-consistent with the diffusion reference.
-        f = Fields(np, grid, mats, mmap, np.float64,
-                   mix_material=mix_material, mix_weight=mix_weight)
-        self.st = np.stack(f.sigma_t)                        # (G, nr, nc, 2)
-        removal = np.stack(f.removal)
-        self.ss_self = np.maximum(self.st - removal, 0.0)
         # Transient collision shift: backward Euler adds theta_g = 1/(v_g dt) to
         # the total cross section. Applied *after* ss_self (within-group
         # scattering is untouched) and *before* _prefactor, so the prefactored
@@ -287,27 +394,52 @@ class TriSNTransportSolver:
             if np.any(shift < 0.0):
                 raise ValueError("sigma_t_shift must be non-negative")
             self.sigma_t_shift = shift
-            self.st = self.st + shift.reshape((self.G,) + (1,) * (self.st.ndim - 1))
-        self.nsf = np.stack(f.nu_sigma_f)
-        self.chi = np.stack(f.chi)
-        self.scatter = [[None] * self.G for _ in range(self.G)]
-        for gf in range(self.G):
-            for gt in range(self.G):
-                if gf != gt and f.sigma_s[gf][gt] is not None:
-                    self.scatter[gf][gt] = np.asarray(f.sigma_s[gf][gt])
+        self._set_fields(mats, mmap, mix_material, mix_weight)
+        # transient CMFD on aggregated coarse cells (t_cmfd_coarse): b x b
+        # rhombus blocks of one material; 0 keeps one coarse cell per triangle
+        self.cmfd_aggregate = int(cmfd_aggregate)
+        self.cmfd_split_material = bool(cmfd_split_material)
+        # transient CMFD on the triangles, its GMRES preconditioned by a
+        # two-grid cycle with b x b rhombus aggregates (t_cmfd_preconditioner);
+        # 0 keeps the per-group LU block preconditioner
+        self.cmfd_two_level = int(cmfd_two_level)
+        self._mmap0 = np.asarray(mmap).reshape(-1).copy()
+        self._agg = None
         if require_fissile and not np.any(self.nsf):
             raise ValueError("no fissile material: k-eigenvalue is undefined")
 
-        if self.is3d:
+        self.cmfd_reuse = int(cmfd_reuse)
+        if self.cmfd_reuse < 0:
+            raise ValueError("cmfd_reuse must be >= 0")
+        if level_cache not in ("all", "group"):
+            raise ValueError("level_cache must be 'all' or 'group'")
+        self.level_cache = level_cache
+        if axial_corners not in (1, 2):
+            raise ValueError("axial_corners must be 1 or 2")
+        self.axial_corners = int(axial_corners)
+        if quadrature_check not in ("raise", "warn"):
+            raise ValueError("quadrature_check must be 'raise' or 'warn'")
+        self.quadrature_check = quadrature_check
+        if quadrature is not None:
+            if not self.is3d:
+                raise ValueError("a user quadrature (mu, eta, xi, w) needs extruded prisms")
+            self.mu, self.eta, self.xi, self.w = _check_user_quadrature(quadrature)
+        elif self.is3d:
             self.mu, self.eta, self.xi, self.w = quadrature_3d(n_polar, n_azi)
         else:
             self.mu, self.eta, self.w = quadrature_2d(n_polar, n_azi)
             self.xi = None
         self.M = self.mu.size
+        self._setup_anisotropy(int(scattering_order), mats, mmap, mix_material,
+                               mix_weight)
+        self.adjoint = bool(adjoint)
+        if self.adjoint:
+            self._make_adjoint()
         self._cell = np.arange(self.N).reshape(grid.shape)
         self._act_flat = self.active.reshape(-1)
         self._dsa_fac = [None] * self.G                      # lazy DSA LU per group
         self._sweep_count = 0
+        self._ang_src = False             # step levels sweep: per-ordinate source
         if not self.is3d:
             self._build_nbr_maps()                           # CMFD/currents: 2D only
         self.lu_cache = lu_cache
@@ -325,6 +457,327 @@ class TriSNTransportSolver:
             self._solvers = [[None] * self.M for _ in range(self.G)]
             self._lu_resident = None
             self._prefactor([])
+
+    def _set_fields(self, mats, mmap, mix_material, mix_weight):
+        """Per-cell cross-section fields (st with the transient shift, ss_self,
+        nsf, chi, scatter) from the materials, map and volume blend. Called at
+        construction and by ``t_update_materials``."""
+        grid = self.grid
+        # Per-cell fields via the validated Fields blend, so the optional polar
+        # volume-mixing (mix_material/mix_weight) that dilutes the thin B4C arc
+        # into the drum cells applies to S_N exactly as it does to diffusion:
+        # cross sections mix linearly, D harmonically, chi by fission share. With
+        # Sigma_t = 1/(3D) (no explicit total) the linear Sigma_t mix equals the
+        # harmonic-D mix, so S_N stays P1-consistent with the diffusion reference.
+        f = Fields(np, grid, mats, mmap, np.float64,
+                   mix_material=mix_material, mix_weight=mix_weight)
+        st = np.stack(f.sigma_t)                             # (G, nr, nc, 2)
+        removal = np.stack(f.removal)
+        # Within-group scattering = total - removal. Data with an explicit
+        # total define the balance, and transport-corrected data (out-scatter
+        # correction of a hydrogenous moderator) can put it below zero; it is
+        # kept, since clipping would create neutrons wherever it bites (HP-MR
+        # YH, groups 7-8: +1470 pcm at refine 16). Total = 1/(3D) is only an
+        # estimate, and a negative value there is clipped as before.
+        self_scatter = st - removal
+        explicit = np.array([m.total is not None for m in mats])
+        keep = explicit[mmap]
+        if mix_material is not None:
+            mixm = np.asarray(mix_material).reshape(grid.shape)
+            mixw = np.asarray(mix_weight, float).reshape(grid.shape)
+            keep = keep & (explicit[np.clip(mixm, 0, len(mats) - 1)] | (mixw <= 0.0))
+        self.ss_self = np.where(keep[None] & self.active[None], self_scatter,
+                                np.maximum(self_scatter, 0.0))
+        if self.sigma_t_shift is not None:
+            st = st + self.sigma_t_shift.reshape((self.G,) + (1,) * (st.ndim - 1))
+        self.st = st
+        self.nsf = np.stack(f.nu_sigma_f)
+        self.chi = np.stack(f.chi)
+        self.scatter = [[None] * self.G for _ in range(self.G)]
+        for gf in range(self.G):
+            for gt in range(self.G):
+                if gf != gt and f.sigma_s[gf][gt] is not None:
+                    self.scatter[gf][gt] = np.asarray(f.sigma_s[gf][gt])
+
+    # ---- adjoint ------------------------------------------------------------
+    def _make_adjoint(self):
+        """Turn the data into the adjoint problem's (see ``adjoint`` in the class
+        docstring): every group-to-group transfer transposed, in every Legendre
+        order, and the fission spectrum and production swapped. The total and
+        the within-group terms are unchanged, so the streaming-collision
+        operators, DSA and CMFD need nothing else."""
+        G = self.G
+        self.scatter = [[self.scatter[gt][gf] for gt in range(G)] for gf in range(G)]
+        if self._aniso:
+            self._scat_l = [[[sl[gt][gf] for gt in range(G)] for gf in range(G)]
+                            for sl in self._scat_l]
+        fissile = np.any(self.nsf > 0.0, axis=0)
+        self.nsf, self.chi = np.where(fissile[None], self.chi, 0.0), self.nsf.copy()
+
+    # ---- anisotropic scattering ---------------------------------------------
+    def _setup_anisotropy(self, order, mats, mmap, mix_material, mix_weight):
+        """Per-cell Legendre scattering moments P1..PL and the real
+        spherical-harmonic basis on the quadrature (see ``scattering_order``)."""
+        if order < 0:
+            raise ValueError("scattering_order must be >= 0")
+        self.scattering_order = order
+        self._aniso = order > 0
+        if not self._aniso:
+            return
+        if self.acceleration not in ("dsa", "si"):
+            raise ValueError("anisotropic scattering supports acceleration 'dsa' "
+                             f"or 'si', got {self.acceleration!r}")
+        from scipy.special import factorial, lpmv
+
+        G, N, L = self.G, self.N, order
+        # basis: real harmonics R_lk, Schmidt semi-normalized (addition theorem
+        # P_l(O.O') = sum_k R_lk(O) R_lk(O')), polar axis z, l = 1..L. In 2-D
+        # only those even in the z cosine (l + k even) survive the folded
+        # hemisphere; prisms carry all (l, k) with the signed z cosine. The
+        # scalar flux is moment 0.
+        if self.is3d:
+            xi = np.asarray(self.xi, float)
+        else:
+            xi = np.sqrt(np.maximum(0.0, 1.0 - self.mu ** 2 - self.eta ** 2))
+        az = np.arctan2(self.eta, self.mu)
+        rows, ls = [], []
+        for l in range(1, L + 1):
+            for k in range(0, l + 1):
+                if not self.is3d and (l + k) % 2:
+                    continue
+                plk = lpmv(k, l, xi)
+                if k == 0:
+                    rows.append(plk)
+                    ls.append(l)
+                else:
+                    c = np.sqrt(2.0 * factorial(l - k) / factorial(l + k))
+                    rows.append(c * plk * np.cos(k * az))
+                    rows.append(c * plk * np.sin(k * az))
+                    ls += [l, l]
+        R = np.array(rows)                                # (J, M)
+        self._mom_l = np.array(ls)
+        gram = (R * self.w) @ R.T
+        want = np.diag(1.0 / (2.0 * self._mom_l + 1.0))
+        self.quadrature_gram_error = float(np.abs(gram - want).max())
+        if self.quadrature_gram_error > 1e-8:
+            msg = (f"the ({len(self.w)}-direction) quadrature does not integrate the "
+                   f"P{L} harmonics exactly (error {self.quadrature_gram_error:.1e})")
+            if self.quadrature_check == "raise":
+                raise ValueError(msg + "; use more polar or azimuthal directions, or "
+                                 "quadrature_check='warn'")
+            import warnings
+            warnings.warn(msg + ": the scattering source is that of a direction-pair "
+                          "code on this set", stacklevel=3)
+        self._R = R
+        self._Rw = R * self.w                             # moments  = Rw @ psi
+        self._Rc = (R * (2.0 * self._mom_l[:, None] + 1.0)).T   # source = Rc @ S
+        xp = self.xp
+        self._Rw_dev = xp.asarray(self._Rw)
+        self._Rc_dev = xp.asarray(self._Rc)
+        self._set_aniso_tables(mats, mmap, mix_material, mix_weight)
+        self._last_moments = None
+
+    def _set_aniso_tables(self, mats, mmap, mix_material, mix_weight):
+        """Per-cell Legendre moments P1..PL of every scattering pair and the
+        DSA cross section (construction and ``t_update_materials``)."""
+        G, L = self.G, self.scattering_order
+        self._scat_dev = None                              # device copies, lazy
+        # per-cell moments l = 1..L for every (from, to) pair that scatters
+        mm = np.asarray(mmap).reshape(-1)
+        table = np.zeros((len(mats), L, G, G))
+        for i, m in enumerate(mats):
+            if m.sigma_s_moments is not None:
+                n = min(L, m.scattering_order)
+                table[i, :n] = m.sigma_s_moments[1:n + 1]
+        mixed = None
+        if mix_material is not None and mix_weight is not None:
+            mx = np.asarray(mix_material).reshape(-1)
+            mw = np.asarray(mix_weight, dtype=float).reshape(-1)
+            mixed = (mx >= 0) & (mw > 0.0)
+            mx, mw = np.where(mixed, mx, 0), np.where(mixed, mw, 0.0)
+        self._scat_l = [[[None] * G for _ in range(G)] for _ in range(L)]
+        for l in range(L):
+            for gf in range(G):
+                for gt in range(G):
+                    col = table[:, l, gf, gt]
+                    if not np.any(col):
+                        continue
+                    cellv = col[mm]
+                    if mixed is not None:
+                        cellv = np.where(mixed, (1.0 - mw) * cellv + mw * col[mx], cellv)
+                    self._scat_l[l][gf][gt] = np.where(self._act_flat_init(), cellv, 0.0)
+        # DSA with anisotropic within-group scattering: D = 1/(3(St - Ss1,gg))
+        self._dsa_sigma = [np.maximum(self.st[g].reshape(-1)
+                                      - (self._scat_l[0][g][g]
+                                         if self._scat_l[0][g][g] is not None else 0.0),
+                                      1e-12) for g in range(G)]
+
+    def _act_flat_init(self):
+        return np.asarray(self.active).reshape(-1)
+
+    def _expand(self, S):
+        """Per-direction scattering source (M, N) from moment sources S (J, N):
+        q_m = sum_j (2 l_j + 1) R_j(O_m) S_j."""
+        xp = np if isinstance(S, np.ndarray) else self.xp
+        Rc = self._Rc if xp is np else self._Rc_dev
+        return Rc @ S
+
+    def _sweep_aniso_dev(self, g, src_dev, ang_dev):
+        """Levels-engine sweep with an angular source: isotropic part
+        ``src_dev`` (N,) plus ``ang_dev`` (M, N) or None. Returns (phi (N,),
+        moments (J, N)) as backend arrays; phi is a reused buffer."""
+        self._sweep_count += 1
+        xp, bufs, M = self.xp, self._bufs, self.M
+        if self.scheme == "step":
+            R = bufs["rhs_ang"].reshape(M, self.N)
+            R[...] = src_dev[None, :]
+            if ang_dev is not None:
+                R += ang_dev
+            R *= self._measure
+            R *= self._act_flat_dev[None, :]
+            self._levels_exec(g, False)
+            psi = bufs["psi"].reshape(M, self.N)
+            return bufs["phiM"].ravel(), self._Rw_dev @ psi
+        ac, K = self._ac_dev, self._scb["K"]
+        nco = self._scb.get("nc", 3)
+        R = bufs["rhs_ang"].reshape(M, K)
+        R[...] = xp.take(src_dev, ac)[None, :]
+        if ang_dev is not None:
+            R += xp.take(ang_dev, ac, axis=1)
+        R *= (self._measure / nco)
+        self._levels_exec(g, False)
+        pf = bufs["phiN"]
+        pf.fill(0.0)
+        pf[ac] = bufs["phk"].ravel()
+        mom = xp.zeros((len(self._mom_l), self.N))
+        mom[:, ac] = (self._Rw_dev / nco) @ bufs["mk"]
+        return pf, mom
+
+    def _sweep_aniso_lu(self, g, src, ang):
+        """LU-engine sweep with an angular source (host arrays). Returns
+        (phi (N,), moments (J, N))."""
+        self._sweep_count += 1
+        J = len(self._mom_l)
+        phi = np.zeros(self.N)
+        mom = np.zeros((J, self.N))
+        if self.scheme == "step":
+            for m in range(self.M):
+                q = src if ang is None else src + ang[m]
+                psi = self._lu(g, m)(np.where(self._act_flat, q * self._measure, 0.0))
+                phi += self.w[m] * psi
+                mom += self._Rw[:, m][:, None] * psi[None, :]
+            return phi, mom
+        d = self._scb
+        ac, nco = d["ac"], d.get("nc", 3)
+        for m in range(self.M):
+            q = src if ang is None else src + ang[m]
+            psi = self._lu(g, m)(np.repeat(q[ac] * (self._measure / nco), nco))
+            cell_psi = psi.reshape(-1, nco).mean(1)
+            phi[ac] += self.w[m] * cell_psi
+            mom[:, ac] += self._Rw[:, m][:, None] * cell_psi[None, :]
+        return phi, mom
+
+    def _sweep_currents_aniso(self, g, src, ang):
+        """CMFD's current-accumulating sweep with an angular source (host in,
+        host out): (phi, J6, moments)."""
+        if self.engine == "levels":
+            xp = self.xp
+            phi, mom = self._sweep_aniso_dev(g, xp.asarray(src), xp.asarray(ang))
+            phi = asnumpy(phi).copy()
+            return phi, self._currents_from_psi(g, self._bufs["psi"]), asnumpy(mom)
+        self._sweep_count += 1
+        nr, nc, J = self.nr, self.nc, len(self._mom_l)
+        phi = np.zeros(self.N)
+        mom = np.zeros((J, self.N))
+        if self.scheme == "step":
+            J6 = np.zeros((6, nr, nc))
+            for m in range(self.M):
+                psi = self._lu(g, m)(np.where(self._act_flat, (src + ang[m]) * self.area,
+                                              0.0))
+                phi += self.w[m] * psi
+                mom += self._Rw[:, m][:, None] * psi[None, :]
+                psi3 = psi.reshape(nr, nc, 2)
+                for kk, (t, tn, nic, njc, nbr_act, src_act, (nxv, nyv)) in \
+                        enumerate(self._nbr_maps):
+                    On = self.mu[m] * nxv + self.eta[m] * nyv
+                    face = (psi3[:, :, t] if On > 0
+                            else np.where(nbr_act, psi3[nic, njc, tn], 0.0))
+                    J6[kk] += (self.w[m] * On) * np.where(src_act, face, 0.0)
+            return phi, J6, mom
+        d = self._scb
+        ac, K = d["ac"], d["K"]
+        Jh = np.zeros((K, 3, 2))
+        for m in range(self.M):
+            psi = self._lu(g, m)(np.repeat((src + ang[m])[ac] * (self.area / 3.0), 3)
+                                 ).reshape(K, 3)
+            cell_psi = psi.mean(1)
+            phi[ac] += self.w[m] * cell_psi
+            mom[:, ac] += self._Rw[:, m][:, None] * cell_psi[None, :]
+            oe = self.mu[m] * d["ext_n"][..., 0] + self.eta[m] * d["ext_n"][..., 1]
+            nbr = d["ext_nbr"]
+            nbr_psi = np.where(nbr >= 0, psi.ravel()[np.clip(nbr, 0, None)], 0.0)
+            face = np.where(oe > 0, psi[:, :, None], nbr_psi)
+            Jh += self.w[m] * oe * (self.h / 2.0) * face
+        return phi, self._fold_half_currents(Jh), mom
+
+    def _moment_source(self, g, mom, exclude_self):
+        """Anisotropic scattering source into group g, (J, N) host:
+        S_j = sum_g' Sigma_s,l_j(g' -> g) moment_j(g')."""
+        J = len(self._mom_l)
+        S = np.zeros((J, self.N))
+        for gf in range(self.G):
+            if exclude_self and gf == g:
+                continue
+            for j, l in enumerate(self._mom_l):
+                c = self._scat_l[l - 1][gf][g]
+                if c is not None:
+                    S[j] += c * mom[gf][j]
+        return S
+
+    def _solve_group_aniso(self, g, q_iso, S_ext, phi0, mom0, tol):
+        """Within-group source iteration with anisotropic scattering, all
+        moments updated each sweep, DSA on the scalar flux. Host in/out."""
+        levels = self.engine == "levels"
+        xp = self.xp if levels else np
+        ss0 = xp.asarray(self.ss_self[g].reshape(-1))
+        selfl = [(j, xp.asarray(self._scat_l[l - 1][g][g]))
+                 for j, l in enumerate(self._mom_l) if self._scat_l[l - 1][g][g] is not None]
+        q = xp.asarray(q_iso)
+        Sx = xp.asarray(S_ext)
+        phi = xp.asarray(np.asarray(phi0, float))
+        mom = xp.asarray(np.asarray(mom0, float))
+        tol = min(tol, 1e-4)
+        accelerate = self.acceleration == "dsa"
+        fac = self._dsa_factor(g) if accelerate else None
+        prev = None
+        bad = 0
+        for _ in range(self.max_inner):
+            S = Sx.copy()
+            for j, c in selfl:
+                S[j] += c * mom[j]
+            ang = self._expand(S)
+            src = q + ss0 * phi
+            if levels:
+                half, mom_new = self._sweep_aniso_dev(g, src, ang)
+                half = half.copy()
+            else:
+                half, mom_new = self._sweep_aniso_lu(g, src, ang)
+            new = half + fac(ss0 * (half - phi)) if accelerate else half
+            dd = float(xp.max(xp.abs(new - phi)))
+            dm = float(xp.max(xp.abs(mom_new - mom))) if mom.size else 0.0
+            scale = max(float(xp.max(xp.abs(new))), 1e-300)
+            phi, mom = new, mom_new
+            if max(dd, dm) <= tol * scale:
+                break
+            if accelerate:
+                if prev is not None and dd > prev:
+                    bad += 1
+                    if bad >= 3:
+                        accelerate = False
+                else:
+                    bad = 0
+                prev = dd
+        return asnumpy(phi), asnumpy(mom)
 
     def _build_nbr_maps(self):
         """Per _EDGES entry: the neighbour lookup (clipped indices + activity
@@ -644,57 +1097,61 @@ class TriSNTransportSolver:
             wvec=xp.asarray(self.w),
             work=[_StepWork(xp.zeros((n, max_inflow_faces)), xp.zeros(n), xp.zeros(n))
                   for n in (b - a for a, b in spans)])
+        if self._aniso:                                # per-(ordinate, cell) source
+            self._bufs["rhs_ang"] = xp.zeros(M * N)
 
     def _setup_levels_scb_tables_3d(self, direction_indices, cell_indices, spans):
         """SCB per-level tables for the prism levels engine: the corner external
-        inflow gather (width 4 = 2 lateral half-edges + 2 axial caps) + buffers
-        for the batched 3x3 corner-block sweep. The within-cell block (internal
-        in-plane faces) is _lv_tables' Binv; only the EXTERNAL faces (upwind to
-        a neighbour prism's corner) are gathered here."""
+        inflow gather (width 2 lateral half-faces + the corner's external axial
+        caps) and buffers for the batched nc x nc corner-block sweep. The
+        within-prism block is ``_lv_tables``' Binv (``_scb3d_blocks``)."""
         xp, N, M = self.xp, self.N, self.M
-        h, dz, area = self.h, self.dz, self.area
         d = self._scb
-        ac, K = d["ac"], d["K"]
+        ac, K, nco = d["ac"], d["K"], d["nc"]
+        h2, hi, Acap, Vc = self._scb3d_geometry()
+        A = d["ax_sign"].shape[1]
+        width = 2 + A
         aidx = np.full(N, -1, np.int64)
         aidx[ac] = np.arange(K)
         rr = aidx[cell_indices]
         pidx = direction_indices * K + rr
-        h2d, Acap = (h / 2.0) * dz, area / 3.0
-        off = (np.arange(M) * (3 * K))[:, None, None, None]
+        off = (np.arange(M) * (nco * K))[:, None, None, None]
         extn, enbr = d["ext_n"], d["ext_nbr"]
         oe = (self.mu[:, None, None, None] * extn[None, ..., 0]
-              + self.eta[:, None, None, None] * extn[None, ..., 1])      # (M,K,3,2)
-        c_lat = np.where((oe < 0.0) & (enbr >= 0)[None], -oe * h2d, 0.0)
+              + self.eta[:, None, None, None] * extn[None, ..., 1])      # (M,K,nc,2)
+        c_lat = np.where((oe < 0.0) & (enbr >= 0)[None], -oe * h2, 0.0)
         n_lat = np.where(c_lat > 0.0, off + np.maximum(enbr, 0)[None], 0)
-        oz = np.stack([self.xi, -self.xi], -1)[:, None, None, :]         # (M,1,1,2) up/down
+        oz = (self.xi[:, None, None] * d["ax_sign"][None])[:, None]     # (M,1,nc,A)
         anbr = d["ax_nbr"]
         c_ax = np.where((oz < 0.0) & (anbr >= 0)[None], -oz * Acap, 0.0)
         n_ax = np.where(c_ax > 0.0, off + np.maximum(anbr, 0)[None], 0)
-        coef = np.concatenate([c_lat, c_ax], 3).reshape(M * K, 3, 4)     # width 4
-        nbr_f = np.concatenate([n_lat, n_ax], 3).reshape(M * K, 3, 4)
-        self._lv_oe = oe                                                 # host, Binv
+        coef = np.concatenate([c_lat, c_ax], 3).reshape(M * K, nco, width)
+        nbr_f = np.concatenate([n_lat, n_ax], 3).reshape(M * K, nco, width)
+        self._lv_oe = oe
         self._levels = []
         for a, b in spans:
             p = pidx[a:b]
-            sidx = ((p[:, None] * 3) + np.arange(3)).ravel()
+            sidx = ((p[:, None] * nco) + np.arange(nco)).ravel()
             self._levels.append(_CornerLevel(xp.asarray(rr[a:b].astype(np.int32)),
                                  xp.asarray(p.astype(np.int32)),
                                  xp.asarray(sidx.astype(np.int32)),
                                  xp.asarray(nbr_f[p].astype(np.int32)),
                                  xp.asarray(coef[p])))
         self._bufs = dict(
-            psi=xp.zeros(M * K * 3), rhs=xp.zeros(K),
-            IF=xp.zeros((M * K, 3)),
+            psi=xp.zeros(M * K * nco), rhs=xp.zeros(K),
+            IF=xp.zeros((M * K, nco)),
             mk=xp.zeros((M, K)), phk=xp.zeros(K),
             mk_w=self._reduce_buf((M, K)),
-            w3col=xp.asarray(self.w[:, None] / 3.0),
-            w3vec=xp.asarray(self.w / 3.0),
-            work=[_CornerWork(xp.zeros((n, 3, 4)), xp.zeros((n, 3)), xp.zeros(n),
-                   xp.zeros((n, 3)), self._reduce_buf((n, 3, 3)),
-                   xp.zeros((n, 3)))
+            w3col=xp.asarray(self.w[:, None] / nco),
+            w3vec=xp.asarray(self.w / nco),
+            work=[_CornerWork(xp.zeros((n, nco, width)), xp.zeros((n, nco)), xp.zeros(n),
+                   xp.zeros((n, nco)), self._reduce_buf((n, nco, nco)),
+                   xp.zeros((n, nco)))
                   for n in (b - a for a, b in spans)])
         self._ac_dev = xp.asarray(ac)
         self._bufs["phiN"] = xp.zeros(N)
+        if self._aniso:                                # per-(ordinate, cell) source
+            self._bufs["rhs_ang"] = xp.zeros(M * K)
 
     def _sweep_3d(self, g, src_flat):
         """One isotropic-source sweep on the prism mesh: phi = sum_m w_m psi_m,
@@ -767,6 +1224,9 @@ class TriSNTransportSolver:
         # Latched once: the captured graph records whichever formulation was in
         # force, so this must not flip between capture and replay.
         self._fused_reduce = kernels.use_fused(self.xp, "block")
+        # step scheme: read the per-(ordinate, cell) source rhs_ang instead of
+        # the shared cell source (set by the transient adapter)
+        self._ang_src = False
         self._act_flat_dev = xp.asarray(self._act_flat)   # device-resident masks
         if scb:
             d = self._scb
@@ -809,6 +1269,8 @@ class TriSNTransportSolver:
                       for n in (b - a for a, b in spans)])
             self._ac_dev = xp.asarray(ac)
             self._bufs["phiN"] = xp.zeros(N)          # full-N device phi scatter
+            if self._aniso:                            # per-(ordinate, cell) source
+                self._bufs["rhs_ang"] = xp.zeros(M * K)
         else:
             pidx = direction_indices * N + cell_indices
             off = (np.arange(M) * N)[:, None, None]
@@ -829,6 +1291,8 @@ class TriSNTransportSolver:
                 wvec=xp.asarray(self.w),
                 work=[_StepWork(xp.zeros((n, 3)), xp.zeros(n), xp.zeros(n))
                       for n in (b - a for a, b in spans)])
+            if self._aniso:                            # per-(ordinate, cell) source
+                self._bufs["rhs_ang"] = xp.zeros(M * N)
 
     def _lv_tables(self, g):
         """Group-dependent sweep tables, pre-gathered per level: the step
@@ -841,6 +1305,14 @@ class TriSNTransportSolver:
             denom = (self.st[g].reshape(-1)[None, :] * self._measure
                      + self._lv_out).reshape(-1)
             out = [xp.asarray(denom[asnumpy(lev.angular_indices)]) for lev in self._levels]
+        elif self.is3d:
+            if self.level_cache == "group":
+                if getattr(self, "_lv_resident", None) == g:
+                    return self._lv_group[g]
+                self._lv_group = {}
+            out = self._scb3d_level_tables(g)
+            if self.level_cache == "group":
+                self._lv_resident = g
         else:
             d = self._scb
             K = d["K"]
@@ -870,6 +1342,56 @@ class TriSNTransportSolver:
             out = [xp.asarray(Binv[asnumpy(lev.angular_cell_indices)]) for lev in self._levels]
         self._lv_group[g] = out
         return out
+
+    def _refresh_lv_tables(self):
+        """Recompute every cached group's sweep tables after a material update,
+        writing IN PLACE into the existing per-level arrays (captured CUDA
+        graphs hold their addresses). Only the collision term depends on the
+        materials, so the geometric part is cached per level once: the step
+        outflow sums, or the SCB corner blocks without collision; the corner
+        blocks are then inverted on the backend in closed form."""
+        if not self._lv_group:
+            return
+        xp, M = self.xp, self.M
+        if getattr(self, "_lv_geo", None) is None:
+            if self.scheme == "step":
+                out = self._lv_out.reshape(-1)
+                self._lv_geo = [xp.asarray(out[asnumpy(lev.angular_indices)])
+                                for lev in self._levels]
+            else:
+                d = self._scb
+                K = d["K"]
+                h2, hi = self.h / 2.0, self.h / (2.0 * np.sqrt(3.0))
+                oi = (self.mu[:, None, None, None] * d["int_n"][None, ..., 0]
+                      + self.eta[:, None, None, None] * d["int_n"][None, ..., 1])
+                wloc = d["int_w"] - np.arange(K)[:, None, None] * 3
+                rK = np.arange(K)
+                Bgeo = np.empty((M, K, 3, 3))
+                for m in range(M):
+                    B = np.zeros((K, 3, 3))
+                    diag = ((np.maximum(self._lv_oe[m], 0.0) * h2).sum(2)
+                            + (oi[m] * hi * 0.5).sum(2))
+                    B[:, np.arange(3), np.arange(3)] = diag
+                    for lc in range(3):
+                        for f in range(2):
+                            B[rK, lc, wloc[:, lc, f]] += oi[m, :, lc, f] * hi * 0.5
+                    Bgeo[m] = B
+                Bgeo = Bgeo.reshape(M * K, 3, 3)
+                self._lv_geo = [xp.asarray(Bgeo[asnumpy(lev.angular_cell_indices)])
+                                for lev in self._levels]
+                del Bgeo
+        for g, tabs in self._lv_group.items():
+            if self.scheme == "step":
+                st = xp.asarray(self.st[g].reshape(-1)) * self._measure
+                for lev, geo, tab in zip(self._levels, self._lv_geo, tabs):
+                    tab[...] = xp.take(st, lev.cell_indices) + geo
+            else:
+                st_c = xp.asarray(self.st[g].reshape(-1)[self._scb["ac"]]
+                                  * (self.area / 3.0))
+                eye = xp.eye(3)
+                for lev, geo, tab in zip(self._levels, self._lv_geo, tabs):
+                    B = geo + xp.take(st_c, lev.cell_indices)[:, None, None] * eye
+                    tab[...] = _inv3(B, xp)
 
     def _reduce_buf(self, shape):
         """Scratch for the broadcast-multiply form of a weighted contraction --
@@ -906,7 +1428,11 @@ class TriSNTransportSolver:
                 xp.multiply(work.gathered_inflow, level.inflow_weights,
                             out=work.gathered_inflow)
                 xp.sum(work.gathered_inflow, axis=1, out=work.incoming_sum)
-                xp.take(rhs, level.cell_indices, out=work.cell_source)
+                if self._aniso or self._ang_src:
+                    xp.take(bufs["rhs_ang"], level.angular_indices,
+                            out=work.cell_source)
+                else:
+                    xp.take(rhs, level.cell_indices, out=work.cell_source)
                 xp.add(work.incoming_sum, work.cell_source, out=work.incoming_sum)
                 xp.divide(work.incoming_sum, denominator, out=work.incoming_sum)
                 xp.put(psi, level.angular_indices, work.incoming_sum)
@@ -927,7 +1453,11 @@ class TriSNTransportSolver:
             xp.multiply(work.gathered_inflow, level.inflow_weights,
                         out=work.gathered_inflow)
             xp.sum(work.gathered_inflow, axis=2, out=work.corner_rhs)
-            xp.take(base, level.cell_indices, out=work.cell_source)
+            if self._aniso:
+                xp.take(bufs["rhs_ang"], level.angular_cell_indices,
+                        out=work.cell_source)
+            else:
+                xp.take(base, level.cell_indices, out=work.cell_source)
             xp.add(work.corner_rhs, work.cell_source[:, None], out=work.corner_rhs)
             if iface:
                 xp.take(IF, level.angular_cell_indices, axis=0,
@@ -943,13 +1473,22 @@ class TriSNTransportSolver:
                 xp.sum(work.matrix_products, axis=2, out=work.corner_flux)
             xp.put(psi, level.angular_indices, work.corner_flux)
         K = self._scb["K"]
-        xp.sum(psi.reshape(self.M, K, 3), axis=2, out=bufs["mk"])
+        xp.sum(psi.reshape(self.M, K, self._scb.get("nc", 3)), axis=2, out=bufs["mk"])
         # phi_k = sum_m (w_m/3) mk[m, k].
         if self._fused_reduce:
             kernels.moment_gather(xp, bufs["mk"], bufs["w3vec"], out=bufs["phk"])
         else:
             xp.multiply(bufs["mk"], bufs["w3col"], out=bufs["mk_w"])
             xp.sum(bufs["mk_w"], axis=0, out=bufs["phk"])
+
+    def _sync_before_capture(self):
+        """The warm-up and capture of a new CUDA graph run on a NON-BLOCKING
+        stream, which does not wait for work still queued on the current
+        stream -- e.g. a copy of the previous sweep's psi, which the warm-up
+        overwrites. Unsynchronized, the transient's seeded angular flux was
+        corrupted whenever the next group captured a new graph (P(t) off by
+        3e-3 on a held steady state; the steady solve iterated it away)."""
+        self.xp.cuda.get_current_stream().synchronize()
 
     def _levels_exec(self, g, iface):
         """Execute the level loop -- directly on numpy; on cupy, captured once
@@ -961,13 +1500,18 @@ class TriSNTransportSolver:
         if xp is np or not self.graphs:
             self._run_levels(g, iface)
             return
-        key = (g, iface)
+        # The step scheme's source layout (shared cell source or per-ordinate
+        # rhs_ang) is part of what a graph records, so it is part of the key.
+        key = (g, iface, self._ang_src)
         entry = self._graphs.get(key)
         if entry == "fallback":
             self._run_levels(g, iface)
             return
+        if entry is not None:
+            self._lv_tables(g)                   # group cache: refill in place
         if entry is None:
             self._lv_tables(g)                   # build outside the capture
+            self._sync_before_capture()
             try:
                 stream = xp.cuda.Stream(non_blocking=True)
                 with stream:
@@ -1050,6 +1594,9 @@ class TriSNTransportSolver:
         GPU. ``phi_N`` is a reused buffer -- copy it if it must outlive the next
         sweep. Mirrors ``_sweep_levels`` exactly, only the source assembly and
         flux read-out move onto the device."""
+        if self._aniso:                     # the sweep reads the angular source
+            phi, _ = self._sweep_aniso_dev(g, src_dev, None)
+            return phi, self._bufs["psi"]
         self._sweep_count += 1
         xp, bufs = self.xp, self._bufs
         if self.scheme == "step":
@@ -1060,7 +1607,7 @@ class TriSNTransportSolver:
             return bufs["phiM"].ravel(), bufs["psi"]
         ac = self._ac_dev
         xp.take(src_dev, ac, out=bufs["rhs"])
-        bufs["rhs"] *= (self._measure / 3.0)
+        bufs["rhs"] *= (self._measure / self._scb.get("nc", 3))
         self._levels_exec(g, False)
         pf = bufs["phiN"]
         pf.fill(0.0)
@@ -1109,6 +1656,11 @@ class TriSNTransportSolver:
         as in the LU engine's ``_iface_rhs`` -- interface faces are boundary
         faces (no dependency edges), so the level schedule is unchanged."""
         bufs = self._bufs
+        if self._aniso:                     # the sweep reads the angular source
+            if iface_in is not None:
+                raise ValueError("anisotropic scattering does not support iface_in")
+            phi, _ = self._sweep_aniso_dev(g, self.xp.asarray(src_flat), None)
+            return asnumpy(phi).copy(), bufs["psi"]
         if self.scheme == "step":
             if iface_in is not None:
                 raise ValueError("iface_in is SCB-only")
@@ -1118,7 +1670,7 @@ class TriSNTransportSolver:
             return asnumpy(bufs["phiM"]).ravel().copy(), bufs["psi"]
         d = self._scb
         ac, K = d["ac"], d["K"]
-        self._buf_set(bufs["rhs"], src_flat[ac] * (self._measure / 3.0))
+        self._buf_set(bufs["rhs"], src_flat[ac] * (self._measure / d.get("nc", 3)))
         iface = iface_in is not None
         if iface:
             psi_in, is_iface = iface_in
@@ -1209,6 +1761,56 @@ class TriSNTransportSolver:
                     Jin[k] += (self.w[m] * -On) * np.where(src_act, face, 0.0)
         return Jout, Jin
 
+    def region_partial_currents(self, result, region_map):
+        """Reference partial currents on equivalence-region surfaces, per group.
+
+        One extra sweep per group with the converged source of ``result`` (the
+        SNResult of this solver's :meth:`solve`, with the anisotropic moments
+        it kept) gives an angular flux consistent with the solution; its
+        half-range integrals are summed onto the surfaces of ``region_map``
+        (:meth:`partial_currents_from_psi`, :meth:`aggregate_partial_currents`).
+
+        Returns (interfaces, boundaries): {(region_from, region_to): (G, 2)}
+        and {region: (G, 2)} arrays of [J_out, J_in] in neutrons per unit
+        height and unit source normalization of ``result.flux``. Levels engine
+        only (the LU engine keeps no angular-flux buffer).
+        """
+        if self.adjoint:
+            raise NotImplementedError("region_partial_currents is a forward tally; the "
+                                      "adjoint solve carries the reversed angular flux")
+        if self.engine != "levels":
+            raise NotImplementedError("region_partial_currents needs engine='levels'")
+        xp, G = self.xp, self.G
+        phi = [np.asarray(asnumpy(result.flux[g]), float).reshape(-1) for g in range(G)]
+        fs = sum(self.nsf[g].reshape(-1) * phi[g] for g in range(G)) / float(result.k_eff)
+        interfaces, boundaries = {}, {}
+        # Both schemes return current densities per unit edge length, so the
+        # edge length h converts them to currents (checked against the global
+        # balance: boundary tally = production/k - absorption in every group,
+        # isotropic and P2, step and SCB).
+        edge_length = None
+        for g in range(G):
+            q = self.chi[g].reshape(-1) * fs + self.ss_self[g].reshape(-1) * phi[g]
+            for gf in range(G):
+                if gf != g and self.scatter[gf][g] is not None:
+                    q = q + self.scatter[gf][g].reshape(-1) * phi[gf]
+            if self._aniso:
+                if self._last_moments is None:
+                    raise ValueError("no anisotropic moments: solve() first")
+                ang = self._expand(self._moment_source(g, self._last_moments,
+                                                       exclude_self=False))
+                self._sweep_aniso_dev(g, xp.asarray(q), xp.asarray(ang))
+            else:
+                self._sweep_dev(g, xp.asarray(q))
+            self._sync()
+            Jout, Jin = self.partial_currents_from_psi(g, self._bufs["psi"])
+            itf, bnd = self.aggregate_partial_currents(region_map, Jout, Jin,
+                                                       edge_length=edge_length)
+            for store, src in ((interfaces, itf), (boundaries, bnd)):
+                for key, (o, n) in src.items():
+                    store.setdefault(key, np.zeros((G, 2)))[g] = (o, n)
+        return interfaces, boundaries
+
     def aggregate_partial_currents(self, region_map, Jout, Jin, edge_length=None):
         """Aggregate per-edge partial currents onto equivalence-region surfaces.
 
@@ -1226,10 +1828,10 @@ class TriSNTransportSolver:
         skipped: they carry no discontinuity.
 
         ``edge_length`` scales a current density to a current; pass None to use
-        the triangle edge length h (the step scheme accumulates a density, the
-        SCB fold already carries h/2 per half-edge -- see the check in
-        tests/scratch, which compares the summed surface currents against each
-        region's net leakage from the balance).
+        the triangle edge length h, which is right for both schemes: the SCB
+        fold also returns densities (its h/2 per half-edge is divided out by
+        _fold_half_currents). Checked by :meth:`region_partial_currents` against
+        the global balance.
         """
         reg = np.asarray(region_map).reshape(self.nr, self.nc, 2)
         Jout = np.asarray(Jout)
@@ -1261,6 +1863,28 @@ class TriSNTransportSolver:
                     e[0] += o
                     e[1] += n
         return interfaces, boundaries
+
+    def _currents_from_psi_dev(self, psi):
+        """``_currents_from_psi`` with the angular reduction on the backend
+        (SCB): only the folded half-edge currents (K, 3, 2) leave the device,
+        not the angular flux."""
+        if self.scheme != "scb" or self.xp is np:
+            return self._currents_from_psi(None, psi)
+        xp, d, M = self.xp, self._scb, self.M
+        K = d["K"]
+        if getattr(self, "_oe_dev", None) is None:
+            self._oe_dev = xp.asarray(self._lv_oe)                     # (M, K, 3, 2)
+            nbr = d["ext_nbr"]
+            self._nbr_dev = xp.asarray(np.maximum(nbr, 0))
+            self._nbr_ok_dev = xp.asarray(nbr >= 0)
+        psi = xp.asarray(psi).reshape(M, 3 * K)
+        Jh = xp.zeros((K, 3, 2))
+        for m in range(M):
+            pm = psi[m]
+            nbr_psi = xp.where(self._nbr_ok_dev, pm[self._nbr_dev], 0.0)
+            face = xp.where(self._oe_dev[m] > 0, pm.reshape(K, 3)[:, :, None], nbr_psi)
+            Jh += (self.w[m] * self.h / 2.0) * self._oe_dev[m] * face
+        return self._fold_half_currents(asnumpy(Jh))
 
     def _currents_from_psi(self, g, psi):
         """Fold the level-swept angular fluxes into the per-cell-edge net
@@ -1326,14 +1950,34 @@ class TriSNTransportSolver:
     # time source must enter each corner balance with its own value.
 
     T_SHIFT_AT_CONSTRUCTION = True    # the operator is prefactored: shift at build
-    T_CMFD_STEP = False               # transient CMFD on tri is Phase 3b
+    @property
+    def T_CMFD_STEP(self):
+        """Drift-corrected step acceleration (``t_cmfd_factor``): the 2-D
+        level-scheduled engine, whose sweep returns the angular flux the face
+        currents are folded from."""
+        return self.engine == "levels" and not self.is3d
 
     def _t_require_lu(self):
+        if self._aniso:
+            raise NotImplementedError("transients with anisotropic scattering need "
+                                      "engine='levels' (the LU engine's transient "
+                                      "path is isotropic)")
         if self.engine != "lu":
-            raise NotImplementedError(
-                "transient tri-S_N needs engine='lu' (the level-scheduled sweep "
-                "carries one shared cell source per ordinate; a per-ordinate time "
-                "source needs wider level tables -- Phase 3b)")
+            raise NotImplementedError("this transient path needs engine='lu'")
+
+    def _t_check(self):
+        """Which transient path this engine takes: the host LU engine
+        (isotropic, 2-D and 3-D) or the level-scheduled sweep (2-D, isotropic
+        or P_L, numpy or cupy)."""
+        if self.adjoint:
+            raise NotImplementedError("adjoint transients are not implemented")
+        if self.engine == "levels":
+            if self.is3d:
+                raise NotImplementedError("transient tri-S_N with engine='levels' "
+                                          "is 2-D only")
+            return "levels"
+        self._t_require_lu()
+        return "lu"
 
     def _sweep_ang(self, g, src_flat, q_ang=None):
         """LU-engine sweep with an optional per-ordinate additive source and the
@@ -1351,14 +1995,14 @@ class TriSNTransportSolver:
         meas = self._measure
         if self.scheme == "scb":
             d = self._scb
-            ac, K = d["ac"], d["K"]
-            base = np.repeat(src_flat[ac] * (meas / 3.0), 3).reshape(K, 3)
+            ac, K, nco = d["ac"], d["K"], d.get("nc", 3)
+            base = np.repeat(src_flat[ac] * (meas / nco), nco).reshape(K, nco)
             phi = np.zeros(self.N)
-            psi = np.empty((self.M, K, 3))
+            psi = np.empty((self.M, K, nco))
             self._ensure_group(g)
             for m in range(self.M):
-                rhs = base if q_ang is None else base + q_ang[m] * (meas / 3.0)
-                p = self._lu(g, m)(rhs.ravel()).reshape(K, 3)
+                rhs = base if q_ang is None else base + q_ang[m] * (meas / nco)
+                p = self._lu(g, m)(rhs.ravel()).reshape(K, nco)
                 psi[m] = p
                 phi[ac] += self.w[m] * p.mean(1)   # cell flux = mean of corners
             return phi, psi
@@ -1374,32 +2018,233 @@ class TriSNTransportSolver:
 
     def t_setup(self, theta):
         """theta is already folded into Sigma_t (sigma_t_shift at construction),
-        so only the DSA factors -- which read the shifted Sigma_t -- are built."""
-        self._t_require_lu()
+        so only the DSA factors -- which read the shifted Sigma_t -- are built.
+        The level-scheduled sweep also gets its per-ordinate time-source
+        buffer: per (ordinate, corner) through the interface buffer ``IF`` for
+        SCB, per (ordinate, cell) through ``rhs_ang`` for step."""
+        path = self._t_check()
         if self.sigma_t_shift is None or not np.allclose(
                 self.sigma_t_shift, np.asarray(theta, float).reshape(-1)):
             raise ValueError(
                 "tri-S_N transient engine must be constructed with "
                 "sigma_t_shift = theta (T_SHIFT_AT_CONSTRUCTION)")
+        if path == "levels":
+            xp = self.xp
+            if self.scheme == "step":
+                if "rhs_ang" not in self._bufs:
+                    self._bufs["rhs_ang"] = xp.zeros(self.M * self.N)
+                self._bufs["tsrc"] = xp.zeros((self.M, self.N))
+                self._ang_src = True             # latched before any graph capture
+            self._t_dsa = [None] * self.G        # levels: _dsa_factor, lazily
+            return
         self._t_dsa = [self._dsa_factor(g) if self.acceleration == "dsa" else None
                        for g in range(self.G)]
 
     def t_state0(self):
+        """Per-group engine state. With anisotropic scattering every group's
+        entry is the SAME registry ``{"mom": [moments per group]}``: the P_L
+        in-scatter of group g needs the latest moments of all groups, which the
+        driver never sees (it carries only scalar fluxes and angular fluxes)."""
+        if self._aniso:
+            reg = {"mom": [None] * self.G}
+            return [reg] * self.G
         return [None] * self.G          # vacuum/periodic fold into L_Omega
+
+    def t_scale(self, state, factor):
+        """The driver rescaled the flux iterate (critical normalization or
+        whole-core rebalance): scale the engine-held moments with it."""
+        if self._aniso and state and state[0] is not None:
+            reg = state[0]
+            reg["mom"] = [None if m is None else m * factor for m in reg["mom"]]
+
+    def t_prolong(self, state, phi_old, phi_new):
+        """The driver replaced the scalar-flux iterate by a coarse (CMFD)
+        solution: rescale the engine-held higher moments cell by cell with the
+        scalar flux, as the steady CMFD does."""
+        if not (self._aniso and state and state[0] is not None):
+            return
+        xp, reg = self.xp, state[0]
+        for g, m in enumerate(reg["mom"]):
+            if m is None:
+                continue
+            a = xp.asarray(phi_old[g]).reshape(-1)
+            b = xp.asarray(phi_new[g]).reshape(-1)
+            ratio = xp.where(xp.abs(a) > 1e-300, b / xp.where(xp.abs(a) > 1e-300, a, 1.0), 1.0)
+            reg["mom"][g] = m * ratio[None, :]
 
     def t_seed_psi(self, g, src, state):
         """Angular flux of the converged steady source -- the first step's
         psi_old. Called on the *unshifted* engine (the driver builds the shifted
         marching instance afterwards), so these sweeps use the true steady
-        Sigma_t; only the psi layout is shared between the two instances."""
-        _, psi = self._sweep_ang(g, np.asarray(src).reshape(-1))
-        return psi, state
+        Sigma_t; only the psi layout is shared between the two instances. With
+        P_L scattering the steady solve's moments supply the anisotropic part
+        of the source and seed the moment registry."""
+        if self._t_check() == "lu":
+            _, psi = self._sweep_ang(g, np.asarray(src).reshape(-1))
+            return psi, state
+        xp = self.xp
+        ang = None
+        if self._aniso:
+            mom = self._last_moments
+            if mom is None:
+                raise RuntimeError("seed the transient from a converged steady solve")
+            ang = self._expand(xp.asarray(self._moment_source(g, mom, exclude_self=False)))
+            state["mom"][g] = xp.asarray(np.asarray(mom[g], float))
+        _, psi = self._t_sweep(g, xp.asarray(src, dtype=float).reshape(-1), ang,
+                               time_source=False)
+        return psi.copy(), state
+
+    # -- levels path --------------------------------------------------------
+    def _scat_l_dev(self):
+        """Device copies of the P_L scattering moment fields (lazy)."""
+        if self._scat_dev is None:
+            xp = self.xp
+            self._scat_dev = [[[None if c is None else xp.asarray(c) for c in row]
+                               for row in sl] for sl in self._scat_l]
+        return self._scat_dev
+
+    def _moment_source_dev(self, g, mom, exclude_self):
+        """``_moment_source`` on the backend, from backend moments."""
+        xp, sl = self.xp, self._scat_l_dev()
+        S = xp.zeros((len(self._mom_l), self.N))
+        for gf in range(self.G):
+            if (exclude_self and gf == g) or mom[gf] is None:
+                continue
+            for j, l in enumerate(self._mom_l):
+                c = sl[l - 1][gf][g]
+                if c is not None:
+                    S[j] += c * mom[gf][j]
+        return S
+
+    def _t_sweep(self, g, src_dev, ang_dev, time_source=True):
+        """One level-scheduled sweep for the transient: isotropic source
+        ``src_dev`` (N,), optional angular scattering source ``ang_dev`` (M, N)
+        and -- when ``time_source`` -- the per-ordinate time source already
+        written to the IF (SCB) or tsrc (step) buffer by ``t_solve_group``.
+        Returns (phi (N,), psi) as backend arrays; psi is the (M, K, 3) corner
+        (SCB) or (M, N) cell (step) angular flux, a reused buffer."""
+        self._sweep_count += 1
+        xp, bufs, M, N = self.xp, self._bufs, self.M, self.N
+        meas = self._measure
+        if self.scheme == "step":
+            if "rhs_ang" not in bufs:
+                bufs["rhs_ang"] = xp.zeros(M * N)
+            R = bufs["rhs_ang"].reshape(M, N)
+            R[...] = src_dev[None, :]
+            if ang_dev is not None:
+                R += ang_dev
+            if time_source:
+                R += bufs["tsrc"]
+            R *= meas
+            R *= self._act_flat_dev[None, :]
+            saved = self._ang_src
+            self._ang_src = True
+            try:
+                self._levels_exec(g, False)
+            finally:
+                self._ang_src = saved
+            return bufs["phiM"].ravel(), bufs["psi"].reshape(M, N)
+        ac, K = self._ac_dev, self._scb["K"]
+        if self._aniso:
+            R = bufs["rhs_ang"].reshape(M, K)
+            R[...] = xp.take(src_dev, ac)[None, :]
+            if ang_dev is not None:
+                R += xp.take(ang_dev, ac, axis=1)
+            R *= (meas / 3.0)
+        else:
+            xp.take(src_dev, ac, out=bufs["rhs"])
+            bufs["rhs"] *= (meas / 3.0)
+        if not time_source:
+            bufs["IF"].fill(0.0)
+        self._levels_exec(g, True)
+        pf = bufs["phiN"]
+        pf.fill(0.0)
+        pf[ac] = bufs["phk"].ravel()
+        return pf, bufs["psi"].reshape(M, K, 3)
+
+    def _t_moments(self, psi):
+        """Flux moments (J, N) of a transient sweep's angular flux."""
+        xp = self.xp
+        if self.scheme == "step":
+            return self._Rw_dev @ psi
+        mom = xp.zeros((len(self._mom_l), self.N))
+        mom[:, self._ac_dev] = (self._Rw_dev / 3.0) @ self._bufs["mk"]
+        return mom
+
+    def _t_time_source(self, g, psi_old):
+        """Write the backward-Euler time source theta * psi_old into the sweep's
+        per-ordinate buffer: per (ordinate, cell) for step, per (ordinate,
+        corner) for SCB -- each corner balance gets its own value."""
+        theta = float(self.sigma_t_shift[g])
+        bufs = self._bufs
+        if self.scheme == "step":
+            self.xp.multiply(psi_old, theta, out=bufs["tsrc"])
+        else:
+            bufs["IF"][...] = (psi_old * (theta * self._measure / 3.0)).reshape(
+                self.M * self._scb["K"], 3)
+
+    def _t_solve_group_levels(self, g, qext, psi_old, tol, phi0, state):
+        xp = self.xp
+        self._t_time_source(g, psi_old)
+        qf = xp.asarray(qext).reshape(-1)
+        ss = xp.asarray(self.ss_self[g].reshape(-1))
+        phi = (xp.zeros(self.N) if phi0 is None
+               else xp.asarray(phi0, dtype=float).reshape(-1).copy())
+        aniso = self._aniso
+        if aniso:
+            reg = state
+            S_ext = self._moment_source_dev(g, reg["mom"], exclude_self=True)
+            sl = self._scat_l_dev()
+            selfl = [(j, sl[l - 1][g][g]) for j, l in enumerate(self._mom_l)
+                     if sl[l - 1][g][g] is not None]
+            mom = (xp.zeros((len(self._mom_l), self.N)) if reg["mom"][g] is None
+                   else reg["mom"][g])
+
+            def angular(mom):
+                S = S_ext.copy()
+                for j, c in selfl:
+                    S[j] += c * mom[j]
+                return self._expand(S)
+        accelerate = self.acceleration == "dsa"
+        fac = self._dsa_factor(g) if accelerate else None
+        prev, bad = None, 0
+        for _ in range(self.max_inner):
+            half, psi = self._t_sweep(g, qf + ss * phi, angular(mom) if aniso else None)
+            half = half.copy()
+            new = half + fac(ss * (half - phi)) if accelerate else half
+            d = float(xp.max(xp.abs(new - phi)))
+            if aniso:
+                mom_new = self._t_moments(psi)
+                d = max(d, float(xp.max(xp.abs(mom_new - mom))))
+                mom = mom_new
+            scale = max(float(xp.max(xp.abs(new))), 1e-300)
+            phi = new
+            if d <= tol * scale:
+                break
+            if accelerate:                       # same watchdog as the steady solve
+                if prev is not None and d > prev:
+                    bad += 1
+                    if bad >= 3:
+                        accelerate = False
+                else:
+                    bad = 0
+                prev = d
+        # DSA moves phi off the last sweep, so re-sweep at the converged flux to
+        # return an angular flux consistent with it (psi_old of the next step).
+        _, psi = self._t_sweep(g, qf + ss * phi, angular(mom) if aniso else None)
+        psi = psi.copy()
+        if aniso:
+            reg["mom"][g] = self._t_moments(psi)
+        return phi.reshape(self.grid.shape), psi, state
 
     def t_solve_group(self, g, qext, psi_old, tol, phi0, state):
         """DSA-accelerated within-group solve for one backward-Euler step, with
         the per-ordinate time source theta*psi_old held fixed. Mirrors the
         Cartesian engine; the boundary is folded into the operator, so there is
-        no boundary fixed point."""
+        no boundary fixed point. On the level-scheduled engine the whole
+        iteration stays on the backend, with P_L scattering if configured."""
+        if self._t_check() == "levels":
+            return self._t_solve_group_levels(g, qext, psi_old, tol, phi0, state)
         theta = float(self.sigma_t_shift[g])
         q_ang = theta * psi_old
         qf = np.asarray(qext).reshape(-1)
@@ -1429,6 +2274,339 @@ class TriSNTransportSolver:
         # return an angular flux consistent with it (this psi is psi_old next step).
         _, psi = self._sweep_ang(g, ss * phi + qf, q_ang)
         return phi.reshape(self.grid.shape), psi, state
+
+    def t_cmfd_factor(self, g, src, psi_old, state):
+        """One transient sweep of group g -- isotropic source ``src``, the P_L
+        source from the engine-held moments, the time source theta * psi_old --
+        folded into the face currents and the group's drift-corrected coarse
+        operator. The operator reads the theta-shifted Sigma_t of this engine,
+        so it is the backward-Euler step's coarse balance (TransientSNSolver's
+        ``_cmfd_step``)."""
+        if self._t_check() != "levels":
+            raise NotImplementedError("transient CMFD needs the 2-D levels engine")
+        xp = self.xp
+        tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
+        t0 = time.perf_counter()
+        self._t_time_source(g, psi_old)
+        ang = None
+        if self._aniso:
+            ang = self._expand(self._moment_source_dev(g, state["mom"], exclude_self=False))
+        phi, psi = self._t_sweep(g, xp.asarray(src, dtype=float).reshape(-1), ang)
+        p = asnumpy(phi).copy()
+        t1 = time.perf_counter()
+        J6 = self._currents_from_psi_dev(psi.reshape(-1))
+        t2 = time.perf_counter()
+        A = self._cmfd_matrix(g, p, J6)
+        t3 = time.perf_counter()
+        solve = None if self.cmfd_two_level > 1 else factorized(A.tocsc())
+        t4 = time.perf_counter()
+        for k, v in (("sweep", t1 - t0), ("currents", t2 - t1), ("assembly", t3 - t2),
+                     ("factorization", t4 - t3)):
+            tm[k] = tm.get(k, 0.0) + v
+        # host LU (the driver's coarse step runs on the host) plus the matrix,
+        # so the driver can solve the coupled multigroup step with GMRES
+        return CoarseGroupFactor(solve, A)
+
+    def _cmfd_aggregation(self, b=None):
+        """Coarse cells for the aggregated transient CMFD, built once: b x b
+        rhombus blocks (2 b^2 triangles) split by material and into connected
+        pieces; the coarse faces as sparse sums over the fine edges between
+        two aggregates (and onto the vacuum boundary); coarse centroids."""
+        b = self.cmfd_aggregate if b is None else int(b)
+        cache = getattr(self, "_agg_by_b", {})
+        self._agg_by_b = cache
+        if b in cache:
+            return cache[b]
+        from scipy.sparse.csgraph import connected_components
+        N, nr, nc = self.N, self.nr, self.nc
+        cell, act = self._cell, self._act_flat
+        ii, jj, _ = np.meshgrid(np.arange(nr), np.arange(nc), np.arange(2), indexing="ij")
+        block = ((ii // b) * ((nc + b - 1) // b) + (jj // b)).reshape(-1)
+        # Aggregates may mix materials: the coarse coefficients are flux-
+        # weighted from the iterate and the drift terms reproduce the transport
+        # currents, so the fixed point is unchanged. Splitting by material (as
+        # OpenSN does) shatters them in a pin-resolved core: HP-MR refine 32,
+        # b = 4 gives 125 792 aggregates split against 10 849 unsplit (coarse
+        # LU 500 s against about 1 s).
+        mat = self._mmap0 if self.cmfd_split_material else np.zeros_like(self._mmap0)
+        key = np.unique(np.stack([block, mat]), axis=1, return_inverse=True)[1].ravel()
+        rows, cols = [], []
+        for (t, tn, nic, njc, nbr_act, src_act, _) in self._nbr_maps:
+            s_, n_ = cell[:, :, t].reshape(-1), cell[nic, njc, tn].reshape(-1)
+            ok = (src_act & nbr_act).reshape(-1)
+            ok &= key[s_] == key[n_]
+            rows.append(s_[ok])
+            cols.append(n_[ok])
+        graph = sp.csr_matrix((np.ones(sum(r.size for r in rows)),
+                               (np.concatenate(rows), np.concatenate(cols))), shape=(N, N))
+        _, lab = connected_components(graph, directed=False)
+        agg = np.full(N, -1)
+        agg[act] = np.unique(lab[act], return_inverse=True)[1]
+        NC = int(agg.max()) + 1
+        # face sums over the fine edge currents J6 (6, nr, nc), from each side
+        fr, fc, br, bc = [], [], [], []
+        pair_c, pair_d = [], []
+        for k, (t, tn, nic, njc, nbr_act, src_act, _) in enumerate(self._nbr_maps):
+            s_ = cell[:, :, t].reshape(-1)
+            n_ = cell[nic, njc, tn].reshape(-1)
+            j6 = k * nr * nc + np.arange(nr * nc)
+            both = (src_act & nbr_act).reshape(-1)
+            cross = both & (agg[s_] != agg[n_])
+            pair_c.append(agg[s_[cross]])
+            pair_d.append(agg[n_[cross]])
+            fc.append(j6[cross])
+            bnd = (src_act & ~nbr_act).reshape(-1)
+            br.append(agg[s_[bnd]])
+            bc.append(j6[bnd])
+        pc, pd = np.concatenate(pair_c), np.concatenate(pair_d)
+        pairs, pidx = np.unique(pc * NC + pd, return_inverse=True)
+        Fint = sp.csr_matrix((np.ones(pc.size), (pidx.ravel(), np.concatenate(fc))),
+                             shape=(pairs.size, 6 * nr * nc))
+        Fbnd = sp.csr_matrix((np.ones(sum(x.size for x in br)),
+                              (np.concatenate(br), np.concatenate(bc))), shape=(NC, 6 * nr * nc))
+        h = self.h
+        av = np.array([h * np.sqrt(3.0) / 2.0, h * 0.5])
+        bv = np.array([0.0, h])
+        O = ii[..., 0][..., None] * bv + jj[..., 0][..., None] * av
+        cen = np.stack([O + (av + bv) / 3.0, O + 2.0 * (av + bv) / 3.0], axis=2).reshape(-1, 2)
+        count = np.bincount(agg[act], minlength=NC).astype(float)
+        cC = np.stack([np.bincount(agg[act], weights=cen[act, i], minlength=NC)
+                       for i in (0, 1)], axis=1) / count[:, None]
+        C, D = pairs // NC, pairs % NC
+        cache[b] = dict(agg=agg, NC=NC, count=count, C=C, D=D, Fint=Fint, Fbnd=Fbnd,
+                        n_edges=np.asarray(Fint.sum(axis=1)).ravel(),
+                        dist=np.linalg.norm(cC[C] - cC[D], axis=1))
+        return cache[b]
+
+    def t_cmfd_coarse(self, S, phi, ctx):
+        """One CMFD step on aggregated coarse cells (``cmfd_aggregate`` = b):
+        a transient sweep per group (time source, P_L source) for the face
+        currents; flux-weighted restriction of removal, scattering, fission
+        production and emission, and D; the coarse face currents as sums of
+        the fine net currents with a drift term fitted to them (plus the
+        thick-cell damping of ``_cmfd_matrix``); one direct LU solve of the
+        coupled multigroup coarse step; multiplicative prolongation. Returns
+        (fission source, fine scalar flux (G, N)) or None (skip)."""
+        a = self._cmfd_aggregation()
+        agg, NC, n_C = a["agg"], a["NC"], a["count"]
+        act = self._act_flat
+        ag = agg[act]
+        xp, G, N = self.xp, self.G, self.N
+        tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
+        t0 = time.perf_counter()
+        P, J = [], []
+        for g in range(G):
+            q = ctx["w_fis"][g] * S + ctx["dsrc"][g]
+            for gf in range(G):
+                s_ = ctx["scatter"][gf][g]
+                if gf != g and s_ is not None:
+                    q = q + s_ * phi[gf]
+            src = xp.asarray(ctx["ss"][g] * phi[g] + q, dtype=float).reshape(-1)
+            self._t_time_source(g, ctx["psi_old"][g])
+            ang = None
+            if self._aniso:
+                ang = self._expand(self._moment_source_dev(g, ctx["state"][g]["mom"],
+                                                           exclude_self=False))
+            p, psi = self._t_sweep(g, src, ang)
+            P.append(asnumpy(p).copy())
+            J.append(self._currents_from_psi_dev(psi.reshape(-1)).reshape(-1))
+        t1 = time.perf_counter()
+
+        def csum(x):
+            return np.bincount(ag, weights=x[act], minlength=NC)
+
+        tiny = 1e-300
+        pC = [csum(P[g]) for g in range(G)]                    # sums over the cells
+        nsf = [self.nsf[g].reshape(-1) for g in range(G)]
+        Fh = sum(nsf[g] * P[g] for g in range(G))
+        FC = np.maximum(csum(Fh), tiny)
+        k0 = ctx["k0"]
+        Lv = 4.0 / (np.sqrt(3.0) * self.h)
+        C, D, dist, ne = a["C"], a["D"], a["dist"], a["n_edges"]
+        rows, cols, vals = [], [], []
+        rhs = np.empty(G * NC)
+        for g in range(G):
+            w = np.maximum(pC[g], tiny)
+            st = self.st[g].reshape(-1)
+            rem = csum((st - self.ss_self[g].reshape(-1)) * P[g]) / w
+            stC = csum(st * P[g]) / w
+            DC = csum(P[g] / (3.0 * np.maximum(st, 1e-12))) / w
+            phC = pC[g] / n_C                                  # coarse mean flux
+            Iint = Lv * (a["Fint"] @ J[g])                     # per cell area
+            Ib = Lv * (a["Fbnd"] @ J[g])
+            # integrated face coupling per cell area: Lv * edges * D_harm / distance,
+            # plus the thick-cell damping 0.25 (1 - 1/tau) of _cmfd_matrix
+            beta = Lv * ne * (2.0 * DC[C] * DC[D] / np.maximum(DC[C] + DC[D], tiny)) / dist
+            tau = np.maximum(stC[C], stC[D]) * dist
+            beta = beta + Lv * ne * 0.25 * np.maximum(0.0, 1.0 - 1.0 / np.maximum(tau, 1e-30))
+            gh = (Iint + beta * (phC[D] - phC[C])) / np.maximum(phC[C] + phC[D], tiny)
+            gb = Ib / np.maximum(phC, tiny)
+            o = g * NC
+            diag = n_C * rem + gb + np.bincount(C, weights=beta + gh, minlength=NC)
+            rows += [o + np.arange(NC), o + C]
+            cols += [o + np.arange(NC), o + D]
+            vals += [diag, -beta + gh]
+            for gf in range(G):                                # in-scatter
+                sc = self.scatter[gf][g]
+                if gf != g and sc is not None:
+                    sC = csum(sc.reshape(-1) * P[gf]) / np.maximum(pC[gf], tiny)
+                    rows.append(o + np.arange(NC))
+                    cols.append(gf * NC + np.arange(NC))
+                    vals.append(-n_C * sC)
+            wC = csum(ctx["w_fis_h"][g] * Fh) / FC             # emission share
+            for gp in range(G):                                # fission
+                nuC = csum(nsf[gp] * P[gp]) / np.maximum(pC[gp], tiny)
+                if np.any(nuC) and np.any(wC):
+                    rows.append(o + np.arange(NC))
+                    cols.append(gp * NC + np.arange(NC))
+                    vals.append(-n_C * wC * nuC / k0)
+            rhs[o:o + NC] = csum(ctx["dsrc_h"][g] + ctx["theta"][g] * ctx["phi_old_h"][g])
+        A = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                          shape=(G * NC, G * NC))
+        t2 = time.perf_counter()
+        x = splu(A.tocsc()).solve(rhs).reshape(G, NC)
+        t3 = time.perf_counter()
+        for k_, v in (("sweeps", t1 - t0), ("restriction", t2 - t1), ("coarse LU", t3 - t2)):
+            tm[k_] = tm.get(k_, 0.0) + v
+        if not np.all(np.isfinite(x)) or np.any(x <= 0.0):
+            return None
+        X = np.zeros((G, N))
+        for g in range(G):
+            ratio = x[g] / np.maximum(pC[g] / n_C, tiny)
+            X[g, act] = P[g][act] * ratio[ag]
+        S_new = sum(nsf[g] * X[g] for g in range(G)) / k0
+        return xp.asarray(S_new.reshape(asnumpy(S).shape)), X
+
+    def t_cmfd_two_level_solve(self, facs, ph, S, ctx):
+        """The transient CMFD step on the triangles solved by GMRES on the
+        backend, preconditioned by a two-grid cycle (``cmfd_two_level`` = b):
+        damped Jacobi smoothing on the triangle system, and a correction on
+        b x b aggregates by Galerkin projection with flux-shaped prolongation
+        (each triangle's share of its aggregate follows the current flux
+        ``ph``); the aggregated multigroup system is factorized once on the
+        host. Products, smoothing and Krylov vectors stay on the device; only
+        the aggregated correction (G x NC values) crosses to the host LU.
+        Returns ((fission source, fine flux (G, N)) or None, iterations)."""
+        from .linalg import clip_roundoff_negatives, gmres
+        xp = self.xp
+        if xp is np:
+            spm = sp
+        else:
+            import cupyx.scipy.sparse as spm
+        a = self._cmfd_aggregation(self.cmfd_two_level)
+        agg, NC = a["agg"], a["NC"]
+        cells = np.flatnonzero(self._act_flat)
+        G, N = len(facs), facs[0].matrix.shape[0]
+        nsf, w_fis, sc, k0 = ctx["nsf_h"], ctx["w_fis_h"], ctx["scatter_h"], ctx["k0"]
+        tiny = 1e-300
+        # flux-shaped piecewise-constant prolongation P_g (N x NC), host
+        Pg, Pv = [], []
+        for g in range(G):
+            mean = np.bincount(agg[cells], weights=ph[g][cells], minlength=NC) / a["count"]
+            v = ph[g][cells] / np.maximum(mean[agg[cells]], tiny)
+            Pv.append(v)
+            Pg.append(sp.csr_matrix((v, (cells, agg[cells])), shape=(N, NC)))
+        rows, cols, vals = [], [], []
+        for g in range(G):
+            Ac = (Pg[g].T @ facs[g].matrix @ Pg[g]).tocoo()
+            rows.append(g * NC + Ac.row)
+            cols.append(g * NC + Ac.col)
+            vals.append(Ac.data)
+            for gp in range(G):
+                d = -w_fis[g][cells] * nsf[gp][cells] / k0
+                s_ = sc[gp][g]
+                if gp != g and s_ is not None:
+                    d = d - s_[cells]
+                if not np.any(d):
+                    continue
+                rows.append(g * NC + np.arange(NC))
+                cols.append(gp * NC + np.arange(NC))
+                vals.append(np.bincount(agg[cells], weights=Pv[g] * d * Pv[gp], minlength=NC))
+        lu = splu(sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                                shape=(G * NC, G * NC)).tocsc())
+        # device copies
+        A_d = [spm.csr_matrix(f.matrix) for f in facs]
+        P_d = [spm.csr_matrix(m_) for m_ in Pg]
+        PT_d = [spm.csr_matrix(m_.T.tocsr()) for m_ in Pg]
+        dinv = xp.asarray(np.concatenate([1.0 / f.matrix.diagonal() for f in facs]))
+        nsf_d = [xp.asarray(x) for x in nsf]
+        wf_d = [xp.asarray(x) for x in w_fis]
+        sc_d = [[None if (gf == g or sc[gf][g] is None) else xp.asarray(sc[gf][g])
+                 for g in range(G)] for gf in range(G)]
+        b = xp.asarray(np.concatenate([ctx["dsrc_h"][g] + ctx["theta"][g] * ctx["phi_old_h"][g]
+                                       for g in range(G)]))
+        omega = 0.7
+
+        def matvec(x):
+            X = x.reshape(G, N)
+            F = nsf_d[0] * X[0]
+            for g in range(1, G):
+                F = F + nsf_d[g] * X[g]
+            F = F / k0
+            out = xp.empty_like(X)
+            for g in range(G):
+                y = A_d[g] @ X[g] - wf_d[g] * F
+                for gf in range(G):
+                    if sc_d[gf][g] is not None:
+                        y = y - sc_d[gf][g] * X[gf]
+                out[g] = y
+            return out.reshape(-1)
+
+        def precond(r):
+            z = omega * dinv * r
+            rr = (r - matvec(z)).reshape(G, N)
+            rc = xp.concatenate([PT_d[g] @ rr[g] for g in range(G)])
+            ec = xp.asarray(lu.solve(asnumpy(rc))).reshape(G, NC)
+            z = z + xp.concatenate([P_d[g] @ ec[g] for g in range(G)])
+            return z + omega * dinv * (r - matvec(z))
+
+        x0 = xp.asarray(np.concatenate(ph))
+        x, its = gmres(matvec, b, x0, dinv, xp, rtol=ctx["coarse_rtol"], maxiter=400,
+                       precond=precond, restart=40, raise_on_fail=False)
+        res = float(xp.linalg.norm(b - matvec(x)))
+        if not res <= 10.0 * ctx["coarse_rtol"] * float(xp.linalg.norm(b)):
+            return None, its
+        X = asnumpy(x).reshape(G, N)
+        S_new = sum(nsf[g] * X[g] for g in range(G)) / k0
+        if not np.all(np.isfinite(S_new)) or np.any(S_new < 0.0):
+            return None, its
+        S_out = xp.asarray(S_new.reshape(asnumpy(S).shape))
+        # most negative coarse flux relative to its group maximum (diagnostic:
+        # a negative entry sends back the source alone, see _cmfd_step)
+        self.t_cmfd_xmin = float(min(X[g].min() / max(X[g].max(), tiny) for g in range(G)))
+        # round-off negatives (min X / max X ~ -1e-15 .. -1e-12) are zeroed and
+        # the coarse flux is still prolonged: falling back to the source alone
+        # for them cost 21 instead of 3 sweeps per step (refine 32, b = 8)
+        return ((S_out, X) if clip_roundoff_negatives(X) else S_out), its
+
+    def t_can_update(self):
+        """Whether ``t_update_materials`` applies (the 2-D levels engine)."""
+        return self.engine == "levels" and not self.is3d and not self.adjoint
+
+    def t_update_materials(self, materials, material_map=None, mix_material=None,
+                           mix_weight=None):
+        """Replace the cross sections in place (a moving control, e.g. a
+        rotating drum's absorber blend) without rebuilding the engine: the
+        cell fields, the P_L tables, the sweep's per-level corner inverses
+        (refreshed IN PLACE so captured CUDA graphs stay valid) and the DSA
+        factors (rebuilt on next use). The level-scheduled engine only: the LU
+        engine would have to refactorize every (group, ordinate) operator."""
+        if self.engine != "levels" or self.is3d:
+            raise NotImplementedError("t_update_materials needs the 2-D levels engine")
+        if self.adjoint:
+            raise NotImplementedError("adjoint transients are not implemented")
+        mats = [materials] if isinstance(materials, Material) else list(materials)
+        if mats[0].n_groups != self.G:
+            raise ValueError("the group count cannot change")
+        mmap = (np.zeros(self.grid.shape, int) if material_map is None
+                else np.asarray(material_map).reshape(self.grid.shape))
+        self._set_fields(mats, mmap, mix_material, mix_weight)
+        if self._aniso:
+            self._set_aniso_tables(mats, mmap, mix_material, mix_weight)
+        self._dsa_fac = [None] * self.G
+        if hasattr(self, "_t_dsa"):
+            self._t_dsa = [None] * self.G
+        self._refresh_lv_tables()
 
     # ---- simple corner balance (SCB), second-order ------------------------
     def _build_corners(self):
@@ -1565,11 +2743,20 @@ class TriSNTransportSolver:
         return phi
 
     def _build_corners_3d(self):
-        """Corner connectivity for SCB on the prism mesh: each active prism is
-        split into three corner sub-prisms (the 2D corner quad extruded in z).
-        A corner keeps its two lateral external half-edges + two lateral
-        internal faces (the 2D structure) and gains two axial cap faces coupling
-        the SAME corner in the prism directly above/below. 3 DoF per prism."""
+        """Corner connectivity for SCB on the prism mesh. Each active prism is
+        split into nc = 3 ncz corner sub-prisms, ncz = ``axial_corners``: the
+        2-D corner quad (in-plane corner lc) times the full height (ncz = 1) or
+        times a lower / upper half (ncz = 2, axial index zc). Local corner index
+        lc + 3 zc, global id r * nc + local. Per corner:
+
+        * two lateral external half-faces (upwind to the neighbour prism's
+          corner at the shared vertex, same axial half) and two lateral
+          internal faces to the other in-plane corners of the same half;
+        * external axial caps: both caps when ncz = 1 (to the same corner of
+          the prism above / below), else one cap, the top of an upper corner or
+          the bottom of a lower one, facing the other half of the neighbour;
+        * ncz = 2: one internal axial face at mid-height to the other half of
+          the same in-plane corner, carrying the average of the two."""
         s = _SQRT3_2
         edge_spec = {
             0: [({1, 2}, (s, 0.5), (0, 0, 1), {1: 0, 2: 1}),
@@ -1592,6 +2779,8 @@ class TriSNTransportSolver:
                                     in edge_spec[t] if lc in cs]
                 int_tab[(t, lc)] = [(w, int_dir[t][(lc, w)])
                                     for w in (0, 1, 2) if w != lc]
+        ncz = self.axial_corners
+        nco = 3 * ncz
         nr, nc, nz, N = self.nr, self.nc, self.nz, self.N
         cell, act_flat = self._cell, self._act_flat
         rad_per, ax_per = self.bc_radial == "periodic", self.bc_axial == "periodic"
@@ -1599,107 +2788,225 @@ class TriSNTransportSolver:
         K = ac.size
         aidx = np.full(N, -1)
         aidx[ac] = np.arange(K)
-        ext_n = np.zeros((K, 3, 2, 2))
-        ext_nbr = np.full((K, 3, 2), -1)
-        int_n = np.zeros((K, 3, 2, 2))
-        int_w = np.zeros((K, 3, 2), int)
-        ax_nbr = np.full((K, 3, 2), -1)                      # [corner, lc, up/down]
-        for r in range(K):
-            c = ac[r]
-            k = c % nz
-            t = (c // nz) % 2
-            j = (c // (nz * 2)) % nc
-            i = c // (nz * 2 * nc)
-            for lc in range(3):
-                for f, (nrm, (di, dj, tn), nbr_lc) in enumerate(ext_tab[(t, lc)]):
-                    ext_n[r, lc, f] = nrm
-                    ni, nj = i + di, j + dj
-                    ok = (rad_per or (0 <= ni < nr and 0 <= nj < nc))
-                    if ok:
-                        nb = cell[ni % nr, nj % nc, tn, k]
-                        if act_flat[nb]:
-                            ext_nbr[r, lc, f] = aidx[nb] * 3 + nbr_lc
-                for f, (w, nrm) in enumerate(int_tab[(t, lc)]):
-                    int_n[r, lc, f] = nrm
-                    int_w[r, lc, f] = r * 3 + w
-                for uf, dk in enumerate((+1, -1)):
-                    nk = k + dk
-                    if ax_per or (0 <= nk < nz):
-                        nb = cell[i, j, t, nk % nz]
-                        if act_flat[nb]:
-                            ax_nbr[r, lc, uf] = aidx[nb] * 3 + lc
+        # external axial caps per local corner: outward z sign, facing corner
+        if ncz == 1:
+            ax_sign = np.array([[1.0, -1.0]] * 3)                    # (3, 2)
+            ax_face = np.array([[lc, lc] for lc in range(3)])
+        else:
+            ax_sign = np.array([[-1.0]] * 3 + [[1.0]] * 3)          # (6, 1)
+            ax_face = np.array([[lc + 3] for lc in range(3)] + [[lc] for lc in range(3)])
+        A = ax_sign.shape[1]
+        ext_n = np.zeros((K, nco, 2, 2))
+        ext_nbr = np.full((K, nco, 2), -1)
+        int_n = np.zeros((K, nco, 2, 2))
+        int_w = np.zeros((K, nco, 2), int)
+        ax_nbr = np.full((K, nco, A), -1)
+        # in-plane geometry per (cell type, local corner), vectorized over cells
+        kk = ac % nz
+        tt = (ac // nz) % 2
+        jj = (ac // (nz * 2)) % nc
+        ii = ac // (nz * 2 * nc)
+        rr = np.arange(K)
+        for t in (0, 1):
+            sel = tt == t
+            r_t, i_t, j_t, k_t = rr[sel], ii[sel], jj[sel], kk[sel]
+            for zc in range(ncz):
+                for lc in range(3):
+                    cc = lc + 3 * zc
+                    for f, (nrm, (di, dj, tn), nbr_lc) in enumerate(ext_tab[(t, lc)]):
+                        ext_n[r_t, cc, f] = nrm
+                        ni, nj = i_t + di, j_t + dj
+                        ok = (np.ones(r_t.size, bool) if rad_per else
+                              (ni >= 0) & (ni < nr) & (nj >= 0) & (nj < nc))
+                        nb = cell[ni % nr, nj % nc, tn, k_t]
+                        ok &= act_flat[nb]
+                        ext_nbr[r_t[ok], cc, f] = aidx[nb[ok]] * nco + nbr_lc + 3 * zc
+                    for f, (w, nrm) in enumerate(int_tab[(t, lc)]):
+                        int_n[r_t, cc, f] = nrm
+                        int_w[r_t, cc, f] = r_t * nco + w + 3 * zc
+        kk3 = kk
+        for cc in range(nco):
+            for a in range(A):
+                nk = kk3 + int(ax_sign[cc, a])
+                ok = np.ones(K, bool) if ax_per else (nk >= 0) & (nk < nz)
+                nb = cell[ii, jj, tt, nk % nz]
+                ok &= act_flat[nb]
+                ax_nbr[ok, cc, a] = aidx[nb[ok]] * nco + ax_face[cc, a]
+        # ncz = 2: internal mid-height face to the other half, outward z sign
+        if ncz == 2:
+            axi_w = np.stack([rr * nco + (cc + 3) % 6 for cc in range(6)], 1)  # (K, 6)
+            axi_sign = np.array([1.0] * 3 + [-1.0] * 3)
+        else:
+            axi_w, axi_sign = None, None
         # per cell edge (t, e) -> the (corner, ext-face) pairs on it, for folding
-        # the corner half-edge currents into the _faces_3d per-cell-face current.
+        # the corner half-face currents into the _faces_3d per-cell-face current.
         edge_corners = {}
         for t in (0, 1):
             lc_edges = {lc: [e for e, (cs, *_) in enumerate(edge_spec[t])
                              if lc in cs] for lc in range(3)}
             for e, (cs, *_) in enumerate(edge_spec[t]):
-                edge_corners[(t, e)] = [(lc, lc_edges[lc].index(e))
-                                        for lc in sorted(cs)]
-        self._scb = {"ac": ac, "K": K, "ext_n": ext_n, "ext_nbr": ext_nbr,
-                     "int_n": int_n, "int_w": int_w, "ax_nbr": ax_nbr,
-                     "edge_corners": edge_corners}
+                edge_corners[(t, e)] = [(lc + 3 * zc, lc_edges[lc].index(e))
+                                        for zc in range(ncz) for lc in sorted(cs)]
+        self._scb = {"ac": ac, "K": K, "nc": nco, "ncz": ncz, "ext_n": ext_n,
+                     "ext_nbr": ext_nbr, "int_n": int_n, "int_w": int_w,
+                     "ax_nbr": ax_nbr, "ax_sign": ax_sign, "axi_w": axi_w,
+                     "axi_sign": axi_sign, "edge_corners": edge_corners}
+
+    def _scb3d_geometry(self):
+        """Face areas and corner volume of the prism corners: lateral external
+        half-face, lateral internal face, axial cap, corner sub-prism volume."""
+        dzc = self.dz / self._scb["ncz"]
+        return ((self.h / 2.0) * dzc, (self.h / (2.0 * np.sqrt(3.0))) * dzc,
+                self.area / 3.0, (self.area / 3.0) * dzc)
+
+    def _scb3d_blocks(self, g, m):
+        """The within-prism corner block (K, nc, nc) of ordinate m, group g:
+        collision, outflow through the external faces, and the internal
+        faces (lateral, and axial at mid-height for ncz = 2) carrying the
+        average of the two corners they separate."""
+        d = self._scb
+        K, nco = d["K"], d["nc"]
+        h2, hi, Acap, Vc = self._scb3d_geometry()
+        st_c = self.st[g].reshape(-1)[d["ac"]]
+        oe = self.mu[m] * d["ext_n"][..., 0] + self.eta[m] * d["ext_n"][..., 1]
+        oi = self.mu[m] * d["int_n"][..., 0] + self.eta[m] * d["int_n"][..., 1]
+        oz = d["ax_sign"] * self.xi[m]                        # (nc, A)
+        B = np.zeros((K, nco, nco))
+        diag = (st_c[:, None] * Vc
+                + (np.maximum(oe, 0.0) * h2).sum(2)
+                + (oi * hi * 0.5).sum(2)
+                + (np.maximum(oz, 0.0) * Acap).sum(1)[None, :])
+        rK = np.arange(K)
+        wloc = d["int_w"] - rK[:, None, None] * nco
+        for cc in range(nco):
+            B[:, cc, cc] = diag[:, cc]
+            for f in range(2):
+                B[rK, cc, wloc[:, cc, f]] += oi[:, cc, f] * hi * 0.5
+        if d["ncz"] == 2:
+            c_ax = d["axi_sign"] * self.xi[m] * Acap * 0.5      # (6,)
+            for cc in range(nco):
+                B[:, cc, cc] += c_ax[cc]
+                B[:, cc, (cc + 3) % 6] += c_ax[cc]
+        return B
+
+    def _scb3d_blocks_vec(self, g, ms):
+        """``_scb3d_blocks`` for a batch of ordinates ``ms`` at once, on the
+        backend: (len(ms), K, nc, nc)."""
+        xp = self.xp
+        d = self._scb
+        K, nco = d["K"], d["nc"]
+        if getattr(self, "_scb_dev", None) is None:
+            rK = np.arange(K)
+            self._scb_dev = dict(
+                ext_n=xp.asarray(d["ext_n"]), int_n=xp.asarray(d["int_n"]),
+                wloc=(d["int_w"] - rK[:, None, None] * nco), ax_sign=xp.asarray(d["ax_sign"]))
+        dv = self._scb_dev
+        h2, hi, Acap, Vc = self._scb3d_geometry()
+        st_c = xp.asarray(self.st[g].reshape(-1)[d["ac"]])
+        mu, eta, xi = (xp.asarray(a[ms]) for a in (self.mu, self.eta, self.xi))
+        oe = mu[:, None, None, None] * dv["ext_n"][None, ..., 0] \
+            + eta[:, None, None, None] * dv["ext_n"][None, ..., 1]      # (mc,K,nc,2)
+        oi = mu[:, None, None, None] * dv["int_n"][None, ..., 0] \
+            + eta[:, None, None, None] * dv["int_n"][None, ..., 1]
+        oz = xi[:, None, None] * dv["ax_sign"][None]                     # (mc,nc,A)
+        B = xp.zeros((len(ms), K, nco, nco))
+        diag = (st_c[None, :, None] * Vc
+                + (xp.maximum(oe, 0.0) * h2).sum(3)
+                + (oi * hi * 0.5).sum(3)
+                + (xp.maximum(oz, 0.0) * Acap).sum(2)[:, None, :])
+        idx = xp.arange(nco)
+        B[:, :, idx, idx] = diag
+        rK = xp.arange(K)
+        for cc in range(nco):
+            for f in range(2):
+                col = dv["wloc"][:, cc, f]
+                if np.all(col == col[0]):                        # same partner everywhere
+                    B[:, :, cc, int(col[0])] += oi[:, :, cc, f] * hi * 0.5
+                else:
+                    B[:, rK, cc, xp.asarray(col)] += oi[:, :, cc, f] * hi * 0.5
+        if d["ncz"] == 2:
+            c_ax = xp.asarray(d["axi_sign"])[None, :] * xi[:, None] * (Acap * 0.5)
+            for cc in range(nco):
+                B[:, :, cc, cc] += c_ax[:, None, cc]
+                B[:, :, cc, (cc + 3) % 6] += c_ax[:, None, cc]
+        return B
+
+    def _scb3d_level_tables(self, g):
+        """Corner-block inverses of group g in level order, as per-level views
+        of one (M K, nc, nc) table built on the backend in ordinate chunks. With
+        ``level_cache="group"`` the same table is refilled in place."""
+        xp, M = self.xp, self.M
+        d = self._scb
+        K, nco = d["K"], d["nc"]
+        t_tab = time.perf_counter()
+        if getattr(self, "_lv_pos", None) is None:
+            order = np.concatenate([asnumpy(lev.angular_cell_indices)
+                                    for lev in self._levels])
+            pos = np.empty(M * K, np.int64)
+            pos[order] = np.arange(order.size)
+            self._lv_pos = xp.asarray(pos)
+            sizes = [int(lev.angular_cell_indices.shape[0]) for lev in self._levels]
+            self._lv_bounds = np.concatenate([[0], np.cumsum(sizes)])
+        T = getattr(self, "_lv_shared", None) if self.level_cache == "group" else None
+        if T is None:
+            T = xp.empty((M * K, nco, nco))
+            if self.level_cache == "group":
+                self._lv_shared = T
+        chunk = max(1, int(4e8 // max(1, K * nco * nco * 8)))
+        for m0 in range(0, M, chunk):
+            ms = np.arange(m0, min(M, m0 + chunk))
+            inv = xp.linalg.inv(self._scb3d_blocks_vec(g, ms)).reshape(-1, nco, nco)
+            T[self._lv_pos[m0 * K:(ms[-1] + 1) * K]] = inv
+            del inv
+        b = self._lv_bounds
+        self._sync()
+        self.t_tables = getattr(self, "t_tables", 0.0) + time.perf_counter() - t_tab
+        self.n_tables = getattr(self, "n_tables", 0) + 1
+        return [T[b[i]:b[i + 1]] for i in range(len(self._levels))]
 
     def _prefactor_scb_3d(self, groups=None):
-        """Factorize the 3K corner system per ordinate/group on prisms: the 2D
-        corner operator with lateral face areas scaled by dz, plus two axial cap
-        faces (area = corner cap A3 = area/3, cosine +/-xi) upwind-coupled to the
-        same corner above/below."""
+        """Factorize the nc K corner system per ordinate/group on prisms: the
+        within-prism corner blocks (``_scb3d_blocks``) plus the upwind inflow
+        couplings through the external lateral half-faces and axial caps."""
         d = self._scb
-        K = d["K"]
-        dz = self.dz
-        h2 = (self.h / 2.0) * dz                             # lateral ext area
-        hi = (self.h / (2.0 * np.sqrt(3.0))) * dz            # lateral int area
-        A3 = (self.area / 3.0) * dz                          # corner sub-prism volume
-        Acap = self.area / 3.0                               # axial cap area
-        row = np.broadcast_to(
-            np.arange(K)[:, None, None] * 3 + np.arange(3)[None, :, None], (K, 3, 2))
-        rid = (np.arange(K)[:, None] * 3 + np.arange(3)[None, :]).ravel()
-        arow = np.broadcast_to(
-            np.arange(K)[:, None, None] * 3 + np.arange(3)[None, :, None], (K, 3, 2))
+        K, nco = d["K"], d["nc"]
+        h2, hi, Acap, Vc = self._scb3d_geometry()
+        A = d["ax_sign"].shape[1]
+        brow = np.broadcast_to((np.arange(K)[:, None] * nco + np.arange(nco))[:, :, None],
+                               (K, nco, nco))
+        bcol = np.broadcast_to((np.arange(K)[:, None] * nco)[:, :, None]
+                               + np.arange(nco)[None, None, :], (K, nco, nco))
+        row2 = np.broadcast_to((np.arange(K)[:, None] * nco + np.arange(nco))[:, :, None],
+                               (K, nco, 2))
+        rowA = np.broadcast_to((np.arange(K)[:, None] * nco + np.arange(nco))[:, :, None],
+                               (K, nco, A))
         if getattr(self, "_solvers", None) is None or groups is None:
             self._solvers = [[None] * self.M for _ in range(self.G)]
         for g in (range(self.G) if groups is None else groups):
-            st_c = self.st[g].reshape(-1)[d["ac"]]
             for m in range(self.M):
+                B = self._scb3d_blocks(g, m)
                 oe = self.mu[m] * d["ext_n"][..., 0] + self.eta[m] * d["ext_n"][..., 1]
-                oi = self.mu[m] * d["int_n"][..., 0] + self.eta[m] * d["int_n"][..., 1]
-                oz = np.array([self.xi[m], -self.xi[m]])      # up, down cap cosines
-                diag = st_c[:, None] * A3                     # (K, 3) collision
-                diag = diag + (np.where(oe > 0, oe, 0.0) * h2).sum(2)
-                diag = diag + (oi * hi * 0.5).sum(2)
-                diag = diag + (np.where(oz > 0, oz, 0.0) * Acap).sum()  # axial outflow
-                rows = [rid]
-                cols = [rid]
-                vals = [diag.ravel()]
-                inflow = (oe < 0) & (d["ext_nbr"] >= 0)       # lateral inflow
-                rows.append(row[inflow])
-                cols.append(d["ext_nbr"][inflow])
-                vals.append((oe * h2)[inflow])
-                rows.append(row.ravel())
-                cols.append(d["int_w"].ravel())  # internal
-                vals.append((oi * hi * 0.5).ravel())
-                azin = (oz < 0)[None, None, :] & (d["ax_nbr"] >= 0)  # axial inflow
-                coef = np.broadcast_to(oz * Acap, (K, 3, 2))
-                rows.append(arow[azin])
-                cols.append(d["ax_nbr"][azin])
-                vals.append(coef[azin])
-                Amat = sp.csr_matrix((np.concatenate(vals),
-                                      (np.concatenate(rows), np.concatenate(cols))),
-                                     shape=(3 * K, 3 * K))
+                oz = np.broadcast_to(d["ax_sign"] * self.xi[m], (K, nco, A))
+                lat = (oe < 0) & (d["ext_nbr"] >= 0)
+                axin = (oz < 0) & (d["ax_nbr"] >= 0)
+                nzb = B != 0.0
+                Amat = sp.csr_matrix(
+                    (np.concatenate([B[nzb], (oe * h2)[lat], (oz * Acap)[axin]]),
+                     (np.concatenate([brow[nzb], row2[lat], rowA[axin]]),
+                      np.concatenate([bcol[nzb], d["ext_nbr"][lat], d["ax_nbr"][axin]]))),
+                    shape=(nco * K, nco * K))
                 self._solvers[g][m] = factorized(Amat.tocsc())
 
     def _sweep_scb_3d(self, g, src_flat):
         """One SCB prism sweep: phi = sum_m w_m mean_corner(psi_m), the corner
-        source being src * corner-sub-prism-volume (vol/3)."""
+        source being src * corner-sub-prism-volume (vol / nc)."""
         self._sweep_count += 1
         d = self._scb
-        ac, K = d["ac"], d["K"]
-        base = np.repeat(src_flat[ac] * (self.vol / 3.0), 3)
+        ac, K, nco = d["ac"], d["K"], d["nc"]
+        base = np.repeat(src_flat[ac] * (self.vol / nco), nco)
         phi = np.zeros(self.N)
         for m in range(self.M):
-            psi = self._lu(g, m)(base).reshape(K, 3)
+            psi = self._lu(g, m)(base).reshape(K, nco)
             phi[ac] += self.w[m] * psi.mean(1)
         return phi
 
@@ -1771,7 +3078,8 @@ class TriSNTransportSolver:
         nr, nc, N, h = self.nr, self.nc, self.N, self.h
         st = np.maximum(self.st[g].reshape(-1), 1e-12)
         ss = self.ss_self[g].reshape(-1)
-        Dv = 1.0 / (3.0 * st)
+        # anisotropic within-group scattering: the P1 diffusion coefficient
+        Dv = 1.0 / (3.0 * (self._dsa_sigma[g] if self._aniso else st))
         kf = 4.0 / (h * h)
         alpha = face_alpha("vacuum")
         cell, act = self._cell, self.active
@@ -1823,7 +3131,8 @@ class TriSNTransportSolver:
         h, dz = self.h, self.dz
         st = np.maximum(self.st[g].reshape(-1), 1e-12)
         ss = self.ss_self[g].reshape(-1)
-        Dv = 1.0 / (3.0 * st)                            # length N, by flat id
+        # anisotropic within-group scattering: the P1 diffusion coefficient
+        Dv = 1.0 / (3.0 * (self._dsa_sigma[g] if self._aniso else st))
         kf = 4.0 / (h * h)
         alpha = face_alpha("vacuum")
         cell, act = self._cell, self.active             # (nr, nc, 2, nz)
@@ -1968,6 +3277,10 @@ class TriSNTransportSolver:
         return J6
 
     def _cmfd_factor(self, g, p, J6):
+        """Solver for the group-g drift-corrected coarse operator (``_cmfd_matrix``)."""
+        return self._make_cmfd_solver(self._cmfd_matrix(g, p, J6))
+
+    def _cmfd_matrix(self, g, p, J6):
         """LU of the group-g drift-corrected triangular diffusion operator (the
         tri counterpart of the Cartesian CMFD matrix): interior face model
         J = -beta (phi_n - phi_c) + gamma (phi_n + phi_c) per unit length, with
@@ -2010,10 +3323,9 @@ class TriSNTransportSolver:
                 rows.append(s_)
                 cols.append(s_)
                 vals.append(Lv * gb)
-        A = sp.csr_matrix((np.concatenate(vals),
-                           (np.concatenate(rows), np.concatenate(cols))),
-                          shape=(N, N))
-        return self._make_cmfd_solver(A)
+        return sp.csr_matrix((np.concatenate(vals),
+                              (np.concatenate(rows), np.concatenate(cols))),
+                             shape=(N, N))
 
     def _faces_3d(self):
         """Directed faces of the prism mesh for CMFD, each yielded once per
@@ -2059,7 +3371,7 @@ class TriSNTransportSolver:
             yield (cell, act, nbr, nbr_act, (0.0, 0.0, float(dk)), Lv_ax,
                    lambda Ds, Dn: harmonic_mean(Ds, Dn) / dz, dz)
 
-    def _sweep_currents_3d(self, g, src_flat):
+    def _sweep_currents_3d(self, g, src_flat, ang=None):
         """Prism sweep that also folds the per-face net current density
         J = sum_m w_m (Omega.n_hat) psi_upwind (upwind = source cell on outflow,
         neighbour on inflow), one array per directed face of _faces_3d, so the
@@ -2067,12 +3379,18 @@ class TriSNTransportSolver:
         point is the transport solution."""
         M, N = self.M, self.N
         if self.engine == "levels":
-            phi, psi = self._sweep_levels(g, src_flat)
+            if ang is not None:                       # P_L: per-ordinate source
+                phi, _ = self._sweep_aniso_dev(g, self.xp.asarray(src_flat),
+                                               self.xp.asarray(ang))
+                phi, psi = asnumpy(phi).copy(), self._bufs["psi"]
+            else:
+                phi, psi = self._sweep_levels(g, src_flat)
             psi_mn = asnumpy(psi).reshape(M, N)
         else:
             self._sweep_count += 1
-            rhs = np.where(self._act_flat, src_flat * self.vol, 0.0)
-            psi_mn = np.stack([self._lu(g, m)(rhs) for m in range(M)])
+            psi_mn = np.stack([self._lu(g, m)(np.where(
+                self._act_flat, (src_flat if ang is None else src_flat + ang[m]) * self.vol,
+                0.0)) for m in range(M)])
             phi = (self.w[:, None] * psi_mn).sum(0)
         currents = []
         for (src, src_act, nbr, nbr_act, (nx, ny, nz_), Lv, beta, hd) \
@@ -2090,41 +3408,35 @@ class TriSNTransportSolver:
             currents.append(J)
         return phi, currents
 
-    def _sweep_currents_scb_3d(self, g, src_flat):
+    def _sweep_currents_scb_3d(self, g, src_flat, ang=None):
         """CMFD currents for the SCB prism scheme, in the same _faces_3d
         per-cell-face convention as _sweep_currents_3d. The transport current
-        density across a lateral cell edge is the mean of its two corner
-        half-edge densities (each J = sum_m w_m (Omega.n_hat) psi_upwind, upwind
-        = own corner on outflow, the neighbour prism's shared-vertex corner on
-        inflow); across an axial cap it is the mean over the cell's three
-        corners. Works for the LU and levels engines (corner angular flux)."""
+        density across a lateral cell face is the mean of its corner half-face
+        densities (two corners, or four with axial corners; each J = sum_m w_m
+        (Omega.n_hat) psi_upwind, upwind = own corner on outflow, the neighbour
+        prism's corner on inflow); across an axial cap it is the mean over the
+        three corners on that cap. Works for the LU and levels engines."""
         M, N = self.M, self.N
         d = self._scb
-        ac, K = d["ac"], d["K"]
+        ac, K, nco = d["ac"], d["K"], d["nc"]
         if self.engine == "levels":
-            phi, psi = self._sweep_levels(g, src_flat)
-            psi3 = asnumpy(psi).reshape(M, K, 3)
+            if ang is not None:                       # P_L: per-ordinate source
+                phi, _ = self._sweep_aniso_dev(g, self.xp.asarray(src_flat),
+                                               self.xp.asarray(ang))
+                phi, psi = asnumpy(phi).copy(), self._bufs["psi"]
+            else:
+                phi, psi = self._sweep_levels(g, src_flat)
+            t_fold = time.perf_counter()
+            Jh, Ja = self._scb3d_corner_currents(psi, self.xp)   # on the device
         else:
             self._sweep_count += 1
-            base = np.repeat(src_flat[ac] * (self.vol / 3.0), 3)
-            psi3 = np.stack([self._lu(g, m)(base).reshape(K, 3)
-                             for m in range(M)])
+            psi3 = np.stack([self._lu(g, m)(np.repeat(
+                (src_flat if ang is None else src_flat + ang[m])[ac] * (self.vol / nco), nco)
+            ).reshape(K, nco) for m in range(M)])
             phi = np.zeros(N)
             phi[ac] = (self.w[:, None] * psi3.mean(2)).sum(0)
-        psi_flat = psi3.reshape(M, 3 * K)                    # (M, 3K)
-
-        def upwind_density(cos, nbr_id):                     # (M,K,3,F) cosine
-            valid = (nbr_id >= 0)[None]
-            npsi = np.where(valid, psi_flat[:, np.maximum(nbr_id, 0)], 0.0)
-            face = np.where(cos > 0.0, psi3[..., None], npsi)  # own vs neighbour
-            return (self.w[:, None, None, None] * cos * face).sum(0)  # (K,3,F)
-
-        extn = d["ext_n"]
-        oe = (self.mu[:, None, None, None] * extn[None, ..., 0]
-              + self.eta[:, None, None, None] * extn[None, ..., 1])   # (M,K,3,2)
-        Jh = upwind_density(oe, d["ext_nbr"])                # lateral half-edges
-        oz = np.stack([self.xi, -self.xi], -1)[:, None, None, :]      # (M,1,1,2)
-        Ja = upwind_density(oz, d["ax_nbr"])                 # axial caps (K,3,2)
+            t_fold = time.perf_counter()
+            Jh, Ja = self._scb3d_corner_currents(psi3, np)
         aidx = np.full(N, -1)
         aidx[ac] = np.arange(K)
         cell = self._cell
@@ -2134,22 +3446,81 @@ class TriSNTransportSolver:
             r = aidx[cell[:, :, t, :]]                       # (nr,nc,nz), -1 excised
             mrk = r >= 0
             J = np.zeros(r.shape)
-            for lc, f in d["edge_corners"][(t, e)]:          # the 2 corners on edge e
-                J[mrk] += 0.5 * Jh[r[mrk], lc, f]
+            pairs = d["edge_corners"][(t, e)]               # corner faces on edge e
+            for lc, f in pairs:                              # (equal areas: mean)
+                J[mrk] += Jh[r[mrk], lc, f] / len(pairs)
             currents.append(J)
-        for uf in (0, 1):                                    # axial dk=+1, -1
+        for sgn in (1.0, -1.0):                              # axial dk=+1, -1
             r = aidx[cell]                                   # (nr,nc,2,nz)
             mrk = r >= 0
             J = np.zeros(r.shape)
-            J[mrk] = Ja[r[mrk], :, uf].mean(1)               # mean over 3 corners
+            cc, aa = np.nonzero(d["ax_sign"] == sgn)         # the 3 corners on the cap
+            J[mrk] = Ja[r[mrk]][:, cc, aa].mean(1)
             currents.append(J)
+        tm = self.__dict__.setdefault("t_cmfd_parts", {})
+        tm["host_fold"] = tm.get("host_fold", 0.0) + time.perf_counter() - t_fold
         return phi, currents
+
+    def _scb3d_corner_currents(self, psi, xp):
+        """Per-corner net current densities J = sum_m w_m (Omega.n) psi_upwind
+        through the external lateral half-faces (K, nc, 2) and axial caps
+        (K, nc, A), upwind = own corner on outflow, the neighbour's on inflow.
+        Computed on the backend holding ``psi`` (levels engine: the device), in
+        ordinate chunks; returned on the host."""
+        d = self._scb
+        K, nco, M = d["K"], d["nc"], self.M
+        key = "_scb_cur_dev" if xp is not np else "_scb_cur_host"
+        cache = getattr(self, key, None)
+        if cache is None:
+            cache = dict(extn=xp.asarray(d["ext_n"]),
+                         enbr=xp.asarray(np.maximum(d["ext_nbr"], 0)),
+                         evalid=xp.asarray(d["ext_nbr"] >= 0),
+                         anbr=xp.asarray(np.maximum(d["ax_nbr"], 0)),
+                         avalid=xp.asarray(d["ax_nbr"] >= 0),
+                         axs=xp.asarray(d["ax_sign"]),
+                         mu=xp.asarray(self.mu), eta=xp.asarray(self.eta),
+                         xi=xp.asarray(self.xi), w=xp.asarray(self.w))
+            setattr(self, key, cache)
+        c = cache
+        psi3 = xp.asarray(psi).reshape(M, K, nco)
+        pflat = psi3.reshape(M, K * nco)
+        A = d["ax_sign"].shape[1]
+        Jh = xp.zeros((K, nco, 2))
+        Ja = xp.zeros((K, nco, A))
+        chunk = max(1, int(1.5e8 // max(1, K * nco * 2)))
+        for m0 in range(0, M, chunk):
+            m1 = min(M, m0 + chunk)
+            ps, pf, w = psi3[m0:m1], pflat[m0:m1], c["w"][m0:m1]
+            oe = (c["mu"][m0:m1, None, None, None] * c["extn"][None, ..., 0]
+                  + c["eta"][m0:m1, None, None, None] * c["extn"][None, ..., 1])
+            nb = xp.where(c["evalid"][None], pf[:, c["enbr"]], 0.0)
+            face = xp.where(oe > 0.0, ps[..., None], nb)
+            Jh += (w[:, None, None, None] * oe * face).sum(0)
+            oz = c["xi"][m0:m1, None, None, None] * c["axs"][None, None]
+            nb = xp.where(c["avalid"][None], pf[:, c["anbr"]], 0.0)
+            face = xp.where(oz > 0.0, ps[..., None], nb)
+            Ja += (w[:, None, None, None] * oz * face).sum(0)
+        return asnumpy(Jh), asnumpy(Ja)
 
     def _cmfd_factor_3d(self, g, p, currents):
         """Solver for the group-g drift-corrected prism diffusion operator (LU,
         or multigrid when cmfd_solver='mg' -- 3D sparse LU is O(N^2)/O(N^4/3)
         fill and blows up, while AMG stays O(N))."""
-        return self._make_cmfd_solver(self._cmfd_matrix_3d(g, p, currents))
+        t0 = time.perf_counter()
+        A = self._cmfd_matrix_3d(g, p, currents)
+        dump = os.environ.get("GARNET_DUMP_CMFD")       # solver studies: one per group
+        if dump and not os.path.exists(os.path.join(dump, f"cmfd_g{g}.npz")):
+            os.makedirs(dump, exist_ok=True)
+            sp.save_npz(os.path.join(dump, f"cmfd_g{g}.npz"), A.tocsr())
+        t1 = time.perf_counter()
+        if self.cmfd_reuse and getattr(self, "cmfd_solver", "lu") == "lu":
+            solve = self._cmfd_reuse_solver(g, A)
+        else:
+            solve = self._make_cmfd_solver(A)
+        tm = self.__dict__.setdefault("t_cmfd_parts", {})
+        tm["assembly"] = tm.get("assembly", 0.0) + t1 - t0
+        tm["lu_or_amg_setup"] = tm.get("lu_or_amg_setup", 0.0) + time.perf_counter() - t1
+        return solve
 
     def _cmfd_matrix_3d(self, g, p, currents):
         """Assemble the drift-corrected FV diffusion operator on the prism mesh
@@ -2192,6 +3563,55 @@ class TriSNTransportSolver:
         return sp.csr_matrix((np.concatenate(vals),
                               (np.concatenate(rows), np.concatenate(cols))),
                              shape=(N, N))
+
+    def _cmfd_reuse_solver(self, g, A):
+        """Group g's CMFD solve with a lagged factorization (``cmfd_reuse``):
+        GMRES on the current drift matrix A, preconditioned by the group's last
+        LU and started from that LU's solution; the LU is rebuilt when a solve
+        needs more than ``cmfd_reuse`` iterations or does not converge (then
+        that solve is redone with the fresh LU, so every returned x solves A)."""
+        from scipy.sparse.linalg import LinearOperator, gmres
+        cache = self.__dict__.setdefault("_cmfd_lu", {})
+        stats = self.__dict__.setdefault("cmfd_reuse_stats",
+                                         {"factorizations": 0, "gmres_solves": 0,
+                                          "gmres_iterations": 0})
+        ent = cache.get(g)
+        Ac = A.tocsr()
+        if ent is None or ent["stale"]:
+            ent = {"lu": factorized(A.tocsc()), "stale": False}
+            cache[g] = ent
+            stats["factorizations"] += 1
+            fresh = True
+        else:
+            fresh = False
+        N = A.shape[0]
+
+        def host_solve(b):
+            lu = ent["lu"]
+            if fresh and ent.get("exact_for") is Ac:
+                return lu(b)
+            x0 = lu(b)
+            it = [0]
+            M = LinearOperator((N, N), matvec=lu, dtype=float)
+            x, info = gmres(Ac, b, x0=x0, M=M, rtol=1e-11, atol=0.0, restart=20,
+                            maxiter=max(1, self.cmfd_reuse),
+                            callback=lambda _: it.__setitem__(0, it[0] + 1),
+                            callback_type="pr_norm")
+            stats["gmres_solves"] += 1
+            stats["gmres_iterations"] += it[0]
+            if info != 0 or it[0] > self.cmfd_reuse:
+                ent["lu"] = factorized(A.tocsc())          # refresh now, redo exactly
+                ent["exact_for"] = Ac
+                stats["factorizations"] += 1
+                return ent["lu"](b)
+            return x
+
+        if fresh:
+            ent["exact_for"] = Ac
+        if self.xp is np:
+            return host_solve
+        xp = self.xp
+        return lambda b: xp.asarray(host_solve(asnumpy(b)))
 
     def _make_cmfd_solver(self, A):
         """Solver for a CMFD drift matrix. Default: scipy sparse LU. With
@@ -2326,6 +3746,12 @@ class TriSNTransportSolver:
                  else self.scatter[gf][g].reshape(-1) for g in range(G)]
                 for gf in range(G)]
         fiss = sum(nsf[g] * phi[g] for g in range(G))
+        aniso = self._aniso
+        # Gauss-Seidel over groups in the direction the transfers run: fast to
+        # thermal, and thermal to fast for the adjoint (transposed transfers).
+        order = list(range(G))[::-1] if self.adjoint else list(range(G))
+        if aniso:                               # higher flux moments per group
+            mom = [np.zeros((len(self._mom_l), N)) for _ in range(G)]
         n_act = float(self._act_flat.sum())
         total = fiss.sum()
         k = 1.0
@@ -2339,14 +3765,22 @@ class TriSNTransportSolver:
             tol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-10))
             fiss_in = fiss
             phi_new = [None] * G
+            mom_new = [None] * G
             tg = time.perf_counter()
-            for g in range(G):
+            for g in order:
                 q = chi[g] * fs
                 for gf in range(G):
                     if gf != g and scat[gf][g] is not None:
-                        src = phi_new[gf] if gf < g else phi[gf]
+                        src = phi[gf] if phi_new[gf] is None else phi_new[gf]
                         q = q + scat[gf][g] * src
-                phi_new[g] = self._solve_group(g, q, phi[g], tol)
+                if aniso:
+                    latest = [mom[gf] if mom_new[gf] is None else mom_new[gf]
+                              for gf in range(G)]
+                    S_ext = self._moment_source(g, latest, exclude_self=True)
+                    phi_new[g], mom_new[g] = self._solve_group_aniso(
+                        g, q, S_ext, phi[g], mom[g], tol)
+                else:
+                    phi_new[g] = self._solve_group(g, q, phi[g], tol)
             self._sync()
             self.t_groups += time.perf_counter() - tg
             cmfd_ok = False
@@ -2361,7 +3795,28 @@ class TriSNTransportSolver:
                     for gf in range(G):
                         if gf != g and scat[gf][g] is not None:
                             q = q + scat[gf][g] * phi_new[gf]
-                    if self.is3d:
+                    if aniso and self.is3d:
+                        t_a = time.perf_counter()
+                        ang = self._expand(self._moment_source(g, mom_new,
+                                                               exclude_self=False))
+                        cur_fn = (self._sweep_currents_scb_3d if self.scheme == "scb"
+                                  else self._sweep_currents_3d)
+                        t_b = time.perf_counter()
+                        ps, cur = cur_fn(g, ss[g] * phi_new[g] + q, ang)
+                        t_c = time.perf_counter()
+                        facs[g] = self._cmfd_factor_3d(g, ps, cur)
+                        t_d = time.perf_counter()
+                        tm = self.__dict__.setdefault("t_cmfd_parts", {})
+                        for key, dt in (("ang_source", t_b - t_a), ("current_sweep", t_c - t_b),
+                                        ("factor", t_d - t_c)):
+                            tm[key] = tm.get(key, 0.0) + dt
+                    elif aniso:
+                        ang = self._expand(self._moment_source(g, mom_new,
+                                                               exclude_self=False))
+                        ps, J6, _ = self._sweep_currents_aniso(
+                            g, ss[g] * phi_new[g] + q, ang)
+                        facs[g] = self._cmfd_factor(g, ps, J6)
+                    elif self.is3d:
                         cur_fn = (self._sweep_currents_scb_3d if self.scheme == "scb"
                                   else self._sweep_currents_3d)
                         ps, cur = cur_fn(g, ss[g] * phi_new[g] + q)
@@ -2373,10 +3828,18 @@ class TriSNTransportSolver:
                 self._sync()
                 tp = time.perf_counter()
                 phi_c, k_c, cmfd_ok = _cmfd_power(facs, nsf, chi, scat, phi_h, k,
-                                                  xp=self.xp)
+                                                  xp=self.xp, group_order=order)
                 self.t_power += time.perf_counter() - tp
                 self.t_cmfd += time.perf_counter() - tc
                 if cmfd_ok:
+                    if aniso:
+                        # CMFD corrects the scalar flux; the higher moments
+                        # follow it cell by cell
+                        for g in range(G):
+                            ph, pc = asnumpy(phi_h[g]), asnumpy(phi_c[g])
+                            ratio = np.divide(pc, ph, out=np.ones_like(ph),
+                                              where=np.abs(ph) > 1e-300)
+                            mom_new[g] = mom_new[g] * ratio[None, :]
                     phi_new = phi_c
             fiss_new = sum(nsf[g] * phi_new[g] for g in range(G))
             total_new = fiss_new.sum()
@@ -2385,6 +3848,9 @@ class TriSNTransportSolver:
             rel = max(np.max(np.abs(phi_new[g] - phi[g])) /
                       max(np.max(np.abs(phi_new[g])), 1e-30) for g in range(G))
             phi, k = phi_new, k_new
+            if aniso:
+                mom = mom_new
+                self._last_moments = mom
             k_hist.append(k)
             if verbose:
                 print(f"  outer {outer:3d}  k = {k:.7f}  dk = {dk:.2e}  rel = {rel:.2e}")
@@ -2417,3 +3883,76 @@ class TriSNTransportSolver:
                         solve_seconds=time.perf_counter() - t0,
                         n_ordinates=self.M, k_history=k_hist,
                         n_sweeps=self._sweep_count - sweeps0)
+
+
+def sn_effective_kinetics(forward_solver, forward, adjoint_solver, adjoint, kinetics, *,
+                          k0: float | None = None, rho: float = 0.0, angular: bool = True):
+    """Adjoint-weighted point-kinetics parameters of a triangular S_N state.
+
+    ``forward``/``adjoint`` are the :class:`SNResult` of ``forward_solver`` and
+    of ``adjoint_solver`` (``adjoint=True``, same problem). Returns
+    :class:`garnet.quasistatic.EffectiveKinetics` with
+
+    * beta_eff,i = <phi+, chi_d,i beta_i nuSf phi> / <phi+, chi nuSf phi>, from
+      the scalar fluxes (fission and delayed emission are isotropic, so this
+      is the exact discrete bilinear form);
+    * Lambda = k0 <psi+, psi / v> / <psi+, chi nuSf psi>, where the angular
+      product is taken from the flux moments the solve carries:
+      <psi+, psi> = phi+ phi / W + sum_j (2 l_j + 1) m+_j m_j per cell and
+      group, W the quadrature weight sum, with the adjoint's moments
+      m+_j = (-1)^l_j mt_j (psi+(O) = psit(-O)). This is exact for angular
+      fluxes within the P_L span of ``scattering_order``; ``angular=False``
+      keeps the scalar (P0) term only. The 1/v insertion (Sigma_t + eps/v)
+      gives the exact first-order Lambda for comparison.
+
+    ``k0`` defaults to the forward k; ``rho`` is stored as given (for a
+    quasi-static march, 1 - k0 / k(theta)). Global (G,) speeds only.
+    """
+    from .quasistatic import EffectiveKinetics
+
+    if forward_solver.adjoint or not adjoint_solver.adjoint:
+        raise ValueError("pass the forward solver first and an adjoint=True solver second")
+    G = forward_solver.G
+    v = np.asarray(kinetics.velocities, dtype=float)
+    if v.shape != (G,):
+        raise ValueError("sn_effective_kinetics needs global (G,) speeds")
+    k0 = float(forward.k_eff if k0 is None else k0)
+    phi = np.asarray(asnumpy(forward.flux), dtype=float).reshape(G, -1)
+    adj = np.asarray(asnumpy(adjoint.flux), dtype=float).reshape(G, -1)
+    nsf = np.asarray(forward_solver.nsf, dtype=float).reshape(G, -1)
+    chi = np.asarray(forward_solver.chi, dtype=float).reshape(G, -1)
+    V = float(forward_solver._measure)
+    fission = (nsf * phi).sum(axis=0)
+    fission_importance = V * float((adj * chi * fission[None]).sum())
+    time_importance = V * float(((adj * phi).sum(axis=1) / v).sum())
+    if angular and getattr(forward_solver, "_aniso", False):
+        mf, ma = forward_solver._last_moments, adjoint_solver._last_moments
+        if mf is None or ma is None:
+            raise ValueError("the solves carry no flux moments")
+        W = float(np.sum(forward_solver.w))
+        l = np.asarray(forward_solver._mom_l)
+        c = (2.0 * l + 1.0) * np.where(l % 2 == 0, 1.0, -1.0)
+        for g in range(G):
+            mfg = np.asarray(asnumpy(mf[g]), dtype=float).reshape(len(l), -1)
+            mag = np.asarray(asnumpy(ma[g]), dtype=float).reshape(len(l), -1)
+            time_importance += V * W * float((c[:, None] * mfg * mag).sum()) / v[g]
+    if fission_importance <= 0.0 or time_importance <= 0.0:
+        raise ValueError("forward/adjoint shapes have non-positive importance")
+    beta = np.asarray(kinetics.beta, dtype=float)
+    if beta.ndim != 1:
+        raise ValueError("sn_effective_kinetics needs global (I,) beta")
+    chi_d = kinetics.chi_delayed
+    beta_eff = []
+    for i, b in enumerate(beta):
+        if chi_d is None:
+            spectrum = chi
+        else:
+            cd = np.asarray(chi_d, dtype=float)
+            spectrum = (cd if cd.ndim == 1 else cd[i])[:, None] * np.ones_like(chi)
+        beta_eff.append(V * float((adj * spectrum * b * fission[None]).sum())
+                        / fission_importance)
+    return EffectiveKinetics(rho=float(rho), generation_time=k0 * time_importance
+                             / fission_importance, beta=np.array(beta_eff),
+                             decay=np.asarray(kinetics.decay, dtype=float).copy(),
+                             time_importance=time_importance,
+                             fission_importance=fission_importance)
