@@ -40,8 +40,12 @@
 
 set -euo pipefail
 
-name=langenbuch-fine
 project=/data/user/poncet_m/GARNET
+# GARNET_LMW_TOP=fuel: top-reflector rod positions as fuel 1 rodded (Smith 1979
+# Fig. A4-13) instead of the default reflector + rod; results in a separate folder.
+top="${GARNET_LMW_TOP:-reflector}"
+name=langenbuch-fine
+if [[ "$top" != reflector ]]; then name="langenbuch-fine-$top"; fi
 results="$project/results/$name"
 python_bin=/data/scratch/shared/poncet_m/garnet-gh-py313-v1/bin/python
 sbatch_cmd="${SBATCH:-sbatch}"
@@ -69,7 +73,8 @@ for case_name in "${cases[@]}"; do
         --output="$results/logs/$case_name-%j.log" --export=ALL \
         "$stage/slurm/run_with_done.sh" "$results/out/$case_name.done" \
         "$python_bin" -u benchmark-results/vv-twigl-langenbuch/run_fine_mesh.py \
-            --refine "$refine" --dt "$dt" --t-end 60 --device gpu --out "$results/out")"
+            --refine "$refine" --dt "$dt" --t-end 60 --device gpu --out "$results/out" \
+            --top-reflector-rods "$top")"
     id="${id%%;*}"
     ids+=("$id")
     printf '%-11s job %s  (%s, %s)\n' "$case_name" "$id" "$partition" "$limit"

@@ -4,9 +4,17 @@ The primary artifact is [vv-twigl-langenbuch.pdf](vv-twigl-langenbuch.pdf):
 TWIGL static eigenvalue and step/ramp power against Hageman & Yasinsky
 (mesh and time-step ladders, BE vs BDF2, Model-API path), and the Langenbuch
 3D core: static k against FEMFFUSION's FE3 limit and the rod-bank transient on
-20/10/5/2.5 cm cells against the QUANDRY trace (mesh limit of the peak
-1.7257 +- 0.0069; converged GARNET +3.3 % above QUANDRY at 20 s, +1.9-2.5 % at
-40-60 s, gap unexplained).
+20/10/5/2.5 cm cells against Smith (1979), first hand (mesh limit of the peak
+1.7257 +- 0.0069; converged GARNET within -1.6 to -0.2 % of Smith's Table 6-13
+reference, a Richardson-extrapolated CUBBOX trace good to ~1 %). The earlier
+"unexplained 3 % gap" was against Smith's Table 6-10 QUANDRY run without the
+rod-cusping adjustment (via Valavi et al. 2021), which Smith puts > 5 % off.
+Specification checked against Smith's Appendix A4.5: one difference, the
+top-reflector rod positions (fuel 1 rodded in Smith, reflector + rod here;
++15 pcm static, -0.6/-0.75 % in P at 20/30 s on 10 cm cells), see
+`data/smith1979-composition-20261207.json` and the report section "Smith
+(1979), first hand". Thesis: `dev-refs/Smith_1979_MIT_thesis_NuclE.pdf`
+(local, not committed).
 
 ```bash
 make PYTHON=python        # figures, tables and PDF from data/

@@ -1,5 +1,5 @@
 {
- "note": "Richardson extrapolation (refinement ratio 2) of the LMW peak and of P(t) at the QUANDRY times from the 10/5/2.5 cm BDF2 dt=0.1 s traces; written by make_figures.py",
+ "note": "Richardson extrapolation (refinement ratio 2) of the LMW peak and of P(t) at the reference times from the 10/5/2.5 cm BDF2 dt=0.1 s traces, against Smith 1979 Table 6-13 (smith: Richardson CUBBOX; quandry_cusp: QUANDRY with cusping adjustment) and Table 6-10 (quandry: QUANDRY without it); written by make_figures.py",
  "h_cm": [
   20.0,
   10.0,
@@ -33,7 +33,11 @@
    "limit": 1.127320069639562,
    "u": 0.000709205090918319,
    "quandry": 1.114,
-   "gap": 0.011956974541797116
+   "gap": 0.011956974541797116,
+   "smith": 1.1293333333333333,
+   "gap_smith": -0.0017827010275425215,
+   "quandry_cusp": 1.1273333333333333,
+   "gap_cusp": -1.1765547402120546e-05
   },
   "10": {
    "values": [
@@ -47,7 +51,11 @@
    "limit": 1.342563316028405,
    "u": 0.00255364507385214,
    "quandry": 1.313,
-   "gap": 0.022515853791626128
+   "gap": 0.022515853791626128,
+   "smith": 1.3466666666666667,
+   "gap_smith": -0.0030470425531646805,
+   "quandry_cusp": 1.3466666666666667,
+   "gap_cusp": -0.0030470425531646805
   },
   "20": {
    "values": [
@@ -61,7 +69,11 @@
    "limit": 1.7234594649340291,
    "u": 0.007506139803160838,
    "quandry": 1.669,
-   "gap": 0.03262999696466684
+   "gap": 0.03262999696466684,
+   "smith": 1.7366666666666666,
+   "gap_smith": -0.0076049146253190925,
+   "quandry_cusp": 1.748,
+   "gap_cusp": -0.01403920770364464
   },
   "30": {
    "values": [
@@ -75,7 +87,11 @@
    "limit": 1.380932543605276,
    "u": 0.005152201074913654,
    "quandry": 1.34,
-   "gap": 0.03054667433229552
+   "gap": 0.03054667433229552,
+   "smith": 1.3993333333333333,
+   "gap_smith": -0.013149682988130573,
+   "quandry_cusp": 1.4053333333333333,
+   "gap_cusp": -0.017362990793209687
   },
   "40": {
    "values": [
@@ -89,7 +105,11 @@
    "limit": 0.812996571876002,
    "u": 0.0019499623137433642,
    "quandry": 0.793,
-   "gap": 0.025216357977303927
+   "gap": 0.025216357977303927,
+   "smith": 0.8260000000000001,
+   "gap_smith": -0.015742649060530245,
+   "quandry_cusp": 0.82,
+   "gap_cusp": -0.008540766004875522
   },
   "50": {
    "values": [
@@ -103,7 +123,11 @@
    "limit": 0.5036131641396261,
    "u": 0.0024528475833757724,
    "quandry": 0.494,
-   "gap": 0.019459846436490125
+   "gap": 0.019459846436490125,
+   "smith": 0.51,
+   "gap_smith": -0.01252320756936065,
+   "quandry_cusp": 0.5046666666666667,
+   "gap_cusp": -0.002087521519895552
   },
   "60": {
    "values": [
@@ -117,7 +141,11 @@
    "limit": 0.3862177655436797,
    "u": 0.0023096179302986297,
    "quandry": 0.379,
-   "gap": 0.01904423626300722
+   "gap": 0.01904423626300722,
+   "smith": 0.39066666666666666,
+   "gap_smith": -0.011387972157816395,
+   "quandry_cusp": 0.386,
+   "gap_cusp": 0.000564159439584655
   }
  }
 }

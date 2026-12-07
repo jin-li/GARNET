@@ -68,18 +68,21 @@ def test_langenbuch_transient_shape():
     10/5/2.5 cm, benchmark-results/vv-twigl-langenbuch/data/fine-mesh-20261204,
     Richardson limit and uncertainty in richardson.json there):
 
-        h (cm)        20      10      5       2.5     mesh limit   QUANDRY
+        h (cm)        20      10      5       2.5     mesh limit   Smith ref.
         P_max         1.6052  1.6922  1.7161  1.7230  1.7257(69)   --
-        P(20 s)       1.5962  1.6871  1.7129  1.7204  1.7235(75)   1.669
-        P(30 s)       1.3373  1.3668  1.3758  1.3809  1.3809(52)   1.340
-        P(60 s)       0.4407  0.3957  0.3865  0.3862  0.3862(23)   0.379
+        P(20 s)       1.5962  1.6871  1.7129  1.7204  1.7235(75)   1.7367
+        P(30 s)       1.3373  1.3668  1.3758  1.3809  1.3809(52)   1.3993
+        P(60 s)       0.4407  0.3957  0.3865  0.3862  0.3862(23)   0.3907
 
     (observed order 1.8 for the peak; t_max = 20.75-20.8 s on every mesh;
     dt = 0.25 vs 0.1 s changes P by <= 1e-4). The 20 cm peak is 7 % below
-    the mesh limit. The converged trace sits +3.1-3.3 % above the published
-    QUANDRY trace (POWER_REFERENCE_QUANDRY, a 10 cm nodal solution, secondary
-    transcription) at 20-30 s and +1.9-2.5 % at 40-60 s; that gap is not
-    explained yet, so QUANDRY is not a test target (see the report).
+    the mesh limit. "Smith ref." is POWER_REFERENCE_SMITH, the Richardson-
+    extrapolated CUBBOX trace of Smith (1979) Table 6-13, accurate to about
+    1 % by Smith's own estimate: the converged trace is within -0.2 to
+    -1.6 % of it at 5-60 s. The earlier "~3 % unexplained gap" was against
+    POWER_REFERENCE_QUANDRY, Smith's Table 6-10 QUANDRY run without the
+    rod-cusping adjustment (20 cm axial nodes), which Smith says is off by
+    more than 5 %. Neither is a test target: this mesh is far from converged.
     Until 2026-12-04 the test ran backward Euler and checked P_max = 1.6 +- 0.15.
 
     Tolerances: rel 1e-5 on P. The same case reproduces to 2.3e-7 (this Model
@@ -111,3 +114,26 @@ def test_langenbuch_transient_shape():
     t_ref, _ = PEAK_REFERENCE
     assert t_ref - 3.0 < t[i] < t_ref + 3.0, msg
     assert p[-1] < 0.5 * p[i], msg
+
+
+def test_langenbuch_top_reflector_rod_composition():
+    """The rod positions in the top reflector: "reflector" (default, non-
+    fissile) vs "fuel" (fuel 1 rodded, Smith 1979 Fig. A4-13). On 20 cm cells
+    the fissile choice raises k0 by 9.3 pcm (+15 pcm at 2.5 cm cells, the
+    difference between this model and FEMFFUSION's FE3 limit; module
+    docstring). Broken on purpose (2026-12-07): with the option ignored the
+    difference is 0 and the check fails."""
+    from garnet import DiffusionEigenSolver
+    from garnet.benchmarks.langenbuch import FUEL1_ROD, REFLECTOR_ROD
+
+    k = {}
+    for comp in ("reflector", "fuel"):
+        p = build_langenbuch(1, top_reflector_rods=comp)
+        mats, mmap = p.problem_at(0.0)
+        assert (mmap[:, :, -1] == (REFLECTOR_ROD if comp == "reflector" else FUEL1_ROD)).sum() == 9
+        res = DiffusionEigenSolver(p.grid, mats, mmap, bc=p.bc, device="cpu").solve(
+            tol_k=1e-10, tol_source=1e-9)
+        k[comp] = res.k_eff
+    assert (k["fuel"] - k["reflector"]) * 1e5 == pytest.approx(9.3, abs=0.5), k
+    with pytest.raises(ValueError):
+        build_langenbuch(1, top_reflector_rods="absorber")
