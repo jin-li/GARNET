@@ -41,11 +41,13 @@ Python 3.10 or later is required. From a checkout:
 ```bash
 python -m pip install -e .              # CPU: NumPy and SciPy
 python -m pip install -e '.[cuda12]'    # GPU: also install CuPy for CUDA 12
+python -m pip install -e '.[rocm]'      # AMD GPU: CuPy for ROCm 7 (Linux x86_64)
 ```
 
 Set `device="cpu"`, `"gpu"`, or `"auto"` on a solve. `auto` selects a GPU
-when available and otherwise uses the CPU; `gpu` requires a working CUDA
-installation.
+when available and otherwise uses the CPU; `gpu` requires a working GPU (CUDA
+or ROCm) and never falls back to the CPU. `"cuda"` and `"rocm"` (or `"hip"`)
+additionally require that GPU family. See [AMD GPUs (ROCm)](docs/amd_rocm.md).
 
 ## Quickstart
 

@@ -348,7 +348,10 @@ def test_region_side_traces_and_factor_expansion():
 
 @pytest.fixture
 def cuda():
-    cp = pytest.importorskip('cupy')
+    try:
+        import cupy as cp
+    except ImportError as exc:
+        pytest.skip(f'CuPy runtime is unavailable: {exc}')
     try:
         if cp.cuda.runtime.getDeviceCount() < 1:
             pytest.skip('no CUDA device')
