@@ -23,6 +23,7 @@ import pytest
 
 from garnet import (DiffusionEigenSolver, Grid, Kinetics, Material, Model,
                    TransientSolver, TransientSDP1Solver)
+from garnet import TimeControl
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
@@ -70,7 +71,7 @@ def test_diffusion_bdf_orders_preserve_equilibrium_and_report_startup_order():
     for order in range(1, 7):
         result = _core().transient(
             at=lambda _t: ([BASE], None), device='cpu', t_end=0.06, dt=0.01,
-            initial_steady=_tight_steady(), time_scheme=f'bdf{order}',
+            initial_steady=_tight_steady(), time=TimeControl(scheme=f'bdf{order}'),
             tol_step=1e-10)
         assert result.time_scheme == ("backward-euler" if order == 1
                                       else f"bdf{order}")
@@ -85,7 +86,7 @@ def test_bdf3_monolithic_and_groupwise_diffusion_solve_same_equations():
     steady = _core().steady(
         device='cpu', tol_k=1e-09, tol_source=1e-08)
     common = dict(t_end=0.008, dt=0.002, initial_steady=steady,
-                  time_scheme="bdf3", tol_step=1e-9)
+                  time=TimeControl(scheme="bdf3"), tol_step=1e-9)
     fixed = _core().transient(
         at=prob, device='cpu', **common)
     monolithic = _core().transient(
@@ -135,7 +136,7 @@ def test_nonuniform_bdf_schedule_preserves_diffusion_equilibrium():
     widths = [0.007, 0.011, 0.004, 0.013, 0.009, 0.016]
     result = _core().transient(
         at=lambda _t: ([BASE], None), device='cpu', t_end=sum(widths), dt=widths,
-        initial_steady=_tight_steady(), time_scheme='bdf5', tol_step=1e-10)
+        initial_steady=_tight_steady(), time=TimeControl(scheme='bdf5'), tol_step=1e-10)
     np.testing.assert_allclose(result.times,
                                np.r_[0.0, np.cumsum(widths)], atol=2e-16)
     assert result.time_orders == [1, 2, 3, 4, 5, 5]
@@ -157,7 +158,7 @@ def test_explicit_step_schedule_validation_is_strict():
 def test_bdf_history_restart_reduces_order_without_disturbing_equilibrium():
     result = _core().transient(
         at=lambda _t: ([BASE], None), device='cpu', t_end=0.08, dt=0.01,
-        initial_steady=_tight_steady(), time_scheme='bdf5',
+        initial_steady=_tight_steady(), time=TimeControl(scheme='bdf5'),
         bdf_restart_times=[0.04], tol_step=1e-10)
     # The step ending at 0.04 keeps its history; the step leaving it restarts.
     assert result.time_orders == [1, 2, 3, 4, 1, 2, 3, 4]
@@ -542,7 +543,7 @@ def test_default_step_tolerance_error_falls_when_dt_is_halved():
     for dt in (1e-4, 5e-5):
         res = _core().transient(
             at=absorption_step_problem(d_sigma_a), device='cpu', t_end=t_end,
-            dt=dt, time_scheme='backward-euler')
+            dt=dt, time=TimeControl(scheme='backward-euler'))
         ref = solve_ivp(rhs, (0, t_end), [1.0, BETA * a / LAM], method="Radau",
                         t_eval=res.times, rtol=1e-11, atol=1e-13).y[0]
         err = np.abs(np.asarray(res.power) - ref) / ref

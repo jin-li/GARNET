@@ -604,6 +604,30 @@ can copy a pattern and see that it gives the published or verified number.
    C5G7 pin-resolved against Carreno et al. needs the Marshak/Robin vacuum
    variants the record uses; it comes with P2's typed options.
 
+#### Future: one set of time-integration schemes for every method (added 2026-12-07)
+
+Requested by the maintainer: every time scheme should work with every
+neutronics method (diffusion, SP_N/SDP_N, S_N, and later 2D/1D). Today the
+schemes depend on the method's transient solver:
+
+| Method | Schemes | Adaptive steps | Events / restarts | Fixed-step arrays |
+|---|---|---|---|---|
+| diffusion (`TransientSolver`) | BE, BDF1-6 (graded start), theta/CN, FTM family | BDF and FTM controllers | yes | yes |
+| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver`) | backward Euler only | no | no | no (scalar dt) |
+| S_N (`TransientSNSolver`) | BE and BDF; FTM refused ("diffusion only"); theta/CN refused with delayed neutrons | no | no | no (scalar dt) |
+
+Starting point: the time-rollback refactor already split the marching into
+per-method steppers (`diffusion_stepper`, `spn_stepper`, `sn_stepper`) and
+holds the schemes in `timescheme.py` (`make_time_scheme`). The work is to
+make the scheme, the history, the precursor update, the error estimator and
+the step controller method-independent, so that each stepper supplies only
+its within-step solve (the operator, the source and the amplitude balance).
+Then `transient(method=..., time=TimeControl(...))` accepts any pair, and
+the restrictions in the table above disappear. Verification per pair: the
+point-kinetics references (test_kinetics_reference.py,
+test_transient_point_kinetics.py) and the observed order of each scheme,
+with every method; the quasi-static driver should take the same schemes.
+
 ### Backwards compatibility
 
 - **Deprecate, then remove.** An old spelling (`run()`, `result.reactor`,
@@ -695,6 +719,33 @@ P3 landed on 2026-12-07 (`tests/verification/test_model_analysis_api.py`):
   generation time 33.5 us weighted vs 8.5 us unweighted; r-z unit volumes
   2.7x off; SPH coarse k +756 -> -35 pcm.
 - Not yet: noise detectors, `sph_bcf_correct`, the coupled `critical_angle`.
+
+P4, first part, landed on 2026-12-07 (`test_model_transient_methods.py`,
+`test_model_mesh_kinetics.py`):
+- `transient(method=...)`: SP_N/SDP_N on Cartesian and r-z models (backward
+  Euler, fixed dt; the SDPN transient has no triangular operator) and S_N on
+  TriReactor and 2-D Model (`transport=SN(...)`, BE or BDF). Bit-identical
+  to the hand-built solvers; k0 equals `steady(method)`; settings a solver
+  lacks raise.
+- `MeshModel.set_kinetics`, `MeshModel.transient`, `MeshModel.steady(adjoint=
+  True)` on the mesh transient framework (adjoint k = forward k to 1.2e-10;
+  broken transpose 397 pcm).
+- `transient(time=TimeControl(scheme, weight, startup, adaptive=AdaptiveBDF |
+  AdaptiveFTM, ftm=FTM))` (approved 2026-12-08): the loose keywords
+  (`time_scheme=`, `time_weight=`, `bdf_startup=`, `adaptive_bdf=`,
+  `adaptive_ftm=`, `ftm_kwargs=`) are deprecated; 45 calls in 10 test modules
+  and the user guide migrated; bit-identical to the loose keywords.
+- `coupled_transient(..., quasistatic=True, shape_dt, shape_method)`;
+  `quasistatic_transient()` deprecated (maintainer, 2026-12-08). Neutron-only
+  `transient(quasistatic=True)` defaults to `shape_dt = 4 * dt`.
+- `set_kinetics(Kinetics(...))` is the one spelling on Model, TriReactor,
+  HexLattice and MeshModel; the component keywords are deprecated.
+- Neutron-only quasi-static (maintainer, 2026-12-07: it "has to change"):
+  the existing driver runs without thermal physics when its context has none
+  (one IQS/adiabatic implementation; the coupled path is bit-identical, 48
+  arrays compared). `transient(quasistatic=True, shape_dt=..., shape_method=)`.
+  IQS at shape_dt = dt equals the full transient to 7e-9; second-order ladder
+  (ratio 4.06 per halving; broken corrector 2.44). Diffusion shapes only.
 
 ## Original open questions (answered above)
 

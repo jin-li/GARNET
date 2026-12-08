@@ -8,7 +8,7 @@ coarse meshes and check against them.
 import numpy as np
 import pytest
 
-from garnet import Model
+from garnet import Model, TimeControl
 from garnet.benchmarks import build_langenbuch, build_twigl
 from garnet.benchmarks.langenbuch import PEAK_REFERENCE
 from garnet.benchmarks.twigl import K_REFERENCE, P_REFERENCE
@@ -98,7 +98,7 @@ def test_langenbuch_transient_shape():
     materials, mmap = prob.problem_at(0.0)
     core = Model.from_grid(prob.grid, materials, mmap, bc=prob.bc, kinetics=prob.kinetics)
     res = core.transient(t_end=60.0, dt=0.25, at=prob.problem_at, device="cpu",
-                         time_scheme="bdf2")
+                         time=TimeControl(scheme="bdf2"))
     t, p = np.asarray(res.times), np.asarray(res.power)
     i = int(np.argmax(p))
     got = {"k0": res.k0, "t_peak": t[i], "p_peak": p[i]}

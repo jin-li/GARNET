@@ -31,7 +31,7 @@ import test_transient_point_kinetics as tp  # noqa: E402
 import test_quasistatic_accuracy as tq  # noqa: E402
 import test_transient_spn_equilibrium as te  # noqa: E402
 
-from garnet import (Kinetics, Material, Model, TransientSDP1Solver,  # noqa: E402
+from garnet import (Kinetics, Material, Model, TimeControl, TransientSDP1Solver,  # noqa: E402
                     TransientSDP3Solver, TransientSolver,
                     quasistatic_coupled_transient)
 from garnet.coupling import coupled_transient  # noqa: E402
@@ -243,7 +243,7 @@ def sec_dense():
                     pref.append(base.nu_sigma_f @ x[:2] / st.k_eff)
                 res, s = timed(core.transient, at=lambda t: ([base if t == 0 else pert], None),
                                device="cpu", t_end=nst * w, dt=w, initial_steady=st,
-                               step_solver=step_solver, time_scheme=scheme, tol_step=1e-11,
+                               step_solver=step_solver, time=TimeControl(scheme=scheme), tol_step=1e-11,
                                multigroup_kwargs={"rtol": 1e-12})
                 rows.append(dict(per_family=per_family, scheme=scheme, step_solver=step_solver,
                                  power=float(np.max(np.abs(np.asarray(res.power) / pref - 1))),
@@ -319,7 +319,7 @@ def sec_pk():
         prob = tp.absorption_step_problem(rho * tp.BETA * tp.NU_SIGMA_F / k0)
         kw = dict(tol_step=1e-10, initial_steady=st) if tight else {}
         with vv.Timer() as t:
-            res = tp._core().transient(at=prob, device="cpu", t_end=T, dt=dt, time_scheme=scheme, **kw)
+            res = tp._core().transient(at=prob, device="cpu", t_end=T, dt=dt, time=TimeControl(scheme=scheme), **kw)
         ref = reference(k0, res.times)
         return res, ref, np.abs(np.asarray(res.power) - ref) / ref, t.s
 
@@ -369,7 +369,7 @@ def sec_pkfloor():
         rows = []
         for dt in (2e-4, 1e-4, 5e-5):
             res, s = timed(tp._core().transient, at=tp.absorption_step_problem(dsa), device="cpu",
-                           t_end=T, dt=dt, time_scheme=scheme)
+                           t_end=T, dt=dt, time=TimeControl(scheme=scheme))
             ref = solve_ivp(rhs, (0, T), [1.0, tp.BETA * a / tp.LAM], method="Radau",
                             t_eval=res.times, rtol=1e-11, atol=1e-13).y[0]
             err = np.abs(np.asarray(res.power) - ref) / ref
@@ -406,13 +406,13 @@ def sec_equilibrium():
     st = tp._tight_steady()
     for q in range(1, 7):
         res, s = timed(tp._core().transient, at=lambda _t: ([tp.BASE], None), device="cpu",
-                       t_end=0.06, dt=0.01, initial_steady=st, time_scheme=f"bdf{q}",
+                       t_end=0.06, dt=0.01, initial_steady=st, time=TimeControl(scheme=f"bdf{q}"),
                        tol_step=1e-10)
         bdf.append(dict(order=q, drift=float(np.max(np.abs(np.asarray(res.power) - 1))),
                         orders=list(map(int, res.time_orders)), seconds=s))
     widths = [0.007, 0.011, 0.004, 0.013, 0.009, 0.016]
     res = tp._core().transient(at=lambda _t: ([tp.BASE], None), device="cpu", t_end=sum(widths),
-                               dt=widths, initial_steady=st, time_scheme="bdf5", tol_step=1e-10)
+                               dt=widths, initial_steady=st, time=TimeControl(scheme="bdf5"), tol_step=1e-10)
     bdf.append(dict(order="5 (variable widths)",
                     drift=float(np.max(np.abs(np.asarray(res.power) - 1))),
                     orders=list(map(int, res.time_orders)), seconds=None))

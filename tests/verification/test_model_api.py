@@ -220,7 +220,7 @@ _KIN = dict(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
 
 def _transient_core():
     return (Model(size=(200.0, 200.0, 200.0), cells=(10, 10, 10))
-            .fill(_FUEL).set_boundary("vacuum").set_kinetics(**_KIN))
+            .fill(_FUEL).set_boundary("vacuum").set_kinetics(Kinetics(**_KIN)))
 
 
 def test_transient_unperturbed_stays_at_equilibrium():

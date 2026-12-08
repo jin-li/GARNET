@@ -29,7 +29,7 @@ models with physical annular volumes.
 | Neutron kinetics | `transient()` | Multigroup diffusion with delayed-neutron families |
 | SPH hand-off | `with_materials()` | Cartesian, triangular and general-mesh models; full lists or partial name/index mappings |
 | Thermal feedback | `configure_thermal()` | Material conductivity, heat capacity, sinks, Doppler and density feedback |
-| Coupled calculations | `coupled_steady()`, `coupled_transient()`, `quasistatic_transient()` | Cartesian, r-z and triangular diffusion/conduction coupling |
+| Coupled calculations | `coupled_steady()`, `coupled_transient()` (also `quasistatic=True`) | Cartesian, r-z and triangular diffusion/conduction coupling |
 | Moving controls | `state_at(t)` | Cached same-shaped reactor states, including rotating drum frames |
 | CPU/GPU portability | `device="auto"` | NumPy CPU fallback or CuPy/CUDA GPU execution |
 
@@ -447,8 +447,8 @@ coupled = core.coupled_transient(
 
 # Slow control motion / long thermal follow-through: advance amplitude at dt,
 # but correct the full spatial shape every 2 s and the adjoint every 5 shapes.
-qs = core.quasistatic_transient(
-    t_end=60.0, dt=0.2, dt_thermal=1.0, shape_dt=2.0,
+qs = core.coupled_transient(
+    t_end=60.0, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
     adjoint_every=5, device="gpu", state_at=control_state, profile=True,
     residual_tol=2e-3, fallback_residual=1e-2,
 )
@@ -474,7 +474,15 @@ coupled.phase_seconds            # populated by profile=True
 coupled.counters                 # steps, iterations, rebuilds, transfers
 ```
 
-`quasistatic_transient` defaults to time-dependent IQS treatment. It carries
+The same quasi-static method runs without thermal physics as a standalone
+neutron transient: `transient(t_end, dt, materials_at=..., quasistatic=True,
+shape_dt=...)` (no `configure_thermal()` needed; diffusion shapes;
+`shape_method="iqs"` or `"adiabatic"`). See the
+[Model reference](model_api.md#transient-methods-and-mesh-kinetics).
+
+`coupled_transient(..., quasistatic=True)` defaults to time-dependent IQS
+treatment (`shape_method="iqs"`; `quasistatic_transient()` is its deprecated
+spelling). It carries
 the accepted fine-step spatial precursor history through each macro shape
 solve, removes the corrector's independent amplitude component, maintains
 the adjoint-weighted neutron-population coordinate, and corrects physical
@@ -565,8 +573,10 @@ The diffusion solver also supports constant- or explicitly nonuniform-step
 BDF1--BDF6 on both in-step solver paths:
 
 ```python
+from garnet import FTM, AdaptiveBDF, AdaptiveFTM, TimeControl
+
 bdf = core.transient(
-    t_end=1.0, dt=0.01, device="cpu", time_scheme="bdf3",
+    t_end=1.0, dt=0.01, device="cpu", time=TimeControl(scheme="bdf3"),
     step_solver="monolithic",
     # A cached control frame changes abruptly at these step boundaries.
     bdf_restart_times=[0.25, 0.50, 0.75],
@@ -575,7 +585,7 @@ bdf = core.transient(
 # Nonuniform widths must be positive and sum exactly to t_end.
 event_aligned = core.transient(
     t_end=0.10, dt=[0.01, 0.01, 0.005, 0.005, 0.02, 0.05],
-    time_scheme="bdf2",
+    time=TimeControl(scheme="bdf2"),
 )
 print(event_aligned.time_orders)
 ```
@@ -585,11 +595,11 @@ a step end that belongs to the old segment: the callback must return the
 pre-event state there. Flux and precursor history is discarded before the
 step *leaving* it, which uses BDF1. Use restarts at discontinuous
 material/control frames and feedback-law corners. With constant widths (the
-default `bdf_startup="uniform"`), BDF3–6 converge only at second order,
+default `TimeControl(startup="uniform")`), BDF3–6 converge only at second order,
 because the BDF1, BDF2, ... startup steps run at full width; on the smooth
 kinetics ramp of `tests/verification/test_kinetics_reference.py` the
 observed orders tend to 2.0 for BDF3, BDF4, BDF5 and BDF6 alike, with the
-same error at 640 steps (7.6–7.9e-8 relative). `bdf_startup="graded"` (with a
+same error at 640 steps (7.6–7.9e-8 relative). `TimeControl(startup="graded")` (with a
 scalar `dt`) starts each smooth segment with short, growing steps and
 restores the full order for BDF3 and BDF4 (observed 2.97 and 4.19), at the
 cost of 8–17 extra steps. It is **refused for BDF5 and BDF6**
@@ -606,14 +616,12 @@ transients:
 
 ```python
 adaptive = core.transient(
-    t_end=3.0, dt=1e-4, time_scheme="bdf5",
-    step_solver="monolithic", bdf_restart_times=[2.0],
-    adaptive_bdf={"rtol": 1e-3, "min_dt": 1e-6, "max_dt": 0.1,
-                  "automatic_order": True,
-                  # Optional practical-tolerance optimization. Failed steps
-                  # still shrink by at least a factor of two.
-                  "rejection_strategy": "error",
-                  "reject_max_factor": 0.5},
+    t_end=3.0, dt=1e-4, step_solver="monolithic", bdf_restart_times=[2.0],
+    time=TimeControl(scheme="bdf5", adaptive=AdaptiveBDF(
+        rtol=1e-3, min_dt=1e-6, max_dt=0.1, automatic_order=True,
+        # Optional practical-tolerance optimization. Failed steps
+        # still shrink by at least a factor of two.
+        rejection_strategy="error", reject_max_factor=0.5)),
 )
 print(adaptive.step_widths, adaptive.local_errors,
       adaptive.rejected_steps)
@@ -649,7 +657,7 @@ An experimental shared-frequency exponential method is available for diffusion:
 
 ```python
 ftm = core.transient(
-    t_end=0.10, dt=0.001, time_scheme="ftm", step_solver="monolithic",
+    t_end=0.10, dt=0.001, time=TimeControl(scheme="ftm"), step_solver="monolithic",
 )
 print(ftm.power)
 ```
@@ -657,7 +665,7 @@ print(ftm.power)
 FTM estimates growth from accepted neutron populations, modifies the time
 diagonal and history source separately, and integrates its exponential-source
 precursor model analytically. It supports fixed or explicit nonuniform widths;
-`adaptive_bdf` remains BDF-only. `ftm_kwargs={"frequency": 0.0}` is a useful
+`AdaptiveBDF` remains BDF-only. `TimeControl(ftm=FTM(frequency=0.0))` is a useful
 analytic-precursor control and differs from BE. Rates with
 `abs(frequency * dt) > 0.5` use actual BE for that step. The
 [prototype study](../vv/studies/exponential-prototype/README.md)
@@ -665,7 +673,7 @@ compares BE, adaptive BE/BDF and thermal coupling at declared error budgets.
 This first-order prototype has not earned a production performance promotion.
 
 An experimental second-order neutron variant is selected with
-`time_scheme="ftm2"`, using the same `ftm_kwargs`. It applies the trapezoidal
+`TimeControl(scheme="ftm2")`, using the same `FTM` settings. It applies the trapezoidal
 rule after removing the shared exponential and integrates linear transformed
 delayed-neutron production. Fixed and explicit nonuniform widths are supported.
 The accepted physical neutron derivative and endpoint production are carried
@@ -676,7 +684,7 @@ prompt events can ring, and coupled thermal accuracy is a separate question.
 See the [first development checkpoint](../vv/studies/exponential-second-order/README.md)
 for verification and a neutron solve-count comparison against BE, CN and BDF.
 
-FTM2 also accepts `ftm_kwargs={"startup_be_steps": 2}` for actual BE steps
+FTM2 also accepts `FTM(startup_be_steps=2)` for actual BE steps
 after initialization and declared restarts. Choose suitably small initial
 widths; this option does not refine the schedule. FTM and FTM2 can request
 up to N extra endpoint solves with `frequency_iterations=N` (default zero),
@@ -689,7 +697,7 @@ repetitions. Iteration convergence is separate from time accuracy. See the
 for controls, shared-mesh comparisons and remaining stability work.
 
 For research comparisons, FTM2 also accepts
-`ftm_kwargs={"precursor_production": "quadratic-physical"}`, which integrates
+`FTM(precursor_production="quadratic-physical")`, which integrates
 delayed-neutron production quadratically in physical time through the last
 three accepted endpoints (PARCS style), or `"linear-physical"`. Neither
 depends on the frequency. The quadratic history starts and restarts as linear,
@@ -699,11 +707,11 @@ found the same accepted steps and work as the default linear transformed
 production, with precursor accuracy better or worse by regime; it is not a
 recommended setting.
 
-An alternative second-order transform is available as `time_scheme="ftm-bdf2"`:
+An alternative second-order transform is available as `TimeControl(scheme="ftm-bdf2")`:
 
 ```python
 damped = core.transient(
-    t_end=0.1, dt=0.001, time_scheme="ftm-bdf2", step_solver="monolithic",
+    t_end=0.1, dt=0.001, time=TimeControl(scheme="ftm-bdf2"), step_solver="monolithic",
 )
 print(damped.time_orders, damped.ftm_fallback_reasons)
 ```
@@ -716,16 +724,16 @@ recurrence, distinct from FTM2's analytic production integral. Zero frequency
 reproduces ordinary BDF2. Startup and event restarts use BDF1; unsafe frequency,
 history exponent or width-ratio growth uses actual BE and reports the cause.
 Fixed and explicit nonuniform widths, `event_times`, named materials and
-progress callbacks work through the model API. `adaptive_bdf` is refused.
+progress callbacks work through the model API. `AdaptiveBDF` is refused.
 Thermal coupling keeps its existing endpoint heat rule.
 
-Use `adaptive_ftm={"rtol": 1e-4, "min_dt": 1e-10, "max_dt": 0.01}` to
+Use `TimeControl(adaptive=AdaptiveFTM(rtol=1e-4, min_dt=1e-10, max_dt=0.01))` to
 enable physical-state full-step/two-half-step error control for `ftm2` or
 `ftm-bdf2`. The fine trajectory is committed once per macro endpoint, with
 rollback on rejection and exact event alignment. Each flux group and
 precursor family has its own volume/mask-aware defect; all trial solves are
 charged. This opt-in controller supports monolithic neutron/precursor
-integration only. Add `"output_rtol": 1e-4` to test the existing midpoint
+integration only. Add `output_rtol=1e-4` to test the existing midpoint
 against the endpoint line in each physical field and in power, restricting
 macro widths for linear output without an extra spatial solve. This output
 tolerance is separate from the integration tolerance and does not certify
@@ -733,7 +741,7 @@ accumulated error. See the [adaptive API details](transient_api.md),
 [fourth checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
 and [output checkpoint](../vv/studies/exponential-second-order/CHUNK5.md).
 
-`adaptive_ftm={"rtol": 1e-4, "output_rtol": 1e-4, "estimator": "history"}`
+`AdaptiveFTM(rtol=1e-4, output_rtol=1e-4, estimator="history")`
 selects an experimental quadratic physical-history state check. Smooth
 second-order attempts use two half-step solves; startup, events and unsafe
 histories retain step doubling. `"estimator": "history-audit"` records both
@@ -845,7 +853,7 @@ print((q * result.cell_volumes).sum())
 ```
 
 `Model` supports the same `configure_thermal`, `coupled_steady`,
-`coupled_transient` and `quasistatic_transient` calls described above. Neutron
+`coupled_transient` (and its `quasistatic=True` form) calls described above. Neutron
 transients accept `materials_at(t)` returning either an ordered list or a
 partial mapping such as `{"fuel": hot_fuel}`; `{}` selects the base materials.
 For moving assignments, `state_at(t)` may return a cached Cartesian `Model`.
@@ -984,21 +992,19 @@ TriReactor
   .configure_thermal(thermal_materials, total_power=..., feedback=...)
   .coupled_steady(...)
   .coupled_transient(t_end, dt, dt_thermal=..., state_at=..., profile=...)
-  .quasistatic_transient(t_end, dt, shape_dt=..., adjoint_every=...)
+  .coupled_transient(t_end, dt, quasistatic=True, shape_dt=..., adjoint_every=...)
 
 Model(size, cells)
   .fill(...) / .add_box(...) / .set_boundary(...) / .set_kinetics(...)
   .boundary_conditions
   .steady(...) / .transient(...)
   .with_materials(list_or_mapping) -> Model
-  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(...)
-  .quasistatic_transient(...)
+  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(..., quasistatic=)
 
 CylindricalModel(radius, height, cells=(nr, nz))
   .fill(...) / .add_region(material, r=..., z=...) / .set_boundary(r=..., z=...)
   .steady(...) / .transient(...) / .with_materials(...)
-  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(...)
-  .quasistatic_transient(...)
+  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(..., quasistatic=)
 
 Model.from_grid(grid, materials, material_map, bc=..., kinetics=...)
 

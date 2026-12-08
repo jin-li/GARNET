@@ -80,6 +80,38 @@ def cartesian_solver(model, method, device, adjoint, transport, region, solver_k
     from ._model_support import solver_options
 
     sn = checked_sn(transport)
+    faces = _cartesian_sn_checks(model, sn, adjoint)
+    materials = model._materials
+    kw = _cartesian_sn_kw(sn, device)
+    _no_overlap(kw, solver_kwargs)
+    if method == "sn":
+        options = solver_options(dict(kw, bc=faces, material_map=model._map), solver_kwargs)
+        return SNTransportSolver(model.grid, materials, **options)
+    # hybrid: the bulk diffusion and the S_N boxes share one law on every face
+    laws = {face for pair in faces[:2] for face in pair}
+    if len(laws) != 1:
+        raise ValueError("the Cartesian hybrid takes one boundary law for every face, "
+                         f"got {sorted(laws)}")
+    if sn.outer is not None:
+        raise ValueError("the Cartesian hybrid has no SN.outer setting")
+    kw.pop("outer_acceleration", None)
+    mask = transport_mask(region, materials, model._map, model.grid.shape)
+    options = solver_options(dict(kw, bc=laws.pop(), material_map=model._map,
+                                  sn_mask=mask.reshape(model.grid.shape[:2])), solver_kwargs)
+    return HybridSNDiffusionSolver(model.grid, materials, **options)
+
+
+def _cartesian_sn_kw(sn, device):
+    kw = dict(n_polar=sn.n_polar, n_azi=sn.n_azi, device=device)
+    if sn.acceleration is not None:
+        kw["acceleration"] = sn.acceleration
+    if sn.outer is not None:
+        kw["outer_acceleration"] = sn.outer
+    return kw
+
+
+def _cartesian_sn_checks(model, sn, adjoint):
+    """Refuse what Cartesian S_N cannot represent; the per-face laws."""
     if model.grid.geometry == "cylindrical":
         raise NotImplementedError("S_N is not available on r-z (CylindricalModel) grids")
     if model.grid.shape[2] != 1:
@@ -101,28 +133,36 @@ def cartesian_solver(model, method, device, adjoint, transport, region, solver_k
             if face not in ("vacuum", "reflective"):
                 raise ValueError(f"S_N {axis} faces must be 'vacuum' or 'reflective', not "
                                  f"{face!r} (no zero-flux or albedo law in S_N)")
-    materials = model._materials
+    return faces
+
+
+def _tri_sn_checks(reactor):
+    """Refuse boundary laws triangular S_N cannot represent; its ``bc``."""
+    if reactor.mask_bc != "vacuum":
+        raise ValueError("triangular S_N has a vacuum core edge only; this reactor's "
+                         f"edge law is {reactor.mask_bc!r}")
+    if len(reactor.grid.shape) == 4:
+        spec = reactor.bc
+        if not isinstance(spec, (str, float, int)) and len(spec) == 3:
+            spec = spec[2]                    # a per-axis spec: the z entry
+        axial = (spec, spec) if isinstance(spec, (str, float, int)) else tuple(spec)
+        if any(face != "vacuum" for face in axial):
+            raise ValueError("triangular S_N has vacuum (or periodic) axial faces only; "
+                             f"this reactor's z law is {reactor.bc!r}")
+    return "vacuum"
+
+
+def _tri_sn_kw(sn, device):
+    if sn.scheme == "diamond":
+        raise ValueError("triangular S_N schemes are 'step' and 'scb', not 'diamond'")
     kw = dict(n_polar=sn.n_polar, n_azi=sn.n_azi, device=device)
-    if sn.acceleration is not None:
-        kw["acceleration"] = sn.acceleration
-    if sn.outer is not None:
-        kw["outer_acceleration"] = sn.outer
-    _no_overlap(kw, solver_kwargs)
-    if method == "sn":
-        options = solver_options(dict(kw, bc=faces, material_map=model._map), solver_kwargs)
-        return SNTransportSolver(model.grid, materials, **options)
-    # hybrid: the bulk diffusion and the S_N boxes share one law on every face
-    laws = {face for pair in faces[:2] for face in pair}
-    if len(laws) != 1:
-        raise ValueError("the Cartesian hybrid takes one boundary law for every face, "
-                         f"got {sorted(laws)}")
-    if sn.outer is not None:
-        raise ValueError("the Cartesian hybrid has no SN.outer setting")
-    kw.pop("outer_acceleration", None)
-    mask = transport_mask(region, materials, model._map, model.grid.shape)
-    options = solver_options(dict(kw, bc=laws.pop(), material_map=model._map,
-                                  sn_mask=mask.reshape(model.grid.shape[:2])), solver_kwargs)
-    return HybridSNDiffusionSolver(model.grid, materials, **options)
+    for field, key in (("scheme", "scheme"), ("acceleration", "acceleration"),
+                       ("outer", "outer_acceleration"), ("engine", "engine")):
+        if getattr(sn, field) is not None:
+            kw[key] = getattr(sn, field)
+    if sn.scattering_order:
+        kw["scattering_order"] = sn.scattering_order
+    return kw
 
 
 def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwargs):
@@ -142,18 +182,7 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
     if sn.scheme == "diamond":
         raise ValueError("triangular S_N schemes are 'step' and 'scb', not 'diamond'")
     if method == "sn":
-        if reactor.mask_bc != "vacuum":
-            raise ValueError("triangular S_N has a vacuum core edge only; this reactor's "
-                             f"edge law is {reactor.mask_bc!r}")
-        bc = "vacuum"
-        if three_d:
-            spec = reactor.bc
-            if not isinstance(spec, (str, float, int)) and len(spec) == 3:
-                spec = spec[2]                    # a per-axis spec: the z entry
-            axial = (spec, spec) if isinstance(spec, (str, float, int)) else tuple(spec)
-            if any(face != "vacuum" for face in axial):
-                raise ValueError("triangular S_N has vacuum (or periodic) axial faces only; "
-                                 f"this reactor's z law is {reactor.bc!r}")
+        bc = _tri_sn_checks(reactor)
         if sn.scattering_order:
             kw["scattering_order"] = sn.scattering_order
         _no_overlap(kw, solver_kwargs)
@@ -178,3 +207,57 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
                                   mask_bc=reactor.mask_bc, **mix), solver_kwargs)
     return HybridTriSNDiffusionSolver(reactor.grid, reactor.materials, reactor.material_map,
                                       **options)
+
+
+# ------------------------------------------------------------ transients (P4)
+# method -> (transient solver class name in garnet.transient, its order)
+SPN_TRANSIENTS = {"sdp1": ("TransientSDP1Solver", None), "sdp2": ("TransientSDPNSolver", 2),
+                  "sdp3": ("TransientSDPNSolver", 3), "sp1": ("TransientSPNSolver", 0),
+                  "sp3": ("TransientSPNSolver", 1), "sp5": ("TransientSPNSolver", 2),
+                  "sp7": ("TransientSPNSolver", 3)}
+TRANSIENT_METHODS = ("diffusion", *SPN_TRANSIENTS, "sn")
+
+
+def transient_solver(model, method, problem_at, kinetics, device, transport, solver_kwargs):
+    """The SP_N/SDP_N or S_N transient solver of a model (diffusion stays in
+    ``_CoupledModel.transient``). Each refuses what its engine lacks."""
+    from . import transient as tr
+    from ._model_support import solver_options
+    from .tri import TriGrid
+
+    if method in SPN_TRANSIENTS:
+        if transport is not None:
+            raise TypeError(f"transport= applies to method='sn', not {method!r}")
+        if isinstance(model.grid, TriGrid):
+            raise NotImplementedError("SP_N/SDP_N transients run on Cartesian and r-z grids; "
+                                      "the triangular SP_N transient is not implemented")
+        if model._mix_material is not None:
+            raise NotImplementedError("SP_N/SDP_N transients have no volume mixing")
+        name, order = SPN_TRANSIENTS[method]
+        kw = dict(bc=model._full_bc(), device=device)
+        if order is not None:
+            kw["order"] = order
+
+        def two_arrays(t):                    # the SP_N transients take (materials, map)
+            materials, material_map, mix, _ = problem_at(t)
+            if mix is not None:
+                raise NotImplementedError("SP_N/SDP_N transients have no volume mixing")
+            return materials, material_map
+
+        return getattr(tr, name)(model.grid, two_arrays, kinetics,
+                                 **solver_options(kw, solver_kwargs))
+    if method == "sn":
+        sn = checked_sn(transport)
+        if isinstance(model.grid, TriGrid):
+            from .tri_sn import TriSNTransportSolver
+            kw = dict(_tri_sn_kw(sn, device), bc=_tri_sn_checks(model), active=model.active,
+                      engine_cls=TriSNTransportSolver)
+        else:
+            from .sn import SNTransportSolver
+            kw = dict(_cartesian_sn_kw(sn, device), bc=_cartesian_sn_checks(model, sn, False),
+                      engine_cls=SNTransportSolver)
+        _no_overlap(kw, solver_kwargs)
+        return tr.TransientSNSolver(model.grid, problem_at, kinetics,
+                                    **solver_options(kw, solver_kwargs))
+    raise ValueError(f"transient method must be one of {list(TRANSIENT_METHODS)}, "
+                     f"got {method!r}")

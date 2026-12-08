@@ -134,6 +134,51 @@ def _keep(out, solver, keep_solver):
     return out
 
 
+def _time_options(owner, time, solve_kwargs):
+    """Solve keywords with ``time=TimeControl(...)`` expanded; the loose time
+    keywords (time_scheme=, adaptive_bdf=, ...) are a deprecated spelling."""
+    from .options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
+    if time is not None:
+        if not isinstance(time, TimeControl):
+            raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
+        if loose:
+            raise TypeError(f"give the time controls through time=TimeControl(...) only, "
+                            f"not also {loose}")
+        return dict(solve_kwargs, **time.solve_options())
+    if loose:
+        _deprecated(f"{owner}.transient({', '.join(k + '=...' for k in loose)})",
+                    f"{owner}.transient(time=TimeControl(...))", stacklevel=4)
+    return dict(solve_kwargs)
+
+
+def _kinetics_argument(owner, kinetics, velocities, beta, decay, chi_delayed):
+    """The Kinetics of a set_kinetics call; the component form is deprecated."""
+    components = (velocities, beta, decay, chi_delayed)
+    if any(x is not None for x in components):
+        if kinetics is not None:
+            raise ValueError("pass a Kinetics object or its component arrays, not both")
+        _deprecated(f"{owner}.set_kinetics(velocities=..., beta=..., decay=...)",
+                    f"{owner}.set_kinetics(Kinetics(...))", stacklevel=4)
+        if velocities is None or beta is None or decay is None:
+            raise ValueError("velocities, beta and decay are required")
+        return Kinetics(velocities, beta, decay, chi_delayed)
+    if not isinstance(kinetics, Kinetics):
+        raise TypeError("set_kinetics needs a garnet.Kinetics object, got "
+                        f"{type(kinetics).__name__}")
+    return kinetics
+
+
+def _checked_transient_method(method):
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    method = method.lower()
+    if method not in _transport.TRANSIENT_METHODS:
+        raise ValueError(f"transient method must be one of "
+                         f"{list(_transport.TRANSIENT_METHODS)}, got {method!r}")
+    return method
+
+
 def _checked_method(method, table, transport, transport_region):
     """Lower-cased method name; transport settings only with the S_N methods."""
     if not isinstance(method, str):
@@ -452,7 +497,7 @@ class TransientModelResult:
         _deprecated("result.reactor", "result.model")
         return self.model
 
-    def __init__(self, model, tres, kinetics, *, steady_problem=None):
+    def __init__(self, model, tres, kinetics, *, steady_problem=None, method="diffusion"):
         self.model = model
         self.raw = tres
         self.kinetics = kinetics
@@ -460,10 +505,23 @@ class TransientModelResult:
         self.times = np.asarray(tres.times)
         self.power = np.asarray(tres.power)
         self.device = tres.device
-        self.solve_seconds = tres.solve_seconds
-        self.total_inner_iterations = tres.total_inner_iterations
-        self.flux = tres.flux_numpy                    # final scalar flux
-        self.steady = model._wrap_result(tres.steady, problem=steady_problem)
+        # a QuasiStaticResult has seconds/flux instead of solve_seconds/flux_numpy
+        self.solve_seconds = getattr(tres, "solve_seconds", getattr(tres, "seconds", None))
+        self.total_inner_iterations = getattr(tres, "total_inner_iterations", None)
+        self.quasistatic = False
+        if hasattr(tres, "flux_numpy"):
+            self.flux = tres.flux_numpy                # final scalar flux
+        else:
+            flux = tres.flux
+            self.flux = (np.stack([asnumpy(f) for f in flux])
+                         if isinstance(flux, (list, tuple)) else np.asarray(asnumpy(flux)))
+        self.method = method
+        steady = tres.steady
+        if method == "sn":                     # an SNResult: adapt its fields
+            steady = _transport.sn_result(steady, model.grid.shape, tres.device, "sn")
+        self.steady = model._wrap_result(steady, method, problem=steady_problem)
+        if method == "sn":
+            self.steady.sweeps, self.steady.raw = steady.sweeps, steady.sn
         ip = int(np.argmax(self.power))
         self.peak_power, self.peak_time = float(self.power[ip]), float(self.times[ip])
         self.final_power, self.final_time = float(self.power[-1]), float(self.times[-1])
@@ -522,6 +580,9 @@ class TransientModelResult:
     def summary(self) -> str:
         kin = self.kinetics
         fam = "family" if kin.n_families == 1 else "families"
+        scheme = (f"quasi-static {self.shape_method}, shape every {self.shape_dt:g} s"
+                  if self.quasistatic else getattr(self.raw, "time_scheme", None) or
+                  "backward-euler")
         lines = [
             "GARNET reactor transient",
             "=======================",
@@ -534,7 +595,7 @@ class TransientModelResult:
             f"  initial steady state : k0 = {self.k0:.6f}  "
             f"(fission source normalised by k0; unperturbed -> P/P0 stays 1)",
             f"  time span            : 0 -> {self.final_time:g} s, "
-            f"{self.n_steps} steps ({self.time_scheme}), {self.solve_seconds:.2f} s on {self.device}",
+            f"{self.n_steps} steps ({scheme}), {self.solve_seconds:.2f} s on {self.device}",
             "",
             "  power P/P0:",
             f"    peak      : {self.peak_power:.4f} at t = {self.peak_time:g} s",
@@ -642,10 +703,28 @@ class _CoupledModel:
         return result.raw
 
     def transient(self, t_end, dt, kinetics=None, materials_at=None, at=None,
-                  device="auto", *, state_at=None, event_times=None, on_step=None,
-                  precond_degree=0, precond_dtype=None, linear_solver="cg",
-                  solver_kwargs=None, **solve_kwargs) -> TransientModelResult:
-        """Solve diffusion kinetics from a time-zero critical equilibrium.
+                  device="auto", *, method="diffusion", transport=None, state_at=None,
+                  event_times=None, on_step=None, precond_degree=0, precond_dtype=None,
+                  linear_solver="cg", solver_kwargs=None, time=None, quasistatic=False,
+                  shape_dt=None, shape_method="iqs",
+                  **solve_kwargs) -> TransientModelResult:
+        """Solve neutron kinetics from a time-zero critical equilibrium.
+
+        ``method`` is ``"diffusion"`` (default), an SP_N/SDP_N name (``"sp3"``,
+        ``"sdp3"``, ...; Cartesian and r-z models, backward Euler, fixed
+        steps) or ``"sn"`` (``transport=SN(...)``; TriReactor and 2-D Model,
+        backward Euler or BDF). Settings a method's solver lacks raise.
+
+        ``time`` is a :class:`garnet.TimeControl` (scheme, adaptive steps,
+        frequency-transform settings); backward Euler with fixed steps when
+        omitted.
+
+        ``quasistatic=True`` runs the same neutron transient quasi-statically:
+        point kinetics on the fine step ``dt`` with the flux shape updated
+        every ``shape_dt`` (default ``4 * dt``; ``shape_method`` ``"iqs"``,
+        predictor-corrector improved quasi-static, or ``"adiabatic"``); no
+        thermal physics is needed. With ``shape_dt == dt`` IQS reproduces the
+        full transient.
 
         ``materials_at(t)`` returns a partial name/index mapping or an ordered
         material list. ``state_at(t)`` selects cached models on the same grid;
@@ -654,7 +733,8 @@ class _CoupledModel:
         events and restarts its history. ``on_step(t, flux, power)`` runs after
         each accepted step; flux remains on the selected device.
 
-        Time controls (time_scheme, adaptive_bdf, adaptive_ftm, tolerances) go here.
+        Tolerances and step-solver options go here as keywords; the time scheme
+        and step control go in ``time=TimeControl(...)``.
         Adaptive controllers select monolithic stepping unless overridden.
         Additional constructor settings belong in ``solver_kwargs``. A public
         ``initial_steady`` is checked against the actual t=0 model before reuse.
@@ -668,13 +748,61 @@ class _CoupledModel:
         """
         from .tri import TriGroupOperator
 
-        _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
+        method = _checked_transient_method(method)
+        if quasistatic is True and time is not None:
+            raise ValueError("quasi-static transients march backward Euler; time= is not "
+                             "available with quasistatic=True")
+        solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs)
+        if method == "diffusion":
+            if transport is not None:
+                raise TypeError("transport= applies to method='sn', not 'diffusion'")
+            _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
         kinetics_data = self.kinetics if kinetics is None else kinetics
         if kinetics_data is None:
             raise ValueError("no kinetics: call set_kinetics() or pass kinetics=")
         checked_kinetics(kinetics_data, self.n_groups, material_count=len(self.materials))
         problem_at = self._transient_problem(materials_at, state_at, at)
+        if quasistatic is not True and quasistatic is not False:
+            raise TypeError("quasistatic must be True or False")
+        if quasistatic:
+            return self._neutron_quasistatic(
+                t_end, dt, method, kinetics_data, problem_at, device, transport,
+                event_times, on_step, precond_degree, precond_dtype, linear_solver,
+                solver_kwargs, shape_dt, shape_method, solve_kwargs)
+        if shape_dt is not None or shape_method != "iqs":
+            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
+        if method != "diffusion":
+            if (event_times is not None or precond_degree != 0 or precond_dtype is not None
+                    or linear_solver != "cg"):
+                raise ValueError("event_times, precond_degree, precond_dtype and "
+                                 f"linear_solver are diffusion settings, not {method!r}")
+            if solve_kwargs.get("initial_steady") is not None:
+                raise NotImplementedError(f"initial_steady is a diffusion option; the "
+                                          f"{method!r} transient solves its own steady state")
+            if np.ndim(dt) != 0:
+                raise ValueError(f"the {method!r} transient takes a fixed step (scalar dt)")
+            from .options import LOOSE_TIME_KEYWORDS
+            timed = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
+            if method != "sn" and timed:
+                raise ValueError(f"the {method!r} transient is backward Euler with fixed steps; "
+                                 "time=TimeControl(...) is not available for it")
+            if method == "sn" and set(timed) - {"time_scheme"}:
+                raise ValueError("the S_N transient takes TimeControl(scheme=...) only "
+                                 "(backward Euler or BDF, fixed steps)")
+            options = dict(solver_kwargs or {})
+            if on_step is not None:
+                if method != "sn":
+                    raise ValueError(f"on_step is not available for the {method!r} transient")
+                options["on_step"] = on_step
+            solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
+                                                 device, transport, options)
+            _check_keywords(solve_kwargs, type(solver).solve, "transient()")
+            result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
+            initial = problem_at(0.0)
+            initial = tuple(initial) + (None,) * (4 - len(initial))
+            return TransientModelResult(self, result, kinetics_data, method=method,
+                                        steady_problem=initial[:4])
         geometry = self._coupling_geometry()
         eig_solver = geometry.pop("solver_cls", TriDiffusionEigenSolver)
         constructor_options = dict(geometry, device=device, eig_solver=eig_solver,
@@ -707,6 +835,60 @@ class _CoupledModel:
         result_view = TransientModelResult(self, result, kinetics_data, steady_problem=initial_problem)
         result_view.steady._external_xs = options.get("xs_update_at") is not None
         return result_view
+
+    _QUASISTATIC_OPTIONS = frozenset((
+        "initial_steady", "steady_kwargs", "shape_kwargs", "adjoint_kwargs", "adjoint_every",
+        "shape_on_final", "residual_tol", "fallback_residual", "adjoint_residual_tol",
+        "iqs_kwargs", "iqs_precond_degree", "iqs_substeps", "iqs_predictor_tol",
+        "iqs_iteration_tol", "iqs_max_iterations", "profile", "verbose"))
+
+    def _neutron_quasistatic(self, t_end, dt, method, kinetics, problem_at, device, transport,
+                             event_times, on_step, precond_degree, precond_dtype,
+                             linear_solver, solver_kwargs, shape_dt, shape_method, options):
+        """transient(quasistatic=True): the quasi-static driver without thermal physics."""
+        from .coupling import CouplingContext
+        from .quasistatic import quasistatic_coupled_transient
+
+        if method != "diffusion":
+            raise NotImplementedError(
+                "quasi-static shapes are diffusion only: the adjoint-weighted projection "
+                f"needs a scalar-flux diffusion solver, not {method!r}")
+        if transport is not None:
+            raise TypeError("transport= applies to method='sn'")
+        if (event_times is not None or on_step is not None or precond_degree != 0
+                or precond_dtype is not None or linear_solver != "cg" or solver_kwargs):
+            raise ValueError("event_times, on_step, precond_degree, precond_dtype, "
+                             "linear_solver and solver_kwargs are full-transient settings, "
+                             "not quasi-static ones")
+        if shape_dt is None:
+            # Four fine steps per shape: 2e-3 power error on the two-group
+            # test core (x-z, x2.2 in 10 ms), 5x better than adiabatic, with a
+            # quarter of the shape solves (test_model_quasistatic_neutron.py).
+            shape_dt = 4.0 * float(dt)
+        if shape_method not in ("iqs", "adiabatic"):
+            raise ValueError(f"shape_method must be 'iqs' or 'adiabatic', got {shape_method!r}")
+        if np.ndim(dt) != 0:
+            raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
+        unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS)
+        if unknown:
+            raise TypeError(f"transient(quasistatic=True) got unexpected keyword argument(s) "
+                            f"{unknown}; accepted: {sorted(self._QUASISTATIC_OPTIONS)}")
+        options = dict(options)
+        initial = problem_at(0.0)
+        initial = tuple(initial) + (None,) * (4 - len(initial))
+        steady = options.pop("initial_steady", None)
+        if steady is not None:
+            options["initial_coupled"] = self._initial_steady(steady, initial[:4])
+        ctx = CouplingContext(materials=self.materials, kinetics=kinetics, device=device,
+                              thermal_materials=None, feedback=None, total_power=None,
+                              **self._coupling_geometry())
+        result = quasistatic_coupled_transient(ctx, t_end, dt, shape_dt=shape_dt,
+                                               shape_method=shape_method,
+                                               problem_at=problem_at, **options)
+        view = TransientModelResult(self, result, kinetics, steady_problem=initial[:4])
+        view.quasistatic = True
+        view.shape_method, view.shape_dt = shape_method, float(shape_dt)
+        return view
 
     def _ordered_thermal_materials(self, spec):
         from .thermal import ThermalMaterial
@@ -835,20 +1017,47 @@ class _CoupledModel:
         return CoupledSolver(ctx).solve(**solve_kwargs)
 
     def coupled_transient(self, t_end, dt, *, device="auto", problem_at=None,
-                          state_at=None, materials_at=None, on_step=None, **kwargs):
+                          state_at=None, materials_at=None, on_step=None, quasistatic=False,
+                          shape_dt=None, shape_method="iqs", **kwargs):
         """Run a coupled diffusion/conduction transient.
 
         Named ``materials_at`` and cached ``state_at`` follow neutron kinetics.
         ``on_step(t, flux, power, temperature)`` observes accepted neutron steps,
         after any due thermal exchange. Arrays stay on their current device and
         must be treated as read-only; copy them to retain a history.
+
+        ``quasistatic=True`` runs it quasi-statically: the adjoint-weighted
+        population amplitude and precursors advance every ``dt`` while the full
+        spatial shape is corrected every ``shape_dt`` (default 2.0 s, a thermal
+        time scale); the returned power includes the shape's adjoint-weighted
+        fission-power factor. ``shape_method`` is ``"iqs"`` (time-dependent
+        improved quasi-static, default) or ``"adiabatic"`` (instantaneous eigen
+        shapes). Residual thresholds can force early corrections or
+        full-diffusion fallback intervals for rapid localized motion;
+        ``iqs_predictor_tol`` rejects the current shape interval and retries it
+        at half width when the corrector's end power disagrees with the
+        amplitude march by more than that relative amount.
+        ``adjoint_residual_tol`` can refresh a reused importance shape before
+        its configured ``adjoint_every`` maximum age.
         """
         from .coupling import coupled_transient
 
         if self.kinetics is None:
             raise ValueError("no kinetics: call set_kinetics() first")
+        if quasistatic is not True and quasistatic is not False:
+            raise TypeError("quasistatic must be True or False")
         if any(callback is not None for callback in (materials_at, state_at, problem_at)):
             problem_at = self._transient_problem(materials_at, state_at, problem_at)
+        if quasistatic:
+            from .quasistatic import quasistatic_coupled_transient
+            if on_step is not None:
+                raise ValueError("on_step is not available for quasi-static transients")
+            ctx = self.coupling_context(device=device)
+            return quasistatic_coupled_transient(
+                ctx, t_end=t_end, dt=dt, shape_dt=2.0 if shape_dt is None else shape_dt,
+                shape_method=shape_method, problem_at=problem_at, **kwargs)
+        if shape_dt is not None or shape_method != "iqs":
+            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
         if kwargs.get("transient_kwargs") is not None:
             _, kwargs["transient_kwargs"] = transient_schedule(
                 t_end, dt, None, kwargs["transient_kwargs"])
@@ -858,31 +1067,14 @@ class _CoupledModel:
 
     def quasistatic_transient(self, t_end, dt, *, shape_dt=2.0,
                               device="auto", problem_at=None, state_at=None,
-                              materials_at=None, **kwargs):
-        """Run an improved quasi-static coupled transient.
-
-        The adjoint-weighted population amplitude and precursors advance every
-        ``dt`` while the full spatial shape is corrected every ``shape_dt``;
-        the returned power includes the shape's adjoint-weighted fission-power
-        factor. Time-dependent IQS is the default; ``shape_method="adiabatic"``
-        selects instantaneous eigen shapes. Residual thresholds can force early
-        corrections or full-diffusion fallback intervals for rapid localized
-        motion; ``iqs_predictor_tol`` rejects the current shape interval and
-        retries it at half width when the corrector's end power disagrees with
-        the amplitude march by more than that relative amount.
-        ``adjoint_residual_tol`` can refresh a reused importance shape before
-        its configured ``adjoint_every`` maximum age.
-        """
-        from .quasistatic import quasistatic_coupled_transient
-
-        if self.kinetics is None:
-            raise ValueError("no kinetics: call set_kinetics() first")
-        if any(callback is not None for callback in (materials_at, state_at, problem_at)):
-            problem_at = self._transient_problem(materials_at, state_at, problem_at)
-        ctx = self.coupling_context(device=device)
-        return quasistatic_coupled_transient(
-            ctx, t_end=t_end, dt=dt, shape_dt=shape_dt,
-            problem_at=problem_at, **kwargs)
+                              materials_at=None, shape_method="iqs", **kwargs):
+        """Deprecated spelling of ``coupled_transient(..., quasistatic=True)``."""
+        _deprecated(f"{type(self).__name__}.quasistatic_transient()",
+                    f"{type(self).__name__}.coupled_transient(..., quasistatic=True)")
+        return self.coupled_transient(
+            t_end, dt, device=device, problem_at=problem_at, state_at=state_at,
+            materials_at=materials_at, quasistatic=True, shape_dt=shape_dt,
+            shape_method=shape_method, **kwargs)
 
     # ---- analysis (model-API P3) -----------------------------------------
     def reactivity_worth(self, perturbed, *, forward=None, adjoint=None, exact=False,
@@ -1234,30 +1426,19 @@ class Model(_CoupledModel):
         _deprecated(f"{type(self).__name__}.run()", f"{type(self).__name__}.steady()")
         return self.steady(*args, **kwargs)
 
-    def set_kinetics(self, velocities=None, beta=None, decay=None, chi_delayed=None,
-                     *, kinetics=None) -> "Model":
-        """Attach a Kinetics object or velocity/beta/decay component arrays.
+    def set_kinetics(self, kinetics=None, *, velocities=None, beta=None, decay=None,
+                     chi_delayed=None) -> "Model":
+        """Attach delayed-neutron and velocity data, a :class:`garnet.Kinetics`.
 
-        Both ``set_kinetics(kinetics_object)`` and the original
-        ``set_kinetics(velocities=..., beta=..., decay=...)`` are supported.
-        ``chi_delayed`` accepts a shared (groups,) spectrum or a
-        (families, groups) table, distinct from total ``Material.chi``.
+        ``chi_delayed`` (on the Kinetics) is a shared (groups,) spectrum or a
+        (families, groups) table, distinct from total ``Material.chi``. The
+        component keywords (``velocities=``, ``beta=``, ...) are a deprecated
+        spelling of ``set_kinetics(Kinetics(...))``.
         """
-        if isinstance(velocities, Kinetics):
-            if kinetics is not None:
-                raise ValueError("pass one Kinetics object")
-            kinetics, velocities = velocities, None
-        if kinetics is not None:
-            if any(value is not None for value in (velocities, beta, decay, chi_delayed)):
-                raise ValueError("pass a Kinetics object or its component arrays, not both")
-        else:
-            if velocities is None or beta is None or decay is None:
-                raise ValueError("velocities, beta and decay are required")
-            kinetics = Kinetics(velocities, beta, decay, chi_delayed)
+        kinetics = _kinetics_argument(type(self).__name__, kinetics, velocities, beta, decay,
+                                      chi_delayed)
         if self._materials:
             checked_kinetics(kinetics, self.n_groups, material_count=len(self.materials))
-        elif not isinstance(kinetics, Kinetics):
-            raise TypeError("kinetics must be a Kinetics object")
         self._kinetics = kinetics
         return self
 
@@ -1361,6 +1542,7 @@ class MeshModel:
         self._materials: list[Material] = []
         self._cellmat = np.zeros(self.mesh.n_cells, dtype=np.int64)
         self._mix_material = self._mix_weight = None
+        self._kinetics = None
         self._bc = "vacuum"
         self._dim = self.mesh.coords.shape[1]
 
@@ -1458,8 +1640,9 @@ class MeshModel:
                keep_solver: bool = False, **solve_kw) -> ReactorResult:
         """Solve on the unstructured mesh and return a :class:`ReactorResult`.
 
-        Same signature as the other model classes; only ``method="diffusion"``
-        and the forward problem exist on unstructured meshes. A volume-mixed
+        Same signature as the other model classes; ``method="diffusion"`` only.
+        ``adjoint=True`` solves the exact transpose (non-orthogonal correction
+        included) with the mesh transient framework's solver. A volume-mixed
         cell (``TriMeshProblem.to_model()``) is solved as its own blended
         material, by the raster solvers' rules (linear cross sections,
         harmonic D); the report keeps the base materials.
@@ -1474,11 +1657,21 @@ class MeshModel:
             method, device = "diffusion", method
         if method.lower() != "diffusion":
             raise ValueError(f"MeshModel supports method='diffusion' only, got {method!r}")
-        if adjoint:
-            raise NotImplementedError("adjoint solves are not available through MeshModel")
-        _check_keywords(solve_kw, UnstructuredDiffusionSolver.solve, "steady()")
         if not self._materials:
             raise ValueError("empty model: call fill() first")
+        if adjoint:
+            # the exact transpose of the volume-integrated operator (non-orthogonal
+            # correction included), on the transient framework's mesh solver
+            from .mesh import MeshDiffusionEigenSolver
+            _check_keywords(solve_kw, MeshDiffusionEigenSolver.solve, "steady()")
+            solver = MeshDiffusionEigenSolver(
+                self._mesh_grid(), self._materials, self._cellmat,
+                **solver_options(dict(mix_material=self._mix_material,
+                                      mix_weight=self._mix_weight, device=device,
+                                      linear_solver="gmres"), solver_kwargs))
+            res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=True, **solve_kw)
+            return _keep(self._wrap_result(res, adjoint=True), solver, keep_solver)
+        _check_keywords(solve_kw, UnstructuredDiffusionSolver.solve, "steady()")
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
@@ -1502,6 +1695,87 @@ class MeshModel:
         out.model = self
         out.raw = res
         return _keep(out, solver, keep_solver)
+
+    # ---- kinetics (model-API P4) -----------------------------------------
+    @property
+    def kinetics(self):
+        return self._kinetics
+
+    def set_kinetics(self, kinetics) -> "MeshModel":
+        """Attach delayed-neutron and velocity data (a :class:`garnet.Kinetics`)."""
+        if not self._materials:
+            raise ValueError("call fill() before set_kinetics()")
+        self._kinetics = checked_kinetics(kinetics, self._materials[0].n_groups,
+                                          material_count=len(self._materials))
+        return self
+
+    def _mesh_grid(self):
+        from .mesh import MeshGrid
+        return MeshGrid(self.mesh, _albedo(self._bc))
+
+    def _wrap_result(self, result, method="diffusion", adjoint=False, *, problem=None):
+        materials, cells, mix, weight = (
+            (self._materials, self._cellmat, self._mix_material, self._mix_weight)
+            if problem is None else problem)
+        flux = result.flux_numpy if hasattr(result, "flux_numpy") else np.asarray(result.flux)
+        out = ReactorResult(
+            k_eff=result.k_eff, converged=result.converged,
+            outer_iterations=result.outer_iterations, inner_iterations=result.inner_iterations,
+            solve_seconds=result.solve_seconds, device=result.device, method=method,
+            flux=flux, materials=materials, cell_material=cells, cell_volume=self.mesh.area,
+            mix_material=mix, mix_weight=weight, adjoint=adjoint,
+            geometry_line=self._geometry_line(), boundary_line=f"all faces: {self._bc}")
+        out.model = self
+        out.raw = result
+        return out
+
+    def transient(self, t_end, dt, materials_at=None, at=None, device="auto", *,
+                  event_times=None, on_step=None, linear_solver="gmres", solver_kwargs=None,
+                  time=None, **solve_kwargs) -> "TransientModelResult":
+        """Diffusion kinetics on the mesh from a time-zero critical equilibrium.
+
+        ``materials_at(t)`` returns a partial name/index mapping or an ordered
+        material list (new Material objects whenever the cross sections
+        change); ``at(t)`` is the raw ``(materials, cell_material[, mix,
+        weight])`` escape hatch. Time controls go here as for
+        :meth:`Model.transient`. The boundary is the model's single Robin law.
+        """
+        from .mesh import MeshDiffusionEigenSolver, MeshGroupOperator
+        from .transient import TransientSolver as _Transient
+
+        solve_kwargs = _time_options("MeshModel", time, solve_kwargs)
+        _check_keywords(solve_kwargs, _Transient.solve, "transient()")
+        if self._kinetics is None:
+            raise ValueError("no kinetics: call set_kinetics() first")
+        if solve_kwargs.get("initial_steady") is not None:
+            raise NotImplementedError("MeshModel.transient solves its own initial state "
+                                      "(initial_steady is not reused on meshes)")
+        if materials_at is not None and at is not None:
+            raise ValueError("use materials_at or at, not both")
+        if at is None:
+            base, cache = self._materials, {}
+
+            def at(t):
+                materials = (base if materials_at is None else
+                             replace_materials(base, materials_at(t), context="materials_at"))
+                key = tuple(id(m) for m in materials)
+                if key not in cache:
+                    cache.clear()
+                    cache[key] = materials
+                return cache[key], self._cellmat, self._mix_material, self._mix_weight
+        elif not callable(at):
+            raise TypeError("at must be callable")
+        options = dict(solver_kwargs or {})
+        if on_step is not None:
+            options["on_step"] = on_step
+        solver = _Transient(self._mesh_grid(), at, self._kinetics,
+                            **solver_options(dict(device=device, group_operator=MeshGroupOperator,
+                                                  eig_solver=MeshDiffusionEigenSolver,
+                                                  linear_solver=linear_solver), options))
+        initial = solver._unpack(at(0.0))[:4]
+        dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
+        result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
+        return TransientModelResult(self, result, self._kinetics, steady_problem=initial)
 
     def run(self, device: str = "auto", tol_k: float = 1e-6, tol_source: float = 1e-5,
             *, solver_kwargs=None, **solve_kw) -> ReactorResult:
@@ -1685,18 +1959,12 @@ class TriReactor(_CoupledModel):
 
     def set_kinetics(self, kinetics=None, *, velocities=None, beta=None,
                      decay=None, chi_delayed=None) -> "TriReactor":
-        """Attach delayed-neutron data for :meth:`transient` and coupling.
-
-        ``chi_delayed`` accepts a shared (groups,) spectrum or a
-        (families, groups) table, distinct from total ``Material.chi``.
+        """Attach delayed-neutron data (a :class:`garnet.Kinetics`) for
+        :meth:`transient` and coupling. The component keywords are a
+        deprecated spelling of ``set_kinetics(Kinetics(...))``.
         """
-        if kinetics is not None and any(x is not None for x in
-                                        (velocities, beta, decay, chi_delayed)):
-            raise ValueError("pass a Kinetics object or its component arrays, not both")
-        if kinetics is None:
-            if velocities is None or beta is None or decay is None:
-                raise ValueError("velocities, beta and decay are required")
-            kinetics = Kinetics(velocities, beta, decay, chi_delayed)
+        kinetics = _kinetics_argument("TriReactor", kinetics, velocities, beta, decay,
+                                      chi_delayed)
         self.kinetics = checked_kinetics(kinetics, self.n_groups,
                                         material_count=len(self.materials))
         return self
@@ -2028,13 +2296,14 @@ class HexLattice:
         return self
 
     def set_kinetics(self, kinetics=None, **components) -> "HexLattice":
-        """Attach kinetics that :meth:`build` copies to the TriReactor."""
-        if kinetics is None:
-            kinetics = Kinetics(**components)
-        elif components:
-            raise ValueError("pass a Kinetics object or component arrays, not both")
-        if not isinstance(kinetics, Kinetics):
-            raise TypeError("kinetics must be a Kinetics object")
+        """Attach kinetics (a :class:`garnet.Kinetics`) that :meth:`build`
+        copies to the TriReactor. Component keywords are deprecated."""
+        unknown = set(components) - {"velocities", "beta", "decay", "chi_delayed"}
+        if unknown:
+            raise TypeError(f"set_kinetics() got unexpected keyword argument(s) {sorted(unknown)}")
+        kinetics = _kinetics_argument("HexLattice", kinetics, components.get("velocities"),
+                                      components.get("beta"), components.get("decay"),
+                                      components.get("chi_delayed"))
         if self._sites:
             # check the group count now rather than at build()
             checked_kinetics(kinetics, next(iter(self._sites.values())).n_groups)

@@ -23,8 +23,9 @@ expose the internal coupling directly:
   mappings and returns the model.
 - `coupled_steady(device="auto", context_kwargs=None, **solve_kwargs)` solves
   the self-consistent steady state (section 4).
-- `coupled_transient(t_end, dt, ...)` and `quasistatic_transient(t_end, dt, ...)`
-  run the coupled transients (section 7).
+- `coupled_transient(t_end, dt, ...)` runs the coupled transient, and
+  `coupled_transient(..., quasistatic=True, shape_dt=...)` its quasi-static
+  form (section 7); `quasistatic_transient()` is a deprecated spelling.
 - `coupling_context(**overrides)` returns the low-level `CouplingContext`
   that these methods build.
 

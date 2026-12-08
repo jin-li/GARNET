@@ -46,7 +46,9 @@ Phases 0-3, including the guarded time-dependent IQS core, are now executable:
 - `quasistatic_coupled_transient` adds periodic warm-started forward eigen
   shapes, configurable adjoint refresh, device-resident normalized power-shape
   replacement, and shape-update timing/counters. `TriReactor` exposes the same
-  workflow as `quasistatic_transient(...)`.
+  workflow as `quasistatic_transient(...)` (since 2026-12-08
+  `coupled_transient(..., quasistatic=True)`; neutron-only:
+  `transient(..., quasistatic=True)`).
 - The default IQS method advances a coarse implicit time-dependent spatial
   shape and removes the corrector's independent amplitude mode. The accepted
   fine-step amplitude march advances the spatial precursor inventory; a shape

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import garnet
-from garnet import Material
+from garnet import Kinetics, Material
 
 _SEED = dict(diffusion=1 / (3 * np.array([0.238095, 0.83333])),
              sigma_a=[0.010, 0.150], nu_sigma_f=[0.007, 0.200],
@@ -31,7 +31,7 @@ def _twigl(r=4):
              .add_box(seed, x=(0, 24), y=(24, 56)).add_box(seed, x=(24, 56), y=(0, 24))
              .add_box(seed_c, x=(24, 56), y=(24, 56))
              .set_boundary(x=("reflective", "zero-flux"), y=("reflective", "zero-flux"))
-             .set_kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08]))
+             .set_kinetics(Kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])))
     return model, blanket, seed
 
 

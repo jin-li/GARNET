@@ -23,6 +23,7 @@ import pytest
 import garnet.transient as transient
 from garnet import (Grid, Kinetics, Material, TransientSDP1Solver,
                    TransientSDPNSolver, TransientSNSolver)
+from garnet import TimeControl
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
@@ -139,7 +140,7 @@ def test_float32_transient_steps_converge_at_small_dt(dt, t_end):
     def run(dtype):
         core = Model.from_grid(GRID, BASE, bc="zero-flux", kinetics=KIN)
         return core.transient(at=prob, device="cpu", t_end=t_end, dt=dt,
-                              time_scheme="backward-euler",
+                              time=TimeControl(scheme="backward-euler"),
                               solver_kwargs={"dtype": dtype})
     p32 = np.asarray(run(np.float32).power)
     p64 = np.asarray(run(np.float64).power)

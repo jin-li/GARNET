@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parents[2] / "common"))
 sys.path.insert(0, str(HERE.parents[3]))
 import vvtools as vv  # noqa: E402
 
-from garnet import Model  # noqa: E402
+from garnet import Model, TimeControl  # noqa: E402
 from garnet.benchmarks import build_anl8a1  # noqa: E402
 from garnet.benchmarks.anl_bss8 import (ANL8A1_KINETICS, K_REFERENCE, P4_REFERENCE_SPREAD,  # noqa: E402
                                        P_REFERENCE)
@@ -86,7 +86,7 @@ if "transient" in STUDIES:
         p = build_anl8a1(refine=refine)
         with vv.Timer() as t:
             res = core(p).transient(t_end=4.0, dt=dt, at=p.problem_at, device="cpu",
-                                    time_scheme=scheme)
+                                    time=TimeControl(scheme=scheme))
         every = max(1, int(round(0.04 / dt)))
         runs.append(dict(refine=refine, dt=dt, scheme=scheme, k0=float(res.k0),
                          times=np.asarray(res.times)[::every].tolist(),

@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parents[2] / "common"))
 sys.path.insert(0, str(REPO))
 import vvtools as vv  # noqa: E402
 
-from garnet import Model  # noqa: E402
+from garnet import Model, TimeControl  # noqa: E402
 from garnet.benchmarks import build_anl8a1  # noqa: E402
 from garnet.benchmarks.anl_bss8 import P_REFERENCE  # noqa: E402
 
@@ -47,7 +47,7 @@ def main():
                   flush=True)
 
     with vv.Timer() as tm:
-        res = core.transient(t_end=4.0, dt=DT, at=p.problem_at, device="cpu", time_scheme=SCHEME,
+        res = core.transient(t_end=4.0, dt=DT, at=p.problem_at, device="cpu", time=TimeControl(scheme=SCHEME),
                              on_step=on_step)
     tt = np.asarray(res.times)
     at_ref = {str(t): float(res.power[np.argmin(np.abs(tt - t))]) for t in P_REFERENCE}

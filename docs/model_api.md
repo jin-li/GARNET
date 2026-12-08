@@ -343,7 +343,9 @@ run stays at `P/P0 = 1`), then marches in time. Both the power history and the
 initial steady solution come back on the result.
 
 ```python
-model.set_kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08])
+from garnet import Kinetics
+
+model.set_kinetics(Kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08]))
 
 result = model.transient(
     t_end=3.0, dt=0.02,
@@ -400,11 +402,15 @@ combined with `bdf_restart_times`. At an event time `t_e`, `materials_at(t_e)`
 must still return the pre-event state. `on_step(t, flux, power)` is called
 after each accepted step; `flux` stays on the solver device. `precond_degree`,
 `precond_dtype` and `linear_solver` set the within-step linear solver. All of
-these are direct arguments of `transient`. Time-integration controls such as
-`time_scheme`, `adaptive_bdf`, `adaptive_ftm` (an experimental step-doubling
-controller for `ftm2` and `ftm-bdf2`) and `linsolve_kwargs` also go directly to
-`transient`. `adaptive_bdf` and `adaptive_ftm` select monolithic stepping
-unless `step_solver` is given. Other `TransientSolver` constructor settings,
+these are direct arguments of `transient`. Time integration is one typed
+argument, `time=TimeControl(scheme=..., weight=..., startup=..., adaptive=...,
+ftm=...)`, with `AdaptiveBDF(...)` or `AdaptiveFTM(...)` (an experimental
+step-doubling controller for `ftm2` and `ftm-bdf2`) for error-controlled steps
+and `FTM(...)` for the frequency-transform settings; fields left `None` keep
+the solver defaults. An adaptive controller selects monolithic stepping unless
+`step_solver` is given. The former keywords (`time_scheme=`, `adaptive_bdf=`,
+`adaptive_ftm=`, `bdf_startup=`, `time_weight=`, `ftm_kwargs=`) still work but
+are deprecated. `linsolve_kwargs` goes directly to `transient`. Other `TransientSolver` constructor settings,
 such as `xs_update_at`, go in `solver_kwargs`. A misspelt keyword raises
 `TypeError` before any solver is built. Full low-level telemetry remains
 available as `result.raw`.
@@ -422,8 +428,8 @@ The report includes a power-vs-time sparkline:
 
 ### Cartesian thermal coupling
 
-`Model` also provides `configure_thermal`, `coupled_steady`, `coupled_transient`,
-and `quasistatic_transient`, with the same named thermal/feedback inputs as
+`Model` also provides `configure_thermal`, `coupled_steady` and
+`coupled_transient` (with `quasistatic=True`), with the same named thermal/feedback inputs as
 [`TriReactor`](#thermal-coupling). The geometry and diffusion solver are selected
 automatically. The complete runnable
 [Cartesian diffusion workflow](../examples/diffusion_workflow.py) shows power
@@ -529,7 +535,7 @@ core = (
     .extrude(height=200.0, nz=20, boundary="vacuum")
     .add_axial_region(axial_reflector, z=(0, 20), replace=fuel)
     .add_axial_region(axial_reflector, z=(180, 200), replace=fuel)
-    .set_kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08]))
     .build(name="new prismatic reactor")
 )
 
@@ -630,8 +636,8 @@ run = core.coupled_transient(t_end=10, dt=0.05, dt_thermal=0.5,
 mixed = core.coupled_transient(
     t_end=10, dt=0.05, dt_thermal=0.5, device="gpu",
     precond_degree=1, precond_dtype="float32", profile=True)
-qs = core.quasistatic_transient(
-    t_end=60, dt=0.2, dt_thermal=1.0, shape_dt=2.0,
+qs = core.coupled_transient(
+    t_end=60, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
     adjoint_every=6, adjoint_residual_tol=5e-3,
     residual_tol=2e-3, fallback_residual=1e-2,
     device="gpu", state_at=control_state, profile=True)
@@ -650,7 +656,7 @@ Mixed preconditioning leaves the model state and convergence test in FP64; the
 result's `mixed_precision_fallbacks` reports any automatic return to the native
 FP64 preconditioner. Keep it opt-in until benchmarked on the target GPU.
 
-`quasistatic_transient` uses those cached frames in a time-dependent IQS solve:
+`coupled_transient(..., quasistatic=True)` uses those cached frames in a time-dependent IQS solve:
 the adjoint-weighted population amplitude and spatial precursor inventory
 advance at `dt`, while the spatial flux shape is corrected at `shape_dt`.
 Physical `.power` is `.amplitude * .power_shape_factor`; the factor applies the
@@ -842,7 +848,7 @@ not validation).
 ```python
 import numpy as np
 import garnet
-from garnet import Material
+from garnet import Kinetics, Material
 
 seed_xs = dict(diffusion=1 / (3 * np.array([0.238095, 0.83333])),
                sigma_a=[0.010, 0.150], nu_sigma_f=[0.007, 0.200],
@@ -861,7 +867,7 @@ model = (
     .add_box(seed, x=(0, 24), y=(24, 56)).add_box(seed, x=(24, 56), y=(0, 24))  # L-shaped seed
     .add_box(seed_c, x=(24, 56), y=(24, 56))                                    # central seed
     .set_boundary(x=("reflective", "zero-flux"), y=("reflective", "zero-flux"))
-    .set_kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08]))
 )
 
 print("static k_eff:", model.steady(tol_k=1e-8, tol_source=1e-7).k_eff, " (published 0.91321)")
@@ -892,6 +898,44 @@ The runnable version is `examples/twigl_benchmark.py`, and
 references.
 
 ---
+
+## Transient methods and mesh kinetics
+
+`transient(method=...)` runs the kinetics with another angular method; the
+default stays diffusion:
+
+| `method` | Models | Time stepping | Not available (raises) |
+|---|---|---|---|
+| `"diffusion"` | all, `MeshModel` included | every scheme, adaptive, events | |
+| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp1"`..`"sdp3"` | `Model`, `CylindricalModel` | backward Euler, fixed `dt` | volume mix, `initial_steady`, events, `on_step`, per-material kinetics |
+| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | backward Euler or BDF, fixed `dt` | as for the steady S_N, plus `initial_steady` and events |
+
+```python
+result = core.transient(0.5, 0.01, method="sn", transport=SN(n_polar=2, n_azi=8),
+                        materials_at=lambda t: {"fuel": hot_fuel} if t > 0 else {})
+result.steady.method        # "sn": the transient starts from the S_N eigenstate
+```
+
+The transient of each method starts from that method's eigenstate (`k0`
+equals `steady(method).k_eff`) and equals its low-level solver run by hand
+(`tests/verification/test_model_transient_methods.py`).
+
+`transient(..., quasistatic=True, shape_dt=...)` runs the neutron transient
+quasi-statically, with no thermal physics: point kinetics on the fine step
+`dt` and the flux shape updated every `shape_dt` (default `4 * dt`; `shape_method="iqs"`,
+the predictor-corrector improved quasi-static method, or `"adiabatic"`).
+With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
+two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
+adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
+shapes are diffusion only. The coupled thermal version stays
+`coupled_transient(..., quasistatic=True)` (formerly `quasistatic_transient()`).
+
+`MeshModel` has kinetics too: `set_kinetics(Kinetics(...))`, then
+`transient(t_end, dt, materials_at=...)` with the diffusion time controls,
+and `steady(adjoint=True)` (the exact transpose of the non-orthogonal
+operator). Both run on the mesh transient framework's solver, whose
+eigenvalue equals the forward `steady()` to 1e-10
+(`tests/verification/test_model_mesh_kinetics.py`).
 
 ## Transport methods: S_N and hybrid S_N/diffusion
 
