@@ -114,8 +114,10 @@ def _amplitude_error(fixed_total: float, w_delta: float) -> float:
     return abs(w_delta) / denom if denom > 0.0 else np.inf
 
 
-# Smallest amplitude target the time-step scaling below may impose. The inner
-# solves bottom out at rtol 1e-12, so a tighter target could not be met.
+# Smallest amplitude target the time-step scaling below may impose, in units
+# of max(1, W / Fx). The inner solves bottom out at rtol 1e-12, and the
+# estimate W(delta) / Fx magnifies their noise by W / Fx, so a tighter target
+# could not be met.
 _AMPLITUDE_TOL_FLOOR = 1e-11
 # Round-off floor of the amplitude estimate, in units of eps * W / Fx of the
 # working dtype (W the fission emission, Fx the fixed source). The estimate
@@ -126,7 +128,7 @@ _AMPLITUDE_TOL_FLOOR = 1e-11
 # 5 ms) the fp32 amplitude stalled at 0.03-0.19 eps * W / Fx, and with the
 # 1e-11 floor every fp32 run with dt <= 5 ms raised "did not converge"
 # (V&V 2026-12, M2). 10x the largest stall leaves a 50x margin; in float64
-# this floor is 2.2e-15 W / Fx, far below _AMPLITUDE_TOL_FLOOR.
+# this floor is 2.2e-15 W / Fx, far below _AMPLITUDE_TOL_FLOOR * W / Fx.
 _AMPLITUDE_ROUNDOFF_FACTOR = 10.0
 
 
@@ -150,20 +152,26 @@ def _amplitude_tolerance(tol_step: float, fixed_total: float,
     the delayed source bounds the power error by about tol_step instead. For
     dt >> Lambda / beta, Fx ~ D and the target is tol_step, as before.
 
-    The scaled target is floored at the larger of _AMPLITUDE_TOL_FLOOR and
-    the round-off level of the estimate in ``dtype``,
-    _AMPLITUDE_ROUNDOFF_FACTOR * eps * max(1, emission_total / Fx), and never
-    raised above tol_step. In float32 at small dt that floor binds, so the
-    scaling buys less there than in float64 (power error 1.8e-4 at 50 us on
-    the 4^3 core, as with the plain test, instead of a raised step).
+    The scaled target is floored at the noise level of the estimate,
+    max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps) *
+    max(1, emission_total / Fx), and never raised above tol_step. Both parts
+    carry the W / Fx factor because the estimate W(delta) / Fx magnifies any
+    source noise by it: the inner solves' (rtol 1e-12) as well as round-off
+    in ``dtype``. Without the factor on the inner part, the S_N slab of
+    tests/verification/test_sn_rollback.py (W / Fx = 6.3 at dt = 1 ms,
+    tol_step 1e-10) settled at an amplitude error of 1.02e-11 against a
+    1.0e-11 target and raised "did not converge" after 200 sweeps (post-merge
+    check 2026-12-07). In float32 at small dt the round-off part binds, so
+    the scaling buys less there than in float64 (power error 1.8e-4 at 50 us
+    on the 4^3 core, as with the plain test, instead of a raised step).
     """
     if not (fixed_total > 0.0 and delayed_total > 0.0):
         return tol_step
     target = tol_step * min(1.0, delayed_total / fixed_total)
     eps = float(np.finfo(np.dtype(dtype)).eps)
-    roundoff = (_AMPLITUDE_ROUNDOFF_FACTOR * eps
-                * max(1.0, emission_total / fixed_total))
-    return max(target, min(tol_step, max(_AMPLITUDE_TOL_FLOOR, roundoff)))
+    noise = (max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps)
+             * max(1.0, emission_total / fixed_total))
+    return max(target, min(tol_step, noise))
 
 
 def _n_steps(t_end: float, dt: float) -> int:
