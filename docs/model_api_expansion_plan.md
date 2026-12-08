@@ -667,6 +667,35 @@ P1 landed on 2026-12-07 (`tests/verification/test_model_bridges.py`):
   IAEA; `Model` has no `active`). Transient-only problems (TWIGL, LRA,
   Langenbuch, ANL, C5G7-TD) wait for P4's `materials_at`.
 
+P2 landed on 2026-12-07 (`tests/verification/test_model_transport_api.py`):
+- `steady(method="sn" | "hybrid-sn", transport=SN(...), transport_region=...)`
+  on `TriReactor` (2-D and prismatic S_N, forward and adjoint; 2-D hybrid)
+  and `Model` (2-D S_N and hybrid). `SN` is a frozen dataclass in
+  `garnet/options.py`; a dict raises (decision 8 overrides this plan's "also
+  accepts a dict").
+- Laws the engine cannot represent raise: a non-vacuum triangular core edge
+  or axial face, a zero-flux/albedo Cartesian face, a mix, adjoint, scheme or
+  scattering order on the Cartesian engine, a 3-D `Model`.
+- Bit-identical to the hand-built engines. Broken: tri S_N without the mix
+  3096 pcm; hybrid region moved to the reflector 374 pcm; Cartesian symmetry
+  faces to vacuum 33567 pcm. A drum absorber that exists only in the volume
+  mix can no longer name a (silently empty) transport region.
+- `result.sweeps` (pure S_N only; the hybrid engines do not count per solve).
+- Not yet: `transport_region` for the SPN `hybrid_mask`.
+
+P3 landed on 2026-12-07 (`tests/verification/test_model_analysis_api.py`):
+- `reactivity_worth`, `effective_kinetics` (diffusion; triangular S_N with
+  `keep_solver=True`), `pin_powers`/`power_at`, `homogenize`/`region_flux`,
+  `sph` (flux-volume), `noise` (sources by material name), `drum_worth`,
+  `critical_angle` (neutronics-only Brent search; the coupled search stays
+  `criticality_search`). Solvers are rebuilt from the model, not kept, except
+  for S_N effective kinetics (decision 2 kept).
+- Equal to the raw calls. Margins: first-order worth error falls 91x per
+  decade of the perturbation; forward flux as importance -104 vs -622 pcm;
+  generation time 33.5 us weighted vs 8.5 us unweighted; r-z unit volumes
+  2.7x off; SPH coarse k +756 -> -35 pcm.
+- Not yet: noise detectors, `sph_bcf_correct`, the coupled `critical_angle`.
+
 ## Original open questions (answered above)
 
 1. **S_N entry point.** Should S_N be a `steady(method="sn")` string, or a

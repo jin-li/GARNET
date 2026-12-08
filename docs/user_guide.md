@@ -894,7 +894,9 @@ complete SPN/SDPN, transient, and coupled workflow.
 
 ## Low-level solvers
 
-The following interfaces have no model-level entry yet. The solvers take a
+The following interfaces are the low-level solvers; those with a model-level
+entry name it ([Model reference](model_api.md#transport-methods-s_n-and-hybrid-s_ndiffusion),
+[analysis](model_api.md#analysis-on-results-and-models)). The solvers take a
 grid, a material list and a material map directly; a built model exposes these
 as `grid`, `materials` and `material_map`. A benchmark problem becomes a model
 with `problem.to_model()` ([Model reference](model_api.md#from-a-benchmark-problem-to_model));
@@ -903,17 +905,17 @@ with `problem.to_model()` ([Model reference](model_api.md#from-a-benchmark-probl
 
 | Interface | What it does | Example or reference |
 |---|---|---|
-| `NoiseSolver` | Frequency-domain neutron noise (first-order response to a perturbation) | [noise_transfer_function.py](../examples/noise_transfer_function.py), [noise_hpmr_localization.py](../examples/noise_hpmr_localization.py) |
-| `garnet.perturbation.first_order_reactivity` | First-order perturbation reactivity from forward and adjoint fluxes | [noise_transfer_function.py](../examples/noise_transfer_function.py) |
+| `NoiseSolver` | Frequency-domain neutron noise (first-order response to a perturbation); model entry `model.noise(omega, source)` | [noise_transfer_function.py](../examples/noise_transfer_function.py), [noise_hpmr_localization.py](../examples/noise_hpmr_localization.py) |
+| `garnet.perturbation.first_order_reactivity` | First-order perturbation reactivity from forward and adjoint fluxes; model entry `model.reactivity_worth(perturbed)` | [noise_transfer_function.py](../examples/noise_transfer_function.py) |
 | `garnet.adf` | Assembly discontinuity factors (ADF) | [adf_slab_reference.py](../examples/adf_slab_reference.py) ([notes](adf_slab_reference.md)), [c5g7_colorset_adf.py](../examples/c5g7_colorset_adf.py) ([notes](c5g7_colorset_adf.md)), [bernal_adf_benchmark.py](../examples/bernal_adf_benchmark.py) ([notes](bernal_adf_benchmark.md)) |
-| `SNTransportSolver`, `TriSNTransportSolver` | Discrete-ordinates (S_N) transport on Cartesian, triangular and prism grids | [sn_dsa_benchmark.py](../examples/sn_dsa_benchmark.py), [hpmr_tri_sn.py](../examples/hpmr_tri_sn.py), [hpmr_3d_sn.py](../examples/hpmr_3d_sn.py) |
+| `SNTransportSolver`, `TriSNTransportSolver` | Discrete-ordinates (S_N) transport on Cartesian, triangular and prism grids; model entry `steady(method="sn", transport=SN(...))` | [sn_dsa_benchmark.py](../examples/sn_dsa_benchmark.py), [hpmr_tri_sn.py](../examples/hpmr_tri_sn.py), [hpmr_3d_sn.py](../examples/hpmr_3d_sn.py) |
 | `garnet.sphere_sn.SphereSNSolver` | 1-D spherical S_N | [Godiva study](godiva_sn_replication_plan.md) |
-| `HybridSNDiffusionSolver`, `HybridTriSNDiffusionSolver` | Hybrid S_N/diffusion: S_N in a sub-region, diffusion elsewhere | [hybrid_sn_hpmr.py](../examples/hybrid_sn_hpmr.py), [hybrid_tri_sn_hpmr.py](../examples/hybrid_tri_sn_hpmr.py) ([design](hybrid_tri_sn_design.md)) |
+| `HybridSNDiffusionSolver`, `HybridTriSNDiffusionSolver` | Hybrid S_N/diffusion: S_N in a sub-region, diffusion elsewhere; model entry `steady(method="hybrid-sn", transport_region=...)` | [hybrid_sn_hpmr.py](../examples/hybrid_sn_hpmr.py), [hybrid_tri_sn_hpmr.py](../examples/hybrid_tri_sn_hpmr.py) ([design](hybrid_tri_sn_design.md)) |
 | `TransientSNSolver` | S_N transients | [transient_sn_pk_benchmark.py](../examples/transient_sn_pk_benchmark.py) |
 | `TransientSPNSolver`, `TransientSDPNSolver` | SPN and SDPN transients | [sdpn_brantley_larsen_transient.py](../examples/sdpn_brantley_larsen_transient.py) |
 | `HexDiffusionEigenSolver` | Diffusion on a hexagonal-cell grid (`HexGrid`) | No example; see [the hex lattice tests](../tests/verification/test_hex_lattice.py) |
 | `garnet.griffin_xs.read_velocity`, `read_kinetics` | Group speeds and delayed-neutron data from a Griffin ISOXML library | No example; see [griffin_xs.py](../garnet/griffin_xs.py) |
-| `garnet.pin_power.reconstruct_pin_powers` | Pin-power reconstruction on hex-lattice cores | [Model reference](model_api.md#hexlattice--trireactor) |
+| `garnet.pin_power.reconstruct_pin_powers` | Pin-power reconstruction on hex-lattice cores; model entry `result.pin_powers(...)` | [Model reference](model_api.md#hexlattice--trireactor) |
 
 ## Accuracy and validation checklist
 

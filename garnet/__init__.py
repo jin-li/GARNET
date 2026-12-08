@@ -48,6 +48,7 @@ from .hybrid_sn import HybridSNDiffusionSolver, HybridSNResult
 from .hybrid_tri_sn import HybridTriSNDiffusionSolver
 from .ldfe import ldfe_quadrature_2d, ldfe_sphere, mirror_maps
 from .sn import SNResult, SNTransportSolver, quadrature_2d
+from .options import SN
 from .tri_sn import TriSNTransportSolver, sn_effective_kinetics
 from .drum_mesh import TriMeshProblem, refine_drum_band
 from .equivalence import (EquivalenceZones, NodeCells, SphDfNode, SphDfState, SphDfTable,
@@ -210,6 +211,7 @@ __all__ = [
     "SNTransportSolver",
     "TriSNTransportSolver",
     "SNResult",
+    "SN",
     "quadrature_2d",
     "ldfe_quadrature_2d",
     "ldfe_sphere",

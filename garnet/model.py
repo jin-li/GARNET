@@ -56,6 +56,8 @@ from .solver import (DiffusionEigenSolver, SDP1EigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver, SP3EigenSolver,
                      SP5EigenSolver, SP7EigenSolver)
 from .transient import TransientSolver
+from . import _model_transport as _transport
+from ._model_analysis import CriticalAngle, DrumWorth, Homogenized, ReactivityWorth  # noqa: F401
 from .tri import (TriDiffusionEigenSolver, TriGrid, TriSDP1EigenSolver,
                   TriSDP2EigenSolver, TriSDP3EigenSolver, TriSP1EigenSolver,
                   TriSP3EigenSolver, TriSP5EigenSolver, TriSP7EigenSolver)
@@ -130,6 +132,21 @@ def _keep(out, solver, keep_solver):
         raise TypeError("keep_solver must be True or False")
     out.solver = solver if keep_solver else None
     return out
+
+
+def _checked_method(method, table, transport, transport_region):
+    """Lower-cased method name; transport settings only with the S_N methods."""
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    method = method.lower()
+    allowed = sorted(table) + list(_transport.SN_METHODS)
+    if method not in allowed:
+        raise ValueError(f"method must be one of {allowed}, got {method!r}")
+    if method not in _transport.SN_METHODS and transport is not None:
+        raise TypeError(f"transport= applies to the S_N methods, not {method!r}")
+    if method != "hybrid-sn" and transport_region is not None:
+        raise TypeError(f"transport_region= applies to method='hybrid-sn', not {method!r}")
+    return method
 
 
 def _albedo(spec) -> float:
@@ -228,6 +245,8 @@ class ReactorResult:
         self.model = model
         # the eigen-solver, only with steady(keep_solver=True)
         self.solver = None
+        # transport sweeps of an S_N solve (None for diffusion and SP_N)
+        self.sweeps = None
         self.k_eff = float(k_eff)
         self.reactivity_pcm = (1.0 - 1.0 / self.k_eff) * 1e5
         self.converged = bool(converged)
@@ -347,6 +366,47 @@ class ReactorResult:
         tag = "adjoint " if self.adjoint else ""
         return (f"ReactorResult({tag}k_eff={self.k_eff:.6f}, {self.reactivity_pcm:+.0f} pcm, "
                 f"{s}, {self.method} on {self.device})")
+
+    # ---- analysis (model-API P3) -----------------------------------------
+    def effective_kinetics(self, adjoint, kinetics=None):
+        """beta_eff, generation time and reactivity weighted by ``adjoint``.
+
+        ``self`` is the forward solve and ``adjoint`` the adjoint solve of the
+        same model (``steady(adjoint=True)``); ``kinetics`` defaults to the
+        model's. Diffusion results use the projected (adjoint-weighted)
+        operators of the model; triangular S_N results need both solves run
+        with ``keep_solver=True``. Returns
+        :class:`garnet.quasistatic.EffectiveKinetics`.
+        """
+        from ._model_analysis import effective_kinetics
+        return effective_kinetics(self, adjoint, kinetics)
+
+    def pin_powers(self, sites, pin_centres, form, *, pin_kind=None, layer=None):
+        """Pin powers of a hex-lattice reactor (:func:`garnet.pin_power.reconstruct_pin_powers`).
+
+        sites : (n_sites, 2) assembly centres; pin_centres : (n_pins, 2) pin
+        positions relative to the assembly centre; form : (n_pins,) form
+        function. Returns ``(power (n_sites, n_pins[, nz]), xy)``.
+        """
+        from ._model_analysis import pin_powers
+        return pin_powers(self, sites, pin_centres, form, pin_kind, layer)
+
+    def power_at(self, points, *, layer=None):
+        """Power density at (n, 2) points of a hex-lattice reactor (nearest cell)."""
+        from ._model_analysis import power_at
+        return power_at(self, points, layer)
+
+    def homogenize(self, regions):
+        """Flux-volume weighted constants per region of an integer region map
+        (one entry per cell; inactive cells are ignored). Returns
+        :class:`garnet.model.Homogenized`."""
+        from ._model_analysis import homogenize
+        return homogenize(self, regions)
+
+    def region_flux(self, regions):
+        """(R, G) volume-average flux per region of an integer region map."""
+        from ._model_analysis import region_flux
+        return region_flux(self, regions)
 
 
 class ModelResult(ReactorResult):
@@ -824,6 +884,46 @@ class _CoupledModel:
             ctx, t_end=t_end, dt=dt, shape_dt=shape_dt,
             problem_at=problem_at, **kwargs)
 
+    # ---- analysis (model-API P3) -----------------------------------------
+    def reactivity_worth(self, perturbed, *, forward=None, adjoint=None, exact=False,
+                         device="auto", tol_k=1e-8, tol_source=1e-7):
+        """Reactivity worth of ``perturbed`` (same grid and boundaries, other
+        materials, e.g. ``self.with_materials(...)``) by first-order
+        perturbation theory, in pcm; ``exact=True`` adds 1/k - 1/k' from a
+        second eigenvalue solve. ``forward``/``adjoint`` are this model's
+        diffusion solves (computed when omitted). Returns
+        :class:`garnet.model.ReactivityWorth`.
+        """
+        from ._model_analysis import reactivity_worth
+        return reactivity_worth(self, perturbed, forward, adjoint, exact, device,
+                                tol_k, tol_source)
+
+    def sph(self, reference, reference_regions, *, method="diffusion", device="auto",
+            tol_k=1e-9, tol_source=1e-8, **options):
+        """SPH factors for this coarse model against a reference result.
+
+        This model holds one homogenized material per region (region i is the
+        cells of material i); ``reference_regions`` maps the reference's cells
+        to the same region numbers. Further keywords go to
+        :func:`garnet.sph.sph_correct` (``normalization``, ``tol``, ...).
+        Returns its :class:`garnet.sph.SphResult` with ``.model``, this model
+        with the corrected materials.
+        """
+        from ._model_analysis import sph
+        return sph(self, reference, reference_regions, method, device, tol_k, tol_source,
+                   **options)
+
+    def noise(self, omega, source, *, angular="diffusion", device="auto", **solve_kw):
+        """Frequency-domain neutron noise at angular frequency ``omega`` (rad/s).
+
+        ``source`` is a :class:`garnet.noise.NoiseSource` with grid-shaped
+        entries, or ``{material name: NoiseSource}`` with scalar entries that
+        apply to every cell of that material. Needs kinetics. Returns
+        :class:`garnet.noise.NoiseResult`.
+        """
+        from ._model_analysis import noise
+        return noise(self, omega, source, angular, device, **solve_kw)
+
 
 class Model(_CoupledModel):
     """A rectangular reactor defined in centimetres and painted with materials.
@@ -1023,6 +1123,15 @@ class Model(_CoupledModel):
                                dict(self._thermal_config))
         return out
 
+    def _noise_map(self):
+        return self._map
+
+    def _noise_geometry(self):
+        geometry = dict(bc=self._full_bc())
+        if self._mix_material is not None:
+            geometry.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
+        return geometry
+
     def _coupling_geometry(self):
         geometry = dict(grid=self.grid, material_map=self._map, bc=self._full_bc(),
                         solver_cls=DiffusionEigenSolver)
@@ -1067,13 +1176,18 @@ class Model(_CoupledModel):
 
     def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
                tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-               keep_solver: bool = False, **solve_kw) -> ModelResult:
+               keep_solver: bool = False, transport=None, transport_region=None,
+               **solve_kw) -> ModelResult:
         """Solve the k-eigenvalue problem and return a :class:`ModelResult`.
 
-        method : ``"diffusion"``, ``"sp1"``/``"sp3"``/``"sp5"``/``"sp7"``, or the
+        method : ``"diffusion"``, ``"sp1"``/``"sp3"``/``"sp5"``/``"sp7"``, the
         simplified double-PN approximations ``"sdp1"``/``"sdp2"``/``"sdp3"``
         (equal-cost to SP3/SP5/SP7, more accurate than SPN in strongly
-        heterogeneous media).
+        heterogeneous media), ``"sn"`` (discrete ordinates, 2-D) or
+        ``"hybrid-sn"`` (S_N in ``transport_region``, diffusion elsewhere).
+        transport : :class:`garnet.SN` settings for the S_N methods.
+        transport_region : for ``"hybrid-sn"``: material names or a bool mask
+                           (each connected region a rectangle).
         device : ``"auto"``/``"cpu"``/``"gpu"``.
         adjoint : solve the adjoint (importance) problem instead of the forward one.
         solver_kwargs : constructor settings such as precond_degree or dtype;
@@ -1083,26 +1197,37 @@ class Model(_CoupledModel):
         """
         if not self._materials:
             raise ValueError("empty model: call fill() with a material first")
-        method = method.lower()
-        if method not in _STRUCTURED:
-            raise ValueError(f"method must be one of {sorted(_STRUCTURED)}, got {method!r}")
+        method = _checked_method(method, _STRUCTURED, transport, transport_region)
+        if method in _transport.SN_METHODS:
+            solver = _transport.cartesian_solver(self, method, device, adjoint, transport,
+                                                 transport_region, solver_kwargs)
+            _check_keywords(solve_kw, type(solver).solve, "steady()")
+            raw = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kw)
+            res = _transport.sn_result(raw, self.grid.shape, device, method)
+            out = self._wrap_result(res, method, adjoint=adjoint)
+            out.sweeps, out.raw = res.sweeps, raw
+            return _keep(out, solver, keep_solver)
         _check_keywords(solve_kw, _STRUCTURED[method].solve, "steady()")
+        solver = self._eigen_solver(method, device, solver_kwargs)
+        res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=adjoint, **solve_kw)
+        out = self._wrap_result(res, method, adjoint=adjoint)
+        out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
+        return _keep(out, solver, keep_solver)
+
+    def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
+        """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        if not self._materials:
+            raise ValueError("empty model: call fill() with a material first")
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
-
-        grid = self.grid
         material = self._materials[0] if len(self._materials) == 1 else self._materials
         kw = dict(bc=self._full_bc(), device=device)
         if len(self._materials) > 1:
             kw["material_map"] = self._map
         if self._mix_material is not None:
             kw.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
-        solver = _STRUCTURED[method](grid, material, **solver_options(kw, solver_kwargs))
-        res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=adjoint, **solve_kw)
-        out = self._wrap_result(res, method, adjoint=adjoint)
-        out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
-        return _keep(out, solver, keep_solver)
+        return _STRUCTURED[method](self.grid, material, **solver_options(kw, solver_kwargs))
 
     def run(self, *args, **kwargs) -> ModelResult:
         """Deprecated spelling of :meth:`steady`."""
@@ -1534,6 +1659,13 @@ class TriReactor(_CoupledModel):
         out.raw = result
         return out
 
+    def _noise_map(self):
+        return self.material_map
+
+    def _noise_geometry(self):
+        return dict(bc=self.bc, active=self.active, mask_bc=self.mask_bc,
+                    mix_material=self.mix_material, mix_weight=self.mix_weight)
+
     def _coupling_geometry(self):
         return dict(grid=self.grid, material_map=self.material_map,
                     active=self.active, mask_bc=self.mask_bc, bc=self.bc,
@@ -1591,26 +1723,43 @@ class TriReactor(_CoupledModel):
 
     def steady(self, method="diffusion", device="auto", adjoint=False,
                tol_k=1e-6, tol_source=1e-5, *, solver_kwargs=None,
-               keep_solver=False, **solve_kwargs) -> ReactorResult:
+               keep_solver=False, transport=None, transport_region=None,
+               **solve_kwargs) -> ReactorResult:
         """Solve a steady k-eigenvalue problem on this reusable geometry.
 
-        ``keep_solver=True`` keeps the eigen-solver on the result as
-        ``result.solver`` (off by default: on a GPU it holds the device arrays).
+        method : as :meth:`Model.steady`; ``"sn"`` runs the triangular S_N
+        engine (2-D and prismatic, forward and adjoint, vacuum core edge only)
+        and ``"hybrid-sn"`` S_N in ``transport_region`` (material names or a
+        bool mask) with diffusion elsewhere (2-D). ``transport`` is a
+        :class:`garnet.SN`. ``keep_solver=True`` keeps the eigen-solver on the
+        result as ``result.solver`` (off by default: on a GPU it holds the
+        device arrays).
         """
-        method = method.lower()
-        if method not in _TRI:
-            raise ValueError(f"method must be one of {sorted(_TRI)}, got {method!r}")
+        method = _checked_method(method, _TRI, transport, transport_region)
+        if method in _transport.SN_METHODS:
+            solver = _transport.tri_solver(self, method, device, adjoint, transport,
+                                           transport_region, solver_kwargs)
+            _check_keywords(solve_kwargs, type(solver).solve, "steady()")
+            raw = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kwargs)
+            res = _transport.sn_result(raw, self.grid.shape, device, method)
+            out = self._wrap_result(res, method, adjoint=adjoint)
+            out.sweeps, out.raw = res.sweeps, raw
+            return _keep(out, solver, keep_solver)
         _check_keywords(solve_kwargs, _TRI[method].solve, "steady()")
-        init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
-                    mix_material=self.mix_material, mix_weight=self.mix_weight,
-                    device=device)
-        init = solver_options(init, solver_kwargs)
-        solver = _TRI[method](self.grid, self.materials, self.material_map, **init)
+        solver = self._eigen_solver(method, device, solver_kwargs)
         res = solver.solve(tol_k=tol_k, tol_source=tol_source,
                            adjoint=adjoint, **solve_kwargs)
         out = self._wrap_result(res, method, adjoint=adjoint)
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
         return _keep(out, solver, keep_solver)
+
+    def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
+        """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
+                    mix_material=self.mix_material, mix_weight=self.mix_weight,
+                    device=device)
+        init = solver_options(init, solver_kwargs)
+        return _TRI[method](self.grid, self.materials, self.material_map, **init)
 
     def run(self, *args, **kwargs) -> ReactorResult:
         """Deprecated spelling of :meth:`steady`."""
@@ -2059,6 +2208,27 @@ class HexLattice:
         """Shorthand for ``build().steady(...)``: one steady solve of the lattice."""
         return self.build().steady(method, device, adjoint, tol_k, tol_source,
                                    solver_kwargs=solver_kwargs, **solve_kw)
+
+    def drum_worth(self, angles, *, drums=None, method="diffusion", device="auto",
+                   tol_k=1e-8, tol_source=1e-7, **solve_kw):
+        """k and worth (pcm, relative to the first angle) with the drums turned
+        together through ``angles`` (deg); ``drums`` limits it to some sites.
+        The drum angles are restored afterwards. Returns
+        :class:`garnet.model.DrumWorth`."""
+        from ._model_analysis import drum_worth
+        return drum_worth(self, angles, drums, method, device, tol_k, tol_source, **solve_kw)
+
+    def critical_angle(self, bracket=(0.0, 180.0), *, target_k=1.0, drums=None,
+                       method="diffusion", device="auto", tol_angle=1e-3, tol_k=1e-9,
+                       tol_source=1e-8, **solve_kw):
+        """Drum angle (deg, all drums together unless ``drums``) at which k
+        equals ``target_k``, by Brent's method within ``bracket``. Neutronics
+        only; the coupled thermal search is :func:`garnet.coupling.criticality_search`.
+        The drum angles are restored afterwards. Returns
+        :class:`garnet.model.CriticalAngle`."""
+        from ._model_analysis import critical_angle
+        return critical_angle(self, bracket, target_k, drums, method, device, tol_angle,
+                              tol_k, tol_source, **solve_kw)
 
     def run(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
             tol_k: float = 1e-6, tol_source: float = 1e-5, samples=None,

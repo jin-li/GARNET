@@ -893,6 +893,74 @@ references.
 
 ---
 
+## Transport methods: S_N and hybrid S_N/diffusion
+
+`steady(method="sn")` runs discrete ordinates on the model's own arrays, and
+`steady(method="hybrid-sn")` runs S_N in a region and diffusion elsewhere.
+Settings come only as a `garnet.SN` options object (a dict is refused):
+
+```python
+from garnet import SN
+core = build_hpmr2d(refine=4, drum_angle_deg=30, absorber="polar").to_model()
+fwd = core.steady("sn", transport=SN(n_polar=2, n_azi=8, scheme="scb"))
+adj = core.steady("sn", adjoint=True, transport=SN(n_polar=2, n_azi=8, scheme="scb"))
+hyb = core.steady("hybrid-sn", transport=SN(n_polar=2, n_azi=8),
+                  transport_region=["hpmr-drum_be (placeholder)"])
+fwd.sweeps                     # transport sweeps of the solve (None for hybrid/diffusion)
+```
+
+| `SN` field | Meaning | Engines |
+|---|---|---|
+| `n_polar`, `n_azi` | product quadrature order | all |
+| `scheme` | `"step"` or `"scb"` on triangles; Cartesian is diamond difference | triangular |
+| `scattering_order` | Legendre order of the scattering source | triangular 2-D |
+| `acceleration` | within-group: `"dsa"`, `"dsa-gmres"`, `"gmres"`, `"si"` | all |
+| `outer` | fission source: `"cmfd"` or `"power"` | pure S_N |
+| `engine` | `"lu"` (CPU) or `"levels"` | triangular |
+
+What each model supports, and what raises (boundary laws are never changed
+behind your back):
+
+| | `TriReactor` | `Model` |
+|---|---|---|
+| `"sn"` geometry | 2-D and prismatic | 2-D only (3-D: the planned 2D/1D method) |
+| boundary | vacuum core edge; vacuum axial faces | vacuum or reflective per face |
+| volume mix | yes | no (raises) |
+| adjoint | yes | no (raises) |
+| `"hybrid-sn"` | 2-D, any core-edge law | 2-D, one law on all faces, rectangular regions |
+
+`transport_region` takes material names or a bool mask. A material that
+appears only through the volume mix (the polar drum absorber) fills no cell
+and cannot name a region; name the drum body instead. The result equals the
+hand-built engine call bit for bit
+(`tests/verification/test_model_transport_api.py`).
+
+## Analysis on results and models
+
+| Call | Returns | Wraps |
+|---|---|---|
+| `model.reactivity_worth(perturbed, forward=, adjoint=, exact=False)` | `ReactivityWorth` (first-order pcm, optional exact pcm) | `perturbation.first_order_reactivity` (diffusion) |
+| `result.effective_kinetics(adjoint, kinetics=None)` | `EffectiveKinetics` (beta_eff, Lambda) | `project_effective_kinetics`; triangular S_N via `sn_effective_kinetics` (both solves with `keep_solver=True`) |
+| `result.pin_powers(sites, pin_centres, form, pin_kind=, layer=)` | `(power, xy)` | `pin_power.reconstruct_pin_powers` (reactors with a raster) |
+| `result.power_at(points, layer=)` | power density at points | `pin_power.sample_power_shape` |
+| `result.homogenize(regions)` / `result.region_flux(regions)` | `Homogenized` / (R, G) | `sph.flux_weighted_homogenize` / `region_average` (active cells, true cell volumes) |
+| `coarse.sph(reference, reference_regions, **opts)` | `SphResult` with `.model` corrected | `sph.sph_correct` (flux-volume) |
+| `model.noise(omega, source)` | `NoiseResult` | `NoiseSolver`; `source` per material name or grid-shaped |
+| `lattice.drum_worth(angles)` | `DrumWorth` | `set_drum_angle` + `build` + `steady`; angles restored |
+| `lattice.critical_angle(bracket, target_k=1.0)` | `CriticalAngle` | Brent root of k(angle), neutronics only |
+
+```python
+fwd, adj = core.steady(), core.steady(adjoint=True)
+worth = core.reactivity_worth(core.with_materials({"fuel": hot_fuel}),
+                              forward=fwd, adjoint=adj, exact=True)
+ek = fwd.effective_kinetics(adj)                 # ek.beta_total, ek.generation_time
+curve = lattice.drum_worth(range(0, 181, 15))     # curve.k_eff, curve.worth_pcm
+```
+
+Each call equals the low-level function on the same arrays
+(`tests/verification/test_model_analysis_api.py`). The coupled thermal
+critical search stays `garnet.coupling.criticality_search`.
+
 ## Reference
 
 - The builders, `TriReactor`, and `ReactorResult` live in `garnet/model.py`.
