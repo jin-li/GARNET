@@ -100,6 +100,7 @@ accuracy checks are self-convergence or comparisons between GARNET methods.
 | [gpu-paths-gh200](studies/gpu-paths-gh200/) | GPU-only code paths (fused SDP_N blocks, device solves, CUDA graphs) on GH200 (audit O4) | CPU counterparts | [PDF](studies/gpu-paths-gh200/gpu-paths-gh200.pdf) | [test_gpu_paths.py](../tests/verification/test_gpu_paths.py) | current, 2026-10-29 |
 | [adf-gh200](studies/adf-gh200/) | GH200 ADF campaign (planned); holds the CPU colorset baselines used by adf-equivalence | — | none | [test_cartesian_adf.py](../tests/verification/test_cartesian_adf.py) | prepared, not yet run (2026-12-04) |
 | [neumann-precond-gpu](studies/neumann-precond-gpu/) | Neumann polynomial preconditioner, degrees 0–3, on GPU | Jacobi PCG | README (no PDF) | [test_preconditioner.py](../tests/verification/test_preconditioner.py) | current, GH200 2026-12-07 (degree 3: 1.21-1.31x at matched accuracy) |
+| [api-overhead](studies/api-overhead/) | Model API vs the raw solver call: wall time, solver inputs, iterations (plan PP); GH200 and exclusive x86 | raw solver call (bit-identical k and flux) | README (no PDF) | [test_result_report_lazy.py](../tests/verification/test_result_report_lazy.py), [test_hex_lattice_build_cache.py](../tests/verification/test_hex_lattice_build_cache.py) | current, 2026-12-08 (within ±1.3 % on GH200; cold HexLattice pays the build) |
 
 ## Known gaps
 

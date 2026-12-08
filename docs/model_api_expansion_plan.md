@@ -594,6 +594,20 @@ real solve.
      take the same iterations; an `int32` material map on the model path
      alone is caught ("DIFF") with identical results. HexLattice rows: cached
      and cold build.
+8. **Rerun after the fixes (2026-12-08, e6c47a9, interleaved; jobs 680682
+   GH200, 11986987 x86 `--exclusive`).** Same inputs, same iterations, and
+   bit-identical k and flux in every row.
+   - The time budget is met. On GH200 every row is within +1.3 %
+     (HP-MR 3-D 845k: +1.0 %, result 2 ms). On x86 every row is within
+     noise: C5G7 666k -0.2 %, HP-MR 3-D 845k -0.1 %. The run 1 outliers were
+     node drift.
+   - Cold `HexLattice.steady` (after a geometry change) still pays the
+     build: +0.12 s / +0.42 s on GH200 and +0.26 s / +0.95 s on x86, at
+     refine 16 / 32. The raw row starts from a built reactor and does not
+     pay it.
+   - Record: `vv/studies/api-overhead/`.
+   - Still open: the memory half of the budget. Device memory is not
+     measured yet.
 
 #### PE API examples from benchmarks and V&V cases (added 2026-12-07; every phase)
 
