@@ -55,9 +55,11 @@ def test_dense_sdirk2_has_second_order_for_smooth_time_dependence(frequency):
 def test_prescribed_complete_kinetic_eigenmodes_are_exact(method, rho):
     matrix = point_matrix(rho)
     values, vectors = np.linalg.eig(matrix)
-    index = int(np.argmax(values))
-    omega = float(values[index])
-    initial = vectors[:, index] / vectors[0, index]
+    index = int(np.argmax(values.real))
+    # The dominant mode is real, though eig may return complex arrays.
+    assert values[index].imag == 0 and not np.any(vectors[:, index].imag)
+    omega = float(values[index].real)
+    initial = (vectors[:, index] / vectors[0, index]).real
     result = integrate_damped(lambda t: matrix, initial, [0.03, 0.01, 0.02, 0.025],
                               frequency=omega, method=method)
     exact = np.exp(result.times[:, None] * omega) * initial
