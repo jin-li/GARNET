@@ -24,7 +24,7 @@ from scipy.integrate import solve_ivp, trapezoid
 from scipy.interpolate import interp1d
 from scipy.sparse import bmat, coo_matrix, diags, eye
 
-from garnet import Model
+from garnet import FTM, AdaptiveBDF, AdaptiveFTM, Model, TimeControl
 from garnet.benchmarks import build_twigl
 from garnet.benchmarks.twigl import K_REFERENCE, P_REFERENCE
 
@@ -259,22 +259,22 @@ def run(system, reference, kind, method, tolerance, *, estimator=None, widths=No
     snapshots = [system.initial[:2*system.count].reshape(2, system.count)]
     controls = dict(rtol=tolerance, min_dt=1e-11, max_dt=0.02, max_rejections=40)
     if method in ('adaptive-bdf', 'adaptive-be'):
-        options = dict(time_scheme='bdf5' if method == 'adaptive-bdf' else 'bdf1',
-                       adaptive_bdf=dict(controls, automatic_order=method == 'adaptive-bdf'))
+        control = TimeControl(scheme='bdf5' if method == 'adaptive-bdf' else 'bdf1',
+                              adaptive=AdaptiveBDF(**controls, automatic_order=method == 'adaptive-bdf'))
     else:
         scheme = 'ftm-bdf2' if method.startswith('ftm-bdf2') else 'ftm2'
-        options = dict(time_scheme=scheme)
+        adaptive = None
         if widths is None:
             controls.update(output_rtol=1e-4,
                             estimator=estimator or ('history' if method.endswith('history') else 'step-doubling'))
-            options['adaptive_ftm'] = controls
-        if frequency is not None:
-            options['ftm_kwargs'] = dict(frequency=frequency)
+            adaptive = AdaptiveFTM(**controls)
+        control = TimeControl(scheme=scheme, adaptive=adaptive,
+                              ftm=None if frequency is None else FTM(frequency=frequency))
     result = system.model.transient(reference.duration, 0.005 if widths is None else widths,
         at=system.problem.problem_at, initial_steady=system.steady, device='cpu',
         event_times=[0.2] if kind == 'ramp' and reference.duration > 0.2 else None,
         on_step=lambda t, phi, power: snapshots.append(np.asarray(phi).reshape(2, system.count).copy()),
-        step_solver='monolithic', tol_step=1e-10, multigroup_kwargs=dict(rtol=1e-11), **options)
+        step_solver='monolithic', tol_step=1e-10, multigroup_kwargs=dict(rtol=1e-11), time=control)
     row = measure(system, reference, result.times, result.power, np.asarray(snapshots), result.precursors_numpy)
     row.update(configuration=dict(method=method, rtol=tolerance, estimator=estimator,
                                   frequency=frequency, fixed_widths=widths is not None),

@@ -18,7 +18,7 @@ import numpy as np
 import scipy
 from scipy.integrate import solve_ivp
 
-from garnet import Kinetics, Material, Model
+from garnet import AdaptiveFTM, Kinetics, Material, Model, TimeControl
 from tools.assess_exponential_adaptive import ROOT
 from tools.assess_exponential_damping import BETA, DECAY, GENERATION, CASES, problem
 
@@ -36,17 +36,18 @@ def smooth_ramp(scheme):
     reference = solve_ivp(rhs, (0., 0.06), initial, method='Radau',
                           rtol=2e-12, atol=1e-13, dense_output=True)
     assert reference.success
-    options = dict(device='cpu', time_scheme=scheme, step_solver='monolithic',
+    options = dict(device='cpu', step_solver='monolithic',
         materials_at=lambda t: {'fuel': fuel.replace(sigma_a=[0.03 * (1 - rho(t))])},
         tol_step=1e-11, multigroup_kwargs={'rtol': 1e-12})
     controls = dict(rtol=1e-5, min_dt=1e-11, max_dt=0.02)
-    audit = model.transient(0.06, 0.001, adaptive_ftm=dict(
-        controls, estimator='history-audit'), **options)
+    audit = model.transient(0.06, 0.001, time=TimeControl(scheme=scheme, adaptive=AdaptiveFTM(
+        **controls, estimator='history-audit')), **options)
     observed = []
-    cheap = model.transient(0.06, 0.001, adaptive_ftm=dict(
-        controls, estimator='history'),
+    cheap = model.transient(0.06, 0.001, time=TimeControl(scheme=scheme, adaptive=AdaptiveFTM(
+        **controls, estimator='history')),
         on_step=lambda t, phi, power: observed.append(t), **options)
-    replay = model.transient(0.06, np.repeat(cheap.step_widths / 2, 2), **options)
+    replay = model.transient(0.06, np.repeat(cheap.step_widths / 2, 2),
+                             time=TimeControl(scheme=scheme), **options)
     paired = [(max(d['history_error_blocks']), max(blocks)) for d, blocks in zip(
         audit.ftm_estimator_diagnostics + audit.rejected_ftm_estimator_diagnostics,
         audit.local_error_blocks + audit.rejected_error_blocks) if d['history_error_blocks'] is not None]
@@ -89,9 +90,7 @@ def main():
         for scheme in ('ftm2', 'ftm-bdf2'):
             for tolerance in (1e-3, 1e-5, 1e-7):
                 run = model.transient(duration, 0.01, device='cpu', initial_steady=steady,
-                    time_scheme=scheme, step_solver='monolithic',
-                    adaptive_ftm=dict(estimator='history-audit', rtol=tolerance,
-                        min_dt=1e-11, max_dt=0.02, max_rejections=40),
+                    time=TimeControl(scheme=scheme, adaptive=AdaptiveFTM(estimator='history-audit', rtol=tolerance, min_dt=1e-11, max_dt=0.02, max_rejections=40)), step_solver='monolithic',
                     event_times=[event] if event else None,
                     materials_at=lambda t: {'fuel': changed} if t > event else {},
                     tol_step=1e-10, multigroup_kwargs={'rtol': 1e-11})
