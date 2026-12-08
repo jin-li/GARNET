@@ -103,6 +103,35 @@ def _scalar_face_bc(spec, owner):
     return a
 
 
+def _checked_mix(mix_material, mix_weight, shape, n_materials):
+    """Validated copies of a volume-mix pair (``None, None`` without mixing).
+
+    mix_material : per-cell index of the blend partner, -1 where the cell is pure.
+    mix_weight   : per-cell volume fraction of that partner, in [0, 1].
+    """
+    if (mix_material is None) != (mix_weight is None):
+        raise ValueError("mix_material and mix_weight must be supplied together")
+    if mix_material is None:
+        return None, None
+    mix_material = np.array(mix_material, dtype=np.int64, copy=True)
+    mix_weight = np.array(mix_weight, dtype=float, copy=True)
+    if mix_material.shape != tuple(shape) or mix_weight.shape != tuple(shape):
+        raise ValueError("volume-mix arrays must match the grid shape")
+    has_mix = mix_material >= 0
+    if (np.any(mix_weight < 0.0) or np.any(mix_weight > 1.0) or
+            np.any(has_mix & (mix_material >= n_materials))):
+        raise ValueError("invalid volume-mix material index or weight")
+    return mix_material, mix_weight
+
+
+def _keep(out, solver, keep_solver):
+    """Attach the solver to a result when asked (it can hold GPU memory)."""
+    if not isinstance(keep_solver, bool):
+        raise TypeError("keep_solver must be True or False")
+    out.solver = solver if keep_solver else None
+    return out
+
+
 def _albedo(spec) -> float:
     """Robin coefficient for a boundary name/albedo (zero-flux -> a large finite alpha)."""
     a = _scalar_face_bc(spec, "MeshModel")
@@ -197,6 +226,8 @@ class ReactorResult:
         # the model object that produced this result (Model, CylindricalModel,
         # MeshModel or TriReactor)
         self.model = model
+        # the eigen-solver, only with steady(keep_solver=True)
+        self.solver = None
         self.k_eff = float(k_eff)
         self.reactivity_pcm = (1.0 - 1.0 / self.k_eff) * 1e5
         self.converged = bool(converged)
@@ -324,7 +355,8 @@ class ModelResult(ReactorResult):
     def __init__(self, model, result, method, adjoint=False, *, problem=None):
         self.raw = result
         materials, material_map, mix, weight = (
-            (model.materials, model._map, None, None) if problem is None else problem)
+            (model.materials, model._map, model._mix_material, model._mix_weight)
+            if problem is None else problem)
         if isinstance(materials, Material):
             materials = [materials]
         if material_map is None:
@@ -827,13 +859,20 @@ class Model(_CoupledModel):
         self._bc = ["vacuum"] * self.ndim
         self._kinetics = None
         self._thermal_config = None
+        self._mix_material = self._mix_weight = None
         self.grid = Grid(shape=self._shape, size=self._size3)
         self._centers = [(np.arange(n) + 0.5) * (L / n)
                          for n, L in zip(self._shape, self._size3)]
 
     @classmethod
-    def from_grid(cls, grid, materials, material_map=None, *, bc="vacuum", kinetics=None):
+    def from_grid(cls, grid, materials, material_map=None, *, bc="vacuum", kinetics=None,
+                  mix_material=None, mix_weight=None):
         """Wrap an existing structured problem without repainting its regions.
+
+        ``mix_material``/``mix_weight`` (per cell, shaped like the grid) blend a
+        partner material into a cell by volume fraction, as the solvers' own
+        volume mixing does (pin-resolved C5G7: the fuel-covered fraction of a
+        moderator cell). Painting a cell later (:meth:`add_box`) makes it pure.
 
         Cylindrical grids return a :class:`CylindricalModel`. On a Cartesian
         grid, trailing single-cell axes are collapsed exactly as in a model
@@ -870,6 +909,8 @@ class Model(_CoupledModel):
         out.grid = grid
         out._materials = checked_materials([materials] if isinstance(materials, Material) else materials)
         out._map = checked_map(material_map, grid.shape, len(out._materials))
+        out._mix_material, out._mix_weight = _checked_mix(
+            mix_material, mix_weight, grid.shape, len(out._materials))
         if kinetics is not None:
             out.set_kinetics(kinetics)
         return out
@@ -891,6 +932,7 @@ class Model(_CoupledModel):
         self._materials = checked_materials([material])
         self._thermal_config = None
         self._map[...] = 0
+        self._mix_material = self._mix_weight = None
         return self
 
     def add_box(self, material, x=None, y=None, z=None) -> "Model":
@@ -912,6 +954,11 @@ class Model(_CoupledModel):
         if not np.any(mask):
             raise ValueError("box selects no cell centres; check its bounds and mesh resolution")
         self._map[mask] = self._index(material)
+        if self._mix_material is not None:      # a painted cell is pure
+            self._mix_material = self._mix_material.copy()
+            self._mix_weight = self._mix_weight.copy()
+            self._mix_material[mask] = -1
+            self._mix_weight[mask] = 0.0
         return self
 
     def set_boundary(self, spec=None, *, x=None, y=None, z=None) -> "Model":
@@ -933,6 +980,16 @@ class Model(_CoupledModel):
     def material_map(self) -> np.ndarray:
         """Per-cell material index, squeezed to the model's dimension."""
         return self._map.reshape(self.cells).copy()
+
+    @property
+    def mix_material(self):
+        """Per-cell volume-mix partner index (-1 where pure), or ``None``."""
+        return None if self._mix_material is None else self._mix_material.reshape(self.cells).copy()
+
+    @property
+    def mix_weight(self):
+        """Per-cell volume fraction of the mix partner, or ``None``."""
+        return None if self._mix_weight is None else self._mix_weight.reshape(self.cells).copy()
 
     @property
     def materials(self) -> list:
@@ -959,14 +1016,19 @@ class Model(_CoupledModel):
         out = copy(self)
         out._materials = values
         out._map = self._map.copy()
+        out._mix_material, out._mix_weight = _checked_mix(
+            self._mix_material, self._mix_weight, self.grid.shape, len(values))
         out._bc = list(self._bc)
         out._thermal_config = (None if self._thermal_config is None else
                                dict(self._thermal_config))
         return out
 
     def _coupling_geometry(self):
-        return dict(grid=self.grid, material_map=self._map, bc=self._full_bc(),
-                    solver_cls=DiffusionEigenSolver)
+        geometry = dict(grid=self.grid, material_map=self._map, bc=self._full_bc(),
+                        solver_cls=DiffusionEigenSolver)
+        if self._mix_material is not None:
+            geometry.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
+        return geometry
 
     def _state_problem(self, state):
         if not isinstance(state, Model):
@@ -977,7 +1039,7 @@ class Model(_CoupledModel):
             raise ValueError("state_at must preserve boundary conditions")
         checked_materials(state.materials, count=len(self.materials),
                           groups=self.n_groups, context="state_at materials")
-        return state._materials, state._map
+        return state._materials, state._map, state._mix_material, state._mix_weight
 
     def _full_bc(self):
         return tuple(self._bc[ax] if ax < self.ndim else "reflective" for ax in range(3))
@@ -1005,7 +1067,7 @@ class Model(_CoupledModel):
 
     def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
                tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-               **solve_kw) -> ModelResult:
+               keep_solver: bool = False, **solve_kw) -> ModelResult:
         """Solve the k-eigenvalue problem and return a :class:`ModelResult`.
 
         method : ``"diffusion"``, ``"sp1"``/``"sp3"``/``"sp5"``/``"sp7"``, or the
@@ -1016,6 +1078,8 @@ class Model(_CoupledModel):
         adjoint : solve the adjoint (importance) problem instead of the forward one.
         solver_kwargs : constructor settings such as precond_degree or dtype;
                         the remaining keywords are passed to solve().
+        keep_solver : keep the eigen-solver on the result as ``result.solver``
+                      (off by default: on a GPU it holds the device arrays).
         """
         if not self._materials:
             raise ValueError("empty model: call fill() with a material first")
@@ -1032,11 +1096,13 @@ class Model(_CoupledModel):
         kw = dict(bc=self._full_bc(), device=device)
         if len(self._materials) > 1:
             kw["material_map"] = self._map
+        if self._mix_material is not None:
+            kw.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
         solver = _STRUCTURED[method](grid, material, **solver_options(kw, solver_kwargs))
         res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=adjoint, **solve_kw)
         out = self._wrap_result(res, method, adjoint=adjoint)
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
-        return out
+        return _keep(out, solver, keep_solver)
 
     def run(self, *args, **kwargs) -> ModelResult:
         """Deprecated spelling of :meth:`steady`."""
@@ -1169,6 +1235,7 @@ class MeshModel:
         self.mesh = read_gmsh(os.fspath(mesh)) if isinstance(mesh, (str, os.PathLike)) else mesh
         self._materials: list[Material] = []
         self._cellmat = np.zeros(self.mesh.n_cells, dtype=np.int64)
+        self._mix_material = self._mix_weight = None
         self._bc = "vacuum"
         self._dim = self.mesh.coords.shape[1]
 
@@ -1184,6 +1251,7 @@ class MeshModel:
         """Fill every cell, clearing earlier material assignments."""
         self._materials = checked_materials([material])
         self._cellmat[...] = 0
+        self._mix_material = self._mix_weight = None
         return self
 
     def assign(self, material, tag=None, where=None) -> "MeshModel":
@@ -1209,6 +1277,11 @@ class MeshModel:
         if not np.any(sel):
             raise ValueError("assignment selects no cells; check the tag or selector")
         self._cellmat[sel] = self._index(material)
+        if self._mix_material is not None:      # an assigned cell is pure
+            self._mix_material = self._mix_material.copy()
+            self._mix_weight = self._mix_weight.copy()
+            self._mix_material[sel] = -1
+            self._mix_weight[sel] = 0.0
         return self
 
     def add_box(self, material, x=None, y=None, z=None) -> "MeshModel":
@@ -1247,6 +1320,8 @@ class MeshModel:
         out = copy(self)
         out._materials = replace_materials(self._materials, materials)
         out._cellmat = self._cellmat.copy()
+        out._mix_material, out._mix_weight = _checked_mix(
+            self._mix_material, self._mix_weight, (self.mesh.n_cells,), len(out._materials))
         return out
 
     def _geometry_line(self):
@@ -1255,11 +1330,14 @@ class MeshModel:
 
     def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
                tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-               **solve_kw) -> ReactorResult:
+               keep_solver: bool = False, **solve_kw) -> ReactorResult:
         """Solve on the unstructured mesh and return a :class:`ReactorResult`.
 
         Same signature as the other model classes; only ``method="diffusion"``
-        and the forward problem exist on unstructured meshes.
+        and the forward problem exist on unstructured meshes. A volume-mixed
+        cell (``TriMeshProblem.to_model()``) is solved as its own blended
+        material, by the raster solvers' rules (linear cross sections,
+        harmonic D); the report keeps the base materials.
         """
         if isinstance(method, str) and method.lower() in _DEVICE_NAMES:
             # the former MeshModel.steady/run took the device first
@@ -1279,7 +1357,13 @@ class MeshModel:
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
-        solver = UnstructuredDiffusionSolver(self.mesh, self._materials, self._cellmat,
+        if self._mix_material is None:
+            solve_materials, solve_map = self._materials, self._cellmat
+        else:
+            from .blend import per_cell_blended_materials
+            solve_materials, solve_map = per_cell_blended_materials(
+                self._materials, self._cellmat, self._mix_material, self._mix_weight)
+        solver = UnstructuredDiffusionSolver(self.mesh, solve_materials, solve_map,
             **solver_options(dict(alpha_boundary=_albedo(self._bc), device=device),
                              solver_kwargs))
         res = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kw)
@@ -1288,10 +1372,11 @@ class MeshModel:
             inner_iterations=res.inner_iterations, solve_seconds=res.solve_seconds,
             device=res.device, method="diffusion", flux=res.flux, materials=self._materials,
             cell_material=self._cellmat, cell_volume=self.mesh.area,
+            mix_material=self._mix_material, mix_weight=self._mix_weight,
             geometry_line=self._geometry_line(), boundary_line=f"all faces: {self._bc}")
         out.model = self
         out.raw = res
-        return out
+        return _keep(out, solver, keep_solver)
 
     def run(self, device: str = "auto", tol_k: float = 1e-6, tol_source: float = 1e-5,
             *, solver_kwargs=None, **solve_kw) -> ReactorResult:
@@ -1378,20 +1463,8 @@ class TriReactor(_CoupledModel):
         used = self.material_map
         if used.size and (used.min() < 0 or used.max() >= len(self.materials)):
             raise ValueError("material_map contains an out-of-range material index")
-        if (mix_material is None) != (mix_weight is None):
-            raise ValueError("mix_material and mix_weight must be supplied together")
-        self.mix_material = (None if mix_material is None else
-                             np.array(mix_material, dtype=np.int64, copy=True))
-        self.mix_weight = (None if mix_weight is None else
-                           np.array(mix_weight, dtype=float, copy=True))
-        if self.mix_material is not None:
-            if (self.mix_material.shape != tuple(grid.shape) or
-                    self.mix_weight.shape != tuple(grid.shape)):
-                raise ValueError("volume-mix arrays must match the grid shape")
-            has_mix = self.mix_material >= 0
-            if (np.any(self.mix_weight < 0.0) or np.any(self.mix_weight > 1.0) or
-                    np.any(has_mix & (self.mix_material >= len(self.materials)))):
-                raise ValueError("invalid volume-mix material index or weight")
+        self.mix_material, self.mix_weight = _checked_mix(
+            mix_material, mix_weight, grid.shape, len(self.materials))
         groups = self.materials[0].n_groups
         if any(m.n_groups != groups for m in self.materials):
             raise ValueError("all materials must have the same number of groups")
@@ -1518,8 +1591,12 @@ class TriReactor(_CoupledModel):
 
     def steady(self, method="diffusion", device="auto", adjoint=False,
                tol_k=1e-6, tol_source=1e-5, *, solver_kwargs=None,
-               **solve_kwargs) -> ReactorResult:
-        """Solve a steady k-eigenvalue problem on this reusable geometry."""
+               keep_solver=False, **solve_kwargs) -> ReactorResult:
+        """Solve a steady k-eigenvalue problem on this reusable geometry.
+
+        ``keep_solver=True`` keeps the eigen-solver on the result as
+        ``result.solver`` (off by default: on a GPU it holds the device arrays).
+        """
         method = method.lower()
         if method not in _TRI:
             raise ValueError(f"method must be one of {sorted(_TRI)}, got {method!r}")
@@ -1533,7 +1610,7 @@ class TriReactor(_CoupledModel):
                            adjoint=adjoint, **solve_kwargs)
         out = self._wrap_result(res, method, adjoint=adjoint)
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
-        return out
+        return _keep(out, solver, keep_solver)
 
     def run(self, *args, **kwargs) -> ReactorResult:
         """Deprecated spelling of :meth:`steady`."""
@@ -1652,24 +1729,26 @@ def _drum_absorber_mix(raster, pitch, drums, samples=None):
     mix = np.full((ni, nj, 2), -1, dtype=np.int64)
     centres = np.array([hex_site_xy(rc[0], rc[1], pitch) for d in drums for rc in (d["rc"],)])
     outers = np.array([d["outer"] for d in drums])
-    for a in range(ni):
-        for b in range(nj):
-            for t in (0, 1):
-                if mmap[a, b, t] == 0:
-                    continue
-                V = raster.cell_vertices(a, b, t)
-                cx, cy = V.mean(0)
-                d2 = (centres[:, 0] - cx) ** 2 + (centres[:, 1] - cy) ** 2
-                d = int(d2.argmin())
-                reach = outers[d] + raster.side
-                if d2[d] > reach * reach:
-                    continue
-                dm = drums[d]
-                f = annular_sector_fraction(V, centres[d], dm["inner"], dm["outer"],
-                                            dm["arc_az"], dm["arc_half"])
-                if f > 0.0:
-                    weight[a, b, t] = f
-                    mix[a, b, t] = dm["absorber_id"]
+    # Nearest drum of every cell, vectorized; only cells within reach of it
+    # (a cell side beyond the absorber's outer radius) get the exact area,
+    # computed cell by cell as before. The centroids are V.mean(0) of the
+    # same vertices, so the candidate set and every fraction are unchanged.
+    from .pin_power import tri_cell_centroids
+    cen = tri_cell_centroids(raster)                              # (ni, nj, 2, 2)
+    d2 = ((cen[..., None, 0] - centres[:, 0]) ** 2 +
+          (cen[..., None, 1] - centres[:, 1]) ** 2)               # (ni, nj, 2, D)
+    nearest = d2.argmin(axis=-1)
+    reach = outers[nearest] + raster.side
+    near = (mmap != 0) & (np.take_along_axis(d2, nearest[..., None], -1)[..., 0]
+                          <= reach * reach)
+    for a, b, t in zip(*np.nonzero(near)):
+        dm = drums[int(nearest[a, b, t])]
+        f = annular_sector_fraction(raster.cell_vertices(a, b, t),
+                                    centres[nearest[a, b, t]], dm["inner"], dm["outer"],
+                                    dm["arc_az"], dm["arc_half"])
+        if f > 0.0:
+            weight[a, b, t] = f
+            mix[a, b, t] = dm["absorber_id"]
     return mix, weight
 
 
@@ -1956,9 +2035,9 @@ class HexLattice:
         ``refine * 2**levels`` at a fraction of the cells a uniform mesh needs.
         The arc is volume-mixed at its exact area fraction (``absorber=
         "polar"``) or painted by centroid (``"centroid"``). Returns a
-        :class:`garnet.drum_mesh.TriMeshProblem` for
-        :class:`garnet.mesh.UnstructuredDiffusionSolver`; the boundary is
-        vacuum. 2-D only, and the lattice needs at least one drum.
+        :class:`garnet.drum_mesh.TriMeshProblem`; its ``.to_model()`` is the
+        :class:`MeshModel` to solve. The boundary is vacuum. 2-D only, and the
+        lattice needs at least one drum.
         """
         from .drum_mesh import refine_drum_band
         if self._height is not None:

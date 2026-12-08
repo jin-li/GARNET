@@ -157,6 +157,12 @@ class C5G7Problem:
     mix_material: np.ndarray = None   # pin-resolved: per-cell blend partner
     mix_weight: np.ndarray = None     # pin-resolved: fuel-covered area fraction
 
+    def to_model(self):
+        """This core as a :class:`~garnet.Model`, with the pin-resolved volume mix."""
+        from ..model import Model
+        return Model.from_grid(self.grid, self.materials, self.material_map, bc=self.bc,
+                               mix_material=self.mix_material, mix_weight=self.mix_weight)
+
 
 def pin_coverage(s: int, sub: int | None = None) -> np.ndarray:
     """Fraction of each of the s x s sub-cells of a pin covered by the centred
@@ -352,6 +358,11 @@ class C5G73DProblem:
     @property
     def nz(self):
         return self.grid.shape[2]
+
+    def to_model(self):
+        """This core as a :class:`~garnet.Model`."""
+        from ..model import Model
+        return Model.from_grid(self.grid, self.materials, self.material_map, bc=self.bc)
 
 
 def build_c5g7_3d(config: str = "unrodded", cells_per_pin: int = 2, dz: float = 3.57,

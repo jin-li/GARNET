@@ -318,20 +318,19 @@ def absorber_fraction_map(raster: TriRaster, drum_angle_deg, samples: int = 10):
     arc_half = math.radians(DRUM_ARC_HALF_DEG)
     reach2 = (DRUM_RADIUS + raster.side) ** 2
 
-    for a in range(ni):
-        for b in range(nj):
-            for t in (0, 1):
-                if mmap[a, b, t] == 0:
-                    continue
-                V = raster.cell_vertices(a, b, t)          # (3, 2)
-                cx, cy = V.mean(0)
-                d2 = (drum_xy[:, 0] - cx) ** 2 + (drum_xy[:, 1] - cy) ** 2
-                d = int(d2.argmin())
-                if d2[d] > reach2:
-                    continue
-                frac[a, b, t] = annular_sector_fraction(
-                    V, drum_xy[d], DRUM_ABSORBER_INNER, DRUM_RADIUS,
-                    arc_az[d], arc_half)
+    # Nearest drum of every cell, vectorized; the exact area is computed only
+    # for cells within reach of it, cell by cell as before (bit-identical).
+    from ..pin_power import tri_cell_centroids
+    cen = tri_cell_centroids(raster)                              # (ni, nj, 2, 2)
+    d2 = ((cen[..., None, 0] - drum_xy[:, 0]) ** 2 +
+          (cen[..., None, 1] - drum_xy[:, 1]) ** 2)               # (ni, nj, 2, drums)
+    nearest = d2.argmin(axis=-1)
+    near = (mmap != 0) & (d2.min(axis=-1) <= reach2)
+    for a, b, t in zip(*np.nonzero(near)):
+        d = int(nearest[a, b, t])
+        frac[a, b, t] = annular_sector_fraction(
+            raster.cell_vertices(a, b, t), drum_xy[d], DRUM_ABSORBER_INNER, DRUM_RADIUS,
+            arc_az[d], arc_half)
     return frac
 
 
@@ -463,6 +462,14 @@ class HpmrProblem:
     # pin-power reconstruction (garnet.pin_power), which must land in the same
     # frame the raster used or the sampled flux is taken from the wrong cells.
     raster: object = None
+
+    def to_model(self):
+        """This core as a :class:`~garnet.TriReactor` (every field carried over)."""
+        from ..model import TriReactor
+        return TriReactor(self.grid, self.materials, self.material_map, active=self.active,
+                          bc=self.bc, mask_bc=self.mask_bc, mix_material=self.mix_material,
+                          mix_weight=self.mix_weight, kinetics=self.kinetics,
+                          raster=self.raster, name="HP-MR")
 
 
 def build_hpmr2d(refine: int = 4, drum_angle_deg=0.0,

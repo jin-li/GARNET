@@ -333,6 +333,8 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 | **P3 Analysis** | `reactivity_worth`, `effective_kinetics`, `pin_powers`, `homogenize`/`sph`, `noise`, `drum_worth`, `critical_angle` | model.py results; thin wrappers over perturbation, quasistatic, pin_power, sph, noise and coupling | M |
 | **P4 Transient breadth** | `transient(method=…)` for SPN/SDPN/S_N; `TimeControl`; neutron-only IQS; MeshModel kinetics, transient and adjoint | `_CoupledModel.transient`, `_initial_steady`, quasistatic.py entry, MeshModel | M–L |
 | **P5 Branch alignment** | Steppers and rollback, preCICE/MOOSE adapters, 2D/1D, checkpoint/restart | model.py and the branch modules, after merge | L |
+| **PP Performance** (every phase) | Overhead of the model API against the raw solver call: time and memory, CPU and GPU; a budget each phase must meet | `tools/assess_api_overhead.py`, a Slurm job, a V&V study record | S, then per phase |
+| **PE Examples** (every phase) | API examples built on benchmarks and V&V cases, each reproducing its record's number, run as tests | `examples/api/`, `tests/benchmarks/test_api_examples.py`, vv/README links | S per example |
 
 #### P0 Hygiene (do first; no new physics)
 
@@ -510,6 +512,98 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 6. **Docs.** Merge the branch's coupling.md additions with the P0 model-level
    section.
 
+#### PP Performance of the model API (added 2026-12-07; every phase)
+
+**Goal: little to no overhead.** A model call must cost what the raw solver
+call it wraps costs, apart from a fixed amount that is small next to any
+real solve.
+
+1. **Benchmark** (`tools/assess_api_overhead.py`, run as a Slurm job on x86 CPU
+   and GH200, following the benchmark skill: each row pairs accuracy with
+   cost). For each bridge and entry point, time the model path against the
+   equivalent raw call on the same arrays, with the same tolerances:
+   - steady: `Model` (C5G7 pin-resolved), `TriReactor` (HP-MR 2-D and 3-D),
+     `MeshModel` (drum-band mesh), `HexLattice.steady`; diffusion and SP3;
+   - transient: `TriReactor.transient` against `TransientSolver` (TWIGL or
+     HP-MR drum ejection);
+   - sizes from a 1 s solve to the largest that fits, so a fixed overhead
+     and one that grows with the mesh can be told apart;
+   - report wall time split into build, solve and result (report,
+     diagnostics, host copies), peak host and device memory, and confirm
+     k and flux are identical (the two paths must agree bit for bit).
+2. **Budget.** Overhead at most 2 % of the solve or 50 ms, whichever is
+   larger, and no extra device memory beyond what `keep_solver=True` asks
+   for. A phase that adds an entry point adds its row and must meet the
+   budget before it lands.
+3. **Known candidates to measure first** (from reading the code):
+   - every `ReactorResult` computes its diagnostics eagerly: per material,
+     a pass over all cells and groups on the host (cost ~ materials x cells x
+     groups; the 11-group HP-MR library with many materials is the worst
+     case). Make them lazy if they show.
+   - `flux_numpy` copies the whole flux to the host after every GPU solve,
+     and the result copies the material map and the volume-mix arrays.
+   - `HexLattice.steady` rasterizes the lattice again on every call
+     (`build()`); a drum-worth loop pays it per angle. Cache the raster
+     when only drum angles or materials change.
+   - `ReactorResult` copies every material (`m.replace()`) to freeze the
+     solved state.
+   - keyword checks (`inspect.signature`) and validation: expected
+     microseconds; measure once to confirm.
+4. **Record.** A V&V study record (vv/studies/api-overhead/) with the table,
+   indexed in vv/README.md, rerun when the model layer changes.
+5. **First local measurement (2026-12-07, workstation CPU, small sizes,
+   best of 3).** Model path against raw call: C5G7 pin-resolved (10k-42k
+   cells) -5.2 % / +1.1 %, HP-MR 2-D (5k-21k) -1.5 % / -0.9 %, HP-MR 3-D
+   (26k) -1.3 %, drum-band MeshModel (4k-14k) +1.4 % / 0.0 %: within timing
+   noise; building the result 1-9 ms; k and flux bit-identical. The one real
+   overhead was geometry: `HexLattice.steady` rebuilds the raster on every
+   call (+0.1 s and +0.3 s, 2.5x and 1.4x the solve, at refine 4 and 8), and
+   building a problem cost 0.35-1.2x the CPU solve (more on a GPU). The
+   rasterizer and the drum-cell search were per-cell Python loops; vectorized
+   bit-identically (104 maps and mixes compared;
+   `tests/verification/test_raster_vectorized.py` keeps the former loops as
+   the reference): HexLattice.build at refine 12 0.69 -> 0.27 s, HP-MR
+   raster build 0.27 -> 0.06 s, HP-MR polar build 0.78 -> 0.30 s. What is
+   left is the exact clipped area of the drum-band cells. Still open:
+   caching the build across `HexLattice.steady` calls (a drum-worth loop
+   changes the angle each call, so it gains only from the vectorization),
+   the GPU rows, and the large sizes.
+
+#### PE API examples from benchmarks and V&V cases (added 2026-12-07; every phase)
+
+Short scripts that show the model API on cases with a known answer, so a user
+can copy a pattern and see that it gives the published or verified number.
+
+1. **One example per case**, in `examples/api/`, each under ~40 lines, using
+   only the canonical spellings (`to_model()`, `steady()`, typed options):
+   - reflected slab: `to_model().steady()` against the analytic k
+     (vv/verification/analytic/reflected-slab);
+   - C5G7 pin-resolved: SP3 and SDP3 k against Carreno et al. (2024),
+     with the volume mix through `to_model()` (vv/validation/carreno2024-sdpn);
+   - HP-MR 2-D: drum worth curve with `TriReactor` and the drum-band
+     `MeshModel` (vv/verification/code-to-code/hpmr);
+   - TWIGL: steady and ramp transient (the worked example in model_api.md,
+     moved here; vv/verification/code-to-code/twigl-langenbuch);
+   - SP3 semi-analytic: `Model` SP3 against the Babcsány and Kis solution
+     (vv/verification/analytic/sp3-semianalytic);
+   - later phases add theirs: S_N and hybrid (P2), perturbation worth and
+     noise (P3), LRA or Langenbuch transient and IQS (P4), preCICE window (P5).
+2. **They run as tests.** `tests/benchmarks/test_api_examples.py` runs each
+   example at a small size and checks its number against the V&V record's
+   value within the record's tolerance, so an example cannot drift from the
+   API or from the record.
+3. **Navigation.** Each example's docstring names its V&V record; the
+   record's row in vv/README.md and the model_api.md section link back to
+   the example.
+4. **Status (2026-12-07).** First three in `examples/api/` (index in its
+   README): reflected slab, SP3 semi-analytic (slab), HP-MR drum worth; each
+   reproduces its record's number (k to 1e-9, worth curve to 1e-7) and its
+   broken variant misses by far more (bare core, isotropic scattering,
+   centroid-raster absorber: 825 pcm). TWIGL stays
+   `examples/twigl_benchmark.py` (already checked by test_model_twigl.py).
+   C5G7 pin-resolved against Carreno et al. needs the Marshak/Robin vacuum
+   variants the record uses; it comes with P2's typed options.
+
 ### Backwards compatibility
 
 - **Deprecate, then remove.** An old spelling (`run()`, `result.reactor`,
@@ -543,7 +637,35 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 11. **Old spellings:** deprecated, then removed (see the design rules).
 12. **Steady entry name:** `steady()` on every model class.
 
+13. **Problem → model bridge (2026-12-07):** one spelling, `problem.to_model()`
+    on the problem dataclasses. This replaces the plan's
+    `TriReactor.from_problem`, `MeshModel.from_problem` and
+    `build_mesh(as_model=True)` (two spellings each) and generalises item 3's
+    `.to_reactor()`.
+
 P0 landed on 2026-12-07 (`tests/verification/test_model_api_consistency.py`).
+
+P1 landed on 2026-12-07 (`tests/verification/test_model_bridges.py`):
+- `to_model()` on `HpmrProblem` (2-D and 3-D), `Vver440Problem` (t = 0),
+  `C5G7Problem`, `C5G73DProblem`, `ReflectedSlabProblem` and `TriMeshProblem`.
+  Each equals the hand-built solver call, k to 1e-12 and flux to 1e-10 of
+  its maximum. The broken bridges miss by 2430 pcm (HP-MR mix dropped), 2794 pcm
+  (drum-mesh mix dropped), 10.8 pcm (HP-MR 3-D axial law lost), and a
+  zero fission source (pin-resolved C5G7 without its mix).
+- `Model.from_grid(mix_material=, mix_weight=)` threaded through steady, the
+  report, `with_materials`, `state_at` and the transient; `add_box` makes the
+  cells it paints pure. A transient that dropped the mix (worth 9801 pcm on
+  the test slab) is refused by `initial_steady`.
+- `MeshModel` carries a volume mix (blended per cell at solve time; the
+  report keeps the base materials).
+- `steady(keep_solver=False)` on every model class; `result.solver`.
+- Migrated: hpmr_2d.py and c5g7_meshconv.py (identical output).
+  hpmr_eigen_scaling.py keeps the raw solver: it times the solver itself,
+  warm-up included, on one solver object.
+- Not bridged: problems that leave a boundary law to the caller (HP-MR
+  assembly, Takeda) and Cartesian problems with inactive cells (Biblis,
+  IAEA; `Model` has no `active`). Transient-only problems (TWIGL, LRA,
+  Langenbuch, ANL, C5G7-TD) wait for P4's `materials_at`.
 
 ## Original open questions (answered above)
 

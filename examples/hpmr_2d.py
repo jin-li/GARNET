@@ -18,7 +18,6 @@ are placeholders; swap in SPH-corrected sets via build_hpmr2d(materials=).
 import sys
 
 from garnet.benchmarks import build_hpmr2d
-from garnet.tri import TriDiffusionEigenSolver
 
 refine = int(sys.argv[1]) if len(sys.argv) > 1 else 6
 absorber = sys.argv[2] if len(sys.argv) > 2 else "polar"
@@ -30,11 +29,8 @@ print(f"{'drum angle':>10} {'k_eff':>10} {'reactivity vs 0 (pcm)':>22}")
 
 k0 = None
 for angle in (0, 30, 60, 90, 120, 150, 180):
-    p = build_hpmr2d(refine=refine, drum_angle_deg=float(angle), absorber=absorber)
-    res = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
-                                  active=p.active, mask_bc=p.mask_bc,
-                                  mix_material=p.mix_material, mix_weight=p.mix_weight,
-                                  device=device).solve(tol_k=1e-8, tol_source=1e-7)
+    core = build_hpmr2d(refine=refine, drum_angle_deg=float(angle), absorber=absorber).to_model()
+    res = core.steady(device=device, tol_k=1e-8, tol_source=1e-7)
     if not res.converged:
         raise SystemExit(f"not converged at {angle} deg: {res}")
     k0 = k0 or res.k_eff

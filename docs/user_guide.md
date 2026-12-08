@@ -896,7 +896,10 @@ complete SPN/SDPN, transient, and coupled workflow.
 
 The following interfaces have no model-level entry yet. The solvers take a
 grid, a material list and a material map directly; a built model exposes these
-as `grid`, `materials` and `material_map`.
+as `grid`, `materials` and `material_map`. A benchmark problem becomes a model
+with `problem.to_model()` ([Model reference](model_api.md#from-a-benchmark-problem-to_model));
+`steady(keep_solver=True)` keeps the eigen-solver on the result as
+`result.solver`.
 
 | Interface | What it does | Example or reference |
 |---|---|---|

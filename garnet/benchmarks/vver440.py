@@ -281,6 +281,13 @@ class Vver440Problem:
     kinetics: object = None
     problem_at: object = None  # callable t -> (materials, material_map)
 
+    def to_model(self):
+        """The time-zero core as a :class:`~garnet.TriReactor`; pass
+        ``at=problem.problem_at`` to its ``transient()`` for the perturbation."""
+        from ..model import TriReactor
+        return TriReactor(self.grid, self.materials, self.material_map, active=self.active,
+                          mask_bc=self.mask_bc, kinetics=self.kinetics, name="VVER-440")
+
 
 def build_vver440(refine: int = 1, perturbation: str = "none",
                   xs: str = "femffusion") -> Vver440Problem:

@@ -29,6 +29,32 @@ For time integration, event schedules and result telemetry, see the
 [transient API guide](transient_api.md). Neutron transients on Cartesian,
 cylindrical and triangular grids now share `TransientModelResult`.
 
+### From a benchmark problem: `to_model()`
+
+A benchmark builder returns a problem dataclass; `to_model()` turns it into
+the model to solve, with every field carried over (volume mix, inactive cells,
+edge law, kinetics, raster):
+
+```python
+core = build_hpmr2d(refine=4, drum_angle_deg=30).to_model()     # TriReactor
+cart = build_c5g7_2d(cells_per_pin=8, pin_resolved=True).to_model()  # Model, pin mix
+mesh = lattice.build_mesh(levels=1).to_model()                   # MeshModel, drum mix
+result = core.steady(method="sp3")
+```
+
+| Problem | `to_model()` returns |
+|---|---|
+| `HpmrProblem` (`build_hpmr2d`, `build_hpmr3d`) | `TriReactor` |
+| `Vver440Problem` | `TriReactor` at t = 0; pass `at=problem.problem_at` to `transient()` |
+| `C5G7Problem` (pin-resolved: with the volume mix), `C5G73DProblem` | `Model` |
+| `ReflectedSlabProblem` | `Model` |
+| `TriMeshProblem` (`HexLattice.build_mesh`, `refine_drum_band`) | `MeshModel` |
+
+The result equals the hand-built solver call on the same arrays, eigenvalue
+and flux, to round-off (`tests/verification/test_model_bridges.py`). Problems
+that leave a boundary law to the caller (the HP-MR assembly, Takeda) or need
+inactive cells on a Cartesian grid (Biblis, IAEA) have no `to_model()` yet.
+
 ---
 
 ## Materials
@@ -180,6 +206,11 @@ result.leakage_fraction          # fraction of produced neutrons that leak out
 `method` accepts `"diffusion"`, `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`,
 `"sdp1"`, `"sdp2"`, or `"sdp3"`; `device` is `"auto"` / `"cpu"` / `"gpu"`.
 Tolerances default to `tol_k=1e-6`, `tol_source=1e-5`.
+
+`keep_solver=True` keeps the eigen-solver on the result as `result.solver`,
+for analyses that need the operator after the solve. It is off by default
+because on a GPU the solver holds the device arrays; `result.solver` is then
+`None`.
 
 Constructor options belong in `solver_kwargs`; iteration controls are ordinary
 solve keywords. The same split is available on every model class (`Model`,
@@ -417,9 +448,11 @@ is `(groups, nr, 1, nz)`. Use `radial_centers` and `axial_centers` for coordinat
 `result.power_density(total_power=...)` therefore uses full-cylinder watts.
 Steady, adjoint, neutron-transient and coupled methods follow the Cartesian API.
 
-`Model.from_grid(grid, materials, material_map, bc=..., kinetics=...)` wraps an
-existing structured problem and returns `CylindricalModel` when the grid is
-cylindrical. On Cartesian input, trailing one-cell axes are collapsed like a
+`Model.from_grid(grid, materials, material_map, bc=..., kinetics=...,
+mix_material=..., mix_weight=...)` wraps an existing structured problem and
+returns `CylindricalModel` when the grid is cylindrical. The optional volume
+mix blends a partner material into each cell by volume fraction, as the
+solvers do (pin-resolved C5G7); `add_box` makes the cells it paints pure. On Cartesian input, trailing one-cell axes are collapsed like a
 model built in 1-D or 2-D: `model.ndim` excludes them and a single `bc` spec
 (the default `"vacuum"` included) leaves them reflective. An explicit per-axis
 or per-face `bc` that closes a one-cell axis keeps it as a real one-cell slab.
@@ -670,11 +703,12 @@ into `4**levels` sub-triangles, for all rotations at once:
 
 ```python
 problem = lat.build_mesh(levels=1)            # drums at refine * 2, rest at refine
-mats, cells = problem.solver_materials()      # per-cell blend of the volume-mixed arc
-result = garnet.UnstructuredDiffusionSolver(problem.mesh, mats, cells).solve()
+result = problem.to_model().steady()          # MeshModel; mixed cells blended per cell
 ```
 
-It returns a `garnet.TriMeshProblem` for `UnstructuredDiffusionSolver`. Its
+It returns a `garnet.TriMeshProblem`; `to_model()` makes it a `MeshModel`
+(the low-level route is `problem.solver_materials()` and
+`UnstructuredDiffusionSolver`). Its
 coarse-to-fine interfaces are conservative hanging nodes. The arc stays
 volume-mixed at its exact area fraction (`absorber="centroid"` paints whole
 cells instead), and `levels=0` reproduces the raster solve exactly. The mesh is
