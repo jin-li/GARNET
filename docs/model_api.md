@@ -521,7 +521,10 @@ it, and a non-planar surface mesh is refused.
 reusable `TriReactor`. This split matters for reactor design: the same validated
 mesh and material ordering can be used for diffusion/SPN/SDPN, kinetics,
 SPH-corrected material replacement, thermal coupling, and GPU coupled
-transients. `HexLattice.steady()` is shorthand for `build().steady()`.
+transients. `HexLattice.steady()` is shorthand for `build().steady()`. The
+lattice keeps its last raster and drum mix, so a repeated `steady()` or a
+drum-angle sweep does not rasterize again; each `build()` returns its own
+copies, which may be edited freely.
 
 Sites use axial hex coordinates `(R, C)`. Complete disks and rings do not need
 to be listed manually:

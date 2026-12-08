@@ -37,7 +37,7 @@ import math
 import numbers
 import os
 import warnings
-from copy import copy
+from copy import copy, deepcopy
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -318,24 +318,54 @@ class ReactorResult:
         self._mix_weight = None if mix_weight is None else np.asarray(mix_weight).copy()
         self._geometry_line = geometry_line
         self._boundary_line = boundary_line
+        # The neutron balance, peaking and material table are computed on first
+        # use (report, attributes below) from the copies above: on a large
+        # GPU solve they cost a noticeable part of the solve itself.
+        self._absorption_correction = absorption_correction
+        self._report_values = None
 
-        flat = flux.reshape(self.n_groups, -1)    # (G, ncells)
-        act = (np.ones(flat.shape[1], bool) if active is None
-               else np.asarray(active).reshape(-1).astype(bool))
-        prod, absorb, rows = _diagnostics(
-            materials, cell_material, flat, self.cell_volumes.reshape(-1), act,
-            mix_material=mix_material, mix_weight=mix_weight)
-        absorb += absorption_correction           # volume-mixed sub-cell absorbers (drum arcs)
-        loss = prod / self.k_eff                  # neutrons available per generation
-        self.absorbed_fraction = absorb / loss if loss > 0 else float("nan")
-        self.leakage_fraction = 1.0 - self.absorbed_fraction
-        thermal = flat[-1][act]
-        self.peaking = (float(thermal.max() / np.average(
-            thermal, weights=self.cell_volumes.reshape(-1)[act]))
-            if thermal.size else float("nan"))
-        self._material_stats = rows
-        self.material_summary = tuple(MaterialSummary(name, volf, fisf)
-                                      for name, volf, _fis, fisf in rows)
+    def _report(self):
+        """(absorbed fraction, peaking, material rows), computed once."""
+        if self._report_values is None:
+            flat = self.flux.reshape(self.n_groups, -1)    # (G, ncells)
+            act = self._active.reshape(-1)
+            volumes = self.cell_volumes.reshape(-1)
+            prod, absorb, rows = _diagnostics(
+                self._materials, self._material_map, flat, volumes, act,
+                mix_material=self._mix_material, mix_weight=self._mix_weight)
+            absorb += self._absorption_correction  # volume-mixed sub-cell absorbers (drum arcs)
+            loss = prod / self.k_eff                  # neutrons available per generation
+            absorbed = absorb / loss if loss > 0 else float("nan")
+            thermal = flat[-1][act]
+            peaking = (float(thermal.max() / np.average(thermal, weights=volumes[act]))
+                       if thermal.size else float("nan"))
+            self._report_values = (absorbed, peaking, rows)
+        return self._report_values
+
+    @property
+    def absorbed_fraction(self):
+        """Fraction of the fission neutrons (per generation) absorbed in the core."""
+        return self._report()[0]
+
+    @property
+    def leakage_fraction(self):
+        """Fraction of the fission neutrons (per generation) that leak out."""
+        return 1.0 - self._report()[0]
+
+    @property
+    def peaking(self):
+        """Thermal-group flux peaking: peak / volume-weighted average over active cells."""
+        return self._report()[1]
+
+    @property
+    def _material_stats(self):
+        return self._report()[2]
+
+    @property
+    def material_summary(self):
+        """Volume and fission fractions per material (:class:`MaterialSummary`)."""
+        return tuple(MaterialSummary(name, volf, fisf)
+                     for name, volf, _fis, fisf in self._report()[2])
 
     @property
     def flux_numpy(self):
@@ -2123,6 +2153,42 @@ def annular_sector_fraction(vertices, centre, inner, outer, azimuth, half_angle)
     return 0.0 if covered <= 1e-12 * area else min(covered / area, 1.0)
 
 
+def _may_meet_arc(raster, cells, centres, drums):
+    """Boolean mask over ``cells`` (index arrays of a raster): False where the
+    triangle cannot overlap its drum's absorber arc, so its exact fraction is
+    zero and need not be computed.
+
+    A triangle is skipped when all its vertices lie inside the inner circle
+    (the disk is convex, so the whole triangle does), or, for an arc of at most
+    180 deg (a convex wedge), when all its vertices lie on the outer side of
+    one bounding ray, with the half-planes of :func:`_sector_polygon_area`.
+    Both tests keep a margin of 1e-9 of the drum size, so a cell that touches
+    the arc within round-off still gets the exact area.
+    """
+    a, b, t = cells
+    h = raster.side
+    av = np.array([h * math.sqrt(3.0) / 2.0, h * 0.5])
+    bv = np.array([0.0, h])
+    i0, j0 = raster.origin
+    O = (i0 + a - 1)[:, None] * bv + (j0 + b - 1)[:, None] * av            # (n, 2)
+    down = np.stack([O, O + av, O + bv], axis=1)
+    up = np.stack([O + av, O + bv, O + av + bv], axis=1)
+    rel = np.where((t == 1)[:, None, None], up, down) - centres[:, None, :]  # (n, 3, 2)
+    inner = np.array([d["inner"] for d in drums], dtype=float)
+    outer = np.array([d["outer"] for d in drums], dtype=float)
+    half = np.array([d["arc_half"] for d in drums], dtype=float)
+    az = np.array([d["arc_az"] for d in drums], dtype=float)
+    margin = 1e-9 * (outer + h)
+    keep = np.sqrt((rel ** 2).sum(axis=-1)).max(axis=1) >= inner - margin
+    lo, hi = az - half, az + half
+    x, y = rel[..., 0], rel[..., 1]
+    left_of_lo = -np.sin(lo)[:, None] * x + np.cos(lo)[:, None] * y            # >= 0 inside
+    right_of_hi = np.sin(hi)[:, None] * x - np.cos(hi)[:, None] * y            # >= 0 inside
+    outside = (half <= 0.5 * math.pi) & ((left_of_lo.max(axis=1) < -margin)
+                                         | (right_of_hi.max(axis=1) < -margin))
+    return keep & ~outside
+
+
 def _drum_absorber_mix(raster, pitch, drums, samples=None):
     """Per-cell volume fraction of each drum's absorber arc (mix_material/weight).
 
@@ -2158,7 +2224,9 @@ def _drum_absorber_mix(raster, pitch, drums, samples=None):
     reach = outers[nearest] + raster.side
     near = (mmap != 0) & (np.take_along_axis(d2, nearest[..., None], -1)[..., 0]
                           <= reach * reach)
-    for a, b, t in zip(*np.nonzero(near)):
+    cells = np.nonzero(near)
+    keep = _may_meet_arc(raster, cells, centres[nearest[cells]], [drums[k] for k in nearest[cells]])
+    for a, b, t in zip(*(c[keep] for c in cells)):
         dm = drums[int(nearest[a, b, t])]
         f = annular_sector_fraction(raster.cell_vertices(a, b, t),
                                     centres[nearest[a, b, t]], dm["inner"], dm["outer"],
@@ -2197,6 +2265,10 @@ class HexLattice:
         self._z_bc = "vacuum"
         self._axial_regions = []
         self._kinetics = None
+        # The last raster and drum mix, keyed on exactly the inputs they are
+        # computed from; build() hands out copies (a built reactor may be
+        # changed), so a drum-angle sweep rasterizes once.
+        self._cache = {}
 
     def set_site(self, rc, material) -> "HexLattice":
         """Place ``material`` at hex site ``rc = (R, C)`` (axial coordinates)."""
@@ -2354,7 +2426,11 @@ class HexLattice:
         materials = [void] + uniq
 
         site_material = {rc: id_of[id(mat)] for rc, mat in self._sites.items()}
-        raster = rasterize_hex_sites(site_material, self.pitch, self.refine)
+        raster_key = (self.pitch, self.refine, tuple(site_material.items()))
+        if self._cache.get("raster", (None,))[0] != raster_key:
+            self._cache["raster"] = (raster_key, rasterize_hex_sites(site_material, self.pitch,
+                                                                     self.refine))
+        raster = deepcopy(self._cache["raster"][1])
         mix_material = mix_weight = None
         if self._drums:
             specs = []
@@ -2364,7 +2440,11 @@ class HexLattice:
                                   arc_half=dm["arc_half"],
                                   arc_az=math.atan2(y, x) + math.radians(180.0 + dm["angle_deg"]),
                                   absorber_id=id_of[id(dm["absorber"])]))
-            mix_material, mix_weight = _drum_absorber_mix(raster, self.pitch, specs, samples)
+            mix_key = (raster_key, tuple(tuple(spec.values()) for spec in specs))
+            if self._cache.get("mix", (None,))[0] != mix_key:
+                self._cache["mix"] = (mix_key, _drum_absorber_mix(raster, self.pitch, specs,
+                                                                  samples))
+            mix_material, mix_weight = (a.copy() for a in self._cache["mix"][1])
         mmap = raster.material_map
         if self._height is None:
             grid = TriGrid(shape=mmap.shape, side=raster.side)

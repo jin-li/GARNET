@@ -568,6 +568,32 @@ real solve.
    caching the build across `HexLattice.steady` calls (a drum-worth loop
    changes the angle each call, so it gains only from the vectorization),
    the GPU rows, and the large sizes.
+6. **Cluster run (2026-12-08, `--size large`, best of 3; jobs 674761 GH200,
+   11977133 x86).** k and flux bit-identical in every row. GH200: C5G7
+   (166k-666k cells), HP-MR 2-D and drum-band mesh within noise; HP-MR 3-D
+   +12 % / +27 % (211k / 845k cells), almost all of it the eager diagnostics
+   (0.13 s of a 0.5 s solve); `HexLattice.steady` +81 % / +146 % (rebuild).
+   x86 (shared daily node): within +-5 % except C5G7 666k +21 % (742 s raw)
+   and HP-MR 3-D 845k +17 %, which the result (0.2 s) cannot explain: drift
+   on the shared node, or a layout difference the GPU hides; rerun below.
+7. **Fixes (2026-12-08).**
+   - Diagnostics are lazy: `ReactorResult` computes the neutron balance,
+     peaking and material table on first use, from the copies it already
+     keeps (81 report fields of 9 result kinds identical to the eager ones;
+     `tests/verification/test_result_report_lazy.py`).
+   - `HexLattice` keeps its last raster and drum mix, keyed on their exact
+     inputs, and hands each `build()` copies; the drum mix skips cells that
+     cannot meet the absorber arc (`_may_meet_arc`) before the exact area.
+     Bit-identical over 980 configurations (2946 arrays); broken filters are
+     caught (1066 / 294 arrays differ). Refine 32: build 1.66 s -> 0.58 s
+     cold, 0.003 s repeated, 0.40 s after a drum-angle change
+     (`tests/verification/test_hex_lattice_build_cache.py`).
+   - The benchmark alternates raw and model calls (`--interleave`), can
+     select rows (`--cases`), and checks that both paths give the solver the
+     same inputs (dtype, shape, layout of every array and cross section) and
+     take the same iterations; an `int32` material map on the model path
+     alone is caught ("DIFF") with identical results. HexLattice rows: cached
+     and cold build.
 
 #### PE API examples from benchmarks and V&V cases (added 2026-12-07; every phase)
 
