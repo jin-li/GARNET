@@ -163,7 +163,7 @@ def test_constructor_options_reach_cartesian_and_mesh_solvers():
     core = cartesian()
     actual = core.steady(device="cpu", solver_kwargs={"precond_degree": 1}, **TOL)
     reference = DiffusionEigenSolver(core.grid, core.materials, core._map,
-        bc=core._full_bc(), device="cpu", precond_degree=1).solve(**TOL)
+        bc=core.boundary_conditions, device="cpu", precond_degree=1).solve(**TOL)
     assert actual.k_eff == pytest.approx(reference.k_eff, abs=1e-12)
     mesh = unstructured()
     actual = mesh.steady(device="cpu", solver_kwargs={"precond_degree": 1}, **TOL)

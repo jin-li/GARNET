@@ -12,6 +12,43 @@ machinery rather than physics.
 
 ---
 
+## Model-level entry points
+
+`Model`, `CylindricalModel` and `TriReactor` (and so a built `HexLattice`)
+expose the internal coupling directly:
+
+- `configure_thermal(thermal_materials, *, total_power, feedback=None, ...)`
+  attaches the conduction and feedback data. It takes named
+  `{material_name: ThermalMaterial}` and `{material_name: FeedbackSpec}`
+  mappings and returns the model.
+- `coupled_steady(device="auto", context_kwargs=None, **solve_kwargs)` solves
+  the self-consistent steady state (section 4).
+- `coupled_transient(t_end, dt, ...)` and `quasistatic_transient(t_end, dt, ...)`
+  run the coupled transients (section 7).
+- `coupling_context(**overrides)` returns the low-level `CouplingContext`
+  that these methods build.
+
+The [model API](model_api.md#thermal-coupling) shows the full calls, and
+`examples/diffusion_workflow.py` and `examples/custom_tri_reactor.py` run them.
+The rest of this document uses `CouplingContext` directly.
+
+The two entry points do not share all their defaults:
+
+| Setting | `CouplingContext` | `configure_thermal` |
+|---|---|---|
+| `thermal_bc` | `"adiabatic"` | `"adiabatic"` |
+| `thermal_mask_bc` (core edge) | `1e-3` W/(cm² K) | `"adiabatic"` |
+| `ambient_temperature` | 400 K | 300 K |
+| `eigen_kwargs` | `tol_k=1e-10`, `tol_source=1e-9` | `tol_k=1e-9`, `tol_source=1e-8` |
+| `warm_start` | `True` | `True` |
+| `device` | `"cpu"` | `"auto"` (in `coupled_steady`/`coupled_transient`) |
+
+The same problem can therefore give different results through the two paths
+unless these settings are passed explicitly. Unifying them to one
+default set is planned.
+
+---
+
 ## 1. The thermal model
 
 ```

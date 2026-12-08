@@ -8,10 +8,14 @@ results and older reports. The Python package is now `garnet`.
 The core solvers support:
 - Cartesian and cylindrical r-z grids, body-fitted triangular meshes, and
   extruded triangular prisms; unstructured meshes for diffusion.
-- Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3,
-  and SN reference solutions on triangular/prism meshes.
+- Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3.
+- SN transport on Cartesian, triangular/prism and 1-D spherical grids, hybrid
+  SN/diffusion, and SN transients.
 - Neutron kinetics, coupled thermal transients, and quasi-static acceleration.
-- SPH correction, including boundary discontinuity factors (hybrid SPH-DF), and cross-section readers for Griffin and FEMFFUSION data.
+- Frequency-domain neutron noise and first-order perturbation reactivity.
+- SPH correction, including boundary discontinuity factors (hybrid SPH-DF),
+  assembly discontinuity factors (ADF), pin-power reconstruction, and
+  cross-section readers for Griffin and FEMFFUSION data.
 
 ## Built for GPU
 
@@ -172,7 +176,7 @@ SPH data, moving control drums, and coupled calculations.
 
 **GARNET** code is AI generated. For that reason, there is greater emphasis on V&V and regression testing. Results of major test cases are examined with human eyes. 
 
-More than 1,500 tests cover analytic solutions, spatial and
+The test suite covers analytic solutions, spatial and
 temporal convergence, conservation, and published reactor benchmarks. The
 [V&V report](docs/verification_validation.md) maps each core feature to its
 tests, states the acceptance criteria, and records dated CPU results.

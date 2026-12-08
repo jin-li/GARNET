@@ -24,19 +24,19 @@ models with physical annular volumes.
 | Cartesian models | `Model` | 1-D, 2-D, or 3-D structured grids |
 | Cylindrical r-z models | `CylindricalModel` | Full body of revolution with annular cell volumes |
 | General meshes | `MeshModel` | Gmsh or assembled 2-D/3-D finite-volume meshes |
-| Criticality | `steady()` / `run()` | Diffusion; SP1/3/5/7 and SDP1/2/3 on the tri-grid |
+| Criticality | `steady()` | Diffusion; SP1/3/5/7 and SDP1/2/3 on every structured model (Cartesian, r-z, tri-grid); diffusion on unstructured meshes |
 | Importance | `steady(adjoint=True)` | Adjoint k-eigenvalue calculation |
 | Neutron kinetics | `transient()` | Multigroup diffusion with delayed-neutron families |
 | SPH hand-off | `with_materials()` | Cartesian, triangular and general-mesh models; full lists or partial name/index mappings |
 | Thermal feedback | `configure_thermal()` | Material conductivity, heat capacity, sinks, Doppler and density feedback |
-| Coupled calculations | `coupled_steady()`, `coupled_transient()`, `quasistatic_transient()` | Cartesian and triangular diffusion/conduction coupling |
+| Coupled calculations | `coupled_steady()`, `coupled_transient()`, `quasistatic_transient()` | Cartesian, r-z and triangular diffusion/conduction coupling |
 | Moving controls | `state_at(t)` | Cached same-shaped reactor states, including rotating drum frames |
 | CPU/GPU portability | `device="auto"` | NumPy CPU fallback or CuPy/CUDA GPU execution |
 
 Frequency-domain noise, discrete-ordinates transport, SPH-factor generation,
-and custom coupling adapters are available through the advanced solver
-interfaces. They are deliberately not hidden behind a single catch-all model
-method.
+and custom coupling adapters are available through the
+[low-level solvers](#low-level-solvers). They are deliberately not hidden
+behind a single catch-all model method.
 
 ## Which model builder should I use?
 
@@ -137,7 +137,7 @@ For a variation on an existing material, use
 `hot_fuel = fuel.replace(sigma_a=fuel.sigma_a * 1.01)`. This validates and copies
 the constants while retaining scattering, spectra and energy-release data.
 `core.with_materials({"fuel": hot_fuel})` returns a separate model on the same
-geometry. All three model types support this partial name/index mapping as well
+geometry. `Model`, `CylindricalModel`, `MeshModel` and `TriReactor` support this partial name/index mapping as well
 as a complete ordered list.
 
 ## 2. Build a 2-D or 3-D tri-grid reactor
@@ -185,7 +185,7 @@ The main geometry operations are:
 | `add_axial_region(material, z=(lo, hi), replace=...)` | Override selected layers |
 | `set_drum(...)` | Add a rotating annular absorber arc |
 | `build_mesh(levels=...)` | 2-D unstructured mesh with the drum band refined `4**levels` times (`TriMeshProblem`) |
-| `build(name=...)` | Rasterize once and return a reusable reactor (`samples` is ignored) |
+| `build(name=...)` | Rasterize once and return a reusable reactor |
 
 Each hex contains `6 × refine²` triangles. Increase `refine` until important
 integral results and control worths are insensitive to further refinement.
@@ -214,7 +214,7 @@ lattice.set_drum(
     angle_deg=180.0,
 )
 lattice.set_drum_angle((0, 2), 90.0)
-drum_state = lattice.build(samples=8)
+drum_state = lattice.build()
 ```
 
 An angle of 0° points the absorber toward the core centre, taken as the lattice
@@ -258,7 +258,7 @@ sp3 = core.steady(method="sp3", device="gpu")
 ```
 
 On a `TriReactor`, `method` can be `diffusion`, `sp1`, `sp3`, `sp5`, `sp7`,
-`sdp1`, `sdp2`, or `sdp3`. `run` is an alias for `steady`.
+`sdp1`, `sdp2`, or `sdp3`. `run()` is deprecated; use `steady()`.
 
 The adjoint uses plain power iteration, and its tolerances are scaled by
 `1 − ρ̂` (the estimated dominance ratio) so that they bound the error rather
@@ -838,7 +838,7 @@ box = (
     .add_box(fuel, x=(20, 100), y=(20, 100), z=(20, 180))
     .set_boundary("vacuum")
 )
-result = box.steady(method="diffusion", device="auto")  # run() also works
+result = box.steady(method="diffusion", device="auto")
 print(result)
 q = result.power_density(total_power=2e6)  # W/cm³; integrates to 2 MW
 print((q * result.cell_volumes).sum())
@@ -882,7 +882,7 @@ mesh_model = (
     .assign(absorber, where=lambda centre: centre[2] > 180.0)
     .set_boundary("vacuum")
 )
-mesh_solution = mesh_model.run(device="auto")
+mesh_solution = mesh_model.steady(device="auto")
 ```
 
 `MeshModel` reads Gmsh MSH 2.x ASCII files; export MSH 4 or binary meshes with
@@ -891,6 +891,26 @@ locally refined meshes. Both are described in the
 [model reference](model_api.md#meshmodel--unstructured).
 `MeshModel` currently provides steady diffusion. Use `Model` or `TriReactor` for the
 complete SPN/SDPN, transient, and coupled workflow.
+
+## Low-level solvers
+
+The following interfaces have no model-level entry yet. The solvers take a
+grid, a material list and a material map directly; a built model exposes these
+as `grid`, `materials` and `material_map`.
+
+| Interface | What it does | Example or reference |
+|---|---|---|
+| `NoiseSolver` | Frequency-domain neutron noise (first-order response to a perturbation) | [noise_transfer_function.py](../examples/noise_transfer_function.py), [noise_hpmr_localization.py](../examples/noise_hpmr_localization.py) |
+| `garnet.perturbation.first_order_reactivity` | First-order perturbation reactivity from forward and adjoint fluxes | [noise_transfer_function.py](../examples/noise_transfer_function.py) |
+| `garnet.adf` | Assembly discontinuity factors (ADF) | [adf_slab_reference.py](../examples/adf_slab_reference.py) ([notes](adf_slab_reference.md)), [c5g7_colorset_adf.py](../examples/c5g7_colorset_adf.py) ([notes](c5g7_colorset_adf.md)), [bernal_adf_benchmark.py](../examples/bernal_adf_benchmark.py) ([notes](bernal_adf_benchmark.md)) |
+| `SNTransportSolver`, `TriSNTransportSolver` | Discrete-ordinates (S_N) transport on Cartesian, triangular and prism grids | [sn_dsa_benchmark.py](../examples/sn_dsa_benchmark.py), [hpmr_tri_sn.py](../examples/hpmr_tri_sn.py), [hpmr_3d_sn.py](../examples/hpmr_3d_sn.py) |
+| `garnet.sphere_sn.SphereSNSolver` | 1-D spherical S_N | [Godiva study](godiva_sn_replication_plan.md) |
+| `HybridSNDiffusionSolver`, `HybridTriSNDiffusionSolver` | Hybrid S_N/diffusion: S_N in a sub-region, diffusion elsewhere | [hybrid_sn_hpmr.py](../examples/hybrid_sn_hpmr.py), [hybrid_tri_sn_hpmr.py](../examples/hybrid_tri_sn_hpmr.py) ([design](hybrid_tri_sn_design.md)) |
+| `TransientSNSolver` | S_N transients | [transient_sn_pk_benchmark.py](../examples/transient_sn_pk_benchmark.py) |
+| `TransientSPNSolver`, `TransientSDPNSolver` | SPN and SDPN transients | [sdpn_brantley_larsen_transient.py](../examples/sdpn_brantley_larsen_transient.py) |
+| `HexDiffusionEigenSolver` | Diffusion on a hexagonal-cell grid (`HexGrid`) | No example; see [the hex lattice tests](../tests/verification/test_hex_lattice.py) |
+| `garnet.griffin_xs.read_velocity`, `read_kinetics` | Group speeds and delayed-neutron data from a Griffin ISOXML library | No example; see [griffin_xs.py](../garnet/griffin_xs.py) |
+| `garnet.pin_power.reconstruct_pin_powers` | Pin-power reconstruction on hex-lattice cores | [Model reference](model_api.md#hexlattice--trireactor) |
 
 ## Accuracy and validation checklist
 
@@ -943,9 +963,16 @@ HexLattice(pitch, refine)
   .extrude(height, nz, boundary=...)
   .add_axial_region(material, z, replace=...)
   .set_kinetics(...)
-  .build(samples=8, name=...) -> TriReactor
+  .build(name=...) -> TriReactor
+  .steady(...) -> ReactorResult          # shorthand for build().steady(...)
+  .drum_specs() -> list[dict]
+  .build_mesh(levels=..., band_margin=..., absorber=...) -> TriMeshProblem   # 2-D only
+
+hex_ring(radius) / hex_disk(radius) -> list[(R, C)]
 
 TriReactor
+  .shape / .is_3d / .raster
+  .set_boundary(spec, z=...) -> TriReactor
   .steady(method=..., device=..., adjoint=...) -> ReactorResult
   .transient(t_end, dt, materials_at=... | state_at=...)
   .with_materials(corrected_materials) -> TriReactor
@@ -956,7 +983,8 @@ TriReactor
 
 Model(size, cells)
   .fill(...) / .add_box(...) / .set_boundary(...) / .set_kinetics(...)
-  .steady(...) / .run(...) / .transient(...)
+  .boundary_conditions
+  .steady(...) / .transient(...)
   .with_materials(list_or_mapping) -> Model
   .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(...)
   .quasistatic_transient(...)
@@ -971,13 +999,13 @@ Model.from_grid(grid, materials, material_map, bc=..., kinetics=...)
 
 MeshModel(mesh)
   .fill(...) / .assign(...) / .add_box(...) / .set_boundary(...)
-  .steady(...) / .run(...) / .with_materials(list_or_mapping)
+  .steady(...) / .with_materials(list_or_mapping)
 
 ReactorResult
-  .power_density(total_power=...) / .cell_volumes / .material_summary / .raw
+  .model / .power_density(total_power=...) / .cell_volumes / .material_summary / .raw
 
 TransientModelResult
-  .steady / .times / .power / .power_at(times) / .step_widths / .raw
+  .model / .steady / .times / .power / .power_at(times) / .step_widths / .raw
 ```
 
 When the public objects do not expose a research-specific option,

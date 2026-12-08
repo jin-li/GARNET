@@ -36,7 +36,7 @@ def test_common_transient_result_and_accepted_step_observer(build):
         on_step=lambda t, flux, p: steps.append((t, np.asarray(flux).copy(), float(p))))
     assert isinstance(result, TransientModelResult)
     assert isinstance(result.steady, ReactorResult)
-    assert result.model is result.reactor is core
+    assert result.model is core
     assert result.raw.time_orders == result.time_orders == [1, 2, 3]
     assert result.n_steps == len(steps) == 3
     np.testing.assert_allclose(result.step_widths, 0.02, atol=1e-16)

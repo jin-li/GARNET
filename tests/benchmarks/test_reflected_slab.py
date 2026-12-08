@@ -49,7 +49,7 @@ def test_model_api_matches_analytic_and_low_level():
     k_model = (garnet.Model(size=(a + b,), cells=(90,))
                .fill(SLAB_CORE).add_box(SLAB_REFLECTOR, x=(a, a + b))
                .set_boundary(x=("reflective", "zero-flux"))
-               .run(**TIGHT).k_eff)
+               .steady(**TIGHT).k_eff)
     p = build_reflected_slab(cells=90)
     k_low = DiffusionEigenSolver(p.grid, p.materials, material_map=p.material_map,
                                  bc=p.bc, device="cpu").solve(**TIGHT).k_eff

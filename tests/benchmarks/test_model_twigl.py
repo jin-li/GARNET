@@ -44,8 +44,8 @@ def test_twigl_static_eigenvalue_matches_literature():
     # i.e. not yet a clean second-order rate, and the last step is limited by
     # the reference's own rounding (-0.9 pcm error vs +-0.5 pcm). Checked here:
     # h = 1 cm within 10 pcm, and closer than h = 4 cm.
-    k_coarse = _twigl(2)[0].run(tol_k=1e-9, tol_source=1e-8).k_eff
-    k_fine = _twigl(8)[0].run(tol_k=1e-9, tol_source=1e-8).k_eff
+    k_coarse = _twigl(2)[0].steady(tol_k=1e-9, tol_source=1e-8).k_eff
+    k_fine = _twigl(8)[0].steady(tol_k=1e-9, tol_source=1e-8).k_eff
     assert k_fine == pytest.approx(0.91321, abs=1e-4)     # within 10 pcm at 1 cm cells
     assert abs(k_fine - 0.91321) < abs(k_coarse - 0.91321)  # refining approaches the reference
 

@@ -46,7 +46,7 @@ model = (
 )
 
 # --- static eigenvalue -------------------------------------------------------
-k = model.run(device=device, tol_k=1e-8, tol_source=1e-7).k_eff
+k = model.steady(device=device, tol_k=1e-8, tol_source=1e-7).k_eff
 print(f"TWIGL static k_eff : {k:.5f}   (published 0.91321, {(k - 0.91321) * 1e5:+.0f} pcm)\n")
 
 # --- transient ---------------------------------------------------------------

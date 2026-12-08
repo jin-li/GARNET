@@ -49,9 +49,9 @@ def test_hex_coordinate_helpers_and_reusable_build():
 
     # HexLattice.run remains exactly the convenience shorthand over build/run.
     built = reactor.steady(**TOL)
-    shortcut = lattice.run(**TOL)
+    shortcut = lattice.steady(**TOL)
     assert built.k_eff == pytest.approx(shortcut.k_eff, abs=1e-12)
-    assert built.reactor is reactor
+    assert built.model is reactor
     assert built.raw.flux_numpy.shape == built.flux.shape
 
 
@@ -80,7 +80,7 @@ def test_tri_reactor_neutron_transient_and_material_replacement():
     reactor = seven_site_lattice(refine=1).set_kinetics(KINETICS).build()
     result = reactor.transient(t_end=0.10, dt=0.05)
     np.testing.assert_allclose(result.power, 1.0, atol=2e-6)
-    assert result.reactor is reactor
+    assert result.model is reactor
 
     replacement = Material(
         name=FUEL.name, diffusion=FUEL.diffusion,

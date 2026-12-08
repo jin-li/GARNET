@@ -6,7 +6,9 @@ cases and return a :class:`ReactorResult` that prints a transparent report
 (k_eff, reactivity, where the neutrons go, flux peaking, per-material power):
 
 * :class:`Model`       -- a rectangular Cartesian core, painted with boxes in cm
-                          (diffusion or SP3; 1-D / 2-D / 3-D; forward or adjoint).
+                          (diffusion, SP1-SP7 or SDP1-SDP3; 1-D / 2-D / 3-D;
+                          forward or adjoint).
+* :class:`CylindricalModel` -- the same on an r-z grid.
 * :class:`MeshModel`   -- an arbitrary unstructured mesh (a Gmsh file or an
                           assembled :class:`~garnet.Mesh`), 2-D or 3-D, materials
                           assigned by physical region or mesh tag.
@@ -23,7 +25,10 @@ Example -- a reflected Cartesian core::
     import garnet
     m = garnet.Model(size=(120, 120), cells=(60, 60))     # 2-D, cm
     m.fill(reflector).add_box(fuel, x=(30, 90), y=(30, 90)).set_boundary("vacuum")
-    print(m.run())
+    print(m.steady())
+
+Every model class solves with ``steady(method, device, adjoint, tol_k,
+tol_source, *, solver_kwargs)``; ``run()`` is the deprecated spelling.
 """
 
 from __future__ import annotations
@@ -64,15 +69,43 @@ _TRI = {"diffusion": TriDiffusionEigenSolver, "sp1": TriSP1EigenSolver,
         "sp7": TriSP7EigenSolver, "sdp1": TriSDP1EigenSolver,
         "sdp2": TriSDP2EigenSolver, "sdp3": TriSDP3EigenSolver}
 _AXES = ("x", "y", "z")
+_DEVICE_NAMES = ("auto", "cpu", "gpu", "cuda")
+
+
+def _deprecated(old, new, stacklevel=3):
+    """Warn that ``old`` is a deprecated spelling of ``new`` (removed later)."""
+    warnings.warn(f"{old} is deprecated; use {new}", DeprecationWarning,
+                  stacklevel=stacklevel)
+
+
+def _check_keywords(kwargs, func, where):
+    """Reject keywords ``func`` does not take before any solver is built (a
+    misspelt option used to fail only inside the solve)."""
+    import inspect
+    params = inspect.signature(func).parameters
+    allowed = {n for n in params if n not in ("self", "t_end", "dt") and not n.startswith("_")}
+    unknown = sorted(set(kwargs) - allowed)
+    if unknown:
+        raise TypeError(f"{where} got unexpected keyword argument(s) {unknown}; "
+                        f"accepted: {sorted(allowed)}")
+
+
+def _scalar_face_bc(spec, owner):
+    """Validate a single boundary name or albedo (the lattice/mesh edge law)."""
+    if np.ndim(spec) != 0:
+        raise ValueError(f"{owner} boundary must be a single face name or albedo")
+    try:
+        a = face_alpha(normalize_bc(spec)[0][0])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {owner} boundary {spec!r}: {exc}") from None
+    if math.isnan(a):
+        raise ValueError(f"{owner} boundary albedo cannot be NaN")
+    return a
 
 
 def _albedo(spec) -> float:
     """Robin coefficient for a boundary name/albedo (zero-flux -> a large finite alpha)."""
-    if np.ndim(spec) != 0:
-        raise ValueError("MeshModel boundary must be a single face name or albedo")
-    a = face_alpha(normalize_bc(spec)[0][0])
-    if math.isnan(a):
-        raise ValueError("boundary albedo cannot be NaN")
+    a = _scalar_face_bc(spec, "MeshModel")
     return 1e8 if a == float("inf") else float(a)
 
 
@@ -160,7 +193,10 @@ class ReactorResult:
                  cell_volume=1.0, active=None, geometry_line="", boundary_line="",
                  adjoint=False, absorption_correction=0.0,
                  mix_material=None, mix_weight=None, grid=None,
-                 boundary_conditions=None):
+                 boundary_conditions=None, model=None):
+        # the model object that produced this result (Model, CylindricalModel,
+        # MeshModel or TriReactor)
+        self.model = model
         self.k_eff = float(k_eff)
         self.reactivity_pcm = (1.0 - 1.0 / self.k_eff) * 1e5
         self.converged = bool(converged)
@@ -269,6 +305,12 @@ class ReactorResult:
     def __str__(self):
         return self.summary()
 
+    @property
+    def reactor(self):
+        """Deprecated spelling of :attr:`model`."""
+        _deprecated("result.reactor", "result.model")
+        return self.model
+
     def __repr__(self):
         s = "converged" if self.converged else "NOT CONVERGED"
         tag = "adjoint " if self.adjoint else ""
@@ -280,7 +322,6 @@ class ModelResult(ReactorResult):
     """:class:`ReactorResult` for a structured :class:`Model` (keeps ``.model``)."""
 
     def __init__(self, model, result, method, adjoint=False, *, problem=None):
-        self.model = model
         self.raw = result
         materials, material_map, mix, weight = (
             (model.materials, model._map, None, None) if problem is None else problem)
@@ -297,7 +338,8 @@ class ModelResult(ReactorResult):
             cell_material=material_map, cell_volume=model.grid.cell_volumes, adjoint=adjoint,
             mix_material=mix, mix_weight=weight,
             grid=model.grid, boundary_conditions=(normalize_bc(model._full_bc()), None),
-            geometry_line=model._geometry_line(), boundary_line=model._boundary_line())
+            geometry_line=model._geometry_line(), boundary_line=model._boundary_line(),
+            model=model)
 
 
 _SPARK = " ▁▂▃▄▅▆▇█"
@@ -312,9 +354,14 @@ class TransientModelResult:
     time and power arrays (:attr:`times`, :attr:`power`) are plain NumPy.
     """
 
+    @property
+    def reactor(self):
+        """Deprecated spelling of :attr:`model`."""
+        _deprecated("result.reactor", "result.model")
+        return self.model
+
     def __init__(self, model, tres, kinetics, *, steady_problem=None):
         self.model = model
-        self.reactor = model
         self.raw = tres
         self.kinetics = kinetics
         self.k0 = float(tres.k0)
@@ -529,6 +576,7 @@ class _CoupledModel:
         """
         from .tri import TriGroupOperator
 
+        _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
         kinetics_data = self.kinetics if kinetics is None else kinetics
         if kinetics_data is None:
@@ -752,7 +800,7 @@ class Model(_CoupledModel):
             its length sets the dimensionality. cells : cells per axis.
 
     Call :meth:`fill` (the background material), then any :meth:`add_box` /
-    :meth:`set_boundary`, then :meth:`run`. Methods return ``self`` for chaining.
+    :meth:`set_boundary`, then :meth:`steady`. Methods return ``self`` for chaining.
     """
 
     def __init__(self, size, cells):
@@ -934,6 +982,12 @@ class Model(_CoupledModel):
     def _full_bc(self):
         return tuple(self._bc[ax] if ax < self.ndim else "reflective" for ax in range(3))
 
+    @property
+    def boundary_conditions(self):
+        """The per-axis boundary specs ``(x, y, z)`` the solvers receive; axes
+        collapsed by a lower dimension are reflective."""
+        return self._full_bc()
+
     def _geometry_line(self):
         dims = " x ".join(f"{s:g}" for s in self.size) + " cm"
         cells = " x ".join(str(c) for c in self.cells)
@@ -949,14 +1003,15 @@ class Model(_CoupledModel):
             parts.append("collapsed axes reflective")
         return " | ".join(parts)
 
-    def run(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
-            tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-            **solve_kw) -> ModelResult:
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               **solve_kw) -> ModelResult:
         """Solve the k-eigenvalue problem and return a :class:`ModelResult`.
 
-        method : ``"diffusion"``, ``"sp3"``, or the simplified double-PN
-        approximations ``"sdp1"``/``"sdp2"``/``"sdp3"`` (equal-cost to
-        SP3/SP5/SP7, more accurate than SPN in strongly heterogeneous media).
+        method : ``"diffusion"``, ``"sp1"``/``"sp3"``/``"sp5"``/``"sp7"``, or the
+        simplified double-PN approximations ``"sdp1"``/``"sdp2"``/``"sdp3"``
+        (equal-cost to SP3/SP5/SP7, more accurate than SPN in strongly
+        heterogeneous media).
         device : ``"auto"``/``"cpu"``/``"gpu"``.
         adjoint : solve the adjoint (importance) problem instead of the forward one.
         solver_kwargs : constructor settings such as precond_degree or dtype;
@@ -967,6 +1022,7 @@ class Model(_CoupledModel):
         method = method.lower()
         if method not in _STRUCTURED:
             raise ValueError(f"method must be one of {sorted(_STRUCTURED)}, got {method!r}")
+        _check_keywords(solve_kw, _STRUCTURED[method].solve, "steady()")
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
@@ -982,7 +1038,10 @@ class Model(_CoupledModel):
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
         return out
 
-    steady = run
+    def run(self, *args, **kwargs) -> ModelResult:
+        """Deprecated spelling of :meth:`steady`."""
+        _deprecated(f"{type(self).__name__}.run()", f"{type(self).__name__}.steady()")
+        return self.steady(*args, **kwargs)
 
     def set_kinetics(self, velocities=None, beta=None, decay=None, chi_delayed=None,
                      *, kinetics=None) -> "Model":
@@ -1102,7 +1161,7 @@ class MeshModel:
 
     Assign with :meth:`fill` (all cells), then :meth:`assign` (by mesh tag or a
     boolean/callable selector) and :meth:`add_box` (by cell centroid), then
-    :meth:`set_boundary` and :meth:`run`. Solves with the matrix-free
+    :meth:`set_boundary` and :meth:`steady`. Solves with the matrix-free
     finite-volume diffusion solver on CPU or GPU.
     """
 
@@ -1194,9 +1253,27 @@ class MeshModel:
         return (f"{self.mesh.n_cells:,} cells, {len(self.mesh.faces):,} interior faces, "
                 f"volume {self.mesh.area.sum():.3g} cm^{self._dim}  [{self._dim}D unstructured]")
 
-    def run(self, device: str = "auto", tol_k: float = 1e-6, tol_source: float = 1e-5,
-            *, solver_kwargs=None, **solve_kw) -> ReactorResult:
-        """Solve on the unstructured mesh and return a :class:`ReactorResult`."""
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               **solve_kw) -> ReactorResult:
+        """Solve on the unstructured mesh and return a :class:`ReactorResult`.
+
+        Same signature as the other model classes; only ``method="diffusion"``
+        and the forward problem exist on unstructured meshes.
+        """
+        if isinstance(method, str) and method.lower() in _DEVICE_NAMES:
+            # the former MeshModel.steady/run took the device first
+            if device != "auto":
+                raise TypeError("MeshModel.steady takes the method first: "
+                                "steady(method, device=...)")
+            _deprecated("MeshModel.steady(device) with the device first",
+                        "MeshModel.steady(method, device=...)")
+            method, device = "diffusion", method
+        if method.lower() != "diffusion":
+            raise ValueError(f"MeshModel supports method='diffusion' only, got {method!r}")
+        if adjoint:
+            raise NotImplementedError("adjoint solves are not available through MeshModel")
+        _check_keywords(solve_kw, UnstructuredDiffusionSolver.solve, "steady()")
         if not self._materials:
             raise ValueError("empty model: call fill() first")
         groups = self._materials[0].n_groups
@@ -1216,7 +1293,12 @@ class MeshModel:
         out.raw = res
         return out
 
-    steady = run
+    def run(self, device: str = "auto", tol_k: float = 1e-6, tol_source: float = 1e-5,
+            *, solver_kwargs=None, **solve_kw) -> ReactorResult:
+        """Deprecated spelling of :meth:`steady` (it took the device first)."""
+        _deprecated("MeshModel.run()", "MeshModel.steady()")
+        return self.steady("diffusion", device, False, tol_k, tol_source,
+                           solver_kwargs=solver_kwargs, **solve_kw)
 
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1416,21 @@ class TriReactor(_CoupledModel):
     def is_3d(self):
         return len(self.shape) == 4
 
+    def set_boundary(self, spec=None, *, z=None) -> "TriReactor":
+        """Set the core-edge law (``mask_bc``: name or albedo) and, on prisms,
+        the z faces (``z``: one law or a (bottom, top) pair). Returns self."""
+        if spec is not None:
+            _scalar_face_bc(spec, "TriReactor core-edge")
+            self.mask_bc = spec
+        if z is not None:
+            if not self.is_3d:
+                raise ValueError("z faces exist only on a 3-D (prism) TriReactor")
+            normalize_bc(z)
+            radial = (tuple(self.bc[:2]) if isinstance(self.bc, (tuple, list))
+                      and len(self.bc) == 3 else (self.bc, self.bc))
+            self.bc = (*radial, z)
+        return self
+
     def _boundary_line(self):
         z_spec = (self.bc[2] if self.is_3d and isinstance(self.bc, (tuple, list))
                   and len(self.bc) == 3 else self.bc)
@@ -1360,7 +1457,7 @@ class TriReactor(_CoupledModel):
             geometry_line=self._geometry, boundary_line=self._boundary_line(),
             mix_material=mix, mix_weight=weight, grid=self.grid,
             boundary_conditions=(normalize_bc(self.bc), self.mask_bc))
-        out.reactor = self
+        out.model = self
         out.raw = result
         return out
 
@@ -1420,12 +1517,13 @@ class TriReactor(_CoupledModel):
         return out
 
     def steady(self, method="diffusion", device="auto", adjoint=False,
-               tol_k=1e-6, tol_source=1e-5, solver_kwargs=None,
+               tol_k=1e-6, tol_source=1e-5, *, solver_kwargs=None,
                **solve_kwargs) -> ReactorResult:
         """Solve a steady k-eigenvalue problem on this reusable geometry."""
         method = method.lower()
         if method not in _TRI:
             raise ValueError(f"method must be one of {sorted(_TRI)}, got {method!r}")
+        _check_keywords(solve_kwargs, _TRI[method].solve, "steady()")
         init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
                     mix_material=self.mix_material, mix_weight=self.mix_weight,
                     device=device)
@@ -1437,7 +1535,10 @@ class TriReactor(_CoupledModel):
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
         return out
 
-    run = steady
+    def run(self, *args, **kwargs) -> ReactorResult:
+        """Deprecated spelling of :meth:`steady`."""
+        _deprecated("TriReactor.run()", "TriReactor.steady()")
+        return self.steady(*args, **kwargs)
 
 
 
@@ -1583,7 +1684,8 @@ class HexLattice:
 
     Place assemblies with :meth:`set_site` (axial coordinates ``(R, C)``) or, for a
     control drum, :meth:`set_drum` (a hex with a rotatable absorber arc), set the
-    lattice-edge boundary, then :meth:`run` with diffusion or SP3 transport.
+    lattice-edge boundary, then :meth:`build` (or the :meth:`steady` shorthand);
+    every diffusion, SP_N and SDP_N method is available on the built reactor.
     """
 
     def __init__(self, pitch: float, refine: int = 4):
@@ -1705,22 +1807,29 @@ class HexLattice:
             raise ValueError("pass a Kinetics object or component arrays, not both")
         if not isinstance(kinetics, Kinetics):
             raise TypeError("kinetics must be a Kinetics object")
+        if self._sites:
+            # check the group count now rather than at build()
+            checked_kinetics(kinetics, next(iter(self._sites.values())).n_groups)
         self._kinetics = kinetics
         return self
 
     def set_boundary(self, spec) -> "HexLattice":
         """Set the boundary condition on the lattice edge (name or albedo)."""
+        _scalar_face_bc(spec, "HexLattice edge")
         self._bc = spec
         return self
 
-    def build(self, samples: int = 8, name="hex-lattice reactor") -> TriReactor:
+    def build(self, samples=None, name="hex-lattice reactor") -> TriReactor:
         """Rasterize once and return a reusable :class:`TriReactor`.
 
         The returned model exposes its grid/maps for inspection and supports
         steady, transient, thermal, and coupled calculations. Control-drum
-        absorber area fractions are computed exactly; ``samples`` is accepted
-        for compatibility and ignored.
+        absorber area fractions are computed exactly. ``samples`` has no effect
+        and is deprecated.
         """
+        if samples is not None:
+            _deprecated("HexLattice.build(samples=...)", "HexLattice.build() (samples has no effect)")
+        samples = 8
         if not self._sites:
             raise ValueError("place at least one assembly with set_site()")
         uniq, id_of = [], {}
@@ -1740,6 +1849,9 @@ class HexLattice:
         groups = uniq[0].n_groups
         if any(m.n_groups != groups for m in uniq):
             raise ValueError("all assemblies must have the same number of groups")
+        if any(m.name == "void" for m in uniq):
+            raise ValueError("the material name 'void' is reserved for the cells "
+                             "outside the lattice (material 0); rename the material")
         void = Material(name="void", diffusion=[1.0] * groups, sigma_a=[0.0] * groups,
                         nu_sigma_f=[0.0] * groups)
         materials = [void] + uniq
@@ -1862,10 +1974,18 @@ class HexLattice:
                                 band_margin=band_margin, absorber=absorber,
                                 refine=self.refine)
 
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               **solve_kw) -> ReactorResult:
+        """Shorthand for ``build().steady(...)``: one steady solve of the lattice."""
+        return self.build().steady(method, device, adjoint, tol_k, tol_source,
+                                   solver_kwargs=solver_kwargs, **solve_kw)
+
     def run(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
-            tol_k: float = 1e-6, tol_source: float = 1e-5, samples: int = 8,
+            tol_k: float = 1e-6, tol_source: float = 1e-5, samples=None,
             **solve_kw) -> ReactorResult:
-        """Backward-compatible shorthand for ``build(samples).steady(...)``."""
-        return self.build(samples=samples).steady(
-            method=method, device=device, adjoint=adjoint,
-            tol_k=tol_k, tol_source=tol_source, **solve_kw)
+        """Deprecated spelling of :meth:`steady`."""
+        _deprecated("HexLattice.run()", "HexLattice.steady()")
+        if samples is not None:
+            _deprecated("HexLattice.run(samples=...)", "HexLattice.steady() (samples has no effect)")
+        return self.steady(method, device, adjoint, tol_k, tol_source, **solve_kw)

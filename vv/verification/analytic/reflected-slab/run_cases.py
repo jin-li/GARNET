@@ -72,7 +72,7 @@ exact = dict(x=xf.tolist(), phi=(exf / np.sqrt(np.mean(exact_flux(np.linspace(0,
 with vv.Timer() as t:
     k_model = (garnet.Model(size=(A + B,), cells=(90,)).fill(SLAB_CORE)
                .add_box(SLAB_REFLECTOR, x=(A, A + B)).set_boundary(x=("reflective", "zero-flux"))
-               .run(**TIGHT).k_eff)
+               .steady(**TIGHT).k_eff)
 p = build_reflected_slab(cells=90)
 k_low = DiffusionEigenSolver(p.grid, p.materials, material_map=p.material_map, bc=p.bc,
                              device="cpu").solve(**TIGHT).k_eff

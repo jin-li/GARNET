@@ -169,7 +169,7 @@ blocks keep the per-moment term. The SDPN-family solvers (`sp5`, `sp7`,
 ### Running
 
 ```python
-result = model.steady(method="diffusion", device="auto")  # run() also works
+result = model.steady(method="diffusion", device="auto")
 print(result)                    # the human-readable report
 result.k_eff                     # float
 result.flux                      # (G, nx, ny, nz) NumPy array
@@ -182,7 +182,8 @@ result.leakage_fraction          # fraction of produced neutrons that leak out
 Tolerances default to `tol_k=1e-6`, `tol_source=1e-5`.
 
 Constructor options belong in `solver_kwargs`; iteration controls are ordinary
-solve keywords. The same split is available on all three steady model types:
+solve keywords. The same split is available on every model class (`Model`,
+`CylindricalModel`, `MeshModel`, `TriReactor`, and `HexLattice.steady`):
 
 ```python
 result = model.steady(
@@ -289,7 +290,7 @@ contributes to the chain reaction). It is the weighting function for
 perturbation theory and adjoint-weighted kinetics.
 
 ```python
-adj = model.run(adjoint=True)
+adj = model.steady(adjoint=True)
 adj.k_eff                        # equals the forward eigenvalue
 ```
 
@@ -360,10 +361,22 @@ same dimensions, physical size and boundaries. The `at=` escape hatch still
 takes a raw `t → (materials, material_map)` callback. Only one of these three
 callbacks may be supplied. `initial_steady=result` reuses a compatible public
 steady result (or the low-level solver result); it must describe the t=0 state.
-`solver_kwargs` exposes transient construction controls such as
-`precond_degree`, `precond_dtype`, `linear_solver`, and `on_step`. Time-integration
-controls such as `time_scheme`, `adaptive_bdf`, and `linsolve_kwargs` go directly
-to `transient`. Full low-level telemetry remains available as `result.raw`.
+
+`event_times=[...]` lists control-event times strictly inside `(0, t_end)`.
+Fixed steps are split at each event, adaptive steps are aligned to it, and the
+BDF history restarts there. It needs a BDF time scheme, and it cannot be
+combined with `bdf_restart_times`. At an event time `t_e`, `materials_at(t_e)`
+must still return the pre-event state. `on_step(t, flux, power)` is called
+after each accepted step; `flux` stays on the solver device. `precond_degree`,
+`precond_dtype` and `linear_solver` set the within-step linear solver. All of
+these are direct arguments of `transient`. Time-integration controls such as
+`time_scheme`, `adaptive_bdf`, `adaptive_ftm` (an experimental step-doubling
+controller for `ftm2` and `ftm-bdf2`) and `linsolve_kwargs` also go directly to
+`transient`. `adaptive_bdf` and `adaptive_ftm` select monolithic stepping
+unless `step_solver` is given. Other `TransientSolver` constructor settings,
+such as `xs_update_at`, go in `solver_kwargs`. A misspelt keyword raises
+`TypeError` before any solver is built. Full low-level telemetry remains
+available as `result.raw`.
 
 The report includes a power-vs-time sparkline:
 
@@ -432,7 +445,7 @@ mm = (
     .add_box(control, x=(40, 60), y=(40, 60))     # by centroid box
     .set_boundary("vacuum")                       # one albedo on all boundary faces
 )
-print(mm.run(device="auto"))
+print(mm.steady(device="auto"))
 ```
 
 `assign` takes either `tag=` (match the mesh's per-cell tag) or `where=` (a
@@ -440,7 +453,7 @@ boolean mask over cells, or a callable receiving each cell centroid). The report
 is volume-weighted, so material fractions and the balance are correct on
 non-uniform meshes. Ambiguous selectors, wrong mask shapes and assignments
 selecting no cells raise `ValueError`. Paths may be strings or `pathlib.Path`.
-`materials`, `material_map`, `with_materials`, `steady`/`run`, `solver_kwargs`,
+`materials`, `material_map`, `with_materials`, `steady`, `solver_kwargs`,
 and the result power/material edits follow the Cartesian API. `MeshModel` is
 steady diffusion-only; it has no mesh transient, adjoint or thermal-coupling
 front end.
@@ -469,7 +482,7 @@ it, and a non-planar surface mesh is refused.
 reusable `TriReactor`. This split matters for reactor design: the same validated
 mesh and material ordering can be used for diffusion/SPN/SDPN, kinetics,
 SPH-corrected material replacement, thermal coupling, and GPU coupled
-transients. `HexLattice.run()` remains a backward-compatible steady shorthand.
+transients. `HexLattice.steady()` is shorthand for `build().steady()`.
 
 Sites use axial hex coordinates `(R, C)`. Complete disks and rings do not need
 to be listed manually:
@@ -642,8 +655,7 @@ lat.set_drum((0, 3), body=beryllium, absorber=b4c,
 toward the lattice origin, the centre of site `(0, 0)`; centre the core there.
 Any number of drums may be placed and rotated independently. The absorber's
 per-triangle area fraction is computed exactly, so the mixed absorber area
-equals the analytic sector area at any `refine`; `build(samples=...)` is kept
-for compatibility and ignored. Axial regions painted over a drum site replace
+equals the analytic sector area at any `refine`. Axial regions painted over a drum site replace
 the absorber blend in those layers. The report's neutron balance accounts for the mixed
 absorber. This reproduces `garnet.benchmarks.build_hpmr2d`'s polar drum model
 exactly; see `examples/hpmr_hexlattice.py`, which builds the full HP-MR
@@ -818,7 +830,7 @@ model = (
     .set_kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])
 )
 
-print("static k_eff:", model.run(tol_k=1e-8, tol_source=1e-7).k_eff, " (published 0.91321)")
+print("static k_eff:", model.steady(tol_k=1e-8, tol_source=1e-7).k_eff, " (published 0.91321)")
 
 # Ramp transient: the central seed's thermal absorption falls over 0.2 s.
 def ramp(t):

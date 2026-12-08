@@ -262,8 +262,13 @@ Other inconsistencies:
 
 ### Design rules
 
-- **Additive only.** Every existing call, `solver_kwargs`, `result.raw`, and
-  the raw classes keep working.
+- **One way to do each thing (maintainer decision, 2026-12-07).** When a
+  canonical spelling lands, examples, tests and docs move to it in the same
+  change; the old spelling keeps working for now but emits a
+  `DeprecationWarning` naming the replacement ("X is deprecated; use Y"), and
+  is removed in a later cleanup. The test suite turns these warnings into
+  errors (pyproject `filterwarnings`), so no old spelling survives in the repo.
+  The raw solver classes are a separate, lower level and stay.
 - **New entry points wrap existing, verified solvers.** No new numerics in
   this plan. Each new entry gets an *equivalence test*: the high-level call
   equals the hand-built low-level call to round-off (k and flux).
@@ -271,9 +276,11 @@ Other inconsistencies:
   deliberately broken variant and the size of its failure in the test
   docstring before trusting it, as in test_mesh_transient.py.
 - **One vocabulary across classes:**
-  - `steady(method=…)` and `transient(method=…)`;
-  - `result.model` on every result;
-  - typed option objects that also accept plain dicts.
+  - `steady(method=…)` and `transient(method=…)` on every model class
+    (`run()` is deprecated);
+  - `result.model` on every result (`result.reactor` is deprecated);
+  - typed option objects (`SN`, `TimeControl`, ...) only: plain dicts are not
+    accepted where an options class exists.
 
 ### Target API sketch
 
@@ -505,18 +512,40 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 
 ### Backwards compatibility
 
-- **No removals.** Run, `solver_kwargs`, raw classes, `HpmrProblem` fields
-  and `TriMeshProblem` returns all stay.
-- **`MeshModel.run` positional `device`.** Deprecated with a warning for at
-  least one release, then a `TypeError`.
+- **Deprecate, then remove.** An old spelling (`run()`, `result.reactor`,
+  `MeshModel.steady(device)` with the device first, `build(samples=...)`,
+  later the plain-dict and loose-keyword forms that typed options replace)
+  warns with its replacement and is removed in a later cleanup.
 - **Stricter validation (P0) can break scripts that passed invalid input**
-  (bad lattice boundaries, misspelled transient kwargs). These failed later
-  anyway; list them in the changelog.
-- **Default behaviour is unchanged.** `transient()` defaults to
+  (bad lattice boundaries, misspelled solve keywords, a material named
+  "void"). These failed later anyway.
+- **Default numerical behaviour is unchanged.** `transient()` defaults to
   `method="diffusion"`, and `steady(method=…)` keeps its existing strings.
 - **`keep_solver` defaults to `False`,** so result memory is unchanged.
 
-## 4. Open questions for the maintainer
+## 4. Maintainer decisions (2026-12-07)
+
+1. **S_N entry point:** `steady(method="sn")`. Unsupported boundary
+   combinations raise; they are never remapped silently.
+2. **Solver handle:** results do not keep the solver by default;
+   `keep_solver=True` opts in.
+3. **Benchmark builders:** keep the dataclasses and add `.to_reactor()`.
+4. **MeshModel:** stays neutronics-only.
+5. **Coupling defaults:** one canonical set (which of the two is still to be
+   chosen with the test impact in view; until then coupling.md lists both).
+6. **Neutron-only IQS:** `transient(method=..., quasistatic=True)`; the shape
+   uses the chosen method's steady-state solve. No separate entry point.
+7. **Transient dispatch target:** skipped.
+8. **Option style:** typed option dataclasses only, no dicts.
+9. **Out of scope:** per-tag MeshModel boundaries and a `SphericalModel`.
+10. **2D/1D:** exposed through the model API as a method string
+    (`steady(method="sn-2d1d", transport=SN2D1D(...))`, proposed; no objection).
+11. **Old spellings:** deprecated, then removed (see the design rules).
+12. **Steady entry name:** `steady()` on every model class.
+
+P0 landed on 2026-12-07 (`tests/verification/test_model_api_consistency.py`).
+
+## Original open questions (answered above)
 
 1. **S_N entry point.** Should S_N be a `steady(method="sn")` string, or a
    separate `transport()` call? Its boundary laws differ: tri S_N has no
