@@ -1,0 +1,71 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:02:03",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "4"
+ },
+ "invariants": [
+  {
+   "name": "Cartesian diffusion, reflective: $k = k_\\infty$",
+   "value": 1.2689196148123543,
+   "ref": 1.2689196148146866,
+   "diff": 2.332356530132529e-12,
+   "tol": 1e-06,
+   "note": ""
+  },
+  {
+   "name": "Cartesian SP$_3$, reflective: $k = k_\\infty$",
+   "value": 1.2689196148226776,
+   "ref": 1.2689196148146866,
+   "diff": 7.990941242042027e-12,
+   "tol": 1e-06,
+   "note": ""
+  },
+  {
+   "name": "tri-z, all reflective: $k = k_\\infty$",
+   "value": 1.2689196148095037,
+   "ref": 1.2689196148146866,
+   "diff": 5.182965168160081e-12,
+   "tol": 1e-09,
+   "note": ""
+  },
+  {
+   "name": "r-z: axis bc is inert (reflective vs zero-flux at $r=0$)",
+   "value": 1.1049512835979256,
+   "ref": 1.1049512835979256,
+   "diff": 0.0,
+   "tol": 1e-12,
+   "note": ""
+  },
+  {
+   "name": "unstructured hexes, reflective: $k = k_\\infty$",
+   "value": 1.1666666666663532,
+   "ref": 1.166666666666667,
+   "diff": 3.1374902675906924e-13,
+   "tol": 1e-06,
+   "note": ""
+  },
+  {
+   "name": "unstructured hexes = structured Cartesian (2 groups, vacuum)",
+   "value": 1.0121283620194426,
+   "ref": 1.0121283622053519,
+   "diff": 1.8590928796413664e-10,
+   "tol": 1e-05,
+   "note": ""
+  },
+  {
+   "name": "VVER-440 extruded to tri-z (reflective z) = 2D",
+   "value": 1.0023816439429158,
+   "ref": 1.0023816439760893,
+   "diff": 3.317346397579968e-11,
+   "tol": 1e-07,
+   "note": ""
+  }
+ ]
+}

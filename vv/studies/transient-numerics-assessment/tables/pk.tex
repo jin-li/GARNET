@@ -1,0 +1,13 @@
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+window & width (s) & steps & backward Euler & lagged FTM \\
+\hline
+prompt jump and tail, 0--10 s & 0.02 & 500 & $4.20\times10^{-2}$ & $4.20\times10^{-2}$ \\
+ & 0.01 & 1000 & $2.42\times10^{-2}$ & $2.54\times10^{-2}$ \\
+ & 0.005 & 2000 & $1.32\times10^{-2}$ & $1.50\times10^{-2}$ \\
+ & 0.001 & 10000 & $2.83\times10^{-3}$ & $3.51\times10^{-3}$ \\
+tail only, 0.5--10 s, exact start & 0.1 & 95 & $5.99\times10^{-4}$ & $2.88\times10^{-11}$ \\
+ & 0.05 & 190 & $2.99\times10^{-4}$ & $1.06\times10^{-11}$ \\
+ & 0.02 & 475 & $1.20\times10^{-4}$ & $5.82\times10^{-12}$ \\
+\hline
+\end{tabular}

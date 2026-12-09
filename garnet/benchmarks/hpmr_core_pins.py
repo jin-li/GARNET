@@ -271,6 +271,234 @@ def build_hpmr2d_pins(refine: int = 16, drum_angle_deg=0.0,
     return problem, pins
 
 
-__all__ = ["PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
-           "build_hpmr2d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
-           "R_FUEL"]
+@dataclass
+class PinPowerReference:
+    """Committed per-pin reference of one drum state (see
+    :func:`hpmr_pin_power_reference`).
+
+    angle          : drum angle of all 12 drums (deg; 0 = arcs facing the
+                     core, 180 = out); NaN for a per-drum state.
+    k              : reference eigenvalue.
+    pin_power      : (1890,) fuel-compact powers, mean 1 over the fuel pins.
+    pin_xy         : (1890, 2) compact centres, raster frame (cm).
+    pin_assembly   : (1890,) index of the pin's site in ``HPMR_FUEL_SITES``.
+    assembly_power : (30,) fuel-hexagon powers, mean 1, ``HPMR_FUEL_SITES`` order.
+    provenance     : how, where and from which commit it was computed.
+    state          : "0", "180" or the label of a per-drum state ("asym1").
+    drum_angles    : (12,) per-drum angles (``HPMR_DRUM_SITES`` order).
+    absorption     : "library" or "net" (:func:`hpmr_pin_core_materials`).
+    method         : the reference solve (tools/hpmr_pin_reference.py methods).
+    pin_rate_g     : (1890, G) per-group compact rates kappa*Sigma_f*phi in the
+                     solve's units (float32 storage), net file only.
+    production     : total nu*Sigma_f*phi*V of the solve, same units.
+    zones          : net file only: the reference's assembly-zone data, dict
+                     names, fuel (zone mask), flux (Z, G), volume (Z,),
+                     materials (zone :class:`~garnet.materials.Material`
+                     list, out-scatter transport-corrected collapse),
+                     sph_factors (Z, G) and sph_node (see the file's
+                     provenance).
+    """
+
+    angle: float
+    k: float
+    pin_power: np.ndarray
+    pin_xy: np.ndarray
+    pin_assembly: np.ndarray
+    assembly_power: np.ndarray
+    provenance: str
+    state: str = ""
+    drum_angles: np.ndarray | None = None
+    absorption: str = "library"
+    method: str = "sn-p2:4:16"
+    pin_rate_g: np.ndarray | None = None
+    production: float | None = None
+    zones: dict | None = None
+
+
+_PIN_REFERENCE_FILES = {("sn", "library"): "hpmr_pin_power_sn_r16.npz",
+                        ("sn", "net"): "hpmr_pin_power_sn_r16_net.npz",
+                        ("diffusion", "library"): "hpmr_pin_power_diffusion_r16.npz"}
+
+# Per-drum states (HPMR_DRUM_SITES order). asym1: drum 1 inserted, drum 7 at
+# 90 deg, the other ten withdrawn -- no mirror or rotation symmetry of the core
+# survives, so a mirrored or inverted pin map cannot match it.
+HPMR_DRUM_STATES = {"asym1": (0.0, 180.0, 180.0, 180.0, 180.0, 180.0,
+                              90.0, 180.0, 180.0, 180.0, 180.0, 180.0)}
+
+
+def hpmr_pin_power_reference(state, absorption: str = "library",
+                             method: str = "sn") -> PinPowerReference:
+    """Pin-resolved per-pin powers of the 2-D HP-MR core.
+
+    state      : 0 (drums in) or 180 (drums out), or the label of a per-drum
+                 state of :data:`HPMR_DRUM_STATES` ("asym1").
+    absorption : "library" (default) or "net", see :func:`hpmr_pin_core_materials`.
+    method     : "sn" (default) or "diffusion".
+
+    Available (vendored in ``garnet/benchmarks/data``):
+
+    * ``sn``, ``library``, 0 and 180 (``hpmr_pin_power_sn_r16.npz``, 33 kB):
+      the reference of the 11-group pin-power reconstruction check
+      (tests/verification/test_hpmr_assembly_pin_power.py).
+      :func:`build_hpmr2d_pins` at refine 16 (``mixing="exact"``, every pin
+      layer at its exact area) with the LIBRARY absorption -- the convention
+      of ``hpmr_materials_builtin`` and ``build_hpmr_assembly2d``, i.e. of the
+      homogenized core it is compared with -- solved by anisotropic tri-S_N
+      (SCB, P2 scattering, 4 polar x 16 azimuthal angles) on a GH200 (Slurm
+      job 535031, 2026-12-04, with tools/hpmr_pin_power_reference.py).
+      k = 1.0147051 (0 deg) and 1.1053840 (180 deg), all-drum worth 8085 pcm.
+    * ``sn``, ``net``, 0 and 180 (``hpmr_pin_power_sn_r16_net.npz``): the
+      same core and solver with the NET absorption (job 535030, identical to
+      the SPH-audit references), k = 1.0159931 / 1.1126178, worth 8548 pcm;
+      also the per-group pin rates, the fission production, the reference's
+      assembly-zone constants and fluxes, and the fixed-k fuel-zone SPH
+      factors of a refine-4 node (tools/vendor_hpmr_pin_power_references.py), for
+      the per-group form-function workflow (Kumar et al. 2026).
+    * ``sn``, both absorptions, 22.5, 45 and "asym1": the same core and solver
+      (Slurm jobs 638296 library / 638295 net, 2026-12-07); library k =
+      1.0184730 / 1.0298441 / 1.0953030, net k = 1.0199104 / 1.0317603 /
+      1.1020788. The net file holds their per-group pin rates and production
+      too, but zone data and SPH factors only at 0 and 180 deg.
+    * ``diffusion``, ``library``, 0, 180 and "asym1"
+      (``hpmr_pin_power_diffusion_r16.npz``): the same pin-resolved core solved
+      by DIFFUSION with out-scatter transport-corrected data (``diffusion-tco``
+      of tools/hpmr_pin_reference.py, CPU) -- not a transport reference; kept
+      as the diffusion-vs-transport comparison of the asym1 checks.
+
+    Pin power is kappa*Sigma_f*phi integrated over each fuel compact's exact
+    footprint (radius ``R_FUEL``), normalized to mean 1 over the 1890 fuel
+    pins. Pins are ordered as the fuel pins of :func:`hpmr_pin_layout` --
+    assembly by assembly in ``HPMR_FUEL_SITES`` order, the fuel pins of
+    :func:`~garnet.benchmarks.hpmr_assembly.vtb_pin_lattice` within each --
+    which is also the order of ``reconstruct_pin_powers(...)[0][:, fuel]``
+    flattened.
+    """
+    import os
+
+    key = (method, absorption)
+    if key not in _PIN_REFERENCE_FILES:
+        raise ValueError(f"no pin-power reference for method={method!r}, "
+                         f"absorption={absorption!r}; available: {sorted(_PIN_REFERENCE_FILES)}")
+    label = state if isinstance(state, str) else f"{float(state):g}"
+    path = os.path.join(os.path.dirname(__file__), "data", _PIN_REFERENCE_FILES[key])
+    with np.load(path, allow_pickle=False) as d:
+        angles = d["angles"]
+        labels = ([str(x) for x in d["states"]] if "states" in d.files
+                  else [f"{a:g}" for a in angles])
+        if label not in labels:
+            raise ValueError(f"no {method} pin-power reference ({absorption} absorption) "
+                             f"for state {label}; available: {labels}")
+        i = labels.index(label)
+        angle = float(angles[i])
+        drums = (d["drum_angles"][i].copy() if "drum_angles" in d.files
+                 else np.full(12, angle))
+        zones = None
+        # zone data and SPH factors may cover only some states (zone_states)
+        zone_states = ([str(x) for x in d["zone_states"]] if "zone_states" in d.files
+                       else labels)
+        if "sph_factors" in d.files and label in zone_states:
+            from ..equivalence import zone_materials
+            j = zone_states.index(label)
+            # zone_<key> of garnet.equivalence.zone_material_arrays, per state
+            arrays = {name[5:]: d[name][j] for name in d.files
+                      if name.startswith("zone_") and name not in
+                      ("zone_names", "zone_fuel", "zone_flux", "zone_volume", "zone_states")}
+            zones = dict(names=tuple(str(x) for x in d["zone_names"]),
+                         fuel=d["zone_fuel"].astype(bool),
+                         flux=d["zone_flux"][j].copy(), volume=d["zone_volume"][j].copy(),
+                         materials=zone_materials(arrays),
+                         sph_factors=d["sph_factors"][j].copy(),
+                         sph_node=str(d["sph_node"]))
+        return PinPowerReference(
+            angle=angle, k=float(d["k"][i]), pin_power=d["pin_power"][i].copy(),
+            pin_xy=d["pin_xy"].copy(), pin_assembly=d["pin_assembly"].astype(np.int64),
+            assembly_power=d["assembly_power"][i].copy(), provenance=str(d["provenance"]),
+            state=label, drum_angles=drums, absorption=str(d["absorption"]),
+            method=str(d["method"]),
+            pin_rate_g=(d["pin_rate_g"][i].astype(float) if "pin_rate_g" in d.files else None),
+            production=(float(d["production"][i]) if "production" in d.files else None),
+            zones=zones)
+
+
+def hpmr_sphdf_table():
+    """The vendored SPH-DF table of the 2-D HP-MR in drum angle, as a
+    :class:`garnet.equivalence.SphDfTable` on its node
+    (:func:`garnet.benchmarks.hpmr.hpmr_sphdf_geometry`), and the node's zone
+    map it was generated on: ``(table, region_map, provenance)``.
+
+    Entries at 0, 45 and 180 deg (``hpmr_sphdf_tables_r16_net.npz``, float32):
+    zone constants of the net-absorption refine-16 S_N reference collapsed on
+    the 176 node zones, SPH factors ``mu``, boundary factors ``gamma`` on the
+    boundary zones ``bregs``, per-group pin form functions ``form`` (Kumar et
+    al. 2026 Eq. 4) of the 1890 fuel compacts, and the reference and node k.
+    Compare a node solve at another angle with
+    ``hpmr_pin_power_reference(angle, absorption="net")`` (22.5 and 45 deg).
+    """
+    import os
+
+    from ..equivalence import ZONE_KEYS, SphDfTable
+    from .hpmr import hpmr_sphdf_geometry
+
+    path = os.path.join(os.path.dirname(__file__), "data", "hpmr_sphdf_tables_r16_net.npz")
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"{path} is not vendored yet: generate the x86 CPU tables "
+            "(slurm/stage_and_submit_sphdf_cpu.sh), then run "
+            "tools/vendor_hpmr_pin_power_references.py sphdf <dir>")
+    entries = {}
+    with np.load(path, allow_pickle=False) as d:
+        names, bregs = d["names"], d["bregs"].astype(np.int64)
+        for a in d["angles"]:
+            pre = f"a{float(a):g}_"
+            e = {key: d[pre + key].astype(float) for key in ZONE_KEYS + ("mu", "gamma", "form")}
+            e.update(has_kf=d[pre + "has_kf"].astype(bool), names=names, bregs=bregs,
+                     k=float(d[pre + "k"]), k_ref=float(d[pre + "k_ref"]), converged=True)
+            entries[float(a)] = e
+        region_map, provenance = d["region_map"].astype(np.int64), str(d["provenance"])
+    return SphDfTable(entries, hpmr_sphdf_geometry()), region_map, provenance
+
+
+def build_hpmr3d_pins(refine: int = 8, nz: int = 20, drum_angle_deg=0.0, **kwargs):
+    """The pin-resolved core of :func:`build_hpmr2d_pins` extruded to 200 cm.
+
+    As in :func:`garnet.benchmarks.hpmr.build_hpmr3d`, the fueled length is
+    160 cm with 20 cm beryllium axial reflectors above and below: there every
+    cell of a fuel hex (pins, pin blends, the homogenized fuel slot) and the
+    central cell becomes ``be_reflector``; the radial Be ring and the drums,
+    B4C arc and its volume mixing included, run the full height. Vacuum on
+    both z faces. ``nz`` must be a multiple of 10 so that layer boundaries
+    fall on the core-reflector interfaces. Other keywords go to
+    :func:`build_hpmr2d_pins`. Returns (problem, pins).
+    """
+    from .hpmr import (AXIAL_REFLECTOR_HEIGHT, BE_REFLECTOR, CENTRAL, FUEL,
+                       TOTAL_HEIGHT)
+
+    if nz % 10 != 0:
+        raise ValueError("nz must be a multiple of 10 so layer boundaries "
+                         "align with the 20 cm axial reflectors")
+    p2d, pins = build_hpmr2d_pins(refine=refine, drum_angle_deg=drum_angle_deg,
+                                  **kwargs)
+
+    def extrude(a):
+        return None if a is None else np.repeat(np.asarray(a)[..., None], nz, axis=3)
+
+    mmap = extrude(p2d.material_map)
+    dz = TOTAL_HEIGHT / nz
+    zc = (np.arange(nz) + 0.5) * dz
+    refl = (zc < AXIAL_REFLECTOR_HEIGHT) | (zc > TOTAL_HEIGHT - AXIAL_REFLECTOR_HEIGHT)
+    fuel_hex = (mmap == FUEL) | (mmap == CENTRAL) | (mmap >= PIN_OFFSET)
+    mmap[fuel_hex & refl[None, None, None, :]] = BE_REFLECTOR
+    grid = TriGrid(shape=mmap.shape, side=p2d.grid.side, height=TOTAL_HEIGHT)
+    problem = HpmrProblem(grid=grid, materials=p2d.materials, material_map=mmap,
+                          active=mmap > 0, mask_bc="vacuum",
+                          bc=("reflective", "reflective", "vacuum"),
+                          kinetics=HPMR_KINETICS, drum_angle_deg=p2d.drum_angle_deg,
+                          mix_material=extrude(p2d.mix_material),
+                          mix_weight=extrude(p2d.mix_weight), raster=p2d.raster)
+    return problem, pins
+
+
+__all__ = ["HPMR_DRUM_STATES", "PIN_OFFSET", "PIN_CORE_MATERIAL_NAMES", "PinLayout",
+           "PinPowerReference",
+           "build_hpmr2d_pins", "build_hpmr3d_pins", "hpmr_pin_core_materials", "hpmr_pin_layout",
+           "hpmr_pin_power_reference", "hpmr_sphdf_table", "R_FUEL"]

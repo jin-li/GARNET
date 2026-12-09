@@ -1,0 +1,14 @@
+{\small
+\begin{tabular}{|l|l|r|r|r|r|r|r|}
+\hline
+mesh & solver & tol\_step & max $|\Delta P|/P$ & inners & $t$ (s) & ms/apply & max/min of 3 \\
+\hline
+$34\times34$ & BiCGStab & $1\times10^{-6}$ & $2.27\times10^{-4}$ & 4192 & 0.99 & 0.236 & 1.01 \\
+ & GMRES & $1\times10^{-6}$ & $3.06\times10^{-4}$ & 4196 & 1.35 & 0.322 & 1.03 \\
+ & BiCGStab & $1\times10^{-8}$ & $1.00\times10^{-6}$ & 10582 & 2.26 & 0.213 & 1.01 \\
+ & GMRES & $1\times10^{-8}$ & $1.36\times10^{-6}$ & 10993 & 3.26 & 0.297 & 1.01 \\
+$68\times68$ & BiCGStab & $1\times10^{-6}$ & $2.80\times10^{-4}$ & 5705 & 2.24 & 0.393 & 1.02 \\
+ & GMRES & $1\times10^{-6}$ & $3.80\times10^{-4}$ & 5261 & 3.16 & 0.601 & 1.04 \\
+\hline
+\end{tabular}
+}

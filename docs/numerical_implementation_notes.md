@@ -230,7 +230,7 @@ unknowns went from about 250 outers to 10. The fixed shift (δk = 0.3) solved
 adaptive one on every mesh, and moved `k` by at most 0.005 pcm. `"fixed"` is
 therefore the default. At default tolerances on r2/nz30 its iteration error is
 0.003 pcm and 1.8×10⁻⁷ in node power. See
-`benchmark-results/garnet-vs-femffusion/` (Table "HP-MR steady").
+`vv/verification/code-to-code/garnet-vs-femffusion/` (Table "HP-MR steady").
 
 The two-group cores were checked on the GH200 at the meshes that decide that
 report: Langenbuch r12 (4.0 million unknowns) and IAEA r24 (127 million).

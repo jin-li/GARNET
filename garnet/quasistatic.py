@@ -126,9 +126,11 @@ class QuasiStaticResult:
     counters: dict = field(default_factory=dict)
 
     def __repr__(self):
+        peak = np.asarray(self.peak_temperature, dtype=float)
+        temperature = (f", peak T {peak.max():.1f} K" if peak.size and np.isfinite(peak).all()
+                       else "")
         return (f"QuasiStaticResult(P/P0 {self.power.min():.4f} .. "
-                f"{self.power.max():.4f}, peak T "
-                f"{self.peak_temperature.max():.1f} K, {self.steps} steps in "
+                f"{self.power.max():.4f}{temperature}, {self.steps} steps in "
                 f"{self.seconds:.1f} s)")
 
 
@@ -604,6 +606,13 @@ def _coupled_quasistatic(
         iqs_max_iterations=4):
     """Shared fixed-shape, adiabatic, and IQS coupled implementation.
 
+    Without thermal physics (``ctx.thermal_materials``, ``ctx.feedback`` and
+    ``ctx.total_power`` all None) it is a standalone neutron transient: the
+    initial state is an eigen solve (``steady_kwargs`` are eigen-solve
+    options, ``initial_coupled`` its Result), there are no conduction windows
+    (``dt_thermal`` must be None) and the temperature fields of the result
+    are nan (``temperature`` None).
+
     An initial adjoint eigenvalue solve establishes the shape importance. At
     changed control or thermal-feedback states, the current operator is
     projected onto the anchor and the resulting point-kinetics amplitude
@@ -641,6 +650,18 @@ def _coupled_quasistatic(
 
     if ctx.kinetics is None:
         raise ValueError("coupled quasi-static transients require ctx.kinetics")
+    # Neutron-only when the context carries no thermal physics: the same
+    # amplitude/shape algorithm, no conduction windows and no feedback.
+    has_thermal = ctx.thermal_materials is not None
+    if has_thermal and (ctx.feedback is None or ctx.total_power is None):
+        raise ValueError("a coupled quasi-static transient needs ctx.feedback and "
+                         "ctx.total_power")
+    if not has_thermal and ctx.feedback is not None:
+        raise ValueError("ctx.feedback needs ctx.thermal_materials (no temperature "
+                         "to feed back)")
+    if not has_thermal and dt_thermal is not None:
+        raise ValueError("dt_thermal applies to coupled transients; this context has "
+                         "no thermal physics")
     steps = _step_count(float(t_end), float(dt))
     t_end, dt = float(t_end), float(dt)
     dt_thermal = float(dt if dt_thermal is None else dt_thermal)
@@ -718,21 +739,44 @@ def _coupled_quasistatic(
         raise ValueError("shape_kwargs cannot set "
                          + ", ".join(sorted(reserved)))
 
-    xp = ctx.thermal_solver().xp
+    if has_thermal:
+        xp = ctx.thermal_solver().xp
+    else:
+        from .backend import get_backend
+        xp = get_backend(ctx.device)
     profiler = _CoupledPhaseProfiler(xp, enabled=profile)
     counters = profiler.counters
+    initial_shape_state = None
     if initial_coupled is None:
-        with profiler.region("initial_coupled_solve"):
-            options = {"tol": 1e-8, "anderson_depth": 5}
-            options.update(steady_kwargs or {})
-            steady = CoupledSolver(ctx).solve(**options)
+        if has_thermal:
+            with profiler.region("initial_coupled_solve"):
+                options = {"tol": 1e-8, "anderson_depth": 5}
+                options.update(steady_kwargs or {})
+                steady = CoupledSolver(ctx).solve(**options)
+        else:
+            with profiler.region("initial_eigen_solve"):
+                spec_init = (ctx.materials, ctx.material_map, ctx.mix_material,
+                             ctx.mix_weight)
+                init_solver = ctx.solver_cls(
+                    ctx.grid, spec_init[0], spec_init[1], bc=ctx.bc, active=ctx.active,
+                    mask_bc=ctx.mask_bc, mix_material=spec_init[2],
+                    mix_weight=spec_init[3], device=ctx.device, dtype=ctx.dtype)
+                options = dict(ctx.eigen_kwargs)
+                options.update(steady_kwargs or {})
+                steady = init_solver.solve(**options)
+                initial_shape_state = init_solver.state
     else:
-        if not isinstance(initial_coupled, CoupledResult):
+        if has_thermal and not isinstance(initial_coupled, CoupledResult):
             raise TypeError("initial_coupled must be a CoupledResult")
+        if not has_thermal and not isinstance(initial_coupled, Result):
+            raise TypeError("without thermal physics initial_coupled must be the "
+                            "eigen-solver Result of the initial state")
         steady = initial_coupled
         counters["initial_state_reuses"] += 1
     if not steady.converged:
-        raise RuntimeError(f"coupled steady state did not converge: {steady}")
+        what = "coupled steady state" if has_thermal else "initial eigen solve"
+        raise RuntimeError(f"{what} did not converge: {steady}")
+    neutron_steady = steady.neutronics if has_thermal else steady
 
     synchronize(xp)
     initialization_start = time.perf_counter()
@@ -741,8 +785,11 @@ def _coupled_quasistatic(
                               ctx.mix_material, ctx.mix_weight)
     get_problem = problem_at or stationary
     spec0 = _unpack_problem(get_problem(0.0), ctx.mix_material, ctx.mix_weight)
-    temperature = xp.asarray(steady.temperature, dtype=ctx.dtype)
-    feedback_hook = ctx.feedback.hook(temperature)
+    if has_thermal:
+        temperature = xp.asarray(steady.temperature, dtype=ctx.dtype)
+        feedback_hook = ctx.feedback.hook(temperature)
+    else:
+        temperature = feedback_hook = None
 
     def build_solver(spec, hook):
         mats, mmap, mix_m, mix_w = spec
@@ -768,7 +815,7 @@ def _coupled_quasistatic(
     if not adjoint.converged:
         raise RuntimeError(f"initial adjoint solve did not converge: {adjoint}")
 
-    forward_flux = steady.neutronics.flux
+    forward_flux = neutron_steady.flux
     with profiler.region("reactivity_projection"):
         anchor_raw = project_effective_kinetics(
             anchor_solver, forward_flux, adjoint.flux, ctx.kinetics,
@@ -821,7 +868,7 @@ def _coupled_quasistatic(
         substeps = int(substeps)
         if substeps < 1:
             raise ValueError("corrector substeps must be positive")
-        start_result = copy.copy(steady.neutronics)
+        start_result = copy.copy(neutron_steady)
         start_result.k_eff = steady.k_eff
         start_result.flux = xp.asarray(start_flux, dtype=ctx.dtype)
 
@@ -871,8 +918,11 @@ def _coupled_quasistatic(
             device=ctx.device, dtype=ctx.dtype, time_step=width,
             precond_degree=thermal_precond_degree)
 
-    thermal = thermal_solver_for(dt_thermal)
-    volume = thermal.cell_volume
+    if has_thermal:
+        thermal = thermal_solver_for(dt_thermal)
+        volume = thermal.cell_volume
+    else:
+        thermal = volume = None
     fuel = _fuel_mask(ctx)
     fuel_dev = xp.asarray(fuel)
     active_dev = (None if ctx.active is None
@@ -882,6 +932,8 @@ def _coupled_quasistatic(
         from .blend import MaterialBlend
         from .power import fission_energy_xs
 
+        if not has_thermal:
+            return None                     # it only feeds the conduction source
         mats, mmap, mix_m, mix_w = spec
         table, _ = fission_energy_xs(mats)
         blend = MaterialBlend(
@@ -901,9 +953,12 @@ def _coupled_quasistatic(
     with profiler.region("power_shape"):
         unit_power_shape = normalized_power_shape(spec0, forward_flux)
 
-    steady_temperature = np.asarray(steady.temperature)
-    cached_peak = float(steady_temperature[fuel].max())
-    cached_mean = float(steady_temperature[fuel].mean())
+    if has_thermal:
+        steady_temperature = np.asarray(steady.temperature)
+        cached_peak = float(steady_temperature[fuel].max())
+        cached_mean = float(steady_temperature[fuel].mean())
+    else:
+        cached_peak = cached_mean = float("nan")
     times = np.arange(steps + 1, dtype=float) * dt
     powers = [amplitude]
     amplitudes = [amplitude]
@@ -916,7 +971,8 @@ def _coupled_quasistatic(
     shape_times = []
     shape_reasons = []
     shape_ks = [float(steady.k_eff)]
-    shape_state = getattr(ctx, "_state", None)
+    shape_state = (getattr(ctx, "_state", None) if has_thermal
+                   else initial_shape_state)
     adjoint_state = anchor_solver.state
     shape_updates = 0
     residual_times = []
@@ -1092,9 +1148,9 @@ def _coupled_quasistatic(
                     replay["q0"] * replay["T0"]
                     / ((1.0 - weight) * replay["T0"]
                        + weight * replay["T1"]))
-                edit_shape = (replay["U1"] if n == replay["n_end"]
-                              else (1.0 - weight) * unit_power_shape
-                              + weight * replay["U1"])
+                edit_shape = ((replay["U1"] if n == replay["n_end"]
+                               else (1.0 - weight) * unit_power_shape
+                               + weight * replay["U1"]) if has_thermal else None)
 
             forward_flux_before_step = forward_flux
             amplitude_before = amplitude
@@ -1170,14 +1226,15 @@ def _coupled_quasistatic(
             power_shape_factors.append(power_shape_factor)
             rhos.append(parameters.rho)
             edit_power = physical_power
-            with profiler.region("power_edit"):
-                weighted_shape = physical_power * edit_shape
-                power_accum = (weighted_shape if power_accum is None
-                               else power_accum + weighted_shape)
-            window_steps += 1
+            if has_thermal:
+                with profiler.region("power_edit"):
+                    weighted_shape = physical_power * edit_shape
+                    power_accum = (weighted_shape if power_accum is None
+                                   else power_accum + weighted_shape)
+                window_steps += 1
 
             final_window = n == steps
-            if window_steps == every or final_window:
+            if has_thermal and (window_steps == every or final_window):
                 width = window_steps * dt
                 stepper = (thermal if window_steps == every
                            else thermal_solver_for(width))
@@ -1603,9 +1660,12 @@ def _coupled_quasistatic(
 
     synchronize(xp)
     seconds = time.perf_counter() - march_start
-    with profiler.region("result_transfer"):
-        final_temperature = asnumpy(temperature)
-    counters["result_transfers"] += 1
+    if has_thermal:
+        with profiler.region("result_transfer"):
+            final_temperature = asnumpy(temperature)
+        counters["result_transfers"] += 1
+    else:
+        final_temperature = None
     counters["shape_updates"] = shape_updates
     for name in ("forward_shape_solves", "iqs_shape_solves",
                  "full_diffusion_fallbacks", "residual_evaluations",

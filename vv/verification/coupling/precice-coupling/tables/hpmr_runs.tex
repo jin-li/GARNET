@@ -1,0 +1,18 @@
+{\small
+\begin{tabular}{|l|r|r|r|}
+\hline
+ & 2-D, constant 0.5 & 2-D, IQN-ILS & 3-D ($n_z=10$), constant 0.5 \\
+\hline
+coupling iterations (neutronics / thermal / preCICE) & 33 / 33 / 33 & 6 / 6 / 6 & 33 / 33 / 33 \\
+final preCICE rel. residual, $T$ & $7.6\times10^{-11}$ & $6.3\times10^{-16}$ & $8.3\times10^{-11}$ \\
+final preCICE rel. residual, $q$ & $2.0\times10^{-13}$ & $3.7\times10^{-14}$ & $3.1\times10^{-11}$ \\
+final $k_{\rm eff}$ & 1.028352675739 & 1.028352675739 & 1.017153662452 \\
+final $T_{\max}$ (K, thermal side) & 819.657571633 & 819.657571633 & 831.982907884 \\
+power written = read (strings) & 33/33 iterations & 6/6 iterations & 33/33 iterations \\
+max energy-balance residual & $2.6\times10^{-13}$ & $2.6\times10^{-13}$ & $1.0\times10^{-12}$ \\
+thermal source, \code{source\_watts} (W) & 12500 & 12500 & 2000000 \\
+eigen outer its / CG its per step & 21 / 87 & 21 / 87 & 32 / 119 \\
+neutronics step (s, median) & 0.06 & 0.06 & 0.51 \\
+\hline
+\end{tabular}
+}

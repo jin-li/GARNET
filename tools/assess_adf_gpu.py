@@ -1,4 +1,4 @@
-"""GPU assessment of Cartesian ADF diffusion on the provisional Bernal case.
+"""GPU assessment of Cartesian ADF diffusion on the Bernal case (paper map).
 
     PYTHONPATH=. python tools/assess_adf_gpu.py bernal --refinements 1 2 4 6 8 \
         --devices gpu cpu --repeats 3 --output bernal-gpu.json
@@ -34,7 +34,7 @@ import time
 
 import numpy as np
 
-from examples.bernal_adf_benchmark import TABLE, VALKIN, provisional_map, run
+from examples.bernal_adf_benchmark import TABLE, VALKIN, paper_map, run
 from garnet.profiling import nvtx_range
 
 CONFIGS = {
@@ -104,7 +104,7 @@ def print_row(r):
 
 
 def bernal(args):
-    base = provisional_map()
+    base = paper_map()
     rows = []
     for refinement in args.refinements:
         for device in args.devices:
@@ -153,7 +153,7 @@ def random_node_factors(seed, max_ratio):
 
 
 def contrast(args):
-    base = provisional_map()
+    base = paper_map()
     variants = [(f"table^{e:g}", dict(factor_exponent=e)) for e in args.exponents]
     variants += [(f"random<= {args.random_ratio:g} seed {seed}",
                   dict(node_factors=random_node_factors(seed, args.random_ratio)))
@@ -209,7 +209,7 @@ def main():
     args = parser.parse_args()
     result = dict(mode=args.mode, arguments={k: v for k, v in vars(args).items()},
                   environment=environment(), reference_k_valkin=VALKIN,
-                  notes="provisional Bernal map; best-of-N solve time; tolerances "
+                  notes="Bernal paper map (checked 2026-12-07); best-of-N solve time; tolerances "
                         "tol_k=1e-9, tol_source=1e-8, inner_rtol_floor=1e-11")
     result.update(bernal(args) if args.mode == "bernal" else contrast(args))
     if args.output:

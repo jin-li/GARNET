@@ -469,7 +469,7 @@ def test_region_average_uses_the_supplied_cell_volumes_on_rz():
     # average with unit volumes overweights the axis cells, which SPH would
     # read as a factor (r-z single region: ratio 1.38).
     model, region = _rz_three_region_problem()
-    res = model.run(device="cpu", tol_k=1e-10, tol_source=1e-9)
+    res = model.steady(device="cpu", tol_k=1e-10, tol_source=1e-9)
     volumes = model.grid.cell_volumes
     _, rflux, _ = flux_weighted_homogenize(res.flux_numpy, model.materials,
                                            region, region, cell_volume=volumes)
@@ -486,13 +486,13 @@ def test_rz_sph_with_consistent_volumes_leaves_exact_regions_unchanged():
     from garnet import DiffusionEigenSolver as Solver
 
     model, region = _rz_three_region_problem()
-    res = model.run(device="cpu", tol_k=1e-11, tol_source=1e-10)
+    res = model.steady(device="cpu", tol_k=1e-11, tol_source=1e-10)
     volumes = model.grid.cell_volumes
     hmats, rflux, rvol = flux_weighted_homogenize(res.flux_numpy, model.materials,
                                                   region, region, cell_volume=volumes)
 
     def coarse_solve(materials):
-        r = Solver(model.grid, materials, material_map=region, bc=model._full_bc(),
+        r = Solver(model.grid, materials, material_map=region, bc=model.boundary_conditions,
                    device="cpu").solve(tol_k=1e-11, tol_source=1e-10)
         return region_average(r.flux_numpy, region, cell_volume=volumes), r.k_eff
 

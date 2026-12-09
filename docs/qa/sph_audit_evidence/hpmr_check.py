@@ -1,7 +1,7 @@
 """HP-MR 2D (drums inserted, raster absorber, refine 4): SPH from a TriSP3
 reference with D_SCALING = 'inverse' (garnet default) and 'direct' (literature),
 plus the gauge test and the region reaction-rate self-consistency check.
-Mirrors tests/validation/test_hpmr_sph.py. Read-only use of garnet."""
+Mirrors tests/benchmarks/test_hpmr_sph.py. Read-only use of garnet."""
 import sys
 import time
 

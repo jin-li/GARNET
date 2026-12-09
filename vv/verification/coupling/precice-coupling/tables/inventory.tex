@@ -1,0 +1,19 @@
+{\small
+\begin{tabular}{|l|p{0.24\textwidth}|p{0.15\textwidth}|p{0.27\textwidth}|l|}
+\hline
+module & test & problem & compared & limit \\
+\hline
+test\_coupled\_precice & mapping across preCICE is exact & HP-MR 2D, 2 groups, refine 3 & power written = power read, every iteration & string equality \\
+ & both participants see the same iteration count &  & iteration lists equal & exact \\
+ & lockstep with the internal driver &  & $k$ per iteration, constant relaxation 0.5 & $\max|\Delta k| < 10^{-10}$ \\
+ & energy balance in the external coupling &  & balance every iteration; source = rated power & $10^{-10}$; rel. $10^{-9}$ \\
+ & quasi-Newton reaches the same fixed point &  & IQN-ILS vs Anderson(5): $k$, peak $T$; fewer iterations & $2\times10^{-8}$; $10^{-4}$~K \\
+ & lockstep on the extruded core (slow) & HP-MR 3D, refine 2, $n_z=10$ & $k$ per iteration; mapping exact & $10^{-10}$ \\
+test\_precice\_sn\_steady$^\dagger$ & one implicit window = explicit windows & S$_N$ thermal toy & 22 iterations, 21 rollbacks; every iterate bit-identical & exact \\
+ & relaxed implicit coupling, same fixed point &  & final $T$, $k$ vs 40 explicit windows; 2nd iterate differs & $10^{-7}$~K, $10^{-8}$; $>1$~K \\
+test\_precice\_sn\_transient$^\dagger$ & explicit windows = in-process explicit & S$_N$ toy transient & power trace, window 0.04 & $10^{-12}$ \\
+ & implicit windows = in-process implicit &  & power trace; $\ge 2$ iterations per window & $10^{-8}$ \\
+ & explicit gap halves with the window &  & gap ratio for windows 0.04, 0.02, 0.01 & 1.6--2.5 \\
+\hline
+\end{tabular}
+}

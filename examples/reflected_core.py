@@ -46,5 +46,5 @@ model = (
 
 # 3. Run and report.
 print(f"Fuel block {2 * half:.0f} cm across in a {box:.0f} cm reflector, on {device}\n")
-result = model.run(device=device)
+result = model.steady(device=device)
 print(result)

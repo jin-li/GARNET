@@ -289,10 +289,8 @@ def test_bdf_step_controller_rejects_invalid_settings(kwargs):
         BDFStepController(**kwargs)
 
 
-@pytest.mark.parametrize("max_order,min_ratio", [(1, 1.8), (2, 3.2),
-                                                   (3, 5.0), (4, 7.0)])
-def test_bdf_converges_on_smooth_stiff_decay(max_order, min_ratio):
-    """CPU-only manufactured ODE gate for the complete history recurrence."""
+def _stiff_decay_error_ratio(max_order):
+    """Error ratio dt = 0.05 -> 0.025 of the BDF recurrence on y' = -4 y."""
     lam, t_end = -4.0, 2.0
 
     def integrate(dt):
@@ -300,7 +298,9 @@ def test_bdf_converges_on_smooth_stiff_decay(max_order, min_ratio):
         y = np.array(np.exp(lam * 0.0))
         scheme.start([y])
         # Supply exact startup values here to isolate the q-step recurrence;
-        # startup ramping is tested independently above.
+        # startup ramping is tested independently above. (With the scheme's
+        # own uniform BDF1..BDF(q-1) start, q = 3..6 converge only at about
+        # second order: ratios 3.5-5.0 here.)
         for step in range(1, max_order):
             y = np.array(np.exp(lam * step * dt))
             scheme.push([y])
@@ -312,6 +312,37 @@ def test_bdf_converges_on_smooth_stiff_decay(max_order, min_ratio):
         return float(y)
 
     exact = np.exp(lam * t_end)
-    coarse = abs(integrate(0.05) - exact)
-    fine = abs(integrate(0.025) - exact)
-    assert coarse / fine > min_ratio
+    return abs(integrate(0.05) - exact) / abs(integrate(0.025) - exact)
+
+
+# Measured ratios 2.26, 4.18, 8.77, 18.1, 37.5, 80.4 (observed orders 1.18,
+# 2.06, 3.13, 4.18, 5.23, 6.33; still pre-asymptotic from above). For q >= 2
+# the bound is 0.8 * 2**q, i.e. observed order > q - 0.32, with margins
+# 1.31-1.57. One order lower would give about 0.55 * 2**q:
+# test_bdf_stiff_decay_gate_rejects_one_order_lower_coefficients.
+STIFF_DECAY_MIN_RATIO = {1: 1.8, 2: 3.2, 3: 6.4, 4: 12.8, 5: 25.6, 6: 51.2}
+
+
+@pytest.mark.parametrize("max_order", range(1, 7))
+def test_bdf_converges_on_smooth_stiff_decay(max_order):
+    """CPU-only manufactured ODE gate for the complete history recurrence."""
+    ratio = _stiff_decay_error_ratio(max_order)
+    assert ratio > STIFF_DECAY_MIN_RATIO[max_order], ratio
+
+
+@pytest.mark.parametrize("max_order", range(2, 7))
+def test_bdf_stiff_decay_gate_rejects_one_order_lower_coefficients(
+        max_order, monkeypatch):
+    """Negative control: the order-(q-1) table on the same q-step history
+    gives ratios 2.21, 4.13, 8.64, 17.9, 36.9 for q = 2..6 (BDF4's 8.64
+    passed the former bound of 7.0). Each falls below the gate above by a
+    factor of 1.39-1.55."""
+    from garnet import timescheme
+
+    def lower_order(self, step):
+        q = max(1, self.order_at(step) - 1)
+        return tuple(float(a) for a in timescheme._BDF_COEFFICIENTS[q])
+
+    monkeypatch.setattr(BDF, "coefficients", lower_order)
+    ratio = _stiff_decay_error_ratio(max_order)
+    assert ratio < STIFF_DECAY_MIN_RATIO[max_order] / 1.3, ratio

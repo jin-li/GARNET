@@ -11,15 +11,17 @@ two claims recorded in garnet/benchmarks/anl_bss8.py:
 1. Data transcription + erratum. With region 16's fast-group D taken as
    1.2997 cm (the book prints "1.2997+1"), this scheme reproduces the
    published initial eigenvalues to ~1 pcm (0.866849 here vs ADEP's 0.866861
-   and TWODTA's eigensolve 0.867053) and Exhibit A's power trace to ~3%.
+   and TWODTA's eigensolve 0.867053) and Exhibit A's power trace to 0.2%
+   (the 1/v term uses the previous time level; before the 2026-12-04 fix it
+   used the latest inner iterate, a prompt-jump run ~3-8% off).
    With 12.997 cm as printed, k is ~1200 pcm off every published value.
 
 2. Discretization band. The scheme's ramp worth on the benchmark mesh is
    0.398 $, *below* the mesh-converged worth (0.4195 $, from refining
    garnet's cell-centered FV, which approaches it from above: 0.454 $ on the
    coarse mesh). The published excursion tail (P(4s) = 2.66-2.68) therefore
-   carries the coarse-mesh vertex-scheme bias; the mesh-converged trace ends
-   ~8.5% higher (P(4s) ~ 2.89).
+   carries the coarse-mesh vertex-scheme bias; the mesh-converged FV trace
+   ends ~8.5% higher (P(4s) ~ 2.89) while this scheme gives 2.663.
 
 Run:  python dev-refs/anl8a1_vertex_scheme.py
 """
@@ -170,9 +172,13 @@ def transient(k0, phi, dt=0.01, t_end=4.0):
             lu = [spla.splu((A[g] + sp.diags(mass[g])).tocsc()) for g in range(2)]
             tprev = tc
         dsrc = sum((lam[i] / (1 + lam[i] * dt)) * C[i] for i in range(6))
-        for _ in range(200):
-            phi0 = lu[0].solve(mass[0] * phi[0] + fis_w * S + dsrc)  # chi = [1, 0]
-            phi1 = lu[1].solve(mass[1] * phi[1] + S12 * phi0)
+        # The 1/v term needs the flux of the previous time step, not the
+        # latest inner iterate (using phi here made this a prompt-jump run:
+        # +8% from Exhibit A at t = 1 s; fixed, it matches to 0.2%).
+        phi_old = [phi[0].copy(), phi[1].copy()]
+        for _ in range(2000):
+            phi0 = lu[0].solve(mass[0] * phi_old[0] + fis_w * S + dsrc)  # chi = [1, 0]
+            phi1 = lu[1].solve(mass[1] * phi_old[1] + S12 * phi0)
             Sn = (F[0] * phi0 + F[1] * phi1) / k0
             change = np.linalg.norm(Sn - S) / np.linalg.norm(Sn)
             phi, S = [phi0, phi1], Sn

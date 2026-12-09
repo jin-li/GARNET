@@ -1,0 +1,20 @@
+{\small
+\begin{tabular}{|r|l|r|r|r|r|r|l|}
+\hline
+rtol & variant & steps & rej. & max $P$ err. & inner its. & CPU (s) & order 1/2/3/4/5 \\
+\hline
+$1\times10^{-3}$ & backward Euler & 14 & 2 & $4.48\times10^{-4}$ & 32684 & 6.3 & 14 / 0 / 0 / 0 / 0 \\
+ & fixed BDF3 & 14 & 2 & $1.55\times10^{-4}$ & 32670 & 6.3 & 4 / 4 / 6 / 0 / 0 \\
+ & fixed BDF5 & 14 & 2 & $1.65\times10^{-4}$ & 32680 & 6.3 & 4 / 4 / 4 / 1 / 1 \\
+ & auto BDF5, before O15 & 14 & 2 & $4.48\times10^{-4}$ & 32684 & 6.4 & 14 / 0 / 0 / 0 / 0 \\
+ & auto BDF5, O15 without ramp & 14 & 2 & $4.31\times10^{-4}$ & 32950 & 6.4 & 13 / 1 / 0 / 0 / 0 \\
+ & auto BDF5, O15 (kept) & 14 & 3 & $2.08\times10^{-4}$ & 34743 & 6.8 & 7 / 4 / 3 / 0 / 0 \\
+$1\times10^{-4}$ & backward Euler & 33 & 4 & $1.66\times10^{-4}$ & 73749 & 14.2 & 33 / 0 / 0 / 0 / 0 \\
+ & fixed BDF3 & 30 & 4 & $2.27\times10^{-5}$ & 66261 & 12.8 & 4 / 4 / 22 / 0 / 0 \\
+ & fixed BDF5 & 34 & 4 & $2.27\times10^{-5}$ & 73549 & 14.2 & 4 / 4 / 4 / 4 / 18 \\
+ & auto BDF5, before O15 & 31 & 12 & $6.53\times10^{-5}$ & 85127 & 16.5 & 14 / 15 / 2 / 0 / 0 \\
+ & auto BDF5, O15 without ramp & 29 & 9 & $7.36\times10^{-5}$ & 75864 & 15.1 & 18 / 10 / 1 / 0 / 0 \\
+ & auto BDF5, O15 (kept) & 29 & 9 & $4.26\times10^{-5}$ & 75157 & 14.6 & 6 / 20 / 3 / 0 / 0 \\
+\hline
+\end{tabular}
+}

@@ -1,0 +1,95 @@
+{
+ "test": "tests/validation/test_twigl_langenbuch.py::test_langenbuch_transient_shape",
+ "case": "Langenbuch/LMW, refine 1 (20 cm), BDF2, dt 0.25 s, t_end 60 s, CPU, Model.transient",
+ "date": "2026-12-04",
+ "tolerance": {
+  "k0_abs": 1e-07,
+  "t_peak_abs": 1e-06,
+  "P_rel": 1e-05
+ },
+ "pinned": {
+  "k0": 1.0053482,
+  "t_peak": 20.75,
+  "p_peak": 1.604708,
+  "P": {
+   "10": 1.282067,
+   "20": 1.596192,
+   "30": 1.337294,
+   "60": 0.4407122
+  }
+ },
+ "reproducibility": {
+  "note": "same case through Model.transient (this test, run twice bitwise identical) vs the stored TransientSolver record data/langenbuch.json (older commit eedab93); 10 cm: stored CPU record vs GH200 record",
+  "model_path_p_peak": 1.6047077660799536,
+  "stored_cpu_p_peak": 1.6047074008474649,
+  "r2_cpu_p_peak": 1.69192344715238,
+  "r2_gh200_p_peak": 1.6919233925793258,
+  "runtime_s": 30.5,
+  "runtime_backward_euler_before_s": 28.9,
+  "model_path": {
+   "k0": 1.0053482091716943,
+   "t_peak": 20.75,
+   "p_peak": 1.6047077660799536,
+   "P": {
+    "10": 1.2820671191147741,
+    "20": 1.5961923228803827,
+    "30": 1.3372940824334432,
+    "60": 0.4407121645752192
+   }
+  }
+ },
+ "breaks": [
+  {
+   "break": "beta x 1.02",
+   "k0": 1.005348,
+   "t_peak": 20.75,
+   "p_peak": 1.587619,
+   "P": {
+    "10": 1.275277,
+    "20": 1.579421,
+    "30": 1.327939,
+    "60": 0.4448268
+   },
+   "result": "fails"
+  },
+  {
+   "break": "rod speeds x 1.05 (both banks)",
+   "k0": 1.005348,
+   "t_peak": 20.25,
+   "p_peak": 1.604336,
+   "P": {
+    "10": 1.297153,
+    "20": 1.602942,
+    "30": 1.279799,
+    "60": 0.4266916
+   },
+   "result": "fails"
+  },
+  {
+   "break": "dt = 0.5 s",
+   "k0": 1.005348,
+   "t_peak": 21.0,
+   "p_peak": 1.604034,
+   "P": {
+    "10": 1.282311,
+    "20": 1.596302,
+    "30": 1.337292,
+    "60": 0.4407436
+   },
+   "result": "fails"
+  },
+  {
+   "break": "backward Euler instead of BDF2 (the former test setting)",
+   "k0": 1.005348,
+   "t_peak": 20.75,
+   "p_peak": 1.607524,
+   "P": {
+    "10": 1.284706,
+    "20": 1.599238,
+    "30": 1.335965,
+    "60": 0.4406562
+   },
+   "result": "fails"
+  }
+ ]
+}

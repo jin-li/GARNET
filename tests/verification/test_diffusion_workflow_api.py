@@ -163,7 +163,7 @@ def test_constructor_options_reach_cartesian_and_mesh_solvers():
     core = cartesian()
     actual = core.steady(device="cpu", solver_kwargs={"precond_degree": 1}, **TOL)
     reference = DiffusionEigenSolver(core.grid, core.materials, core._map,
-        bc=core._full_bc(), device="cpu", precond_degree=1).solve(**TOL)
+        bc=core.boundary_conditions, device="cpu", precond_degree=1).solve(**TOL)
     assert actual.k_eff == pytest.approx(reference.k_eff, abs=1e-12)
     mesh = unstructured()
     actual = mesh.steady(device="cpu", solver_kwargs={"precond_degree": 1}, **TOL)
@@ -285,7 +285,8 @@ def test_cartesian_coupling_has_correct_power_and_unperturbed_equilibrium():
     transient = core.coupled_transient(0.10, 0.02, dt_thermal=0.10, device="cpu",
                                      initial_coupled_steady=steady)
     np.testing.assert_allclose(transient.power, 1.0, atol=2e-6)
-    qs = core.quasistatic_transient(0.10, 0.02, shape_dt=0.10, dt_thermal=0.10, device="cpu")
+    qs = core.coupled_transient(0.10, 0.02, quasistatic=True, shape_dt=0.10, dt_thermal=0.10,
+                                device="cpu")
     np.testing.assert_allclose(qs.power, 1.0, atol=2e-6)
     clone = core.with_materials({"fuel": FUEL.replace()})
     assert clone.coupling_context(device="cpu").total_power == 100.0

@@ -170,11 +170,13 @@ num["biblisRefUnc"] = bff["uncertainty_pcm"]
 vrows = []
 vser = []
 for title, d, lab, key in (
-        ("BIBLIS-2D (Cartesian, vacuum), FEMFFUSION FE3 limit", bib, "cells/assembly",
+        ("BIBLIS-2D (Cartesian, vacuum, FEMFFUSION data), FEMFFUSION FE3 limit", bib, "cells/assembly",
          "cells_per_assembly"),
         ("IAEA-3D (Cartesian, albedo), FEMFFUSION FE3 limit", iaea, "cells/node",
          "cells_per_node"),
-        ("VVER-440 2-D (triangles), FEMFFUSION diffusion", vver, "refine", "refine"),
+        ("VVER-440 2-D (triangles), FEMFFUSION diffusion"
+         + (" (FE3 r0; converged 1.003441)" if abs(vver["k_ref"] - 1.00349) < 1e-9 else ""),
+         vver, "refine", "refine"),
         ("TWIGL static (Cartesian), Hageman \\& Yasinsky", dict(k_ref=tw["k_ref"],
                                                                rows=tw["static"]),
          "cells/8 cm", "cells_per_8cm")):

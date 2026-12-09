@@ -1,0 +1,169 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../../../common/garnetvv}
+\vvheader{GARNET verification}{VVER-440 2D}
+\input{tables/numbers}
+
+\title{\textbf{VVER-440 2D Hexagonal Core}\\
+\large Triangular-mesh diffusion against the FEMFFUSION reference}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{New reference.} $k_{\rm ref} = \kRef$ is FEMFFUSION's
+  converged eigenvalue for its own \code{examples/2D\_VVER440} input: \ffConverged{}
+  independent (element degree, refinement) runs agree on it to the printed
+  0.1~pcm (Table~\ref{tab:ff}, Fig.~\ref{fig:k} centre). The former reference
+  \kOld{} is the shipped FE3 input without refinement (it prints \kAsis{}) and
+  sits \kShift{} pcm high.
+\item $k$ approaches $k_{\rm ref}$ from below: \kFirst{} pcm at refine 1
+  (6 triangles per assembly), \kFour{} pcm at refine 4, \kLast{} pcm at
+  refine \refLast{} (\kLastOld{} pcm against the former reference).
+\item Assembly powers at refine \refPrev{} are within \powPrev\pct{} (max) of
+  refine \refLast{} (self-convergence; this model has no published powers).
+\item \textbf{Published assembly powers (original data).} With the original
+  Chao \& Shatilla cross sections (\code{xs="chao-shatilla"}, same map), \garnet{}
+  converges at second order to the published reference: at refine \csRefLast{}
+  $k$ is \csDkLast{} pcm from 1.00970 and the 35 fissile assemblies of the
+  published 1/12 sector are within \csMaxLast\pct{} (max) and \csRmsLast\pct{}
+  (RMS) of the reference column (Section~\ref{sec:cs}).
+\item The core map is 60$^\circ$ symmetric, and the bulk $+0.1\$$ step rises
+  monotonically to $P(1\,{\rm s}) = \PEnd$.
+\item Note: \gmshNote.
+\end{itemize}
+
+\section{Problem}
+
+Chao \& Shatilla, NSE 121 (1995): 349 fuel assemblies and a reflector ring,
+14.7~cm pitch, two groups, vacuum boundary; geometry and data transcribed from
+FEMFFUSION \code{examples/2D\_VVER440}. Solved with
+\code{TriDiffusionEigenSolver} on the body-fitted triangular raster
+($6r^2$ triangles per assembly), $\code{tol\_k}=10^{-9}$,
+$\code{tol\_source}=10^{-8}$, one CPU thread. Assembly power is the
+$\nu\Sigma_f$-weighted density averaged over the assembly's triangles,
+normalised to mean 1 over fuel.
+
+\section{Results}
+
+\subsection*{FEMFFUSION reference ladder}
+
+FEMFFUSION commit \code{\ffCommit} (deal.II 9.5.2, PETSc/SLEPc 3.19), run on
+the merlin7 cluster on 4 December 2026 (V\&V requests 0049/0051,
+\code{tools/femffusion\_reference\_ladders.py vver440}): input
+\code{2D\_VVER440\_FE3.prm} on \code{VVER440.msh} (1263 quadrilaterals, three
+per assembly), vacuum boundary, element degree and \code{N\_Refinements}
+varied, eigenvalue tolerance $10^{-8}$. The first row is the input as shipped
+(tolerance $5\cdot10^{-4}$); it reproduces the former reference 1.00349.
+Wall times are single FEMFFUSION processes on the cluster.
+
+\begin{table}[ht]
+\centering
+\tablefile{femffusion.tex}
+\caption{FEMFFUSION eigenvalue ladder; $k_{\rm ref}=\kRef$.}\label{tab:ff}
+\end{table}
+
+\subsection*{\garnet{} triangular-mesh ladder}
+
+\tablefile{ladder.tex}
+
+\fig{k_transient.pdf}{1.0}{Left: \garnet{} eigenvalue error against refinement
+(dashed: the former reference). Centre: the FEMFFUSION ladder against its
+converged value. Right: the bulk $+0.1\$$ transient of the test suite.}{fig:k}
+
+\fig{maps.pdf}{1.0}{Assembly power at the finest mesh and the error of refine 1
+and of the second-finest mesh against it (grey: reflector).}{fig:maps}
+
+\begin{table}[ht]
+\tablefile{checks.tex}
+\caption{Checks of \code{tests/benchmarks/test\_vver440.py}.}\label{tab:checks}
+\end{table}
+
+\subsection*{Original Chao \& Shatilla data against published powers}\label{sec:cs}
+
+The data above are FEMFFUSION's \code{examples/2D\_VVER440} set, an adapted
+case. The original problem is published with assembly powers in F.~Fayez's PhD
+thesis (Universitat Polit\`ecnica de Val\`encia, riunet 10251/65353,
+Section~2.3.6): five compositions (Table~2.15; control assemblies without
+fission), the same 349 + reflector map (Fig.~2.14; FEMFFUSION's materials 6/7/8
+are near-copies of 2/1/5), vacuum boundary, $k = 1.00970$ (Table~2.16, the
+thesis's reference [74], Chao \& Shatilla 1995; Fayez's own $h$-$p$ FEM 1.00971;
+PARCS 1.009703, the FEMFFUSION PARCS deck), and Fig.~2.15: the assembly powers of
+a 1/12 sector, Fayez's FEM $p=6$ next to the reference. These are
+\code{build\_vver440(xs="chao-shatilla")}, \code{K\_CHAO\_SHATILLA} and
+\code{CHAO\_SHATILLA\_SECTOR\_POWER} (read from the figure; every entry has the
+map's material in all 12 symmetric images). Power is $\Sigma_f$-weighted, as in
+the thesis, and normalized to mean 1 over the fissile assemblies (counting the
+control positions does not reproduce the figure).
+
+\begin{table}[ht]
+\centering
+\tablefile{chao_shatilla.tex}
+\caption{Original data: $k$ against the reference 1.00970 and the 35 fissile
+assemblies of the published sector against its two columns (max and RMS
+relative error, \%).}\label{tab:cs}
+\end{table}
+
+\garnet{} converges at second order to the \emph{reference} column. Against
+Fayez's FEM column it levels off near \csFayezMaxLast\pct, the size of the gap
+between the two published columns (0.22\pct{} in the thesis's Table~2.16).
+Weighting \garnet's power by $\nu\Sigma_f$ instead of $\Sigma_f$ moves it
+\emph{towards} Fayez's column (\csNuFayezMaxLast\pct{} max at refine
+\csRefLast), so his $p=6$ map may be $\nu\Sigma_f$-weighted; this is a
+hypothesis, not checked. The tests therefore use the reference column.
+Post-processing defects on the same solves:
+\begin{center}
+\tablefile{chao_shatilla_broken.tex}
+\end{center}
+At refine 8 the $\nu\Sigma_f$ weighting is within the discretization error;
+at refine 16 it exceeds the slow test's bound by 3.3$\times$. Changes of the
+data fail the refine-8 test by much more: fuel types 1 and 2 swapped
+($-200$~pcm, 42\pct), fuel-3 thermal $\nu\Sigma_f$ $+1$\pct{} ($+295$~pcm,
+10\pct), the FEMFFUSION data ($-636$~pcm). A rotation or mirror of the map
+cannot be detected: the core is 12-fold symmetric.
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{Convergence order.} The last three refinements give an
+  observed order of only \pObs{}; Richardson extrapolation with it puts
+  \garnet's mesh limit at \kLimit{} pcm from the converged $k_{\rm ref}$
+  (it was \kLimitOld{} pcm against the former reference, so the apparent
+  closure there was partly the reference's own 4.9 pcm error). The ladder is
+  not in its asymptotic range, or the raster carries a low-order geometric
+  error; the extrapolated limit is not a measurement.
+\item \textbf{No power reference for the FEMFFUSION data.} Their
+  assembly-power errors are self-convergence against refine \refLast, which
+  is itself not converged. The converged FEMFFUSION runs also print assembly
+  powers (\code{results/femffusion-refs/out/vver440/*.out}); they are not yet
+  mapped onto \garnet's sites. The published powers are for the original
+  data (Section~\ref{sec:cs}).
+\item \textbf{Skipped cases.} The two Gmsh-mesh tests need a FEMFFUSION
+  checkout, which was not present; they were not run.
+\item \textbf{Test resolution.} The tests accept $|k - k_{\rm ref}| < 150$ pcm
+  at refine 1 (actual \kFirst{} pcm) and require a monotone error from below
+  with $|k - k_{\rm ref}| < 40$ pcm at refine 4 (actual \kFour{} pcm). They
+  fail on a 1\pct{} change of a fuel cross section and on a wrong reference
+  (FEMFFUSION's PARCS-deck $k$), but cannot see the 4.9~pcm change of
+  reference. Powers are checked only with the original data
+  (Section~\ref{sec:cs}).
+\end{itemize}
+
+\section*{Reproducibility}
+
+\garnet{} data computed on \runDate{} at commit \code{\runCommit}, when the
+reference was still 1.00349; \code{make\_figures.py} re-references every error
+to the current $k_{\rm ref}$ (the $k$ values do not depend on it). The
+FEMFFUSION ladder is \code{data/femffusion\_ladder.json}, collected from
+\code{results/femffusion-refs/out/vver440/}. \code{make data}
+reruns (a few minutes on one thread), \code{make} rebuilds this PDF. Refine
+16 (646k triangles) was not run on the CPU. Test:
+\code{tests/benchmarks/test\_vver440.py}; builder and $k_{\rm ref}$:
+\code{garnet/benchmarks/vver440.py}.
+
+\end{document}

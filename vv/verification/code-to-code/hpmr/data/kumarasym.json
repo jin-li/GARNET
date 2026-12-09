@@ -1,0 +1,47 @@
+{
+ "provenance": {
+  "date": "2026-12-07T11:34:01",
+  "commit": "23e5e5c",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.16",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "3"
+ },
+ "k_ref": 1.1020788080522197,
+ "bounds": {
+  "rms": 0.0761,
+  "max": 1.71,
+  "assembly": 0.134
+ },
+ "seconds": 8.84232467199945,
+ "cases": {
+  "model": {
+   "rms": 0.06916142704474197,
+   "max": 1.5578015122081688,
+   "assembly": 0.12165788734950289
+  },
+  "mirrored at application": {
+   "rms": 0.5304798558661815,
+   "max": 7.178943000793129,
+   "assembly": 1.288277534382157
+  },
+  "mirrored at generation and application": {
+   "rms": 0.5323143108697627,
+   "max": 7.1945204866172325,
+   "assembly": 1.2936067258681763
+  },
+  "mirrored at generation only": {
+   "rms": 0.06996976069261295,
+   "max": 1.5635695329730281,
+   "assembly": 0.12398827338849916
+  },
+  "node flux of the all-out state": {
+   "rms": 0.4113999658208959,
+   "max": 6.213753891838021,
+   "assembly": 1.0215353178309847
+  }
+ }
+}

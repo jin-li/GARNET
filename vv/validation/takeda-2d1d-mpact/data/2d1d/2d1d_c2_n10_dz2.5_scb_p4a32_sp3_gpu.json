@@ -1,0 +1,76 @@
+{
+ "method": "2d1d",
+ "tag": "2d1d_c2_n10_dz2.5_scb_p4a32_sp3_gpu",
+ "case": "2",
+ "n": "10",
+ "dz": "2.5",
+ "axial": "sp3",
+ "scheme": "scb",
+ "npol": "4",
+ "naz": "32",
+ "device": "gpu",
+ "tol_k": "1e-7",
+ "tol_source": "1e-6",
+ "sweep": "fused",
+ "out": "/data/scratch/shared/poncet_m/garnet-stage-takeda3/out",
+ "max_outer": "300",
+ "k": 0.9490427184740795,
+ "converged": true,
+ "dk_pcm": -1335.7281525920528,
+ "k_ref": 0.9624,
+ "outers": 6,
+ "region_flux": {
+  "core": [
+   0.004959387681131296,
+   0.0008656594005441671
+  ],
+  "channel": [
+   0.001238332439106742,
+   0.00025913374638886634
+  ],
+  "reflector": [
+   0.0005948112079885835,
+   0.0008874423982239932
+  ]
+ },
+ "active_prisms": 346420,
+ "build_s": 1.0795444450341165,
+ "setup_s": 2.1396975708194077,
+ "solve_s": 24.284629830159247,
+ "peak_mb": 3078.86376953125,
+ "timings": {
+  "planes": 5.538910704664886,
+  "current_sweeps": 1.155450027436018,
+  "cmfd_assembly": 0.3891979632899165,
+  "cmfd_power": 13.747097957879305,
+  "axial_leakage": 0.010624159593135118,
+  "diffusion_start": 3.2248974931426346
+ },
+ "inner_iterations": 25,
+ "cmfd_retries": 0,
+ "cmfd_fallbacks": 0,
+ "cmfd_switches": 0,
+ "cmfd_detail": {
+  "shifted": 35,
+  "fgmres": 3605,
+  "group_solves": 7210
+ },
+ "transport_residual": 3.4669743834517784e-08,
+ "negative_source_cells": 416,
+ "cmfd_failures": 0,
+ "directions": 128,
+ "region_flux_error_pct": {
+  "core": [
+   0.954456613359711,
+   -0.408485803871661
+  ],
+  "reflector": [
+   0.6295501511755397,
+   0.963900727441569
+  ],
+  "channel": [
+   1.1131247739644134,
+   5.321795801034934
+  ]
+ }
+}

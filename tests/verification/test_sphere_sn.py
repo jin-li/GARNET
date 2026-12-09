@@ -25,6 +25,41 @@ angular extrapolation (the error falls as N^-2):
 The mesh is converged to 0.3 pcm at 50 shells (second order). The scalar
 fluxes of problem 14 match the tabulated ratios to 2e-4.
 
+Problem 43 is the exception to "the error falls to zero": its k - 1 *grows*
+in magnitude with angular refinement (-0.35, -0.71, -0.80 pcm). It falls
+monotonically from above, at second order in N: at 100 shells S32 / S64 /
+S128 / S256 give -0.442 / -0.799 / -0.894 / -0.918 pcm, differences -0.357,
+-0.095, -0.024 (ratios 3.8, 4.0), Richardson limit -0.926 pcm; less the
+-0.097 pcm mesh error of 100 shells, about -0.83 pcm, not 0. The offset is not mesh error: a shell
+ladder (2026-12-04; S32 at 50 / 100 / 200 / 400 / 800 shells: -0.736,
+-0.442, -0.369, -0.351, -0.346 pcm) converges at second order to -0.345
+pcm and leaves 0.006 pcm at 400 shells, and the S64 and S128 shell errors
+are the same size. Nor is it the negative-flux fix-up: the sweeps make none
+(0 fix-ups at S16 and S256), and fixup=False gives the same k (S16).
+
+Cause (2026-12-04): the precision of the published data, not the solver.
+LA-13511 Table 28 (checked against the OSTI scan, report p. 24) gives U-D2O
+(c) as nu = 1.6964, Sigma_s1 = -0.27850447 and c = 1.01964, and Table 29
+r_c = 10 mfp = 18.30563081 cm (Sahni, Dahl and Sjostrand 1995, the report's
+ref. 16); the repo's data are transcribed exactly. The primary quantity is
+the critical c at a radius of exactly 10 mfp: nu = (c Sigma_t - Sigma_s0) /
+Sigma_f and Sigma_s1 = -c Sigma_t / 2 follow from it (both reproduce the
+table to its last digit with c = 1.01964). That c is printed to 6 digits,
+where sets (a) and (b) have 8 (1.0308381, 1.0341086). Measured
+sensitivities (S64, 200 shells): dk/dc = 5.93 (nu and Sigma_s1 moved
+together; 1e-5 in c = 5.9 pcm), dk/dnu = 0.59, dk/dSigma_s1 = -0.13,
+dk/dr_c = 0.0120 /cm. The c rounding (+-5e-6) alone allows k - 1 =
++-3.0 pcm, so problem 43 defines criticality only to about 3 pcm; the
+-0.83 pcm offset is c = 1.0196414 instead of 1.01964, 28 % of the last
+printed digit's half-interval. The other data cannot explain it: r_c is
+exact (10 / Sigma_t), and moving it would take +0.0007 cm (its 4th
+decimal of 8); nu alone would have to be 1.696414 and Sigma_s1 alone
+-0.2785704, each inconsistent with its printed digits. Problem 41
+(c to 8 digits, +-0.03 pcm) extrapolates to +0.04 pcm with the same
+solver. The 1.5e-5 tolerance of problem 43 is kept (S64: -0.73 pcm at the
+test's 200 shells); it is tighter than the data's own +-3 pcm, so a
+solver change that moves problem 43 by more than about 0.8 pcm fails it.
+
 Broken on purpose:
 
 * the angular redistribution term dropped (alpha = 0): problem 14 misses by

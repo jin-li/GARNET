@@ -1,0 +1,14 @@
+{\small
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+case & Fixed BE & Adaptive BE & Adaptive BDF1--5 & Fixed FTM \\
+\hline
+uniform-step & 0.516 (h0.002) & 0.088 (rtol0.001) & 0.073 (rtol0.0001) & 0.626 (h0.002) \\
+uniform-ramp & 0.123 (h0.01) & 0.091 (rtol0.001) & 0.136 (rtol0.001) & 0.157 (h0.01) \\
+coupled-slow / 20 ms & 0.172 (h0.01) & 0.188 (rtol0.001) & 0.186 (rtol0.001) & 0.192 (h0.01) \\
+coupled-slow / 5 ms & 0.405 (h0.005) & 0.471 (rtol0.001) & 0.472 (rtol0.001) & 0.420 (h0.005) \\
+coupled-fast / 20 ms & none passes & none passes & none passes & none passes \\
+coupled-fast / 5 ms & 0.390 (h0.005) & 0.437 (rtol0.001) & 0.457 (rtol0.001) & 0.397 (h0.005) \\
+\hline
+\end{tabular}
+}

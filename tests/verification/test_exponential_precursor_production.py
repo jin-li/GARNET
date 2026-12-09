@@ -14,6 +14,7 @@ from garnet.timescheme import ExponentialTheta, make_time_scheme
 from tests.verification.test_exponential_adaptive import GENERATION, FUEL, point_core
 from tests.verification.test_exponential_damping import core
 from tests.verification.test_exponential_theta import _solve
+from garnet import AdaptiveFTM, FTM, TimeControl
 
 PRODUCTIONS = ExponentialTheta.precursor_productions
 
@@ -189,12 +190,12 @@ def test_quadratic_history_starts_and_restarts_without_spanning_events(startup, 
 def test_adaptive_rollback_replays_quadratic_production_histories(estimator):
     model = core("cartesian")
     changed = FUEL.replace(sigma_a=[0.03 * (1 - 0.002)])
-    options = dict(device="cpu", time_scheme="ftm2", tol_step=1e-11,
+    options = dict(device="cpu", tol_step=1e-11,
                    step_solver="monolithic", multigroup_kwargs={"rtol": 1e-12},
-                   ftm_kwargs={"precursor_production": "quadratic-physical"},
                    materials_at=lambda t: {"fuel": changed} if t > 0.02 else {})
-    adaptive = model.transient(0.06, 0.01, adaptive_ftm={
-        "rtol": 1e-5, "min_dt": 1e-11, "max_dt": 0.02, "estimator": estimator},
+    ftm = FTM(precursor_production="quadratic-physical")
+    adaptive = model.transient(0.06, 0.01, time=TimeControl(scheme="ftm2", ftm=ftm, adaptive=AdaptiveFTM(
+            rtol=1e-5, min_dt=1e-11, max_dt=0.02, estimator=estimator)),
         event_times=[0.02], **options)
     assert adaptive.rejected_steps > 0
     for trials in adaptive.ftm_trial_diagnostics:
@@ -204,7 +205,8 @@ def test_adaptive_rollback_replays_quadratic_production_histories(estimator):
         # Replay ONLY the accepted half steps: leaked coarse or rejected
         # production nodes would change the quadratic precursor history.
         half_widths = np.repeat(np.diff(adaptive.times) / 2, 2)
-        replay = model.transient(0.06, half_widths, event_times=[0.02], **options)
+        replay = model.transient(0.06, half_widths, event_times=[0.02],
+                                 time=TimeControl(scheme="ftm2", ftm=ftm), **options)
         np.testing.assert_allclose(adaptive.power, replay.power[::2], rtol=2e-9)
         np.testing.assert_allclose(adaptive.precursors_numpy, replay.precursors_numpy, rtol=2e-9)
         assert replay.step_precursor_productions[0] == "linear-physical"
@@ -227,9 +229,7 @@ def test_adaptive_six_family_precursors_against_radau(production, estimator):
     reference = solve_ivp(rhs, (0, 0.05), initial, method="Radau",
                           rtol=2e-12, atol=1e-13, dense_output=True)
     assert reference.success
-    result = point_core(beta, decay).transient(0.05, 0.01, device="cpu", time_scheme="ftm2",
-        adaptive_ftm={"rtol": 1e-6, "estimator": estimator, "min_dt": 1e-11},
-        ftm_kwargs={"precursor_production": production}, tol_step=1e-12,
+    result = point_core(beta, decay).transient(0.05, 0.01, device="cpu", time=TimeControl(scheme="ftm2", adaptive=AdaptiveFTM(rtol=1e-6, estimator=estimator, min_dt=1e-11), ftm=FTM(precursor_production=production)), tol_step=1e-12,
         multigroup_kwargs={"rtol": 1e-13},
         initial_precursors=(initial[1:] * GENERATION).reshape(6, 1, 1, 1),
         materials_at=lambda t: {"fuel": FUEL.replace(sigma_a=[0.03 * (1 - 0.001 * t / 0.05)])})

@@ -281,6 +281,10 @@ def split_boundary_layer(zones: EquivalenceZones, cells: NodeCells, split=None):
     return _rebuild(zones, new.reshape(cells.shape), mix, names, material, fuel, site), outer_of
 
 
+# sector-coordinate tolerance of drum_ring_sectors (fraction of a sector)
+_SECTOR_TIE = 1e-9
+
+
 def drum_ring_sectors(zones: EquivalenceZones, cells: NodeCells, drums, outer_of=None,
                       n_sectors: int = 8, r_inner=None, aligned: bool = True,
                       outer_arc_to_sector: bool = True, outer_sectors: bool = False,
@@ -324,8 +328,14 @@ def drum_ring_sectors(zones: EquivalenceZones, cells: NodeCells, drums, outer_of
         dx, dy = cen[:, 0] - cx, cen[:, 1] - cy
         r = np.hypot(dx, dy)
         shift = 0.0 if aligned else dtheta / 2.0
-        k = (np.floor(np.mod(np.arctan2(dy, dx) - out_az + shift, 2.0 * np.pi) / dtheta)
-             .astype(int) % n_sectors)
+        # Ties: on the HP-MR drum-band mesh 48 ring centroids lie exactly on an
+        # aligned sector boundary, where floor() of the sector coordinate was
+        # decided by libm round-off -- differently on x86 and aarch64 (tables
+        # generated on a GH200 then missed their own reference k by up to
+        # 14 pcm on x86; +-1e-12 rad moved it by -39..+122 pcm). A cell within
+        # _SECTOR_TIE of a boundary now always goes to the sector above.
+        f = np.mod(np.arctan2(dy, dx) - out_az + shift, 2.0 * np.pi) / dtheta
+        k = np.floor(f + _SECTOR_TIE).astype(int) % n_sectors
         ri = (dm["inner"] - 2.0 * (dm["outer"] - dm["inner"])) if r_inner is None else r_inner
         base = len(names)
         names[d] = f"{zones.names[d]}:core"

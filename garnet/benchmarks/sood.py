@@ -62,8 +62,13 @@ _DATA = {
     # Table 16, U-D2O reactor, c = 1.02, isotropic (nu from k_inf = 1.133333)
     "UD2O": dict(nu=[1.70], sf=[0.054628], sc=[0.027314], s0=_ONE(0.464338),
                  st=[0.54628]),
-    # Table 28, U-D2O (b) and (c), P1 (set (a) has an unreadable Sigma_s1 in the
-    # scanned report); nu reproduces the tabulated k_inf 1.227391 / 1.130933
+    # Table 28, U-D2O (b) and (c), P1. Set (a) had an unreadable Sigma_s1 in the
+    # scan first used; the OSTI scan (purl 10601, report p. 24) reads nu 1.808381,
+    # Sigma_s1 0.056312624, c 1.0308381 (problem 39, not added yet). nu reproduces
+    # the tabulated k_inf 1.227391 / 1.130933. All follow from the table's critical
+    # c at r_c = 10 mfp: nu = (c St - S0) / Sf, Sigma_s1 = 0.1 / 0.2 / -0.5 c St for
+    # (a) / (b) / (c). For (c) c = 1.01964 has 6 digits only, which leaves k = 1
+    # +- 3 pcm (tests/verification/test_sphere_sn.py).
     "UD2Ob-aniso": dict(nu=[1.841086], sf=[0.054628], sc=[0.027314], s0=_ONE(0.464338),
                         s1=_ONE(0.112982569), st=[0.54628]),
     "UD2Oc-aniso": dict(nu=[1.6964], sf=[0.054628], sc=[0.027314], s0=_ONE(0.464338),

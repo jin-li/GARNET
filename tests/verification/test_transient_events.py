@@ -12,6 +12,7 @@ import pytest
 from garnet import Grid, Kinetics, Material, Model
 from garnet._model_support import transient_schedule
 from garnet.transient import TransientSolver
+from garnet import TimeControl
 
 FUEL = Material(name="fuel", diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035])
 PERTURBED = FUEL.replace(sigma_a=FUEL.sigma_a - 0.00012)
@@ -56,7 +57,7 @@ def test_explicit_widths_snap_and_keep_t_end():
 
 def test_fixed_event_restarts_the_step_leaving_the_event():
     """The step ending at t_e still sees BDF history; the next one is BDF1."""
-    result = _core().transient(0.1, 0.01, device="cpu", time_scheme="bdf3",
+    result = _core().transient(0.1, 0.01, device="cpu", time=TimeControl(scheme="bdf3"),
         materials_at=lambda t: {} if t <= 0.05 else {"fuel": PERTURBED},
         event_times=[0.05])
     assert result.time_orders == [1, 2, 3, 3, 3, 1, 2, 3, 3, 3]
@@ -68,7 +69,7 @@ def test_sliver_event_keeps_bdf_accuracy():
     """Snapping removes the 1e-10 s step; the result matches the on-grid event."""
     def run(event):
         return _core().transient(
-            0.1, 0.01, device="cpu", time_scheme="bdf2", tol_step=1e-10,
+            0.1, 0.01, device="cpu", time=TimeControl(scheme="bdf2"), tol_step=1e-10,
             materials_at=lambda t: {} if t <= event else {"fuel": PERTURBED},
             event_times=[event])
     on_grid, near = run(0.05), run(0.05 + 1e-10)

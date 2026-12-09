@@ -17,15 +17,14 @@ from pathlib import Path
 import numpy as np
 
 from tools.assess_exponential_twigl import ROOT, Reference, TwiglSystem, measure
+from garnet import AdaptiveBDF, TimeControl
 
 
 def run_width(system,reference,kind,method,tolerance,maximum):
     snapshots = [system.initial[:2*system.count].reshape(2,system.count)]
     result = system.model.transient(.5,.005,device='cpu',initial_steady=system.steady,
         at=system.problem.problem_at,event_times=[.2] if kind=='ramp' else None,
-        time_scheme='bdf5' if method=='adaptive-bdf' else 'bdf1',
-        adaptive_bdf=dict(rtol=tolerance,min_dt=1e-11,max_dt=maximum,max_rejections=40,
-                          automatic_order=method=='adaptive-bdf'),
+        time=TimeControl(scheme='bdf5' if method=='adaptive-bdf' else 'bdf1', adaptive=AdaptiveBDF(rtol=tolerance, min_dt=1e-11, max_dt=maximum, max_rejections=40, automatic_order=method=='adaptive-bdf')),
         on_step=lambda t,phi,power:snapshots.append(np.asarray(phi).reshape(2,system.count).copy()),
         step_solver='monolithic',tol_step=1e-10,multigroup_kwargs=dict(rtol=1e-11))
     row = measure(system,reference,result.times,result.power,np.asarray(snapshots),result.precursors_numpy)
@@ -45,7 +44,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--refinements',nargs='+',type=int,default=[2,4])
     parser.add_argument('--kinds',nargs='+',choices=['step','ramp'],default=['step','ramp'])
-    parser.add_argument('--output',type=Path,default=ROOT/'benchmark-results/exponential-second-order/chunk7-twigl-widths.json')
+    parser.add_argument('--output',type=Path,default=ROOT/'vv/studies/exponential-second-order/chunk7-twigl-widths.json')
     args = parser.parse_args()
     if any(r<1 for r in args.refinements):
         parser.error('refinements must be positive')

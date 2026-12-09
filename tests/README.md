@@ -1,7 +1,17 @@
 # Test suite layout
 
-The default suite contains verification and validation. Preserved low-level
+The default suite has three parts: `verification/` (exact references),
+`benchmarks/` (code-to-code and analytic benchmark verification) and
+`validation/` (Monte Carlo or experimental references). Preserved low-level
 tests under `legacy/` are inactive unless `--run-legacy` is supplied.
+
+Terminology: any comparison with a numerical benchmark (another code, a
+published deterministic solution, a closed-form solution, or self-convergence)
+is *verification*. *Validation* is reserved for comparison with experimental
+data or with extremely high-quality references such as Monte Carlo.
+
+The stored studies behind these tests (data, scripts and PDF reports) are
+indexed in [vv/README.md](../vv/README.md).
 
 ## `verification/` — is the *mathematics* solved correctly?
 
@@ -32,6 +42,9 @@ without a checkout, located by `_femffusion.py`: `$FEMFFUSION_DIR`, a sibling
 | `test_hpmr_assembly_pin_power.py` | pin-resolved HP-MR assembly: deck pin counts and packing; exact per-cell constituent areas sum to the analytic pin areas; mixed fractions converge; pin-power reconstruction |
 | `test_pin_power_3d.py` | pin powers from 3-D prismatic fluxes: per layer, one layer or axially integrated; bad shapes rejected |
 | `test_tri_prisms.py` | tri-z extrusion: slab limit, order, extruded-2D = 3D |
+| `test_axial_diffusion.py` | independent column matrices, diffusion-operator equivalence, Robin slab convergence, mixed boundaries, and conservative axial currents |
+| `test_sn_2d1d.py` | planar S_N / axial diffusion: independent fixed-source/angular eigenproblems, dimensional limits, upscatter, signed sources, step/SCB currents, thin layers, blended fission spectra, normalized currents and convergence reporting |
+| `test_tri_sn_2d1d.py` | CMFD 2D/1D on stacked planes: dense isotropic and P2 (Legendre-kernel) angular eigenproblems, 2D limit (step/SCB, P0/P2), prototype fixed point, axial-D rules, thin-layer outer counts, GPU = CPU |
 | `test_unstructured_mesh.py` | unstructured FV ≡ structured FV on the same mesh |
 | `test_mesh_skewed.py` | second-order convergence on skewed and jittered triangulations with the non-orthogonal correction; uncorrected two-point flux is inconsistent |
 | `test_mesh_gmsh.py` | Gmsh 2.x reader: any tag count, non-contiguous node ids, planar meshes outside xy; MSH 4, binary and higher-order files refused |
@@ -66,26 +79,49 @@ without a checkout, located by `_femffusion.py`: `$FEMFFUSION_DIR`, a sibling
 | `test_coupling.py` | the coupled fixed point: exact limits (zero feedback, zero power), contraction, conservation, accelerator-independence |
 | `test_coupling_convergence.py` | steady coupling stops on the fixed-point residual and returns one state; `uncoupled_k`, `criticality_search`, `coupling_vertices` |
 
-## `validation/` — does it reproduce *published reactor problems*?
+## `benchmarks/` — code-to-code and analytic benchmark verification
 
-Community benchmark cores solved end-to-end and compared to literature /
-reference-code results. The problem definitions **and their reference
-values** live together in `garnet/benchmarks/` (e.g.
-`garnet.benchmarks.twigl.P_REFERENCE`); tests import them from there, so
-there is a single source of truth for every published number.
+Community benchmark cores and reactor models solved end-to-end and compared
+with published deterministic solutions (PANIC, the ANL-7416 book codes,
+Hageman & Yasinsky, Cherezov et al., Carreño et al. 2024), with other codes
+(FEMFFUSION, the internal coupling driver), with closed-form solutions, or
+with their own mesh limit (self-convergence). None of these references is a
+measurement or a Monte Carlo result, so this is verification, not validation.
+The problem definitions **and their reference values** live together in
+`garnet/benchmarks/` (e.g. `garnet.benchmarks.twigl.P_REFERENCE`); tests
+import them from there, so there is a single source of truth for every
+published number. Stored studies are in `vv/vv-*/`.
 
 | File | Benchmark | Reference |
 |---|---|---|
-| `test_c5g7.py` | OECD/NEA C5G7 MOX 2D | transport k = 1.18655; pin-resolved: Carreño et al. 2024 and NEA pin powers (slow) |
-| `test_brantley_larsen_2d.py` | Brantley–Larsen 2D, SPN/SDPN | Carreño et al. 2024 Table 6 |
-| `test_biblis_iaea.py` | BIBLIS 2D, IAEA 3D | published k's, FEMFFUSION |
-| `test_vver440.py` | VVER-440 2D (tri + Gmsh mesh; the mesh cases need a FEMFFUSION checkout) | FEMFFUSION k = 1.00349 |
+| `test_reflected_slab.py` | one-group reflected slab (Lamarsh Ch. 7), low-level and Model API | closed-form eigenvalue; 2nd-order convergence |
+| `test_brantley_larsen_2d.py` | Brantley–Larsen 2D, SPN/SDPN | Carreño et al. 2024 Table 6 (deterministic) |
+| `test_biblis_iaea.py` | BIBLIS 2D, IAEA 3D | published PANIC k and assembly powers; FEMFFUSION FE3 k and node powers |
+| `test_vver440.py` | VVER-440 2D (tri + Gmsh mesh; the mesh cases need a FEMFFUSION checkout) | FEMFFUSION converged k = 1.003441 |
 | `test_femffusion_equivalence.py` | IAEA-3D and Langenbuch builders as FEMFFUSION's example inputs (needs a FEMFFUSION checkout) | node-by-node material map, cross sections, boundary conditions |
 | `test_twigl_langenbuch.py` | TWIGL 2D, Langenbuch/LMW 3D kinetics | published power histories |
+| `test_model_twigl.py` | TWIGL through the Model API | Hageman & Yasinsky (1969) static k and power at 0.1 s / 0.5 s |
 | `test_lra2d.py` | LRA-2D (ANL-7416) with adiabatic feedback | ANL specification and static `k`'s; adiabatic/Doppler laws; coupled adaptive run with the thermal startup predictor |
 | `test_anl7416_8a1.py` | ANL-7416 Problem 8-A1 (r-z kinetics) | book k's + Exhibit A power trace |
+| `test_c5g7_td.py` | OECD/NEA C5G7-TD diffusion kinetics | no stored code trace: inverse-kinetics reactivity vs the static worth of the perturbed state, spec-mandated worth ordering |
+| `test_noise_point_kinetics.py` | frequency-domain noise, homogeneous reflected core | exact zero-power reactor transfer function |
+| `test_noise_femffusion.py` | 1D two-group noise slab, diffusion and SP3 | FEMFFUSION noise output; mesh-matched joint convergence |
 | `test_hpmr.py` | HP-MR microreactor 2D/3D | behavioural (placeholder XS): symmetry, drum worth, mesh stability |
+| `test_hpmr_3d_mesh.py` | HP-MR 3D unstructured wedges (slow) | the structured tri-prism solver on the same mesh |
+| `test_hpmr_sph.py` | SPH on the 2D HP-MR (slow) | TriSP3 reaction rates; uncorrected-reflector rates; gauge-invariant factor ratios |
+| `test_hpmr_sph_reference_families.py` | SPH with SP3/SDP1/SDP2 references (slow) | each transport family's rates; cross-family absorber-factor agreement |
+| `test_local_refine.py` | locally refined HP-MR drum band | k = k∞ on a homogeneous medium; exact absorber area; drum worth |
 | `test_coupled_precice.py` | HP-MR neutronics/thermal coupled through preCICE | the internal `CoupledSolver` — exact mapping, lockstep iterates, shared fixed point. Skips without `pyprecice`; run it in the env that has it (see `docs/coupling.md`) |
+
+## `validation/` — comparison with Monte Carlo or experiment
+
+Only tests whose reference is a measurement or a Monte Carlo solution. The
+validation evidence that lives in stored studies rather than tests is listed
+in [`validation/README.md`](validation/README.md).
+
+| File | Benchmark | Reference |
+|---|---|---|
+| `test_c5g7.py` | OECD/NEA C5G7 MOX 2D | OpenMC/MCNP transport k = 1.18655; pin-resolved: NEA MCNP pin powers and Carreño et al. 2024 Table 7 (slow) |
 
 Related directories: `garnet/benchmarks/` holds the benchmark *problem
 builders + reference constants* (importable library code);
@@ -101,7 +137,10 @@ calculation fits the diffusion API. Specialized low-level engine tests remain
 active. All original test functions and assertions are retained.
 
 Their pre-migration versions are stored byte-for-byte under
-`legacy/verification/` and `legacy/validation/` (62 parameterized cases).
+`legacy/verification/` and `legacy/benchmarks/` (62 parameterized cases;
+`legacy/benchmarks/` holds the pre-API TWIGL/LMW and ANL-7416 tests, named
+`legacy/validation/` before 2026-12-05; QA records from October 2026 cite the
+old path).
 These are a reproducible comparison with the earlier entry points, not a
 second default copy of each test:
 
@@ -114,4 +153,4 @@ python -m pytest tests --run-legacy             # both sets
 The usual `slow` marker still applies. `-o addopts=` includes slow cases;
 `--run-legacy` controls archived collection independently. See the
 [transient guide](../docs/transient_api.md#test-migration-and-evidence) and
-[V&V report](../docs/verification_validation.md#transient-api-and-cylindrical-check).
+[V&V report](../docs/qa/check_log_2026-10.md#transient-api-and-cylindrical-check).
