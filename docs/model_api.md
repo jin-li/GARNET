@@ -409,8 +409,8 @@ step-doubling controller for `ftm2` and `ftm-bdf2`) for error-controlled steps
 and `FTM(...)` for the frequency-transform settings; fields left `None` keep
 the solver defaults. An adaptive controller selects monolithic stepping unless
 `step_solver` is given. The former keywords (`time_scheme=`, `adaptive_bdf=`,
-`adaptive_ftm=`, `bdf_startup=`, `time_weight=`, `ftm_kwargs=`) still work but
-are deprecated. `linsolve_kwargs` goes directly to `transient`. Other `TransientSolver` constructor settings,
+`adaptive_ftm=`, `bdf_startup=`, `time_weight=`, `ftm_kwargs=`) were removed
+on 2026-12-08 and raise a `TypeError` naming `time=`. `linsolve_kwargs` goes directly to `transient`. Other `TransientSolver` constructor settings,
 such as `xs_update_at`, go in `solver_kwargs`. A misspelt keyword raises
 `TypeError` before any solver is built. Full low-level telemetry remains
 available as `result.raw`.
@@ -931,7 +931,7 @@ With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
 two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
 adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
 shapes are diffusion only. The coupled thermal version stays
-`coupled_transient(..., quasistatic=True)` (formerly `quasistatic_transient()`).
+`coupled_transient(..., quasistatic=True)` (`quasistatic_transient()` was removed).
 
 `MeshModel` has kinetics too: `set_kinetics(Kinetics(...))`, then
 `transient(t_end, dt, materials_at=...)` with the diffusion time controls,
@@ -970,7 +970,7 @@ behind your back):
 
 | | `TriReactor` | `Model` |
 |---|---|---|
-| `"sn"` geometry | 2-D and prismatic | 2-D only (3-D: the planned 2D/1D method) |
+| `"sn"` geometry | 2-D and prismatic | 2-D only (3-D: `"sn-2d1d"`, below) |
 | boundary | vacuum core edge; vacuum axial faces | vacuum or reflective per face |
 | volume mix | yes | no (raises) |
 | adjoint | yes | no (raises) |
@@ -982,6 +982,33 @@ and cannot name a region; name the drum body instead. The result equals the
 hand-built engine call bit for bit
 (`tests/verification/test_model_transport_api.py`).
 
+On an SP_N/SDP_N method, `transport_region` marks the cells that keep the
+angular block, with diffusion elsewhere (the solvers' `hybrid_mask`):
+`core.steady("sp3", transport_region=["drum body"])`.
+
+### 2D/1D transport: `method="sn-2d1d"`
+
+On an extruded `TriReactor` or a 3-D `Model`, `steady("sn-2d1d",
+transport=SN2D1D(...))` runs planar S_N in every axial layer, an axial
+diffusion or SP_N closure, and a 3-D CMFD (`TriSN2D1DSolver`,
+`CartSN2D1DSolver`; equal to them bit for bit,
+`tests/verification/test_model_coupling_api.py`):
+
+```python
+from garnet import SN2D1D
+core3d = lattice.extrude(160.0, 32, boundary="vacuum").build()
+r = core3d.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8, scheme="scb",
+                                              axial="sp3"))
+```
+
+`SN2D1D` holds the planar S_N fields of `SN` plus `axial` (`"diffusion"`,
+`"sp3"`, `"sp5"`, `"sdp1"`, `"sdp2"`), `axial_discretization` (`"fd"`,
+`"nodal"`) and `axial_diffusion`; CMFD and inner-iteration settings go in
+`solver_kwargs`. The radial boundary is vacuum (the stacked-plane layout
+needs it) and the axial faces take the model's z law; anything else raises,
+as do an adjoint and, on a Cartesian model, a non-diamond scheme or
+anisotropic scattering.
+
 ## Analysis on results and models
 
 | Call | Returns | Wraps |
@@ -992,9 +1019,11 @@ hand-built engine call bit for bit
 | `result.power_at(points, layer=)` | power density at points | `pin_power.sample_power_shape` |
 | `result.homogenize(regions)` / `result.region_flux(regions)` | `Homogenized` / (R, G) | `sph.flux_weighted_homogenize` / `region_average` (active cells, true cell volumes) |
 | `coarse.sph(reference, reference_regions, **opts)` | `SphResult` with `.model` corrected | `sph.sph_correct` (flux-volume) |
-| `model.noise(omega, source)` | `NoiseResult` | `NoiseSolver`; `source` per material name or grid-shaped |
+| `coarse.sph(reference, reference_regions, boundary_regions=[...])` | `SphResult` with `.model`, `.bcf`, `.bcf_field` | `sph.sph_bcf_correct` (SPH-DF; 2-D `TriReactor`; diffusion or kept-solver S_N reference) |
+| `model.noise(omega, source, detectors={name: Detector(where, response)})` | `NoiseResult`, `.detectors[name]` a `DetectorReading` (value, static, relative) | `NoiseSolver`; `source` per material name or grid-shaped |
 | `lattice.drum_worth(angles)` | `DrumWorth` | `set_drum_angle` + `build` + `steady`; angles restored |
-| `lattice.critical_angle(bracket, target_k=1.0)` | `CriticalAngle` | Brent root of k(angle), neutronics only |
+| `lattice.critical_angle(bracket, target_k=1.0)` | `CriticalAngle` | Brent root of k(angle), neutronics |
+| `lattice.configure_thermal(...)` then `lattice.critical_angle(..., coupled=True)` | `CriticalAngle` with `.coupled` | Brent root of the coupled k(angle) (`coupled_steady` per angle), the question of `coupling.criticality_search` |
 
 ```python
 fwd, adj = core.steady(), core.steady(adjoint=True)
@@ -1005,8 +1034,23 @@ curve = lattice.drum_worth(range(0, 181, 15))     # curve.k_eff, curve.worth_pcm
 ```
 
 Each call equals the low-level function on the same arrays
-(`tests/verification/test_model_analysis_api.py`). The coupled thermal
-critical search stays `garnet.coupling.criticality_search`.
+(`tests/verification/test_model_analysis_api.py`,
+`tests/verification/test_model_analysis_extras.py`). A detector reading is
+`sum response_g * delta-phi_g * V` over its cells; SPH-DF's corrected model
+reproduces the reference k only with its boundary factors:
+`out.model.steady(solver_kwargs={"bcf": out.bcf_field})`.
+
+## Coupling hosts: steppers, preCICE, MOOSE
+
+`model.stepper(t_end, dt, materials_at=..., method=...)` is `transient()` as
+a checkpointable, step-wise solver (diffusion, SP_N/SDP_N except `sdp1`,
+S_N): `advance(width)`, `save_state()` / `restore_state()`,
+`state_to_bytes()` / `state_from_bytes()` (a restart into a fresh stepper),
+`result()`. With `with_inputs=True`, `materials_at(t, inputs)` sees the
+coupled fields set by `set_input`. `model.precice_participant(participant,
+stepper, mesh=..., reads=...)` and `model.moose_app(stepper, ...)` wrap it
+for preCICE and MOOSE on the model's active cells (`model.field_map()`).
+See [coupling.md](coupling.md), section 8.
 
 ## Reference
 

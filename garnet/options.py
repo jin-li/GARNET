@@ -58,6 +58,105 @@ class SN:
                 raise ValueError(f"SN.{name} must be one of {allowed} or None, got {value!r}")
 
 
+_AXIAL = ("diffusion", "sp3", "sp5", "sdp1", "sdp2")
+_AXIAL_DISCRETIZATIONS = ("fd", "nodal")
+_AXIAL_DIFFUSION = ("auto", "total", "outscatter", "material")
+
+
+@dataclass(frozen=True)
+class SN2D1D:
+    """2D/1D transport settings for ``steady(method="sn-2d1d")``: planar S_N
+    in every axial layer, an axial diffusion / SP_N closure, 3-D CMFD
+    (:class:`garnet.sn_2d1d.TriSN2D1DSolver` on an extruded TriReactor,
+    :class:`garnet.cart_2d1d.CartSN2D1DSolver` on a 3-D Model).
+
+    n_polar, n_azi, scheme, scattering_order, acceleration, engine : the
+        planar S_N settings, as in :class:`SN` (Cartesian planes: diamond
+        difference, isotropic scattering).
+    axial : the axial closure, ``"diffusion"``, ``"sp3"``, ``"sp5"``,
+        ``"sdp1"`` or ``"sdp2"`` (the last three need
+        ``axial_discretization="nodal"``).
+    axial_discretization : ``"fd"`` (two-point finite differences) or
+        ``"nodal"`` (the NEM of :mod:`garnet.axial_nodal`).
+    axial_diffusion : the axial diffusion coefficient, ``"auto"``,
+        ``"total"``, ``"outscatter"`` or ``"material"``.
+
+    ``None`` keeps the solver's default. Further constructor settings (the
+    CMFD and inner-iteration options) go in ``solver_kwargs``.
+    """
+
+    n_polar: int = 3
+    n_azi: int = 12
+    scheme: str | None = None
+    scattering_order: int = 0
+    acceleration: str | None = None
+    engine: str | None = None
+    axial: str | None = None
+    axial_discretization: str | None = None
+    axial_diffusion: str | None = None
+
+    def __post_init__(self):
+        SN(n_polar=self.n_polar, n_azi=self.n_azi, scheme=self.scheme,
+           scattering_order=self.scattering_order, acceleration=self.acceleration,
+           engine=self.engine)                            # the planar checks
+        for name, allowed in (("axial", _AXIAL),
+                              ("axial_discretization", _AXIAL_DISCRETIZATIONS),
+                              ("axial_diffusion", _AXIAL_DIFFUSION)):
+            value = getattr(self, name)
+            if value is not None and value not in allowed:
+                raise ValueError(f"SN2D1D.{name} must be one of {allowed} or None, "
+                                 f"got {value!r}")
+
+    def solver_options(self) -> dict:
+        """The constructor keywords of the 2D/1D solvers (fields that are set)."""
+        out = dict(n_polar=self.n_polar, n_azi=self.n_azi)
+        for field, key in (("scheme", "scheme"), ("acceleration", "acceleration"),
+                           ("engine", "engine"), ("axial", "axial_solver"),
+                           ("axial_discretization", "axial_discretization"),
+                           ("axial_diffusion", "axial_diffusion")):
+            if getattr(self, field) is not None:
+                out[key] = getattr(self, field)
+        if self.scattering_order:
+            out["scattering_order"] = self.scattering_order
+        return out
+
+
+@dataclass(frozen=True, eq=False)
+class Detector:
+    """A neutron-noise detector for ``noise(..., detectors={name: Detector})``.
+
+    where    : the cells it covers -- a material name, a list of names, or a
+               bool array shaped like the grid. A name covers the cells whose
+               base material it is (a material that enters only through the
+               volume mix covers no cell and is refused).
+    response : per-group response cross section (length G, cm^-1), e.g. the
+               detector's reaction cross section.
+
+    The reading is ``R = sum over covered cells and groups of response_g *
+    delta-phi_g * V_cell`` (complex); its static counterpart uses phi_0.
+    """
+
+    where: object
+    response: tuple
+
+    def __post_init__(self):
+        import numpy as np
+        response = np.asarray(self.response, dtype=float)
+        if response.ndim != 1 or response.size == 0 or not np.all(np.isfinite(response)):
+            raise ValueError("Detector.response must be a finite per-group sequence")
+        object.__setattr__(self, "response", tuple(float(r) for r in response))
+        where = self.where
+        if isinstance(where, str):
+            object.__setattr__(self, "where", (where,))
+        elif isinstance(where, np.ndarray):
+            if where.dtype != bool:
+                raise TypeError("Detector.where must be material names or a bool mask")
+        elif all(isinstance(n, str) for n in where):
+            object.__setattr__(self, "where", tuple(where))
+        else:
+            raise TypeError("Detector.where must be material names or a bool mask")
+
+
 def checked_sn(transport):
     """``transport`` as an :class:`SN` (``None``: the defaults)."""
     if transport is None:

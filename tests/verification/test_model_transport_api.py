@@ -11,22 +11,32 @@
 
 Each equivalence also runs a broken variant (the volume mix dropped, the
 transport region moved, a face law changed) and records how far it misses.
+
+The S_N cases run on GARNET_TEST_DEVICE ("gpu" in a GH200 job). On a GPU the
+model and the hand-built engine are the same solver on the same arrays, but
+atomic additions make two GPU runs differ at round-off: the comparison there
+is to 1e-9 instead of bit for bit.
 """
+
+import os
+
 
 import numpy as np
 import pytest
 
 import garnet
 from garnet import PWR_TWO_GROUP, SN, HexLattice, Material, Model
+from garnet.backend import asnumpy
 from garnet.benchmarks.hpmr import build_hpmr2d
 from garnet.hybrid_sn import HybridSNDiffusionSolver
 from garnet.hybrid_tri_sn import HybridTriSNDiffusionSolver
 from garnet.sn import SNTransportSolver
 from garnet.tri_sn import TriSNTransportSolver
 
+DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
 TOL = dict(tol_k=1e-8, tol_source=1e-7)
 QUAD = SN(n_polar=2, n_azi=4, scheme="scb")
-ENGINE = dict(n_polar=2, n_azi=4, scheme="scb", bc="vacuum", device="cpu")
+ENGINE = dict(n_polar=2, n_azi=4, scheme="scb", bc="vacuum", device=DEVICE)
 REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
                 nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]])
 DRUM = "hpmr-drum_be (placeholder)"      # the absorber is in the volume mix
@@ -37,10 +47,21 @@ def _pcm(k1, k2):
     return abs(1.0 / k1 - 1.0 / k2) * 1e5
 
 
+def _close(a, b):
+    """Bit for bit on the CPU; to 1e-9 on a GPU (atomic-add round-off)."""
+    a, b = np.asarray(a), np.asarray(b)
+    if DEVICE == "cpu":
+        np.testing.assert_array_equal(a, b)
+    else:
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12 * np.abs(b).max())
+
+
 def _same(result, raw, shape):
-    assert result.k_eff == raw.k_eff
-    np.testing.assert_array_equal(result.flux, np.asarray(raw.flux).reshape((-1,) + shape))
-    assert result.sweeps == raw.n_sweeps and type(result.raw) is type(raw)
+    _close(result.k_eff, raw.k_eff)
+    _close(result.flux, np.asarray(asnumpy(raw.flux)).reshape((-1,) + shape))
+    assert type(result.raw) is type(raw)
+    if DEVICE == "cpu":
+        assert result.sweeps == raw.n_sweeps
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +72,7 @@ def hpmr():
 # ------------------------------------------------------------- TriReactor, S_N
 def test_tri_sn_is_the_hand_built_engine(hpmr):
     p = hpmr
-    result = p.to_model().steady("sn", device="cpu", transport=QUAD, **TOL)
+    result = p.to_model().steady("sn", device=DEVICE, transport=QUAD, **TOL)
     raw = TriSNTransportSolver(p.grid, p.materials, p.material_map, active=p.active,
                                mix_material=p.mix_material, mix_weight=p.mix_weight,
                                **ENGINE).solve(**TOL)
@@ -66,8 +87,8 @@ def test_tri_sn_is_the_hand_built_engine(hpmr):
 def test_tri_sn_adjoint_is_the_hand_built_adjoint(hpmr):
     p = hpmr
     core = p.to_model()
-    fwd = core.steady("sn", device="cpu", transport=QUAD, **TOL)
-    adj = core.steady("sn", device="cpu", adjoint=True, transport=QUAD, **TOL)
+    fwd = core.steady("sn", device=DEVICE, transport=QUAD, **TOL)
+    adj = core.steady("sn", device=DEVICE, adjoint=True, transport=QUAD, **TOL)
     raw = TriSNTransportSolver(p.grid, p.materials, p.material_map, active=p.active,
                                mix_material=p.mix_material, mix_weight=p.mix_weight,
                                adjoint=True, **ENGINE).solve(**TOL)
@@ -81,52 +102,53 @@ def test_tri_sn_adjoint_is_the_hand_built_adjoint(hpmr):
 
 def test_tri_sn_refuses_a_core_edge_it_cannot_represent(hpmr):
     core = hpmr.to_model()
-    k_vacuum = core.steady(device="cpu", **TOL).k_eff
+    k_vacuum = core.steady(device=DEVICE, **TOL).k_eff
     core.set_boundary("reflective")
     with pytest.raises(ValueError, match="vacuum core edge only"):
-        core.steady("sn", device="cpu", transport=QUAD, **TOL)
+        core.steady("sn", device=DEVICE, transport=QUAD, **TOL)
     # What a silent remap to vacuum would hide: the edge law is worth 72 pcm
     # here (refine 2, diffusion), far beyond any solver tolerance.
-    assert _pcm(core.steady(device="cpu", **TOL).k_eff, k_vacuum) > 10
+    assert _pcm(core.steady(device=DEVICE, **TOL).k_eff, k_vacuum) > 10
 
 
 def test_prismatic_tri_sn_and_its_axial_law():
     lattice = (HexLattice(pitch=10.0, refine=2).set_disk(1, PWR_TWO_GROUP).set_ring(2, REFL)
                .extrude(40.0, 4, boundary="vacuum"))
     reactor = lattice.build()
-    result = reactor.steady("sn", device="cpu", transport=SN(n_polar=2, n_azi=4), **TOL)
+    result = reactor.steady("sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4), **TOL)
     raw = TriSNTransportSolver(reactor.grid, reactor.materials, reactor.material_map,
                                active=reactor.active, n_polar=2, n_azi=4, bc="vacuum",
-                               device="cpu").solve(**TOL)
+                               device=DEVICE).solve(**TOL)
     _same(result, raw, reactor.grid.shape)
     reflected = lattice.extrude(40.0, 4, boundary="reflective").build()
     with pytest.raises(ValueError, match="axial faces"):
-        reflected.steady("sn", device="cpu", transport=SN(n_polar=2, n_azi=4), **TOL)
+        reflected.steady("sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4), **TOL)
 
 
 # ------------------------------------------------------- TriReactor, hybrid
 def test_tri_hybrid_is_the_hand_built_engine(hpmr):
     p = hpmr
-    result = p.to_model().steady("hybrid-sn", device="cpu", transport=SN(n_polar=2, n_azi=4),
+    result = p.to_model().steady("hybrid-sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4),
                                  transport_region=DRUM, **TOL)
     names = [m.name for m in p.materials]
     mask = p.material_map == names.index(DRUM)
     raw = HybridTriSNDiffusionSolver(p.grid, p.materials, p.material_map, sn_mask=mask,
                                      active=p.active, mask_bc=p.mask_bc, n_polar=2, n_azi=4,
                                      mix_material=p.mix_material, mix_weight=p.mix_weight,
-                                     device="cpu").solve(**TOL)
-    assert result.k_eff == raw.k_eff and result.sweeps is None
-    np.testing.assert_array_equal(result.flux, np.asarray(raw.flux).reshape(result.flux.shape))
+                                     device=DEVICE).solve(**TOL)
+    _close(result.k_eff, raw.k_eff)
+    assert result.sweeps is None
+    _close(result.flux, np.asarray(asnumpy(raw.flux)).reshape(result.flux.shape))
     # Broken on purpose: the transport region moved to the reflector (374 pcm).
-    moved = p.to_model().steady("hybrid-sn", device="cpu", transport=SN(n_polar=2, n_azi=4),
+    moved = p.to_model().steady("hybrid-sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4),
                                 transport_region="hpmr-be_reflector (placeholder)", **TOL)
     assert _pcm(moved.k_eff, raw.k_eff) > 1
     with pytest.raises(ValueError, match="names no material"):
-        p.to_model().steady("hybrid-sn", device="cpu", transport_region="drum", **TOL)
+        p.to_model().steady("hybrid-sn", device=DEVICE, transport_region="drum", **TOL)
     # the polar absorber exists only in the volume mix: naming it selects
     # nothing, which must not pass silently as an empty or partial region
     with pytest.raises(ValueError, match="volume mix"):
-        p.to_model().steady("hybrid-sn", device="cpu", transport_region=[DRUM, ABSORBER], **TOL)
+        p.to_model().steady("hybrid-sn", device=DEVICE, transport_region=[DRUM, ABSORBER], **TOL)
 
 
 # ------------------------------------------------------------ Model (2-D)
@@ -139,26 +161,26 @@ def _cartesian(bc=None):
 
 def test_cartesian_sn_is_the_hand_built_engine():
     model = _cartesian()
-    result = model.steady("sn", device="cpu", transport=SN(n_polar=2, n_azi=4), **TOL)
+    result = model.steady("sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4), **TOL)
     raw = SNTransportSolver(model.grid, model.materials, material_map=model._map,
                             bc=model.boundary_conditions, n_polar=2, n_azi=4,
-                            device="cpu").solve(**TOL)
+                            device=DEVICE).solve(**TOL)
     _same(result, raw, model.grid.shape)
     # Broken on purpose: the symmetry faces turned to vacuum (33567 pcm).
-    open_ = _cartesian("vacuum").steady("sn", device="cpu", transport=SN(n_polar=2, n_azi=4),
+    open_ = _cartesian("vacuum").steady("sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4),
                                         **TOL)
     assert _pcm(open_.k_eff, raw.k_eff) > 1000
 
 
 def test_cartesian_hybrid_is_the_hand_built_engine():
     model = _cartesian("vacuum")
-    result = model.steady("hybrid-sn", device="cpu", transport=SN(n_polar=2, n_azi=4),
+    result = model.steady("hybrid-sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4),
                           transport_region=PWR_TWO_GROUP.name, **TOL)
     mask = (model._map == 1).reshape(16, 16)
     raw = HybridSNDiffusionSolver(model.grid, model.materials, material_map=model._map,
                                   sn_mask=mask, n_polar=2, n_azi=4, bc="vacuum",
-                                  device="cpu").solve(**TOL)
-    assert result.k_eff == raw.k_eff
+                                  device=DEVICE).solve(**TOL)
+    _close(result.k_eff, raw.k_eff)
 
 
 @pytest.mark.parametrize("make,kw,error,match", [

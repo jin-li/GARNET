@@ -25,13 +25,35 @@ expose the internal coupling directly:
   the self-consistent steady state (section 4).
 - `coupled_transient(t_end, dt, ...)` runs the coupled transient, and
   `coupled_transient(..., quasistatic=True, shape_dt=...)` its quasi-static
-  form (section 7); `quasistatic_transient()` is a deprecated spelling.
+  form (section 7); the former `quasistatic_transient()` was removed.
 - `coupling_context(**overrides)` returns the low-level `CouplingContext`
   that these methods build.
 
 The [model API](model_api.md#thermal-coupling) shows the full calls, and
 `examples/diffusion_workflow.py` and `examples/custom_tri_reactor.py` run them.
 The rest of this document uses `CouplingContext` directly.
+
+For external coupling (section 8) the same models give the time-rollback
+pieces without hand-built solvers:
+
+- `stepper(t_end, dt, materials_at=..., method="diffusion" | "sp3" | ... | "sn",
+  time=TimeControl(...), **solve_options)` returns the checkpointable stepper
+  of `transient()` (`DiffusionTransientStepper`, `SDPNTransientStepper` or
+  `SNTransientStepper`), initialized at t = 0: `advance(width)`,
+  `save_state()` / `restore_state()`, `state_to_bytes()` /
+  `state_from_bytes()`, `result()`. Stepping it with fixed widths gives
+  `transient()`'s result bit for bit.
+- `precice_participant(participant, stepper, mesh=..., reads=..., writes=...)`
+  and `moose_app(stepper, fields_in=..., fields_out=...)` wrap the stepper in
+  `PreciceAdapter` / `MooseExternalApp` on the model's active cells
+  (`field_map()`, the vertex set of `coupling_vertices`).
+- `CouplingContext.warm_state()` / `restore_warm_state(snapshot)` keep or
+  reset the warm-start guess of a participant's steady solves
+  (`examples/precice/neutronics.py`).
+- `HexLattice.configure_thermal(...)` holds a thermal set-up that every
+  `build()` applies, so `HexLattice.critical_angle(coupled=True)` finds the
+  drum angle of the self-consistent critical state (the question
+  `criticality_search` answers with a hand-written `rebuild`).
 
 The two entry points do not share all their defaults:
 
@@ -856,8 +878,10 @@ host-serialized bytes).
 - **Absolute power.** Outputs are the relative fission source times a
   scale. A `kappa * Sigma_f`-weighted, volume-normalized power density
   (section 2) on the S_N cell layout is the next output to add.
-- **Other solvers.** The diffusion `TransientSolver` and the 2D/1D solver
-  are not `Steppable` yet. The protocol is solver-agnostic.
+- **Other solvers.** The diffusion, SP_N/SDP_N and S_N transients are
+  `Steppable` (section "Diffusion and SPN transients"; from a model:
+  `stepper()`); the 2D/1D solver and the `sdp1` transient are not yet. The
+  protocol is solver-agnostic.
 - **Checkpoint cost.** The angular flux psi (groups x directions x cells
   or SCB corners, 8 B each) dominates. Measured (arrays shared between the
   iterate and the scheme history counted once,

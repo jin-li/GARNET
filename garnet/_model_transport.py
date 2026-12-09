@@ -16,13 +16,15 @@ from .options import checked_sn
 from .stencil import normalize_bc
 
 SN_METHODS = ("sn", "hybrid-sn")
+SN2D1D_METHOD = "sn-2d1d"
 
 
-def transport_mask(region, materials, material_map, shape):
+def transport_mask(region, materials, material_map, shape, what="transport_region"):
     """Bool mask of the transport region over the grid.
 
     region : a material name, a list of names, or a bool array shaped like
              the grid (or squeezed to the model's dimension).
+    what   : the argument named in the error messages.
     """
     if region is None:
         raise ValueError('method="hybrid-sn" needs transport_region= (material names or a mask)')
@@ -30,23 +32,23 @@ def transport_mask(region, materials, material_map, shape):
         region = [region]
     if isinstance(region, np.ndarray) and region.dtype == bool:
         if region.size != int(np.prod(shape)):
-            raise ValueError(f"transport_region mask has {region.size} cells, the grid {shape}")
+            raise ValueError(f"{what} mask has {region.size} cells, the grid {shape}")
         mask = region.reshape(shape)
     else:
         names = [m.name for m in materials]
         wanted = list(region)
         unknown = [n for n in wanted if not isinstance(n, str) or n not in names]
         if unknown:
-            raise ValueError(f"transport_region names no material: {unknown}; materials: {names}")
+            raise ValueError(f"{what} names no material: {unknown}; materials: {names}")
         cells = np.asarray(material_map).reshape(shape)
         empty = [n for n in wanted if not np.any(cells == names.index(n))]
         if empty:
-            raise ValueError(f"transport_region material(s) {empty} fill no cell; a material "
+            raise ValueError(f"{what} material(s) {empty} fill no cell; a material "
                              "that enters only through the volume mix (mix_material) "
                              "cannot name a region")
         mask = np.isin(cells, [i for i, n in enumerate(names) if n in wanted])
     if not mask.any():
-        raise ValueError("transport_region selects no cell")
+        raise ValueError(f"{what} selects no cell")
     return mask
 
 
@@ -57,8 +59,9 @@ def sn_result(raw, grid_shape, device, method):
     leave the count at 0 (triangular) or accumulate it over solves
     (Cartesian), so a hybrid result reports ``sweeps=None``.
     """
-    flux = np.asarray(raw.flux)
-    sweeps = int(raw.n_sweeps) if method == "sn" else None
+    from .backend import asnumpy
+    flux = np.asarray(asnumpy(raw.flux))
+    sweeps = int(raw.n_sweeps) if method in ("sn", SN2D1D_METHOD) else None
     return SimpleNamespace(
         k_eff=raw.k_eff, converged=raw.converged, outer_iterations=raw.outer_iterations,
         inner_iterations=sweeps or 0, solve_seconds=raw.solve_seconds, device=device,
@@ -115,8 +118,8 @@ def _cartesian_sn_checks(model, sn, adjoint):
     if model.grid.geometry == "cylindrical":
         raise NotImplementedError("S_N is not available on r-z (CylindricalModel) grids")
     if model.grid.shape[2] != 1:
-        raise NotImplementedError("Cartesian S_N is 2-D; a 3-D Model needs the 2D/1D "
-                                  "method (planned) or a TriReactor")
+        raise NotImplementedError("Cartesian S_N is 2-D; a 3-D Model takes "
+                                  "method='sn-2d1d' (2D/1D transport)")
     if adjoint:
         raise NotImplementedError("Cartesian S_N has no adjoint; use a TriReactor")
     if model._mix_material is not None:
@@ -207,6 +210,60 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
                                   mask_bc=reactor.mask_bc, **mix), solver_kwargs)
     return HybridTriSNDiffusionSolver(reactor.grid, reactor.materials, reactor.material_map,
                                       **options)
+
+
+# ------------------------------------------------------------ 2D/1D (P5)
+def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
+    """TriSN2D1DSolver for an extruded TriReactor, CartSN2D1DSolver for a 3-D
+    Model. Radial boundaries are vacuum (the stacked plane layout relies on
+    it); the axial faces take the model's z law. Laws or settings the solver
+    cannot represent raise."""
+    from .options import SN2D1D
+    from .tri import TriGrid
+    from ._model_support import solver_options
+
+    sn = SN2D1D() if transport is None else transport
+    if not isinstance(sn, SN2D1D):
+        raise TypeError("method='sn-2d1d' takes transport=garnet.SN2D1D(...), "
+                        f"got {type(sn).__name__}")
+    if adjoint:
+        raise NotImplementedError("the 2D/1D solvers have no adjoint")
+    kw = dict(sn.solver_options(), device=device)
+    _no_overlap(kw, solver_kwargs)
+    if isinstance(model.grid, TriGrid):
+        from .sn_2d1d import TriSN2D1DSolver
+        if len(model.grid.shape) != 4:
+            raise ValueError("method='sn-2d1d' needs an extruded (3-D) TriReactor")
+        if model.mask_bc != "vacuum":
+            raise ValueError("2D/1D has a vacuum radial (core-edge) boundary only; this "
+                             f"reactor's edge law is {model.mask_bc!r}")
+        axial = model.bc
+        if not isinstance(axial, (str, float, int)) and len(axial) == 3:
+            axial = axial[2]                          # a per-axis spec: the z entry
+        options = solver_options(dict(kw, active=model.active, axial_bc=axial,
+                                      mix_material=model.mix_material,
+                                      mix_weight=model.mix_weight), solver_kwargs)
+        return TriSN2D1DSolver(model.grid, model.materials, model.material_map, **options)
+    from .cart_2d1d import CartSN2D1DSolver
+    if getattr(model.grid, "geometry", "cartesian") != "cartesian" or model.ndim != 3:
+        raise ValueError("method='sn-2d1d' needs a 3-D Cartesian Model or an extruded "
+                         "TriReactor")
+    if sn.scheme not in (None, "diamond"):
+        raise ValueError(f"Cartesian 2D/1D planes are diamond difference only, not {sn.scheme!r}")
+    if sn.scattering_order:
+        raise NotImplementedError("Cartesian 2D/1D planes have isotropic scattering only")
+    if sn.engine is not None:
+        raise ValueError("SN2D1D.engine applies to triangular planes only")
+    kw.pop("scheme", None)
+    faces = normalize_bc(model._full_bc())
+    for axis, pair in zip("xy", faces[:2]):
+        if any(face != "vacuum" for face in pair):
+            raise ValueError(f"2D/1D has vacuum radial faces only; this model's {axis} "
+                             f"faces are {pair}")
+    mix = ({} if model._mix_material is None else
+           dict(mix_material=model._mix_material, mix_weight=model._mix_weight))
+    options = solver_options(dict(kw, axial_bc=tuple(faces[2]), **mix), solver_kwargs)
+    return CartSN2D1DSolver(model.grid, list(model._materials), model._map, **options)
 
 
 # ------------------------------------------------------------ transients (P4)

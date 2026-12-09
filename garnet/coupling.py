@@ -173,6 +173,17 @@ class CouplingContext:
                                    if isinstance(self.grid, TriGrid)
                                    else GroupOperator)
 
+    def warm_state(self):
+        """The warm-start guess of the next eigen solve (the last converged
+        flux state and k), as an opaque snapshot. It is a guess only: keeping
+        or restoring it never changes a converged answer, only how fast a
+        solve reaches it."""
+        return (self._state, self._k)
+
+    def restore_warm_state(self, snapshot) -> None:
+        """Make ``snapshot`` (from :meth:`warm_state`) the next solve's guess."""
+        self._state, self._k = snapshot
+
     def reset_state(self):
         """Forget the warm start, making the coupled map deterministic."""
         self._state = None

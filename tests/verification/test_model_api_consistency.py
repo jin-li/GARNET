@@ -1,9 +1,11 @@
 """One way to do each thing in the model API (overhaul P0, 2026-12-07).
 
-* ``steady()`` is the solve on every model class; ``run()``, ``result.reactor``,
-  ``HexLattice.build(samples=...)`` and ``MeshModel.steady(device)`` with the
-  device first are deprecated spellings: they warn, naming the replacement,
-  and give the identical result.
+* ``steady()`` is the solve on every model class. The old spellings
+  (``run()``, ``result.reactor``, ``HexLattice.build(samples=...)``,
+  ``MeshModel.steady(device)`` with the device first, the
+  ``set_kinetics`` component keywords, ``quasistatic_transient()``) were
+  deprecated in P0/P4 and removed on 2026-12-08: they no longer exist or
+  they raise, naming the replacement.
 * Bad input fails where it is given (``set_boundary``, ``set_kinetics``,
   a reserved material name, a misspelt solve keyword), not later inside a
   solve. Each validation test also runs the deliberately broken variant (the
@@ -23,7 +25,6 @@ FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
 REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
                 nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]])
 KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
-DEPRECATED = r"is deprecated; use "
 
 
 def _model():
@@ -57,12 +58,10 @@ def _mesh_model(n=4, L=60.0):
 # ------------------------------------------------------------ one spelling
 @pytest.mark.parametrize("make", [_model, _mesh_model, lambda: _lattice().build(), _lattice],
                          ids=["Model", "MeshModel", "TriReactor", "HexLattice"])
-def test_run_is_a_deprecated_spelling_of_steady(make):
+def test_run_was_removed(make):
     model = make()
-    k = model.steady(device="cpu", **TOL).k_eff
-    with pytest.warns(DeprecationWarning, match=r"\.run\(\) " + DEPRECATED + r".*\.steady\(\)"):
-        k_old = model.run(device="cpu", **TOL).k_eff
-    assert k_old == k
+    assert not hasattr(model, "run")
+    assert model.steady(device="cpu", **TOL).converged
 
 
 @pytest.mark.parametrize("make", [_model, _mesh_model, lambda: _lattice().build()],
@@ -71,35 +70,34 @@ def test_every_steady_result_refers_back_to_its_model(make):
     model = make()
     result = model.steady(device="cpu", **TOL)
     assert result.model is model
-    with pytest.warns(DeprecationWarning, match=r"result\.reactor " + DEPRECATED + r"result\.model"):
-        assert result.reactor is model
+    assert not hasattr(result, "reactor")                 # removed spelling
 
 
-def test_transient_result_reactor_is_deprecated():
+def test_transient_result_refers_back_to_its_model():
     reactor = _lattice().set_kinetics(KIN).build()
     result = reactor.transient(t_end=0.02, dt=0.02, device="cpu")
     assert result.model is reactor
-    with pytest.warns(DeprecationWarning, match=DEPRECATED):
-        assert result.reactor is reactor
+    assert not hasattr(result, "reactor")
 
 
 def test_meshmodel_takes_the_method_first():
     mm = _mesh_model()
     k = mm.steady("diffusion", "cpu", **TOL).k_eff
-    with pytest.warns(DeprecationWarning, match=DEPRECATED + r"MeshModel\.steady\(method"):
-        assert mm.steady("cpu", **TOL).k_eff == k
+    with pytest.raises(TypeError, match="method first"):
+        mm.steady("cpu", **TOL)
     with pytest.raises(ValueError, match="method='diffusion' only"):
         mm.steady("sp3", device="cpu")
     # the adjoint exists since P4 (the exact transpose; test_model_mesh_kinetics.py)
     assert mm.steady(adjoint=True, device="cpu", **TOL).k_eff == pytest.approx(k, abs=1e-8)
 
 
-def test_build_samples_is_deprecated_and_has_no_effect():
+def test_build_samples_was_removed():
     lattice = _lattice()
-    k = lattice.build().steady(device="cpu", **TOL).k_eff
-    with pytest.warns(DeprecationWarning, match=r"samples=\.\.\.\) " + DEPRECATED):
-        reactor = lattice.build(samples=3)
-    assert reactor.steady(device="cpu", **TOL).k_eff == k
+    with pytest.raises(TypeError, match="samples"):
+        lattice.build(samples=3)
+    with pytest.raises(TypeError):
+        lattice.build(3)                       # name is keyword-only: no silent reuse
+    assert lattice.build(name="core").name == "core"
 
 
 def test_boundary_conditions_is_public_and_what_the_solver_gets():
@@ -175,7 +173,7 @@ def test_trireactor_set_boundary_matches_a_lattice_built_with_it():
         reactor.set_boundary(z="vacuum")
 
 
-def test_quasistatic_transient_is_a_deprecated_spelling():
+def test_quasistatic_transient_was_removed():
     """``quasistatic_transient()`` folded into ``coupled_transient(quasistatic=True)``."""
     from garnet import ThermalMaterial
     reactor = _lattice().set_kinetics(KIN).build()
@@ -184,24 +182,21 @@ def test_quasistatic_transient_is_a_deprecated_spelling():
                                  heat_capacity=2.5, name="fuel solid"),
          "refl": ThermalMaterial(conductivity=0.35, heat_capacity=2.0, name="refl solid")},
         total_power=100.0, thermal_mask_bc=0.01, ambient_temperature=400.0)
+    assert not hasattr(reactor, "quasistatic_transient")
     new = reactor.coupled_transient(0.04, 0.02, quasistatic=True, shape_dt=0.04,
                                     dt_thermal=0.04, device="cpu")
-    with pytest.warns(DeprecationWarning, match=DEPRECATED + r".*coupled_transient"):
-        old = reactor.quasistatic_transient(0.04, 0.02, shape_dt=0.04, dt_thermal=0.04,
-                                            device="cpu")
-    np.testing.assert_array_equal(old.power, new.power)
+    assert np.all(np.isfinite(new.power))
     with pytest.raises(TypeError, match="quasistatic=True"):
         reactor.coupled_transient(0.04, 0.02, shape_dt=0.04, device="cpu")
 
 
 @pytest.mark.parametrize("make", [_model, lambda: _lattice().build(), _lattice],
                          ids=["Model", "TriReactor", "HexLattice"])
-def test_kinetics_components_are_a_deprecated_spelling(make):
-    with pytest.warns(DeprecationWarning, match=DEPRECATED + r".*set_kinetics\(Kinetics"):
-        old = make().set_kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+def test_kinetics_components_were_removed(make):
+    with pytest.raises(TypeError):
+        make().set_kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
     new = make().set_kinetics(KIN)
     held = lambda m: getattr(m, "kinetics", None) or m._kinetics      # HexLattice keeps _kinetics
-    np.testing.assert_array_equal(held(old).beta, KIN.beta)
     assert held(new) is KIN
     with pytest.raises(TypeError, match="Kinetics object"):
         make().set_kinetics([1.0e7, 3.0e5])

@@ -258,7 +258,7 @@ sp3 = core.steady(method="sp3", device="gpu")
 ```
 
 On a `TriReactor`, `method` can be `diffusion`, `sp1`, `sp3`, `sp5`, `sp7`,
-`sdp1`, `sdp2`, or `sdp3`. `run()` is deprecated; use `steady()`.
+`sdp1`, `sdp2`, or `sdp3`. The solve is `steady()` on every model class (`run()` was removed).
 
 The adjoint uses plain power iteration, and its tolerances are scaled by
 `1 − ρ̂` (the estimated dominance ratio) so that they bound the error rather
@@ -481,8 +481,8 @@ shape_dt=...)` (no `configure_thermal()` needed; diffusion shapes;
 [Model reference](model_api.md#transient-methods-and-mesh-kinetics).
 
 `coupled_transient(..., quasistatic=True)` defaults to time-dependent IQS
-treatment (`shape_method="iqs"`; `quasistatic_transient()` is its deprecated
-spelling). It carries
+treatment (`shape_method="iqs"`; the former `quasistatic_transient()` was
+removed). It carries
 the accepted fine-step spatial precursor history through each macro shape
 solve, removes the corrector's independent amplitude component, maintains
 the adjoint-weighted neutron-population coordinate, and corrects physical

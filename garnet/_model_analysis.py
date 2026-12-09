@@ -55,11 +55,30 @@ class DrumWorth:
 
 @dataclass(frozen=True)
 class CriticalAngle:
-    """Drum angle at which k equals the target, and the k found there."""
+    """Drum angle at which k equals the target, and the k found there.
+
+    coupled : the :class:`garnet.coupling.CoupledResult` at that angle for a
+              coupled search (``critical_angle(coupled=True)``), else None.
+    """
 
     angle_deg: float
     k_eff: float
     evaluations: int
+    coupled: object = None
+
+
+@dataclass(frozen=True)
+class DetectorReading:
+    """A noise detector's reading: ``value`` = sum of response_g * delta-phi_g
+    * V over its cells (complex), ``static`` the same with phi_0."""
+
+    value: complex
+    static: float
+
+    @property
+    def relative(self) -> complex:
+        """delta-R / R_0, the fractional detector noise."""
+        return self.value / self.static
 
 
 # ------------------------------------------------------------------ helpers
@@ -213,13 +232,17 @@ def region_flux(result, regions):
 
 
 def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
-        tol_k=1e-9, tol_source=1e-8, **options):
+        tol_k=1e-9, tol_source=1e-8, boundary_regions=None, **options):
     """SPH factors that make ``coarse`` reproduce ``reference``'s region rates.
 
     The coarse model holds one material per region, region i being the cells
     of material i (its material map is the region map); the reference result
-    is collapsed onto ``reference_regions`` (same numbering).
+    is collapsed onto ``reference_regions`` (same numbering). With
+    ``boundary_regions`` the SPH-DF variant (:func:`sph_df`).
     """
+    if boundary_regions is not None:
+        return sph_df(coarse, reference, reference_regions, boundary_regions, method,
+                      device, tol_k, tol_source, **options)
     from .sph import sph_correct
     hom = reference.homogenize(reference_regions)
     count = len(hom.materials)
@@ -236,6 +259,85 @@ def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
     out = sph_correct(hom.materials, None, hom.region_flux, solve,
                       region_volume=hom.region_volume, **options)
     out.model = coarse.with_materials(list(out.corrected_materials))
+    return out
+
+
+def _reference_boundary_current(reference, regions, boundary):
+    """(B, G) outgoing current of ``reference`` through the vacuum boundary of
+    each region in ``boundary``, in the normalization of ``reference.flux``."""
+    from .model import TriReactor
+    from .tri import TriDiffusionEigenSolver, tri_boundary_leakage
+    model = reference.model
+    if not isinstance(model, TriReactor) or model.is_3d:
+        raise NotImplementedError("SPH-DF boundary currents need a 2-D TriReactor reference")
+    regions = np.asarray(regions).reshape(model.grid.shape)
+    if reference.method == "sn":
+        if reference.solver is None:
+            raise ValueError("an S_N reference needs its solver for the boundary currents: "
+                             "solve it with steady('sn', keep_solver=True)")
+        _, bnd = reference.solver.region_partial_currents(reference.raw, regions)
+        G = reference.n_groups
+        return np.array([bnd[b][:, 0] if b in bnd else np.zeros(G) for b in boundary])
+    if reference.method != "diffusion":
+        raise NotImplementedError("SPH-DF boundary currents are available for diffusion and "
+                                  f"S_N references, not {reference.method!r}")
+    # the operators of the solved state (the result's frozen copies), not of
+    # a model edited since
+    solver = TriDiffusionEigenSolver(
+        model.grid, list(reference._materials), reference._material_map,
+        active=reference._active, mask_bc=model.mask_bc, bc=model.bc,
+        mix_material=reference._mix_material, mix_weight=reference._mix_weight, device="cpu")
+    count = int(regions.max()) + 1
+    return np.array([tri_boundary_leakage(solver.ops[g], reference.flux[g], regions, count,
+                                          reference._active)[boundary]
+                     for g in range(reference.n_groups)]).T
+
+
+def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffusion",
+           device="auto", tol_k=1e-9, tol_source=1e-8, **options):
+    """SPH factors plus boundary discontinuity factors (Laboure et al. 2019,
+    :func:`garnet.sph.sph_bcf_correct`) for a 2-D TriReactor coarse model."""
+    from .model import TriReactor
+    from .sph import sph_bcf_correct
+    from .tri import tri_boundary_leakage
+    if not isinstance(coarse, TriReactor) or coarse.is_3d:
+        raise NotImplementedError("SPH-DF needs a 2-D TriReactor coarse model (the boundary "
+                                  "factor law of the triangular diffusion operator)")
+    if method != "diffusion":
+        raise ValueError(f"SPH-DF corrects a diffusion coarse model, not {method!r}")
+    hom = reference.homogenize(reference_regions)
+    count = len(hom.materials)
+    if len(coarse.materials) != count:
+        raise ValueError(f"the coarse model has {len(coarse.materials)} materials, the "
+                         f"reference regions {count}: one coarse material per region")
+    boundary = [int(b) for b in boundary_regions]
+    if not boundary or len(set(boundary)) != len(boundary) or min(boundary) < 0 \
+            or max(boundary) >= count:
+        raise ValueError(f"boundary_regions must be distinct region indices in [0, {count})")
+    regions = np.asarray(coarse.material_map)
+    j_ref = _reference_boundary_current(reference, reference_regions, boundary)
+    groups = coarse.n_groups
+
+    def bcf_field(gamma):
+        field = np.ones((groups,) + regions.shape)
+        for b, region in enumerate(boundary):
+            field[:, regions == region] = np.asarray(gamma[b], float)[:, None]
+        return field
+
+    def solve(materials, gamma):
+        model = coarse.with_materials(list(materials))
+        solver = model._eigen_solver("diffusion", device, {"bcf": bcf_field(gamma)})
+        result = model._wrap_result(solver.solve(tol_k=tol_k, tol_source=tol_source))
+        leak = np.array([tri_boundary_leakage(solver.ops[g], result.flux[g], regions, count,
+                                              coarse.active)[boundary]
+                         for g in range(groups)]).T
+        return region_flux(result, regions), result.k_eff, leak
+
+    out = sph_bcf_correct(hom.materials, hom.region_flux, j_ref, solve,
+                          region_volume=hom.region_volume, **options)
+    out.model = coarse.with_materials(list(out.corrected_materials))
+    out.boundary_regions = boundary
+    out.bcf_field = bcf_field(out.bcf)
     return out
 
 
@@ -281,14 +383,54 @@ def noise_source(model, source):
     return NoiseSource(**total)
 
 
-def noise(model, omega, source, angular="diffusion", device="auto", **solve_kw):
+def _cell_volumes(grid):
+    """Per-cell volumes in grid shape (uniform grids: the one cell volume)."""
+    volumes = getattr(grid, "cell_volumes", None)
+    if volumes is not None:
+        return np.broadcast_to(np.asarray(volumes, float), tuple(grid.shape))
+    return np.full(tuple(grid.shape), float(grid.cell_volume))
+
+
+def detector_readings(model, result, detectors):
+    """{name: DetectorReading} of ``detectors`` ({name: Detector}) on a NoiseResult."""
+    from ._model_transport import transport_mask
+    from .backend import asnumpy
+    from .options import Detector
+    if not isinstance(detectors, Mapping):
+        raise TypeError("detectors must be {name: garnet.Detector}")
+    shape = tuple(model.grid.shape)
+    volumes = _cell_volumes(model.grid)
+    d_flux = [np.asarray(asnumpy(x)).reshape(shape) for x in result.d_flux]
+    flux0 = [np.asarray(asnumpy(x), float).reshape(shape) for x in result.flux0]
+    out = {}
+    for name, det in detectors.items():
+        if not isinstance(det, Detector):
+            raise TypeError(f"detectors[{name!r}] must be a garnet.Detector")
+        if len(det.response) != len(d_flux):
+            raise ValueError(f"detector {name!r} has {len(det.response)} response groups, "
+                             f"the model {len(d_flux)}")
+        where = det.where if isinstance(det.where, np.ndarray) else list(det.where)
+        mask = transport_mask(where, model.materials, model._noise_map(), shape,
+                              what=f"detector {name!r}")
+        weight = volumes * mask
+        value = sum(r * np.sum(d * weight) for r, d in zip(det.response, d_flux))
+        static = sum(r * np.sum(f * weight) for r, f in zip(det.response, flux0))
+        out[name] = DetectorReading(complex(value), float(static))
+    return out
+
+
+def noise(model, omega, source, angular="diffusion", device="auto", detectors=None,
+          **solve_kw):
     from .noise import NoiseSolver
     if model.kinetics is None:
         raise ValueError("noise needs kinetics: call set_kinetics() first")
     solver = NoiseSolver(model.grid, model.materials, model._noise_map(),
                          kinetics=model.kinetics, angular=angular, device=device,
                          **model._noise_geometry())
-    return solver.solve(source=noise_source(model, source), omega=omega, **solve_kw)
+    result = solver.solve(source=noise_source(model, source), omega=omega, **solve_kw)
+    if detectors is not None:
+        result.detectors = detector_readings(model, result, detectors)
+    return result
 
 
 # -------------------------------------------------------------- drum sweeps
@@ -321,18 +463,43 @@ def drum_worth(lattice, angles, drums=None, method="diffusion", device="auto",
 
 
 def critical_angle(lattice, bracket=(0.0, 180.0), target_k=1.0, drums=None,
-                   method="diffusion", device="auto", tol_angle=1e-3, tol_k=1e-9,
-                   tol_source=1e-8, **solve_kw):
+                   method="diffusion", device="auto", tol_angle=1e-3, tol_k=None,
+                   tol_source=None, coupled=False, **solve_kw):
     from scipy.optimize import brentq
     sites = _all_drums(lattice, drums)
     saved = {rc: lattice._drums[rc]["angle_deg"] for rc in sites}
-    seen = {}
+    seen, states = {}, {}
+    if coupled is not True and coupled is not False:
+        raise TypeError("coupled must be True or False")
+    if coupled:
+        if method != "diffusion":
+            raise ValueError("the coupled search solves the diffusion coupling context, "
+                             f"not {method!r}")
+        if lattice._thermal is None:
+            raise ValueError("a coupled search needs the lattice's thermal set-up: call "
+                             "HexLattice.configure_thermal() first")
+        eigen = {k: v for k, v in (("tol_k", tol_k), ("tol_source", tol_source))
+                 if v is not None}
+        overrides = {} if not eigen else dict(
+            eigen_kwargs=dict(lattice._thermal.get("eigen_kwargs") or
+                              {"tol_k": 1e-9, "tol_source": 1e-8}, **eigen))
+    else:
+        tol_k = 1e-9 if tol_k is None else tol_k
+        tol_source = 1e-8 if tol_source is None else tol_source
 
     def excess(angle):
         for rc in sites:
             lattice.set_drum_angle(rc, angle)
-        seen[angle] = lattice.build().steady(method, device, tol_k=tol_k, tol_source=tol_source,
-                                             **solve_kw).k_eff
+        reactor = lattice.build()
+        if coupled:
+            states[angle] = reactor.coupled_steady(device=device, context_kwargs=overrides,
+                                                   **solve_kw)
+            if not states[angle].converged:
+                raise RuntimeError(f"coupled solve did not converge at {angle:.4f} deg")
+            seen[angle] = states[angle].k_eff
+        else:
+            seen[angle] = reactor.steady(method, device, tol_k=tol_k, tol_source=tol_source,
+                                         **solve_kw).k_eff
         return seen[angle] - target_k
 
     try:
@@ -346,4 +513,4 @@ def critical_angle(lattice, bracket=(0.0, 180.0), target_k=1.0, drums=None,
     finally:
         for rc, a in saved.items():
             lattice.set_drum_angle(rc, a)
-    return CriticalAngle(float(angle), float(k), len(seen))
+    return CriticalAngle(float(angle), float(k), len(seen), states.get(angle))

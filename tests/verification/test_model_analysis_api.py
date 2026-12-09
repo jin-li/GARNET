@@ -15,6 +15,8 @@ responsible for removed or swapped -- and records how far it then misses:
 * drum_worth / critical_angle: one build per angle; angles restored.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -30,6 +32,16 @@ from garnet.sph import flux_weighted_homogenize, region_average, sph_correct
 from garnet.tri_sn import TriSNTransportSolver, sn_effective_kinetics
 
 TOL = dict(tol_k=1e-10, tol_source=1e-9)
+#: the S_N effective-kinetics case runs on GARNET_TEST_DEVICE ("gpu" in a GH200 job)
+DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
+
+
+def _close(a, b):
+    """Bit for bit on the CPU; to 1e-9 on a GPU (atomic-add round-off)."""
+    if DEVICE == "cpu":
+        assert a == b
+    else:
+        assert a == pytest.approx(b, rel=1e-9)
 REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
                 nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]])
 ABS = Material(name="b4c", diffusion=[1.0, 0.3], sigma_a=[0.05, 0.5],
@@ -106,12 +118,13 @@ def test_sn_effective_kinetics_needs_the_kept_solvers():
                                               decay=[0.08]))
     quad = SN(n_polar=2, n_azi=4, scheme="scb")
     tol = dict(tol_k=1e-8, tol_source=1e-7)
-    fwd = core.steady("sn", device="cpu", transport=quad, keep_solver=True, **tol)
-    adj = core.steady("sn", device="cpu", adjoint=True, transport=quad, keep_solver=True, **tol)
+    fwd = core.steady("sn", device=DEVICE, transport=quad, keep_solver=True, **tol)
+    adj = core.steady("sn", device=DEVICE, adjoint=True, transport=quad, keep_solver=True, **tol)
     ek = fwd.effective_kinetics(adj)
     raw = sn_effective_kinetics(fwd.solver, fwd.raw, adj.solver, adj.raw, core.kinetics)
-    assert ek.beta_total == raw.beta_total and ek.generation_time == raw.generation_time
-    plain = core.steady("sn", device="cpu", transport=quad, **tol)
+    _close(ek.beta_total, raw.beta_total)
+    _close(ek.generation_time, raw.generation_time)
+    plain = core.steady("sn", device=DEVICE, transport=quad, **tol)
     with pytest.raises(ValueError, match="keep_solver"):
         plain.effective_kinetics(adj)
 

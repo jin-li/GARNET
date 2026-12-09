@@ -1,17 +1,21 @@
 """``transient(time=TimeControl(...))``: one typed argument for time integration.
 
-The TimeControl path must give exactly what the former loose keywords gave
-(bit-identical power: the same solver keywords reach the same solver), the
-loose keywords warn as deprecated, and the two cannot be mixed. Methods whose
-solver lacks a setting refuse it. Broken on purpose: a TimeControl whose
-adaptive controller is dropped on the way to the solver runs fixed steps and
-must not match.
+The TimeControl path hands the diffusion solver exactly the keywords the
+former loose spelling passed (recorded at TransientSolver.solve), so the
+results are those of the former spelling. The loose keywords were deprecated
+on 2026-12-08 and removed the same week: they raise, naming ``time=``.
+Methods whose solver lacks a setting refuse it. Broken on purpose: a
+TimeControl whose adaptive controller is dropped on the way to the solver
+runs fixed steps and must not match.
 """
+
+import functools
 
 import numpy as np
 import pytest
 
 import garnet.options as options
+from garnet.transient import TransientSolver
 from garnet import (FTM, SN, AdaptiveBDF, AdaptiveFTM, Kinetics, Material, Model,
                     TimeControl)
 
@@ -19,7 +23,6 @@ FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
                 nu_sigma_f=[0.007, 0.135], sigma_s=[[0.0, 0.02], [0.0, 0.0]])
 HOT = FUEL.replace(sigma_a=[0.01, 0.0795])
 KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
-DEPRECATED = r"is deprecated; use "
 
 
 def _model():
@@ -46,13 +49,22 @@ CASES = [
 
 @pytest.mark.parametrize("time,loose", CASES,
                          ids=["bdf3", "theta", "graded", "adaptive-bdf", "ftm2", "adaptive-ftm"])
-def test_time_control_is_the_former_keywords(time, loose):
+def test_time_control_is_the_former_keywords(time, loose, monkeypatch):
     extra = {k: v for k, v in loose.items() if k == "step_solver"}
-    new = _model().transient(0.04, 0.005, materials_at=_hot, device="cpu", time=time, **extra)
-    with pytest.warns(DeprecationWarning, match=DEPRECATED + r".*TimeControl"):
-        old = _model().transient(0.04, 0.005, materials_at=_hot, device="cpu", **loose)
-    np.testing.assert_array_equal(new.times, old.times)
-    np.testing.assert_array_equal(new.power, old.power)
+    seen = []
+    real = TransientSolver.solve
+
+    @functools.wraps(real)                 # keeps the signature the keyword check reads
+    def recording(solver, *args, **kwargs):
+        seen.append({k: kwargs[k] for k in loose if k in kwargs})
+        return real(solver, *args, **kwargs)
+    monkeypatch.setattr(TransientSolver, "solve", recording)
+    result = _model().transient(0.04, 0.005, materials_at=_hot, device="cpu", time=time, **extra)
+    assert seen == [loose]
+    assert np.all(np.isfinite(result.power)) and result.times[-1] == pytest.approx(0.04)
+    # the removed spelling raises and names the replacement
+    with pytest.raises(TypeError, match=r"time=TimeControl\(\.\.\.\) only"):
+        _model().transient(0.04, 0.005, materials_at=_hot, device="cpu", **loose)
 
 
 def test_a_dropped_adaptive_controller_is_caught(monkeypatch):

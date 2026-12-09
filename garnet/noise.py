@@ -139,6 +139,9 @@ class NoiseResult:
     solve_seconds: float
     device: str
     change_history: list = field(default_factory=list)
+    #: {name: garnet.model.DetectorReading} when the model API's
+    #: ``noise(..., detectors=...)`` asked for detector readings
+    detectors: dict = field(default_factory=dict)
 
     @property
     def frequency_hz(self) -> float:

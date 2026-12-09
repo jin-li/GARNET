@@ -8,6 +8,8 @@ transient run for "sdp3") misses by a recorded amount. Settings a method's
 solver lacks raise instead of being dropped.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -25,6 +27,16 @@ REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
 HOT = FUEL.replace(name="fuel", sigma_a=[0.010, 0.0795])
 KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
 STEP = dict(t_end=0.03, dt=0.01, tol_step=1e-10)
+#: the S_N cases run on GARNET_TEST_DEVICE ("gpu" in a GH200 job)
+DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
+def _close(a, b):
+    """Bit for bit on the CPU; to 1e-9 on a GPU (atomic-add round-off)."""
+    a, b = np.asarray(a), np.asarray(b)
+    if DEVICE == "cpu":
+        np.testing.assert_array_equal(a, b)
+    else:
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12 * np.abs(b).max())
+
 
 
 def _model():
@@ -82,7 +94,7 @@ def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
     core = lattice_core
     quad = SN(n_polar=2, n_azi=4)
     result = core.transient(**STEP, method="sn", transport=quad, materials_at=_hot,
-                            device="cpu")
+                            device=DEVICE)
     hot = core.with_materials({"fuel": HOT})
 
     def problem(t):
@@ -90,10 +102,10 @@ def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
 
     raw = TransientSNSolver(core.grid, problem, KIN, engine_cls=TriSNTransportSolver,
                             bc="vacuum", active=core.active, n_polar=2, n_azi=4,
-                            device="cpu").solve(**STEP)
-    np.testing.assert_array_equal(result.power, raw.power)
+                            device=DEVICE).solve(**STEP)
+    _close(result.power, raw.power)
     assert result.steady.method == "sn" and result.steady.sweeps > 0
-    k = core.steady("sn", device="cpu", transport=quad, tol_k=1e-10, tol_source=1e-9).k_eff
+    k = core.steady("sn", device=DEVICE, transport=quad, tol_k=1e-10, tol_source=1e-9).k_eff
     assert result.k0 == pytest.approx(k, abs=1e-6)
 
 
@@ -102,7 +114,7 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
     # fluxes and made this case 230 s on a workstation CPU
     model = _model().set_boundary("vacuum")
     result = model.transient(**STEP, method="sn", transport=SN(n_polar=2, n_azi=4),
-                             materials_at=_hot, device="cpu")
+                             materials_at=_hot, device=DEVICE)
     hot = model.with_materials({"fuel": HOT})
 
     def problem(t):
@@ -110,8 +122,8 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
 
     raw = TransientSNSolver(model.grid, problem, KIN, engine_cls=SNTransportSolver,
                             bc=model.boundary_conditions, n_polar=2, n_azi=4,
-                            device="cpu").solve(**STEP)
-    np.testing.assert_array_equal(result.power, raw.power)
+                            device=DEVICE).solve(**STEP)
+    _close(result.power, raw.power)
 
 
 @pytest.mark.parametrize("make,kw,error,match", [

@@ -745,7 +745,7 @@ P2 landed on 2026-12-07 (`tests/verification/test_model_transport_api.py`):
   faces to vacuum 33567 pcm. A drum absorber that exists only in the volume
   mix can no longer name a (silently empty) transport region.
 - `result.sweeps` (pure S_N only; the hybrid engines do not count per solve).
-- Not yet: `transport_region` for the SPN `hybrid_mask`.
+- `transport_region` for the SPN `hybrid_mask`: landed 2026-12-08 (below).
 
 P3 landed on 2026-12-07 (`tests/verification/test_model_analysis_api.py`):
 - `reactivity_worth`, `effective_kinetics` (diffusion; triangular S_N with
@@ -758,7 +758,8 @@ P3 landed on 2026-12-07 (`tests/verification/test_model_analysis_api.py`):
   decade of the perturbation; forward flux as importance -104 vs -622 pcm;
   generation time 33.5 us weighted vs 8.5 us unweighted; r-z unit volumes
   2.7x off; SPH coarse k +756 -> -35 pcm.
-- Not yet: noise detectors, `sph_bcf_correct`, the coupled `critical_angle`.
+- Noise detectors, `sph_bcf_correct` and the coupled `critical_angle`: landed
+  2026-12-08 (below).
 
 P4, first part, landed on 2026-12-07 (`test_model_transient_methods.py`,
 `test_model_mesh_kinetics.py`):
@@ -786,6 +787,61 @@ P4, first part, landed on 2026-12-07 (`test_model_transient_methods.py`,
   arrays compared). `transient(quasistatic=True, shape_dt=..., shape_method=)`.
   IQS at shape_dt = dt equals the full transient to 7e-9; second-order ladder
   (ratio 4.06 per halving; broken corrector 2.44). Diffusion shapes only.
+
+Removal of the deprecated spellings (2026-12-08, "deprecate, then remove"):
+`run()` on every model class, `result.reactor`, `MeshModel.steady(device)`
+with the device first, `HexLattice.build(samples=...)` / `run(samples=...)`,
+the `set_kinetics` component keywords, `quasistatic_transient()` and the
+loose time keywords of `transient()` are gone. Where a spelling could still
+be typed it raises and names the replacement (the time keywords:
+`time=TimeControl(...)`; `steady("cpu")` on a MeshModel: the method first);
+`build()` takes its `name` by keyword only. The TimeControl test now records
+the keywords that reach `TransientSolver.solve` (a dropped `bdf_startup`
+fails it).
+
+The P2/P3 leftovers landed on 2026-12-08
+(`tests/verification/test_model_analysis_extras.py`):
+- `transport_region` on the SP_N/SDP_N methods (`hybrid_mask`), Cartesian
+  and triangular; bit-identical to the raw solver.
+- Noise detectors: `noise(..., detectors={name: Detector(where, response)})`
+  -> `result.detectors[name]` (value, static, relative). Against an adjoint
+  importance solve (reciprocity) to 1e-6; a detector on the wrong material
+  misses by 38 %.
+- SPH-DF: `coarse.sph(reference, regions, boundary_regions=[...])` wraps
+  `sph_bcf_correct` (2-D TriReactor; diffusion or kept-solver S_N
+  reference). Reproduces the reference k to 3e-6 pcm on HP-MR refine 4;
+  plain SPH 228 pcm, the SPH-DF materials without their boundary factors
+  4.8 pcm; equal to the raw call to 1e-9.
+- Coupled critical angle: `HexLattice.configure_thermal(...)` (applied by
+  every `build()`) and `critical_angle(coupled=True)`; agrees with
+  `criticality_search` to 2e-3 deg (75.29 deg; neutronics-only 26.76 deg).
+
+P5 landed on 2026-12-08 (`tests/verification/test_model_coupling_api.py`):
+1. `stepper(t_end, dt, ...)` on Model/TriReactor: the
+   Diffusion/SDPN/SN transient steppers, initialized at t = 0; stepping
+   equals `transient()` bit for bit (diffusion BE and BDF2, SP3, SDP3, tri
+   S_N; a stepper that drops `time=` misses by 2e-2). `with_inputs=True`
+   gives `materials_at(t, inputs)` the coupled fields.
+2. Restart: `save_state`/`restore_state` and `state_to_bytes` into a fresh
+   stepper reproduce the discarded step bit for bit (diffusion BDF2, SDP3,
+   S_N). No new code: the branch's `StateCheckpointMixin` serialization.
+3. `precice_participant(participant, stepper, mesh=, reads=, writes=)` and
+   `moose_app(stepper, fields_in=, fields_out=)` on `field_map()`. An
+   implicit coupling that repeats every window ends on the plain march;
+   an adapter that ignores the read-checkpoint marches to 2x the time.
+4. `CouplingContext.warm_state()` / `restore_warm_state()`;
+   examples/precice/neutronics.py no longer touches `ctx._state`.
+5. `steady(method="sn-2d1d", transport=SN2D1D(...))` on extruded
+   TriReactors and 3-D Models; `TriSN2D1DSolver`, `CartSN2D1DSolver` and
+   `TriSN2D1DResult` exported. Equal to the hand-built solvers; reflective
+   axial faces move k by > 1000 pcm; unsupported laws raise.
+6. coupling.md: the model-level entry points list the stepper, adapters,
+   warm state and the coupled critical angle; its "not done" list updated.
+The S_N model tests (P2 transport, P4 S_N transients, P3 S_N kinetics, the
+P5 S_N and 2D/1D cases) run on GARNET_TEST_DEVICE, so a GH200 job checks
+them on the GPU: to 1e-9 for S_N (atomic-add round-off between two GPU runs),
+to the source tolerance for the 2D/1D flux (the outer iteration carries the
+round-off up to it: 4.4e-9 measured, job 688058).
 
 ## Original open questions (answered above)
 
