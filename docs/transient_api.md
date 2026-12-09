@@ -105,8 +105,9 @@ by 1.5 up to `dt` (measured orders 2.97 and 4.19, against 2.09 and 2.00, for
 8–17 extra steps). BDF5 and BDF6 diverge on such growing steps and refuse it.
 The graded steps are ordinary steps in `result.times` and `on_step`.
 A driver with its own schedule, such as `run_lra2d_cpu`, passes
-`garnet.graded_bdf_widths(t_end, dt, order)` as `dt`. The S_N driver supports
-only constant-width BDF and keeps the second-order cap.
+`garnet.graded_bdf_widths(t_end, dt, order)` as `dt`. The SP_N/SDP_N and S_N
+transients take the same graded start, width lists and events
+([transient methods](model_api.md#transient-methods-and-mesh-kinetics)).
 `TimeControl(scheme="crank-nicolson")` is second order for data that are
 continuous at t=0, and it stays second order across restarts, which re-seed
 its explicit half from the post-event state. For a perturbation applied at t=0

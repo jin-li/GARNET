@@ -88,10 +88,17 @@ def test_only_set_fields_reach_the_solver():
 @pytest.mark.parametrize("kw,error,match", [
     (dict(time=TimeControl(scheme="bdf2"), time_scheme="bdf2"), TypeError, "only"),
     (dict(time={"scheme": "bdf2"}), TypeError, "TimeControl"),
-    (dict(time=TimeControl(scheme="bdf2"), method="sp3"), ValueError, "backward Euler"),
-    (dict(time=TimeControl(adaptive=AdaptiveBDF()), method="sn", transport=SN(n_polar=1, n_azi=1)),
-     ValueError, r"TimeControl\(scheme=\.\.\.\) only"),
-    (dict(time=TimeControl(scheme="bdf2"), quasistatic=True), ValueError, "quasi-static"),
+    (dict(time=TimeControl(scheme="bdf2"), method="sdp1"), ValueError, "sdp1"),
+    (dict(time=TimeControl(scheme="ftm2", adaptive=AdaptiveFTM()), method="sp3"),
+     NotImplementedError, "adaptive FTM"),
+    (dict(time=TimeControl(scheme="ftm2", adaptive=AdaptiveFTM()), method="sn",
+          transport=SN(n_polar=1, n_azi=1)), NotImplementedError, "adaptive FTM"),
+    (dict(time=TimeControl(scheme="crank-nicolson"), quasistatic=True), ValueError,
+     "non-stationary"),
+    (dict(time=TimeControl(adaptive=AdaptiveBDF()), quasistatic=True), ValueError,
+     "quasistatic=True"),
+    (dict(time=TimeControl(scheme="bdf2"), quasistatic=True, shape_method="adiabatic"),
+     ValueError, "adiabatic"),
 ])
 def test_time_control_refusals(kw, error, match):
     with pytest.raises(error, match=match):

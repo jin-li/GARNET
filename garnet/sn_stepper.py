@@ -45,6 +45,7 @@ import numpy as np
 
 from .backend import asnumpy, synchronize
 from .kinetics_stepper import KineticsStepper, StepInfo  # noqa: F401 (StepInfo re-exported)
+from .timescheme import ThetaMethod, TimeScheme
 
 
 class SNTransientStepper(KineticsStepper):
@@ -59,25 +60,26 @@ class SNTransientStepper(KineticsStepper):
     tol_step, max_sweeps, anderson_depth, steady_kwargs, time_scheme,
     time_weight, verbose, rebalance, update_in_place : as for
         :meth:`TransientSNSolver.solve`.
-    variable_dt : allow the step width to change between steps for the BDF
-        schemes (variable-coefficient BDF, :meth:`BDF.prepare_step`). Backward
-        Euler accepts any width without it (its only dt dependence is the
-        collision shift). Off by default because the fixed-width path uses the
-        exact coefficient tables, which the variable-coefficient formula
-        reproduces only to round-off. The theta-method (w < 1) carries
-        F^n / theta_n in its recursion and has no variable-width form here.
+    variable_dt : allow the step width to change between steps for BDF
+        (variable-coefficient BDF, :meth:`BDF.prepare_step`) and the
+        theta-method (its carried explicit half rescaled to the new width,
+        :meth:`ThetaMethod.prepare_step`). Backward Euler accepts any width
+        without it (its only dt dependence is the collision shift). Off by
+        default because the fixed-width path uses the exact coefficient
+        tables, which the variable-coefficient formula reproduces only to
+        round-off.
     """
 
     _MARCH_KEYS = ("_phi", "_psi", "_S", "_S_prev", "_C_hist", "_state", "_sch_psi",
-                   "_sch_phi")
-    _WIDTH_HINT = "only backward Euler, or BDF with variable_dt=True, accept variable widths"
+                   "_sch_phi", "_restart_pending", "_rate_end")
+    _WIDTH_HINT = "only backward Euler, or any scheme with variable_dt=True, accepts variable widths"
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
                  time_scheme: str = "backward-euler", time_weight: float | None = None,
                  verbose: int = 0, rebalance: bool = False,
                  update_in_place: bool = True, variable_dt: bool = False):
-        from .timescheme import BDF, FrequencyTransform, TimeScheme, make_time_scheme
+        from .timescheme import BDF, FrequencyTransform, make_time_scheme
         super().__init__(solver)
         self.tol_step = tol_step
         self.max_sweeps = max_sweeps
@@ -103,12 +105,106 @@ class SNTransientStepper(KineticsStepper):
                 f"not been derived. Use time_scheme='backward-euler' or 'bdf2' "
                 f"with delayed neutrons (beta != 0).")
         self.scheme = scheme
-        # width changes: backward Euler always, BDF with variable_dt, else never
+        # width changes: backward Euler always, any other scheme with variable_dt
         self._be = type(scheme) is TimeScheme
         self._bdf = isinstance(scheme, BDF)
 
     def _accepts_width(self, dt) -> bool:
-        return self._be or (self._bdf and self.variable_dt)
+        return self._be or self.variable_dt
+
+    def restart(self) -> None:
+        """A discontinuity before the next step (an event: the materials jump
+        there). BDF discards its history (next step at order one); the
+        theta-method takes the next step as one backward-Euler step and
+        resumes seeded with its increment (see
+        :meth:`~garnet.spn_stepper.SDPNTransientStepper.restart`)."""
+        if not self._initialized:
+            raise RuntimeError("call initialize() first")
+        self._C_hist = self._C_hist[:1]
+        if isinstance(self.scheme, ThetaMethod):
+            self._restart_pending = True       # the next step is backward Euler
+        else:
+            self._sch_psi.start(self._psi)
+            self._sch_phi.start([p.copy() for p in self._phi])
+
+    # ---- adaptive control (garnet.time_march) -----------------------------------------
+    def error_state(self):
+        """The fields of the adaptive error estimate, as in the diffusion
+        transient: the scalar flux per group, then the precursors per family."""
+        return list(self._phi) + list(self._C_hist[0])
+
+    def _local_rates(self, eng, phi, C):
+        """The local part of (1/v) dphi_g/dt with an engine's materials:
+        -sigma_t phi + self-scatter + in-scatter + prompt fission + delayed
+        emission, and the fission source. Streaming (-div J) is not in it:
+        it does not depend on the materials."""
+        xp, G, kin = self.xp, self.G, self.solver.kinetics
+        st = [xp.asarray(eng.st[g]) for g in range(G)]
+        shift = getattr(eng, "sigma_t_shift", None)
+        if shift is not None:        # the tri engine folds the time shift into st
+            st = [st[g] - float(shift[g]) for g in range(G)]
+        ss = [xp.asarray(eng.ss_self[g]) for g in range(G)]
+        nsf = [xp.asarray(eng.nsf[g]) for g in range(G)]
+        chi = [xp.asarray(eng.chi[g]) for g in range(G)]
+        source = sum(nsf[g] * phi[g] for g in range(G)) / self.k0
+        beta_total = sum(self.beta)
+        delayed = sum(lam * c for lam, c in zip(self.lam, C))
+        rates = []
+        for g in range(G):
+            if kin.chi_delayed is not None:
+                cd = float(kin.chi_delayed[g])
+                emission = (chi[g] - cd * beta_total) * source + cd * delayed
+            else:
+                emission = chi[g] * ((1.0 - beta_total) * source + delayed)
+            r = emission + (ss[g] - st[g]) * phi[g]
+            for gf in range(G):
+                sc = eng.scatter[gf][g]
+                if gf != g and sc is not None:
+                    r = r + xp.asarray(sc) * phi[gf]
+            rates.append(r)
+        return rates, source
+
+    def startup_rates(self, h):
+        """``(rates, source)`` for the explicit-Euler prediction of a step of
+        width ``h`` with no history (t = 0, a restart), as the diffusion
+        transient's ``startup_rates``: ``rates[g]`` = (1/v_g) dphi_g/dt at the
+        right limit, with the materials probed just after the current time,
+        and the fission source there. S_N has no streaming apply, and
+        needs none: across a material jump at fixed psi only the local terms
+        change, so (1/v) dphi/dt at the right limit is the left-limit rate
+        (0 at the critical steady state, else the last step's identity
+        a0 theta (phi - Phi)) plus the local terms with the new materials
+        minus those with the old."""
+        s, xp, G, kin = self.solver, self.xp, self.G, self.solver.kinetics
+        phi, C = self._phi, self._C_hist[0]
+        engines = {}
+
+        def engine(spec):
+            if all(a is b for a, b in zip(spec, self._eng_prob)):
+                return self._eng
+            key = tuple(id(a) for a in spec)
+            if key not in engines:
+                engines[key] = s._engine(spec)
+            return engines[key]
+
+        before = self._problem_spec(self._t)
+        after = self._problem_spec(self._t + 1e-6 * h)
+        rates_after, source = self._local_rates(engine(after), phi, C)
+        if all(a is b for a, b in zip(after, before)):
+            jump = [0.0] * G
+        else:
+            rates_before, _ = self._local_rates(engine(before), phi, C)
+            jump = [a - b for a, b in zip(rates_after, rates_before)]
+        return [self._rate_end[g] + jump[g] for g in range(G)], source
+
+    def enable_order_selection(self):
+        """Let the adaptive controller choose the BDF order (BDF schemes)."""
+        self._sch_psi.enable_order_selection()
+        self._sch_phi.enable_order_selection()
+
+    def select_order(self, order):
+        self._sch_psi.select_order(order)
+        self._sch_phi.select_order(order)
 
     # ---- properties ---------------------------------------------------------
     @property
@@ -207,6 +303,11 @@ class SNTransientStepper(KineticsStepper):
         self._sch_psi, self._sch_phi = self.scheme, copy.deepcopy(self.scheme)
         self._sch_psi.start(self._psi)
         self._sch_phi.start([p.copy() for p in self._phi])
+        self._restart_pending = False
+        # (1/v) dphi/dt per group at the current state: 0 at the critical
+        # steady state; after a step, the step's own identity a0 theta (phi -
+        # Phi_carried) (see startup_prediction)
+        self._rate_end = [0.0] * G
         self._times, self._power, self._step_its = [0.0], [1.0], []
 
     # ---- engine bookkeeping -----------------------------------------------------
@@ -274,11 +375,11 @@ class SNTransientStepper(KineticsStepper):
             self._load_fields()
         self._configure(theta)
 
-    def _theta_for(self, n, dt):
+    def _theta_for(self, n, dt, scheme=None):
         """a0 theta_g, theta_g = 1/(v_g dt), in the former loop's operation
         order (a0 * (1/(v dt)), not a0/(v dt): they differ in the last bit)."""
         kin = self.solver.kinetics
-        a0 = self.scheme.a0(n)
+        a0 = (self.scheme if scheme is None else scheme).a0(n)
         return [a0 * (1.0 / (float(kin.velocities[g]) * dt)) for g in range(self.G)]
 
     # ---- one step ------------------------------------------------------------------
@@ -293,12 +394,22 @@ class SNTransientStepper(KineticsStepper):
     def _step(self, t, n, dt):
         """One step of width ``dt`` to time ``t`` (step index ``n``)."""
         s, xp, G = self.solver, self.xp, self.G
-        scheme = self.scheme
         s._cmfd_events = []
-        if self._bdf and self.variable_dt:
-            self._sch_psi.prepare_step(n, dt)
-            self._sch_phi.prepare_step(n, dt)
-        theta = self._theta_for(n, dt)
+        # A restart (event) discards the multistep history; the theta-method
+        # instead takes this one step as backward Euler (see restart()).
+        be_step, self._restart_pending = self._restart_pending, False
+        if be_step:
+            sch_psi, sch_phi = TimeScheme(), TimeScheme()
+            psi_start, phi_start = list(self._psi), [p.copy() for p in self._phi]
+            sch_psi.start(psi_start)
+            sch_phi.start(phi_start)
+        else:
+            sch_psi, sch_phi = self._sch_psi, self._sch_phi
+        scheme = sch_psi                          # precursors use the psi scheme
+        if self.variable_dt:
+            sch_psi.prepare_step(n, dt)
+            sch_phi.prepare_step(n, dt)
+        theta = self._theta_for(n, dt, scheme)
         bcoef_sum = sum(scheme.precursor_bcoef(n, self.beta, self.lam, dt))
         prob = self._problem_spec(t)
         self._sync_engine(prob, theta)
@@ -313,8 +424,8 @@ class SNTransientStepper(KineticsStepper):
         # The carried Psi is fixed within the step; the time source is
         # a0*theta*Psi (its angular integral is the CMFD-level source).
         # For backward Euler these are just the previous step's psi/phi.
-        psi_old = self._sch_psi.carried(n)
-        phi_old = self._sch_phi.carried(n)
+        psi_old = sch_psi.carried(n)
+        phi_old = sch_phi.carried(n)
         decayed = scheme.precursor_decayed(n, self._C_hist, self._S_prev,
                                            self.beta, self.lam, dt)
         dsum = decayed[0]
@@ -472,8 +583,16 @@ class SNTransientStepper(KineticsStepper):
         self._C_hist = [C] + self._C_hist[:self._history_limit - 1]
         self._S_prev = S
         self._S = S
-        self._sch_psi.push(self._psi)
-        self._sch_phi.push(self._phi)
+        self._rate_end = [theta[g] * (self._phi[g] - phi_old[g]) for g in range(G)]
+        if be_step:
+            # theta resumes: Psi = u + (1 - w) v dt F, v dt F = u - u_old
+            self._sch_psi.start(self._psi, width=dt, increment=[
+                p - o for p, o in zip(self._psi, psi_start)])
+            self._sch_phi.start([p.copy() for p in self._phi], width=dt, increment=[
+                p - o for p, o in zip(self._phi, phi_start)])
+        else:
+            self._sch_psi.push(self._psi)
+            self._sch_phi.push(self._phi)
         return float(xp.sum(S)), sweep
 
     def _after_step(self, t, P, sweep, step_t0):

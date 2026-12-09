@@ -643,6 +643,20 @@ can copy a pattern and see that it gives the published or verified number.
    `examples/twigl_benchmark.py` (already checked by test_model_twigl.py).
    C5G7 pin-resolved against Carreno et al. needs the Marshak/Robin vacuum
    variants the record uses; it comes with P2's typed options.
+5. **Status (2026-12-09).** Four more in `examples/api/`, each against its
+   record, with broken variants in test_api_examples.py:
+   - `c5g7_sp3_sdp3.py` (carreno2024-sdpn; Marshak through
+     `solver_kwargs`, the steady SP3 default): SP3 pin-resolved at 4 cells
+     per pin equals the record to 1e-15, -279 pcm from MCNP (slow-marked).
+     SP3 and SDP3 homogenized at 1 cell per pin match to 1e-13. Without the
+     volume mix it misses by 3,707 pcm.
+   - `sn_absorber_block.py` (sn-transport physics.json): S_N, SP3 and
+     diffusion on an absorber block; all six k values equal the record bit
+     for bit.
+   - `twigl_ramp.py` (twigl-langenbuch): within 2.2e-6 of the record.
+   - `anl7416_8a1.py` (anl7416-8a1): within 4.3e-5 of the record.
+   Still open: SDP3 pin-resolved (414 s, too heavy for a test) and Takeda
+   through `sn-2d1d` (`Takeda1Problem` has no `to_model()`).
 
 #### Future: one set of time-integration schemes for every method (added 2026-12-07)
 
@@ -653,8 +667,8 @@ schemes depend on the method's transient solver:
 | Method | Schemes | Adaptive steps | Events / restarts | Fixed-step arrays |
 |---|---|---|---|---|
 | diffusion (`TransientSolver`) | BE, BDF1-6 (graded start), theta/CN, FTM family | BDF and FTM controllers | yes | yes |
-| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver`) | backward Euler only | no | no | no (scalar dt) |
-| S_N (`TransientSNSolver`) | BE and BDF; FTM refused ("diffusion only"); theta/CN refused with delayed neutrons | no | no | no (scalar dt) |
+| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver`) | backward Euler only (T1: BDF1-6, theta/CN, graded start; SDP1 stays BE) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
+| S_N (`TransientSNSolver`) | BE and BDF; FTM refused ("diffusion only"); theta/CN refused with delayed neutrons (out of date: ThetaMethod has its own precursor form; T1: verified second order) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
 
 Starting point: the time-rollback refactor already split the marching into
 per-method steppers (`diffusion_stepper`, `spn_stepper`, `sn_stepper`) and
@@ -667,6 +681,116 @@ the restrictions in the table above disappear. Verification per pair: the
 point-kinetics references (test_kinetics_reference.py,
 test_transient_point_kinetics.py) and the observed order of each scheme,
 with every method; the quasi-static driver should take the same schemes.
+
+**Decisions (maintainer, 2026-12-09).** One method-independent driver on the
+stepper protocol (`advance(dt)`, `save_state`/`restore_state`); SP_N/SDP_N
+and S_N move onto it. Diffusion keeps its own loop for now and serves as the
+independent reference the driver must reproduce (SP1 through the moment
+machinery is diffusion kinetics, so SP1 on the driver against diffusion on
+its loop compares the two drivers on the same physics). Moving diffusion onto
+the driver is a later, separate step. In scope: fixed-step schemes, adaptive
+BDF and 2D/1D + IQS (the FTM family was dropped the same day).
+
+**Phases.** Each phase lands with its tests; backward Euler stays bit-identical
+to today's steppers (snapshot before/after on the same machine).
+
+- **T1. Schemes inside the steppers.**
+  - The SDP_N/SP_N stepper takes the shared `TimeScheme`: the collision shift
+    `a0/(v dt)`, the carried moment state `Psi` in the time source, and the
+    scheme's precursor formulas (today backward Euler is hard-coded).
+  - S_N: theta/CN with delayed neutrons (`ThetaMethod` now has its own
+    precursor form, so the refusal in sn_stepper.py is out of date).
+  - Variable widths for BDF (`prepare_step`) and theta (carry scaled by the
+    width ratio) in both steppers.
+  - A `restart()` at a discontinuity: BDF back to order one, and theta
+    re-seeded with the increment at the post-event state.
+- **T2. The driver, fixed schedules** (`garnet/time_march.py`): scalar `dt`,
+  width arrays, `event_times` (split and restart), and the graded BDF3/BDF4
+  start. `transient(method="sp3"|"sdp3"|"sn", time=TimeControl(...),
+  event_times=...)` then lifts the restrictions in the table.
+- **T3. Adaptive BDF in the driver.** The cycle is save, advance, compare the
+  predictor with the corrector, then accept or restore and retry. Each
+  stepper supplies an error state (scalar flux and precursors). It includes
+  order selection and the rejection strategies, and the diffusion loop's
+  algorithm is ported, not re-invented.
+- **T4. The FTM family: skipped (maintainer, 2026-12-09).** FTM, FTM2,
+  FTM-BDF2 and AdaptiveFTM stay diffusion only; the transport methods refuse
+  them with a clear error.
+- **T5. IQS.** `transient(quasistatic=True, time=TimeControl(...))`: the
+  corrector march and the shape take the chosen method and scheme.
+- **T6. 2D/1D transient.** No 2D/1D transient solver exists yet (docs/coupling.md
+  section 8 lists the stepper as open), so this phase writes one on the
+  driver rather than porting schemes.
+
+**Status (2026-12-09).** T1, T2 and T3 landed
+(tests/verification/test_transport_time_schemes.py; snapshots
+results/time-unify/). T4 skipped. T5 and T6 next.
+
+**Decisions (maintainer, 2026-12-09, later).** T5 in full: TimeControl
+schemes for the IQS corrector, and IQS with SP_N/SDP_N and S_N shapes (the
+corrector on the transport steppers, the reactivity / generation-time
+projection with transport adjoints). T6: write the 2D/1D transient stepper
+in this round.
+
+- **T5 status and design (2026-12-09).**
+  - T5a, schemes: done. `time=TimeControl(BDF)` with `quasistatic=True` sets
+    the IQS corrector march and a BDF amplitude march (`_AmplitudeMarch`),
+    both restarted at each shape interval; backward Euler unchanged. The
+    gain is capped by IQS itself (2.5e-3 -> 1.7e-3 at 4 dt, against 2.0e-3
+    -> 2.2e-4 for the full transient; history carried across shape
+    corrections: 1.6e-3). Kept with that limit documented (maintainer).
+  - T5b, transport shapes, next (maintainer: before T6). Every quasi-static
+    helper takes a diffusion solver today (projection, time importance,
+    shape normalization, projected residual, the corrector). The plan is a
+    per-method "shape" object with the same operations:
+    1. **SP_N/SDP_N first.** Forward and adjoint shapes are SDPN eigen
+       solves (the adjoint exists); the projection inner products run in
+       the moment form with the step operators' `apply` (the loss L U is
+       available); the corrector is `SDPNTransientStepper` over the
+       interval. Identity test: `shape_dt == dt` reproduces the SP_N full
+       transient (as diffusion does to 7e-9); SP1 IQS equals diffusion IQS.
+    2. **S_N second.** Angular forward and adjoint shapes (memory: two
+       angular fluxes). The loss needs no streaming apply: an anchor
+       eigenshape gives <psi*, L psi> = <psi*, F psi>/k; a corrector end
+       state satisfies its step equation, L psi = Q + a0 theta (Psi - psi);
+       and between shape solves the materials change only local terms.
+       Same identity test against the S_N full transient.
+    Projections stay exact (no scalar-flux approximation of the angular
+    weighting), so the shape_dt == dt identities hold.
+
+- **T7. Reshape the API to the unified time integration (requested by the
+  maintainer, 2026-12-09; after T1-T6).** Once every method marches on the
+  same schemes and driver, the public surface should say so rather than
+  carry per-method exceptions. To decide with the maintainer before work
+  starts; candidates:
+  - `transient(method=..., time=TimeControl(...))` with method and time
+    control orthogonal: the per-method refusal tables in `model.py` shrink to
+    what a method genuinely lacks (e.g. FTM), and the method table in
+    model_api.md loses its time-stepping column;
+  - the same result fields for every method (`time_orders`, `step_widths`,
+    the adaptive diagnostics), `on_step` and `initial_steady` for the
+    transport methods, `stepper()` for every method (2D/1D included) with
+    `restart()` documented as the event hook;
+  - the low-level `solve()` keywords (`time_scheme`, `time_weight`,
+    `bdf_startup`, `bdf_restart_times`, `adaptive_bdf`) of
+    `TransientSDPNSolver`/`TransientSNSolver` either typed (`time=`) or
+    documented as the internal layer under the model API;
+  - quasi-static as a property of the march (`TimeControl` or a sibling
+    option) rather than a separate code path in `transient()`;
+  - diffusion moved onto `garnet.time_march` (the separate step decided
+    above), after which the diffusion loop's own schedule/controller code is
+    retired;
+  - docs: one time-integration page (schemes, events, adaptive control,
+    restarts) for all methods, replacing the diffusion-only sections of
+    transient_api.md.
+  Deprecate, then remove, as for the earlier API changes.
+
+Verification for every method/scheme pair:
+- point kinetics (test_kinetics_reference.py, test_transient_point_kinetics.py);
+- the observed order of each scheme;
+- SP1 on the driver against diffusion on its loop;
+- broken-on-purpose variants (wrong history weight, missing precursor term,
+  no restart at an event).
 
 ### Backwards compatibility
 

@@ -729,9 +729,13 @@ class _CoupledModel:
         """Solve neutron kinetics from a time-zero critical equilibrium.
 
         ``method`` is ``"diffusion"`` (default), an SP_N/SDP_N name (``"sp3"``,
-        ``"sdp3"``, ...; Cartesian and r-z models, backward Euler, fixed
-        steps) or ``"sn"`` (``transport=SN(...)``; TriReactor and 2-D Model,
-        backward Euler or BDF). Settings a method's solver lacks raise.
+        ``"sdp3"``, ...; Cartesian and r-z models) or ``"sn"``
+        (``transport=SN(...)``; TriReactor and 2-D Model). Every method takes
+        the time schemes of ``TimeControl(scheme=..., weight=...,
+        startup=..., adaptive=AdaptiveBDF(...))``, ``event_times`` and a list
+        of step widths; adaptive FTM and the FTM schemes are diffusion only
+        for now, and ``"sdp1"`` is backward Euler with fixed steps. Settings a
+        method's solver lacks raise.
 
         ``time`` is a :class:`garnet.TimeControl` (scheme, adaptive steps,
         frequency-transform settings); backward Euler with fixed steps when
@@ -765,14 +769,12 @@ class _CoupledModel:
         returning the same object leaves the time-zero operator in use, silently.
         """
         method = _checked_transient_method(method)
-        if quasistatic is True and time is not None:
-            raise ValueError("quasi-static transients march backward Euler; time= is not "
-                             "available with quasistatic=True")
         solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs)
         if method == "diffusion":
             if transport is not None:
                 raise TypeError("transport= applies to method='sn', not 'diffusion'")
-            _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
+            if quasistatic is not True:       # the quasi-static path checks its own options
+                _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
         kinetics_data = self.kinetics if kinetics is None else kinetics
         if kinetics_data is None:
@@ -789,23 +791,28 @@ class _CoupledModel:
         if shape_dt is not None or shape_method != "iqs":
             raise TypeError("shape_dt and shape_method apply to quasistatic=True")
         if method != "diffusion":
-            if (event_times is not None or precond_degree != 0 or precond_dtype is not None
-                    or linear_solver != "cg"):
-                raise ValueError("event_times, precond_degree, precond_dtype and "
-                                 f"linear_solver are diffusion settings, not {method!r}")
+            if precond_degree != 0 or precond_dtype is not None or linear_solver != "cg":
+                raise ValueError("precond_degree, precond_dtype and linear_solver are "
+                                 f"diffusion settings, not {method!r}")
             if solve_kwargs.get("initial_steady") is not None:
                 raise NotImplementedError(f"initial_steady is a diffusion option; the "
                                           f"{method!r} transient solves its own steady state")
-            if np.ndim(dt) != 0:
-                raise ValueError(f"the {method!r} transient takes a fixed step (scalar dt)")
             from .options import LOOSE_TIME_KEYWORDS
             timed = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
-            if method != "sn" and timed:
-                raise ValueError(f"the {method!r} transient is backward Euler with fixed steps; "
-                                 "time=TimeControl(...) is not available for it")
-            if method == "sn" and set(timed) - {"time_scheme"}:
-                raise ValueError("the S_N transient takes TimeControl(scheme=...) only "
-                                 "(backward Euler or BDF, fixed steps)")
+            if method == "sdp1" and (timed or event_times is not None or np.ndim(dt) != 0):
+                raise ValueError("the 'sdp1' transient is backward Euler with fixed steps; "
+                                 "time=TimeControl(...), event_times and step-width lists "
+                                 "are available with the other SP_N/SDP_N methods")
+            controlled = [k for k in ("adaptive_ftm", "ftm_kwargs") if k in solve_kwargs]
+            if controlled:
+                raise NotImplementedError(
+                    f"adaptive FTM and the FTM settings are not available for the "
+                    f"{method!r} transient yet; the other TimeControl settings are")
+            if event_times is not None or "adaptive_bdf" in solve_kwargs:
+                own_step_solver = "step_solver" in solve_kwargs
+                dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
+                if not own_step_solver:        # a diffusion default, not a transport one
+                    solve_kwargs.pop("step_solver", None)
             options = dict(solver_kwargs or {})
             if on_step is not None:
                 if method != "sn":
@@ -875,11 +882,12 @@ class _CoupledModel:
         needs it). Methods: ``"diffusion"``
         (:class:`~garnet.diffusion_stepper.DiffusionTransientStepper`, every
         scheme of ``time=TimeControl(...)`` except a graded start), SP_N/SDP_N
-        except ``"sdp1"`` (:class:`~garnet.spn_stepper.SDPNTransientStepper`,
-        backward Euler) and ``"sn"``
-        (:class:`~garnet.sn_stepper.SNTransientStepper`, backward Euler or
-        BDF). Other keywords as for :meth:`transient`; the stepper's own
-        settings (``tol_step``, ...) are the ``solve()`` keywords.
+        except ``"sdp1"`` (:class:`~garnet.spn_stepper.SDPNTransientStepper`)
+        and ``"sn"`` (:class:`~garnet.sn_stepper.SNTransientStepper`), both
+        with the fixed-step schemes of ``TimeControl(scheme=...,
+        weight=...)``; call ``stepper.restart()`` before the step leaving a
+        discontinuity. Other keywords as for :meth:`transient`; the stepper's
+        own settings (``tol_step``, ...) are the ``solve()`` keywords.
 
         ``with_inputs=True``: ``materials_at(t, inputs)`` also receives the
         stepper's coupled input fields (``stepper.inputs``, set by
@@ -922,14 +930,16 @@ class _CoupledModel:
             if method == "sdp1":
                 raise NotImplementedError("the sdp1 transient has no stepper; use sdp2, sdp3 or "
                                           "an SP_N method")
-            from .options import LOOSE_TIME_KEYWORDS
-            timed = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
-            if method != "sn" and timed:
-                raise ValueError(f"the {method!r} stepper is backward Euler with fixed steps; "
-                                 "time=TimeControl(...) is not available for it")
-            if method == "sn" and set(timed) - {"time_scheme"}:
-                raise ValueError("the S_N stepper takes TimeControl(scheme=...) only "
-                                 "(backward Euler or BDF)")
+            controlled = [k for k in ("adaptive_bdf", "adaptive_ftm", "ftm_kwargs")
+                          if k in solve_kwargs]
+            if controlled:
+                raise NotImplementedError(
+                    f"adaptive steps and the FTM settings are not available for the "
+                    f"{method!r} stepper yet; TimeControl(scheme=..., weight=...) is")
+            scheduled = [k for k in ("bdf_startup", "bdf_restart_times") if k in solve_kwargs]
+            if scheduled:
+                raise ValueError(f"{scheduled} belong to transient(): a stepper's host "
+                                 "chooses the widths and calls stepper.restart() at an event")
             solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
                                                  device, transport, dict(solver_kwargs or {}))
             _check_keywords(solve_kwargs, type(solver).solve, "stepper()")
@@ -1024,11 +1034,36 @@ class _CoupledModel:
             raise ValueError(f"shape_method must be 'iqs' or 'adiabatic', got {shape_method!r}")
         if np.ndim(dt) != 0:
             raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
-        unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS)
+        from .options import LOOSE_TIME_KEYWORDS      # from time=, handled below
+        unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS - set(LOOSE_TIME_KEYWORDS))
         if unknown:
             raise TypeError(f"transient(quasistatic=True) got unexpected keyword argument(s) "
                             f"{unknown}; accepted: {sorted(self._QUASISTATIC_OPTIONS)}")
         options = dict(options)
+        timed = {k: options.pop(k) for k in ("time_scheme", "time_weight", "bdf_startup",
+                                             "adaptive_bdf", "adaptive_ftm", "ftm_kwargs")
+                 if k in options}
+        if timed:
+            # time=TimeControl(...) sets the scheme of the IQS corrector march
+            from .timescheme import BDF, make_time_scheme
+            if shape_method != "iqs":
+                raise ValueError("time= sets the IQS corrector march; shape_method="
+                                 "'adiabatic' has none")
+            if set(timed) - {"time_scheme", "bdf_startup"}:
+                raise ValueError("the IQS corrector takes TimeControl(scheme=..., startup=...) "
+                                 "with a BDF scheme; adaptive control, theta and FTM are not "
+                                 "available with quasistatic=True")
+            from .timescheme import TimeScheme
+            corrector = make_time_scheme(timed.get("time_scheme", "backward-euler"))
+            if not (type(corrector) is TimeScheme or isinstance(corrector, BDF)):
+                raise ValueError("the IQS corrector restarts every interval from a "
+                                 "non-stationary state, which the theta-method cannot "
+                                 "(it needs F there); use backward Euler or BDF")
+            iqs = dict(options.get("iqs_kwargs") or {})
+            clash = sorted(set(iqs) & set(timed))
+            if clash:
+                raise ValueError(f"{clash} given both in time= and in iqs_kwargs")
+            options["iqs_kwargs"] = {**iqs, **timed}
         initial = problem_at(0.0)
         initial = tuple(initial) + (None,) * (4 - len(initial))
         steady = options.pop("initial_steady", None)

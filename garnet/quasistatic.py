@@ -532,6 +532,56 @@ def advance_point_kinetics(parameters: EffectiveKinetics, dt: float,
     return float(state[0]), state[1:]
 
 
+class _AmplitudeMarch:
+    """The projected amplitude/precursor equations marched with a BDF scheme.
+
+    Backward Euler is :func:`advance_point_kinetics` itself. For BDFq the
+    history is the sequence of states this march produced; when the caller
+    hands in a state that is not the last one produced -- an IQS interval
+    start, a re-march from the anchor, a rejection, a fallback step or a
+    shape correction that changes the amplitude coordinate -- the history
+    restarts there (BDF1, then the order ramps), as the corrector march
+    restarts at each interval. Constant ``dt`` (the quasi-static fine step):
+    the exact coefficient tables.
+    """
+
+    def __init__(self, time_scheme="backward-euler"):
+        from .timescheme import BDF, make_time_scheme
+        scheme = make_time_scheme(time_scheme)
+        self.max_order = scheme.max_order if isinstance(scheme, BDF) else 1
+        self.history = []
+
+    def advance(self, parameters, dt, amplitude, precursors):
+        if self.max_order == 1:
+            return advance_point_kinetics(parameters, dt, amplitude, precursors)
+        from .timescheme import _BDF_COEFFICIENTS
+        y = np.concatenate(([float(amplitude)], np.asarray(precursors, dtype=float)))
+        if not self.history or not np.array_equal(y, self.history[0]):
+            self.history = [y]
+        q = min(len(self.history), self.max_order)
+        a = [float(c) for c in _BDF_COEFFICIENTS[q]]
+        rhs = sum(-a_j * y_j for a_j, y_j in zip(a[1:], self.history))
+        state = np.linalg.solve(a[0] * np.eye(len(y)) - float(dt) * _point_kinetics_matrix(
+            parameters), rhs)
+        if np.any(~np.isfinite(state)) or state[0] <= 0.0:
+            raise RuntimeError("point kinetics produced an invalid state")
+        self.history.insert(0, state)
+        del self.history[self.max_order:]
+        return float(state[0]), state[1:].copy()
+
+
+def _point_kinetics_matrix(parameters):
+    """d/dt [amplitude, precursors] = M [amplitude, precursors]."""
+    families = len(parameters.beta)
+    matrix = np.zeros((1 + families, 1 + families))
+    matrix[0, 0] = ((parameters.rho - parameters.beta_total)
+                    / parameters.generation_time)
+    matrix[0, 1:] = parameters.decay
+    matrix[1:, 0] = parameters.beta / parameters.generation_time
+    matrix[1:, 1:] = -np.diag(parameters.decay)
+    return matrix
+
+
 def integrate_point_kinetics(parameters_at: EffectiveKinetics | Callable,
                              t_end: float, dt: float, *, amplitude0: float = 1.0,
                              precursors0=None) -> PointKineticsResult:
@@ -1066,13 +1116,14 @@ def _coupled_quasistatic(
         march's start-shape kinetics. Host-only: no spatial work."""
         value = checkpoint["amplitude"]
         effective = checkpoint["precursors"]
+        remarch = _AmplitudeMarch(amplitude_scheme)
         t0 = float(times[first_step - 1])
         history = {"amplitude": [], "power": [], "factor": [], "rho": []}
         for j, start in enumerate(interval_start_parameters):
             weight = (float(times[first_step + j]) - t0) / width
             kinetics = _interpolated_kinetics(
                 start, correction["delta"], weight)
-            value, effective = advance_point_kinetics(
+            value, effective = remarch.advance(
                 kinetics, dt, value, effective)
             factor = (anchor_power_shape_factor * correction["T0"]
                       / ((1.0 - weight) * correction["T0"]
@@ -1084,6 +1135,11 @@ def _coupled_quasistatic(
         history["precursors"] = effective
         return history
 
+    # The amplitude march takes the IQS corrector's scheme (time=TimeControl
+    # through the model API); backward Euler otherwise, as before.
+    amplitude_scheme = ((iqs_kwargs or {}).get("time_scheme", "backward-euler")
+                        if shape_method == "iqs" else "backward-euler")
+    amplitude_march = _AmplitudeMarch(amplitude_scheme)
     checkpoint = snapshot(0)
 
     synchronize(xp)
@@ -1204,7 +1260,7 @@ def _coupled_quasistatic(
                     fallback.step_iterations)
             else:
                 with profiler.region("amplitude_solve"):
-                    amplitude, precursors = advance_point_kinetics(
+                    amplitude, precursors = amplitude_march.advance(
                         parameters, dt, amplitude, precursors)
                 physical_power = amplitude * power_shape_factor
                 # Maintain an actual spatial precursor field between IQS

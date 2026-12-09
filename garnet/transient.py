@@ -3043,23 +3043,35 @@ class TransientSDPNSolver:
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               steady_kwargs: dict | None = None,
-              verbose: bool = False) -> TransientResult:
-        """March from the steady SDPN state at t=0 to t_end with fixed step dt
-        (see :meth:`TransientSolver.solve` for the shared parameters). The
-        march is :class:`~garnet.spn_stepper.SDPNTransientStepper`'s, step by
-        step (a coupling host drives the stepper directly, with checkpoints)."""
+              verbose: bool = False, time_scheme: str = "backward-euler",
+              time_weight: float | None = None, bdf_restart_times=None,
+              bdf_startup: str = "uniform", adaptive_bdf: dict | None = None
+              ) -> TransientResult:
+        """March from the steady SDPN state at t=0 to t_end (see
+        :meth:`TransientSolver.solve` for the shared parameters, with the same
+        meaning: ``dt`` a constant width or a list of widths summing to
+        ``t_end``; ``time_scheme``/``time_weight`` backward Euler, BDF1-6,
+        Crank-Nicolson or theta; ``bdf_restart_times`` step ends where the
+        history restarts; ``bdf_startup="graded"`` for BDF3/BDF4;
+        ``adaptive_bdf`` the adaptive BDF controller, ``dt`` then the first
+        width, :func:`garnet.time_march.adaptive_march`). The march
+        is :class:`~garnet.spn_stepper.SDPNTransientStepper`'s, step by step
+        (a coupling host drives the stepper directly, with checkpoints), over
+        the schedule of :func:`garnet.time_march.march`."""
         from .spn_stepper import SDPNTransientStepper
+        from .time_march import march
         stepper = SDPNTransientStepper(self, tol_step=tol_step, max_sweeps=max_sweeps,
                                        anderson_depth=anderson_depth,
-                                       steady_kwargs=steady_kwargs, verbose=False)
-        n_steps = _n_steps(t_end, dt)
-        stepper.initialize(dt)
-        for n in range(1, n_steps + 1):
-            info = stepper.advance(dt)
-            if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
-                print(f"  t = {info.time:8.4f} s   P/P0 = {info.power:.5f}   "
-                      f"({info.sweeps} sweeps)")
-        return stepper.result()
+                                       steady_kwargs=steady_kwargs, verbose=verbose,
+                                       time_scheme=time_scheme, time_weight=time_weight)
+        if adaptive_bdf is not None:
+            from .time_march import adaptive_march
+            if bdf_startup != "uniform":
+                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+            return adaptive_march(stepper, t_end, dt, adaptive_bdf,
+                                  restart_times=bdf_restart_times)
+        return march(stepper, t_end, dt, restart_times=bdf_restart_times,
+                     startup=bdf_startup)
 
 
 class TransientSDP3Solver(TransientSDPNSolver):
@@ -3355,9 +3367,14 @@ class TransientSNSolver:
               steady_kwargs: dict | None = None,
               time_scheme: str = "backward-euler", time_weight: float | None = None,
               verbose: int = 0, rebalance: bool = False,
-              update_in_place: bool = True) -> TransientResult:
-        """March from the steady S_N state at t=0 to t_end with fixed step dt
-        (see :meth:`TransientSolver.solve` for the shared parameters).
+              update_in_place: bool = True, bdf_restart_times=None,
+              bdf_startup: str = "uniform", adaptive_bdf: dict | None = None
+              ) -> TransientResult:
+        """March from the steady S_N state at t=0 to t_end (see
+        :meth:`TransientSolver.solve` for the shared parameters, with the same
+        meaning: ``dt`` a constant width or a list of widths summing to
+        ``t_end``, ``bdf_restart_times``, ``bdf_startup``, ``adaptive_bdf``;
+        :func:`garnet.time_march.march` / :func:`~garnet.time_march.adaptive_march`).
 
         verbose : 1 prints one line per step (power, sweeps, wall time, CMFD
             outcomes); 2 also one line per within-step sweep and CMFD step.
@@ -3404,8 +3421,11 @@ class TransientSNSolver:
             anderson_depth=anderson_depth, steady_kwargs=steady_kwargs,
             time_scheme=time_scheme, time_weight=time_weight, verbose=verbose,
             rebalance=rebalance, update_in_place=update_in_place)
-        n_steps = _n_steps(t_end, dt)
-        stepper.initialize(dt)
-        for _ in range(n_steps):
-            stepper.advance(dt)
-        return stepper.result()
+        from .time_march import adaptive_march, march
+        if adaptive_bdf is not None:
+            if bdf_startup != "uniform":
+                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+            return adaptive_march(stepper, t_end, dt, adaptive_bdf,
+                                  restart_times=bdf_restart_times)
+        return march(stepper, t_end, dt, restart_times=bdf_restart_times,
+                     startup=bdf_startup)

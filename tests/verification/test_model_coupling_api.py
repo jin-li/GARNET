@@ -30,7 +30,8 @@ import os
 import numpy as np
 import pytest
 
-from garnet import (SN, SN2D1D, CartSN2D1DSolver, HexLattice, Kinetics, Material, Model,
+from garnet import (SN, SN2D1D, AdaptiveBDF, CartSN2D1DSolver, HexLattice, Kinetics,
+                    Material, Model,
                     PWR_TWO_GROUP, ThermalMaterial, TimeControl, TriSN2D1DSolver)
 from garnet.backend import asnumpy
 from garnet.coupling_backends import CellFieldMap, fission_rate_density
@@ -141,7 +142,10 @@ def test_stepper_inputs_reach_the_materials():
 
 @pytest.mark.parametrize("kw,error,match", [
     (dict(method="sdp1"), NotImplementedError, "no stepper"),
-    (dict(method="sp3", time=TimeControl(scheme="bdf2")), ValueError, "backward Euler"),
+    (dict(method="sp3", time=TimeControl(adaptive=AdaptiveBDF())), NotImplementedError,
+     "adaptive steps"),
+    (dict(method="sp3", time=TimeControl(scheme="bdf3", startup="graded")), ValueError,
+     "stepper.restart"),
     (dict(initial_steady=object()), NotImplementedError, "own t = 0"),
     (dict(time_scheme="bdf2"), TypeError, "TimeControl"),
 ])

@@ -164,3 +164,32 @@ def test_tri_reactor_quasistatic_matches_its_full_transient():
 def test_quasistatic_requests_that_raise(kw, error, match):
     with pytest.raises(error, match=match):
         _model().transient(0.002, DT, materials_at=_insert, device="cpu", **kw)
+
+
+def test_bdf2_iqs_sets_the_corrector_and_the_amplitude_march(monkeypatch):
+    """time=TimeControl(scheme="bdf2") with quasistatic=True (plan T5,
+    2026-12-09): the IQS corrector march and the amplitude/precursor march
+    take BDF2, restarted at each shape interval. Against a fine full
+    transient (BDF2, dt/16), shape_dt = 4 dt, 4 corrector substeps: max
+    error 2.52e-3 (BE) -> 1.68e-3 (BDF2). The gain is capped by IQS itself
+    (each interval re-solves the shape from a non-stationary start; the full
+    transient at dt is 2.0e-3 BE, 2.2e-4 BDF2), not by the restarts:
+    carrying the amplitude history across shape corrections gives 1.61e-3.
+    Broken, the amplitude march left backward Euler: 2.35e-3."""
+    from garnet import TimeControl
+    fine = TransientSolver(GRID, _problem(), KIN, bc="reflective", device="cpu").solve(
+        T_END, DT / 16, tol_step=1e-11, steady_kwargs=EIGEN, time_scheme="bdf2")
+
+    def error(**kw):
+        core = Model.from_grid(GRID, BASE, bc="reflective", kinetics=KIN)
+        r = core.transient(T_END, DT, at=_problem(), quasistatic=True, shape_dt=4 * DT,
+                           device="cpu", iqs_substeps=4, steady_kwargs=EIGEN, **kw)
+        return float(np.max(np.abs(np.asarray(r.power)
+                                   / np.interp(r.times, fine.times, fine.power) - 1.0)))
+
+    euler = error()
+    bdf2 = error(time=TimeControl(scheme="bdf2"))
+    assert bdf2 < 0.75 * euler, (euler, bdf2)
+    monkeypatch.setattr(qs._AmplitudeMarch, "advance",
+                        lambda self, p, dt, a, c: qs.advance_point_kinetics(p, dt, a, c))
+    assert error(time=TimeControl(scheme="bdf2")) > 0.9 * euler

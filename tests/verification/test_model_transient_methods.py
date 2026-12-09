@@ -127,9 +127,10 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
 
 
 @pytest.mark.parametrize("make,kw,error,match", [
-    (lambda: _model(), dict(method="sp3", event_times=[0.015]), ValueError, "diffusion settings"),
+    (lambda: _model(), dict(method="sp3", precond_degree=1), ValueError, "diffusion settings"),
+    (lambda: _model(), dict(method="sdp1", event_times=[0.015]), ValueError, "sdp1"),
     (lambda: _model(), dict(method="sp3", on_step=lambda *a: None), ValueError, "on_step"),
-    (lambda: _model(), dict(method="sp3", dt=[0.01, 0.02]), ValueError, "fixed step"),
+    (lambda: _model(), dict(method="sdp1", dt=[0.01, 0.01]), ValueError, "sdp1"),
     (lambda: _model(), dict(method="sp3", transport=SN()), TypeError, "transport"),
     (lambda: _model(), dict(transport=SN()), TypeError, "transport"),
     (lambda: _model(), dict(method="sn", initial_steady=object()), NotImplementedError,

@@ -116,8 +116,11 @@ class KineticsStepper(StateCheckpointMixin):
         return True
 
     # ---- one step ---------------------------------------------------------------------
-    def advance(self, dt: float) -> StepInfo:
+    def advance(self, dt: float, *, to: float | None = None) -> StepInfo:
         """Advance one step of width ``dt`` to ``time + dt``.
+
+        ``to``: the exact end time instead (a step aligned to an event or to
+        the end of the run, which ``time + dt`` can miss by the last bit).
 
         On failure (the within-step fixed point does not converge) a
         RuntimeError is raised and the state is undefined: restore a
@@ -130,7 +133,10 @@ class KineticsStepper(StateCheckpointMixin):
         if self._dt_anchor is not None and dt != self._dt_anchor and not self._accepts_width(dt):
             raise ValueError(f"step width changed ({self._dt_anchor:g} -> {dt:g}): "
                              f"{self._WIDTH_HINT}")
-        t, reanchor = self._target_time(dt)
+        if to is None:
+            t, reanchor = self._target_time(dt)
+        else:
+            t, reanchor = float(to), True
         n = self._n + 1
         step_t0 = time.perf_counter()
         P, sweeps = self._step(t, n, dt)
