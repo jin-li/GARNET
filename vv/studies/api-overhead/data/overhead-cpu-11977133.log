@@ -1,0 +1,31 @@
+=== started 2026-12-08T09:02:44+01:00 on cn049, job 11977133 (merlin7/daily) ===
+repo: /data/scratch/shared/poncet_m/garnet-stage-api-checks/repo
+done: /data/user/poncet_m/GARNET/results/api-checks/overhead-cpu.done
+command: bash /data/user/poncet_m/GARNET/results/merge-prep/api_checks.sh overhead /data/user/poncet_m/GARNET/results/api-checks cpu
+staged: 2026-12-08T09:02:42+01:00 by poncet_m on login002
+source: /data/user/poncet_m/GARNET
+stage: /data/scratch/shared/poncet_m/garnet-stage-api-checks/repo
+NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the latest NVIDIA driver is installed and running.
+
+case                           size                   cells    raw s  model s       overhead  result s       dk     flux
+ROW {"case": "C5G7 pin-resolved, Model", "size": "8 cells/pin", "cells": 166464, "device": "cpu", "raw_s": 42.9537962526083, "model_s": 43.48754356894642, "overhead_s": 0.5337473163381219, "overhead_pct": 1.2426080181579084, "result_s": 0.03129988396540284, "dk": 0.0, "dflux_rel": 0.0, "k": 1.1832897027815723}
+C5G7 pin-resolved, Model       8 cells/pin          166,464   42.954   43.488  +0.534  +1.2%    0.0313  0.0e+00  0.0e+00
+ROW {"case": "C5G7 pin-resolved, Model", "size": "16 cells/pin", "cells": 665856, "device": "cpu", "raw_s": 741.6813679938205, "model_s": 896.923341602087, "overhead_s": 155.24197360826656, "overhead_pct": 20.931087163235844, "result_s": 0.19042345602065325, "dk": 0.0, "dflux_rel": 0.0, "k": 1.1832600564632962}
+C5G7 pin-resolved, Model       16 cells/pin         665,856  741.681  896.923 +155.242 +20.9%    0.1904  0.0e+00  0.0e+00
+ROW {"case": "HP-MR 2-D, TriReactor", "size": "refine 16", "cells": 84480, "device": "cpu", "raw_s": 4.712478938978165, "model_s": 4.764596971217543, "overhead_s": 0.0521180322393775, "overhead_pct": 1.1059578814940776, "result_s": 0.015672005247324705, "dk": 0.0, "dflux_rel": 0.0, "k": 1.0043856760383905}
+HP-MR 2-D, TriReactor          refine 16             84,480    4.712    4.765  +0.052  +1.1%    0.0157  0.0e+00  0.0e+00
+ROW {"case": "HP-MR 2-D, TriReactor", "size": "refine 32", "cells": 337920, "device": "cpu", "raw_s": 52.26630272669718, "model_s": 49.734622524119914, "overhead_s": -2.531680202577263, "overhead_pct": -4.843809625898988, "result_s": 0.05819616885855794, "dk": 0.0, "dflux_rel": 0.0, "k": 1.0044946871749025}
+HP-MR 2-D, TriReactor          refine 32            337,920   52.266   49.735  -2.532  -4.8%    0.0582  0.0e+00  0.0e+00
+ROW {"case": "HP-MR 3-D, TriReactor", "size": "refine 4, nz 40", "cells": 211200, "device": "cpu", "raw_s": 7.827011407818645, "model_s": 7.882750154938549, "overhead_s": 0.055738747119903564, "overhead_pct": 0.712133204050583, "result_s": 0.03941753599792719, "dk": 0.0, "dflux_rel": 0.0, "k": 0.9964966488697684}
+HP-MR 3-D, TriReactor          refine 4, nz 40      211,200    7.827    7.883  +0.056  +0.7%    0.0394  0.0e+00  0.0e+00
+ROW {"case": "HP-MR 3-D, TriReactor", "size": "refine 8, nz 40", "cells": 844800, "device": "cpu", "raw_s": 99.66345622995868, "model_s": 116.3498802264221, "overhead_s": 16.686423996463418, "overhead_pct": 16.742770748349287, "result_s": 0.2177416980266571, "dk": 0.0, "dflux_rel": 0.0, "k": 0.9965282716415973}
+HP-MR 3-D, TriReactor          refine 8, nz 40      844,800   99.663  116.350 +16.686 +16.7%    0.2177  0.0e+00  0.0e+00
+ROW {"case": "drum-band mesh, MeshModel", "size": "refine 16, levels 1", "cells": 56994, "device": "cpu", "raw_s": 4.345382226165384, "model_s": 4.450502505991608, "overhead_s": 0.10512027982622385, "overhead_pct": 2.4191261977657614, "result_s": 0.0027715470641851425, "dk": 0.0, "dflux_rel": 0.0, "k": 0.8391485708315429}
+drum-band mesh, MeshModel      refine 16, levels 1    56,994    4.345    4.451  +0.105  +2.4%    0.0028  0.0e+00  0.0e+00
+ROW {"case": "drum-band mesh, MeshModel", "size": "refine 32, levels 1", "cells": 227868, "device": "cpu", "raw_s": 40.578367688227445, "model_s": 39.45550849661231, "overhead_s": -1.1228591916151345, "overhead_pct": -2.7671374074046287, "result_s": 0.013066574931144714, "dk": 0.0, "dflux_rel": 0.0, "k": 0.8391663328839988}
+drum-band mesh, MeshModel      refine 32, levels 1   227,868   40.578   39.456  -1.123  -2.8%    0.0131  0.0e+00  0.0e+00
+ROW {"case": "HexLattice.steady (rebuilds)", "size": "refine 16", "cells": 29184, "device": "cpu", "raw_s": 1.1573552750051022, "model_s": 1.9057113812305033, "overhead_s": 0.7483561062254012, "overhead_pct": 64.66088005881358, "result_s": 0.00374514888972044, "dk": 0.0, "dflux_rel": 0.0, "k": 0.8391218944947099}
+HexLattice.steady (rebuilds)   refine 16             29,184    1.157    1.906  +0.748 +64.7%    0.0037  0.0e+00  0.0e+00
+ROW {"case": "HexLattice.steady (rebuilds)", "size": "refine 32", "cells": 116736, "device": "cpu", "raw_s": 12.770568936131895, "model_s": 15.394407543819398, "overhead_s": 2.623838607687503, "overhead_pct": 20.545980533912246, "result_s": 0.018181168008595705, "dk": 0.0, "dflux_rel": 0.0, "k": 0.839161273182253}
+HexLattice.steady (rebuilds)   refine 32            116,736   12.771   15.394  +2.624 +20.5%    0.0182  0.0e+00  0.0e+00
+=== finished 2026-12-08T11:00:23+01:00 with status 0 ===

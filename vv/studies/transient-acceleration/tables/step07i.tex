@@ -1,0 +1,11 @@
+{\footnotesize
+\begin{tabular}{|l|r|r|r|r|r|r|r|r|l|}
+\hline
+case & BE steps & BE (s) & acc./rej. & BDF (s) & speedup & FGMRES (rej.) & max $P$ err. & final flux err. & order 1/2/3/4/5 \\
+\hline
+slow-symmetric & 64 & 22.3 & 29/9 & 14.7 & 1.51 & 846 (208) & $2.1\times10^{-4}$ & $3.5\times10^{-5}$ & 23 / 6 / 0 / 0 / 0 \\
+fast-symmetric & 64 & 19.9 & 24/11 & 13.4 & 1.49 & 719 (236) & $5.4\times10^{-4}$ & $1.2\times10^{-4}$ & 17 / 7 / 0 / 0 / 0 \\
+fast-asymmetric & 64 & 23.4 & 17/4 & 11.7 & 2.00 & 620 (144) & $3.2\times10^{-4}$ & $2.8\times10^{-7}$ & 13 / 4 / 0 / 0 / 0 \\
+\hline
+\end{tabular}
+}

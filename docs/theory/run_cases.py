@@ -10,8 +10,9 @@ against a named reference, outer and inner iterations and the solve time
 
 References:
   analytic        closed-form eigenvalue of the same discrete-free problem
-  BIBLIS          FEMFFUSION FE3, refinements 0/1/2 extrapolated (data/biblis_femffusion.json)
-  IAEA-3D         FEMFFUSION FE3 three-level limit (benchmark-results/garnet-vs-femffusion)
+  BIBLIS          FEMFFUSION FE3, refinements 0/1/2 extrapolated (data/biblis_femffusion.json);
+                  run with FEMFFUSION's own cross sections, build_biblis(xs="femffusion")
+  IAEA-3D         FEMFFUSION FE3 three-level limit (vv/verification/code-to-code/garnet-vs-femffusion)
   VVER-440        FEMFFUSION 2-D diffusion (garnet.benchmarks.vver440.K_REFERENCE)
   TWIGL           Hageman & Yasinsky (1969) static k and P(t)
   kinetics ramp   Radau integration of the infinite-medium kinetics ODEs
@@ -234,9 +235,15 @@ def _cart(p, ref, **extra):
 
 def study_biblis():
     from garnet.benchmarks import build_biblis
+    # The reference is FEMFFUSION's limit on FEMFFUSION's own input, so the data
+    # set is named explicitly: the default changed to the published specification
+    # on 2026-12-04 (material-1 Sigma_a2 0.0750580, k = 1.02511, -15.3 pcm), and a
+    # rerun must not silently pair that data with this reference.
+    xs = "femffusion"
     ref = json.loads((DATA / "biblis_femffusion.json").read_text())["k_limit"]
-    save("biblis", dict(k_ref=ref, rows=[_cart(build_biblis(c), ref, cells_per_assembly=c)
-                                         for c in (1, 2, 4, 8, 16)]))
+    save("biblis", dict(k_ref=ref, xs=xs,
+                        rows=[_cart(build_biblis(c, xs=xs), ref, cells_per_assembly=c)
+                              for c in (1, 2, 4, 8, 16)]))
 
 
 def study_iaea():
@@ -248,6 +255,8 @@ def study_iaea():
 
 def study_vver():
     from garnet.benchmarks import build_vver440
+    # K_REFERENCE is the converged FEMFFUSION value 1.003441 since 2026-12-04; the stored
+    # data/vver.json used the FE3-r0 value 1.00349 (K_FE3_R0, 4.9 pcm higher).
     from garnet.benchmarks.vver440 import K_REFERENCE
     rows = []
     for refine in (1, 2, 4, 8):

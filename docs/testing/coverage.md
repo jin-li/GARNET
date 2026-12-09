@@ -1,8 +1,9 @@
 # Test taxonomy and coverage map
 
-The repository has three active layers: focused feature modules directly in
-`tests/`, mathematical/API checks in `tests/verification/`, and benchmark
-comparisons in `tests/validation/`. `tests/legacy/` is a separate opt-in comparison
+The repository has four active layers: focused feature modules directly in
+`tests/`, mathematical/API checks in `tests/verification/`, code-to-code and
+analytic benchmark comparisons in `tests/benchmarks/`, and Monte Carlo or
+experimental comparisons in `tests/validation/`. `tests/legacy/` is a separate opt-in comparison
 with earlier low-level entry points. Its retained cases include fixture
 adaptations made during integration: in
 `legacy/verification/test_transient_point_kinetics.py`, the monolithic-feedback
@@ -140,6 +141,6 @@ alone does not define an acceptance criterion.
 
 - `test_coupled_precice.py`: Optional external-coupling agreement with the internal solver and mapping/iteration contracts; requires the external library.
 
-`benchmark-results/` and development reports preserve additional scoped study
+`vv/`, `benchmark-results/` and development reports preserve additional scoped study
 evidence. Timing harnesses such as `examples/speed_benchmark.py` measure execution
 cost; speed alone does not establish physics accuracy.

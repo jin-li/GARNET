@@ -29,6 +29,32 @@ For time integration, event schedules and result telemetry, see the
 [transient API guide](transient_api.md). Neutron transients on Cartesian,
 cylindrical and triangular grids now share `TransientModelResult`.
 
+### From a benchmark problem: `to_model()`
+
+A benchmark builder returns a problem dataclass; `to_model()` turns it into
+the model to solve, with every field carried over (volume mix, inactive cells,
+edge law, kinetics, raster):
+
+```python
+core = build_hpmr2d(refine=4, drum_angle_deg=30).to_model()     # TriReactor
+cart = build_c5g7_2d(cells_per_pin=8, pin_resolved=True).to_model()  # Model, pin mix
+mesh = lattice.build_mesh(levels=1).to_model()                   # MeshModel, drum mix
+result = core.steady(method="sp3")
+```
+
+| Problem | `to_model()` returns |
+|---|---|
+| `HpmrProblem` (`build_hpmr2d`, `build_hpmr3d`) | `TriReactor` |
+| `Vver440Problem` | `TriReactor` at t = 0; pass `at=problem.problem_at` to `transient()` |
+| `C5G7Problem` (pin-resolved: with the volume mix), `C5G73DProblem` | `Model` |
+| `ReflectedSlabProblem` | `Model` |
+| `TriMeshProblem` (`HexLattice.build_mesh`, `refine_drum_band`) | `MeshModel` |
+
+The result equals the hand-built solver call on the same arrays, eigenvalue
+and flux, to round-off (`tests/verification/test_model_bridges.py`). Problems
+that leave a boundary law to the caller (the HP-MR assembly, Takeda) or need
+inactive cells on a Cartesian grid (Biblis, IAEA) have no `to_model()` yet.
+
 ---
 
 ## Materials
@@ -169,7 +195,7 @@ blocks keep the per-moment term. The SDPN-family solvers (`sp5`, `sp7`,
 ### Running
 
 ```python
-result = model.steady(method="diffusion", device="auto")  # run() also works
+result = model.steady(method="diffusion", device="auto")
 print(result)                    # the human-readable report
 result.k_eff                     # float
 result.flux                      # (G, nx, ny, nz) NumPy array
@@ -181,8 +207,14 @@ result.leakage_fraction          # fraction of produced neutrons that leak out
 `"sdp1"`, `"sdp2"`, or `"sdp3"`; `device` is `"auto"` / `"cpu"` / `"gpu"`.
 Tolerances default to `tol_k=1e-6`, `tol_source=1e-5`.
 
+`keep_solver=True` keeps the eigen-solver on the result as `result.solver`,
+for analyses that need the operator after the solve. It is off by default
+because on a GPU the solver holds the device arrays; `result.solver` is then
+`None`.
+
 Constructor options belong in `solver_kwargs`; iteration controls are ordinary
-solve keywords. The same split is available on all three steady model types:
+solve keywords. The same split is available on every model class (`Model`,
+`CylindricalModel`, `MeshModel`, `TriReactor`, and `HexLattice.steady`):
 
 ```python
 result = model.steady(
@@ -291,7 +323,7 @@ contributes to the chain reaction). It is the weighting function for
 perturbation theory and adjoint-weighted kinetics.
 
 ```python
-adj = model.run(adjoint=True)
+adj = model.steady(adjoint=True)
 adj.k_eff                        # equals the forward eigenvalue
 ```
 
@@ -313,7 +345,9 @@ run stays at `P/P0 = 1`), then marches in time. Both the power history and the
 initial steady solution come back on the result.
 
 ```python
-model.set_kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08])
+from garnet import Kinetics
+
+model.set_kinetics(Kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08]))
 
 result = model.transient(
     t_end=3.0, dt=0.02,
@@ -362,10 +396,26 @@ same dimensions, physical size and boundaries. The `at=` escape hatch still
 takes a raw `t → (materials, material_map)` callback. Only one of these three
 callbacks may be supplied. `initial_steady=result` reuses a compatible public
 steady result (or the low-level solver result); it must describe the t=0 state.
-`solver_kwargs` exposes transient construction controls such as
-`precond_degree`, `precond_dtype`, `linear_solver`, and `on_step`. Time-integration
-controls such as `time_scheme`, `adaptive_bdf`, and `linsolve_kwargs` go directly
-to `transient`. Full low-level telemetry remains available as `result.raw`.
+
+`event_times=[...]` lists control-event times strictly inside `(0, t_end)`.
+Fixed steps are split at each event, adaptive steps are aligned to it, and the
+BDF history restarts there. It needs a BDF time scheme, and it cannot be
+combined with `bdf_restart_times`. At an event time `t_e`, `materials_at(t_e)`
+must still return the pre-event state. `on_step(t, flux, power)` is called
+after each accepted step; `flux` stays on the solver device. `precond_degree`,
+`precond_dtype` and `linear_solver` set the within-step linear solver. All of
+these are direct arguments of `transient`. Time integration is one typed
+argument, `time=TimeControl(scheme=..., weight=..., startup=..., adaptive=...,
+ftm=...)`, with `AdaptiveBDF(...)` or `AdaptiveFTM(...)` (an experimental
+step-doubling controller for `ftm2` and `ftm-bdf2`) for error-controlled steps
+and `FTM(...)` for the frequency-transform settings; fields left `None` keep
+the solver defaults. An adaptive controller selects monolithic stepping unless
+`step_solver` is given. The former keywords (`time_scheme=`, `adaptive_bdf=`,
+`adaptive_ftm=`, `bdf_startup=`, `time_weight=`, `ftm_kwargs=`) were removed
+on 2026-12-08 and raise a `TypeError` naming `time=`. `linsolve_kwargs` goes directly to `transient`. Other `TransientSolver` constructor settings,
+such as `xs_update_at`, go in `solver_kwargs`. A misspelt keyword raises
+`TypeError` before any solver is built. Full low-level telemetry remains
+available as `result.raw`.
 
 The report includes a power-vs-time sparkline:
 
@@ -380,8 +430,8 @@ The report includes a power-vs-time sparkline:
 
 ### Cartesian thermal coupling
 
-`Model` also provides `configure_thermal`, `coupled_steady`, `coupled_transient`,
-and `quasistatic_transient`, with the same named thermal/feedback inputs as
+`Model` also provides `configure_thermal`, `coupled_steady` and
+`coupled_transient` (with `quasistatic=True`), with the same named thermal/feedback inputs as
 [`TriReactor`](#thermal-coupling). The geometry and diffusion solver are selected
 automatically. The complete runnable
 [Cartesian diffusion workflow](../examples/diffusion_workflow.py) shows power
@@ -406,9 +456,11 @@ is `(groups, nr, 1, nz)`. Use `radial_centers` and `axial_centers` for coordinat
 `result.power_density(total_power=...)` therefore uses full-cylinder watts.
 Steady, adjoint, neutron-transient and coupled methods follow the Cartesian API.
 
-`Model.from_grid(grid, materials, material_map, bc=..., kinetics=...)` wraps an
-existing structured problem and returns `CylindricalModel` when the grid is
-cylindrical. On Cartesian input, trailing one-cell axes are collapsed like a
+`Model.from_grid(grid, materials, material_map, bc=..., kinetics=...,
+mix_material=..., mix_weight=...)` wraps an existing structured problem and
+returns `CylindricalModel` when the grid is cylindrical. The optional volume
+mix blends a partner material into each cell by volume fraction, as the
+solvers do (pin-resolved C5G7); `add_box` makes the cells it paints pure. On Cartesian input, trailing one-cell axes are collapsed like a
 model built in 1-D or 2-D: `model.ndim` excludes them and a single `bc` spec
 (the default `"vacuum"` included) leaves them reflective. An explicit per-axis
 or per-face `bc` that closes a one-cell axis keeps it as a real one-cell slab.
@@ -434,7 +486,7 @@ mm = (
     .add_box(control, x=(40, 60), y=(40, 60))     # by centroid box
     .set_boundary("vacuum")                       # one albedo on all boundary faces
 )
-print(mm.run(device="auto"))
+print(mm.steady(device="auto"))
 ```
 
 `assign` takes either `tag=` (match the mesh's per-cell tag) or `where=` (a
@@ -442,7 +494,7 @@ boolean mask over cells, or a callable receiving each cell centroid). The report
 is volume-weighted, so material fractions and the balance are correct on
 non-uniform meshes. Ambiguous selectors, wrong mask shapes and assignments
 selecting no cells raise `ValueError`. Paths may be strings or `pathlib.Path`.
-`materials`, `material_map`, `with_materials`, `steady`/`run`, `solver_kwargs`,
+`materials`, `material_map`, `with_materials`, `steady`, `solver_kwargs`,
 and the result power/material edits follow the Cartesian API. `MeshModel` is
 steady diffusion-only; it has no mesh transient, adjoint or thermal-coupling
 front end.
@@ -471,7 +523,10 @@ it, and a non-planar surface mesh is refused.
 reusable `TriReactor`. This split matters for reactor design: the same validated
 mesh and material ordering can be used for diffusion/SPN/SDPN, kinetics,
 SPH-corrected material replacement, thermal coupling, and GPU coupled
-transients. `HexLattice.run()` remains a backward-compatible steady shorthand.
+transients. `HexLattice.steady()` is shorthand for `build().steady()`. The
+lattice keeps its last raster and drum mix, so a repeated `steady()` or a
+drum-angle sweep does not rasterize again; each `build()` returns its own
+copies, which may be edited freely.
 
 Sites use axial hex coordinates `(R, C)`. Complete disks and rings do not need
 to be listed manually:
@@ -485,7 +540,7 @@ core = (
     .extrude(height=200.0, nz=20, boundary="vacuum")
     .add_axial_region(axial_reflector, z=(0, 20), replace=fuel)
     .add_axial_region(axial_reflector, z=(180, 200), replace=fuel)
-    .set_kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08]))
     .build(name="new prismatic reactor")
 )
 
@@ -586,8 +641,8 @@ run = core.coupled_transient(t_end=10, dt=0.05, dt_thermal=0.5,
 mixed = core.coupled_transient(
     t_end=10, dt=0.05, dt_thermal=0.5, device="gpu",
     precond_degree=1, precond_dtype="float32", profile=True)
-qs = core.quasistatic_transient(
-    t_end=60, dt=0.2, dt_thermal=1.0, shape_dt=2.0,
+qs = core.coupled_transient(
+    t_end=60, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
     adjoint_every=6, adjoint_residual_tol=5e-3,
     residual_tol=2e-3, fallback_residual=1e-2,
     device="gpu", state_at=control_state, profile=True)
@@ -606,7 +661,7 @@ Mixed preconditioning leaves the model state and convergence test in FP64; the
 result's `mixed_precision_fallbacks` reports any automatic return to the native
 FP64 preconditioner. Keep it opt-in until benchmarked on the target GPU.
 
-`quasistatic_transient` uses those cached frames in a time-dependent IQS solve:
+`coupled_transient(..., quasistatic=True)` uses those cached frames in a time-dependent IQS solve:
 the adjoint-weighted population amplitude and spatial precursor inventory
 advance at `dt`, while the spatial flux shape is corrected at `shape_dt`.
 Physical `.power` is `.amplitude * .power_shape_factor`; the factor applies the
@@ -644,8 +699,7 @@ lat.set_drum((0, 3), body=beryllium, absorber=b4c,
 toward the lattice origin, the centre of site `(0, 0)`; centre the core there.
 Any number of drums may be placed and rotated independently. The absorber's
 per-triangle area fraction is computed exactly, so the mixed absorber area
-equals the analytic sector area at any `refine`; `build(samples=...)` is kept
-for compatibility and ignored. Axial regions painted over a drum site replace
+equals the analytic sector area at any `refine`. Axial regions painted over a drum site replace
 the absorber blend in those layers. The report's neutron balance accounts for the mixed
 absorber. This reproduces `garnet.benchmarks.build_hpmr2d`'s polar drum model
 exactly; see `examples/hpmr_hexlattice.py`, which builds the full HP-MR
@@ -660,11 +714,12 @@ into `4**levels` sub-triangles, for all rotations at once:
 
 ```python
 problem = lat.build_mesh(levels=1)            # drums at refine * 2, rest at refine
-mats, cells = problem.solver_materials()      # per-cell blend of the volume-mixed arc
-result = garnet.UnstructuredDiffusionSolver(problem.mesh, mats, cells).solve()
+result = problem.to_model().steady()          # MeshModel; mixed cells blended per cell
 ```
 
-It returns a `garnet.TriMeshProblem` for `UnstructuredDiffusionSolver`. Its
+It returns a `garnet.TriMeshProblem`; `to_model()` makes it a `MeshModel`
+(the low-level route is `problem.solver_materials()` and
+`UnstructuredDiffusionSolver`). Its
 coarse-to-fine interfaces are conservative hanging nodes. The arc stays
 volume-mixed at its exact area fraction (`absorber="centroid"` paints whole
 cells instead), and `levels=0` reproduces the raster solve exactly. The mesh is
@@ -672,6 +727,19 @@ cells instead), and `levels=0` reproduces the raster solve exactly. The mesh is
 underlying function for any raster and list of drum specs
 (`lat.drum_specs()`); `garnet.benchmarks.hpmr.hpmr_locally_refined_problem`
 is the HP-MR case.
+
+**Use refine ≥ 12 in the drum cells for drum-worth curves and drum
+transients.** The volume-mixed arc has the exact area, but a linear mix of a
+near-black absorber in the cells it cuts misses its self-shielding, and by an
+amount that depends on where the arc sits in those cells. `k(θ)` therefore
+ripples as the drum turns: on the 2-D HP-MR core (polar drums) the ripple,
+RMS / max, is 25 / 57 pcm at refine 4, 18 / 50 at refine 6, 12 / 32 at
+refine 8 and 1.8 / 4.7 pcm at refine 12 (2026-12-04). It scales with the
+absorber strength. Flux-weighted mixing only halves it, so mesh refinement is
+the remedy: refine ≥ 12 everywhere, or a refined drum band with
+`refine * 2**levels >= 12` (refine 6 with `levels=1`, refine 4 with
+`levels=2`; same drum-cell size, ripple not measured separately). Coarser drum cells put a spurious reactivity oscillation into
+any transient that turns the drums.
 
 ### Equivalence zones and SPH-DF for drum cores
 
@@ -772,18 +840,20 @@ like the HP-MR; if you use it, take the settings of `hpmr_transient_bench`.
 
 ---
 
-## Worked example: the TWIGL benchmark (validated against literature)
+## Worked example: the TWIGL benchmark (verified against literature)
 
 The TWIGL seed–blanket benchmark (Hageman & Yasinsky, 1969) is a two-group,
 80 × 80 cm quarter core with three rectangular regions — a blanket, an L-shaped
 seed, and a central perturbable seed — reflective on the inner faces and
 zero-flux on the outer ones. It has published values for both the **static
-eigenvalue** and the **transient power**, so it validates the whole Model API.
+eigenvalue** and the **transient power**, so it verifies the whole Model API
+end to end (a comparison with published deterministic solutions: verification,
+not validation).
 
 ```python
 import numpy as np
 import garnet
-from garnet import Material
+from garnet import Kinetics, Material
 
 seed_xs = dict(diffusion=1 / (3 * np.array([0.238095, 0.83333])),
                sigma_a=[0.010, 0.150], nu_sigma_f=[0.007, 0.200],
@@ -802,10 +872,10 @@ model = (
     .add_box(seed, x=(0, 24), y=(24, 56)).add_box(seed, x=(24, 56), y=(0, 24))  # L-shaped seed
     .add_box(seed_c, x=(24, 56), y=(24, 56))                                    # central seed
     .set_boundary(x=("reflective", "zero-flux"), y=("reflective", "zero-flux"))
-    .set_kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08]))
 )
 
-print("static k_eff:", model.run(tol_k=1e-8, tol_source=1e-7).k_eff, " (published 0.91321)")
+print("static k_eff:", model.steady(tol_k=1e-8, tol_source=1e-7).k_eff, " (published 0.91321)")
 
 # Ramp transient: the central seed's thermal absorption falls over 0.2 s.
 def ramp(t):
@@ -829,10 +899,160 @@ Result (40 × 40 cells):
 | step P(0.5 s) | 2.131 | 2.13 | |
 
 The runnable version is `examples/twigl_benchmark.py`, and
-`tests/validation/test_model_twigl.py` guards these numbers against the published
+`tests/benchmarks/test_model_twigl.py` guards these numbers against the published
 references.
 
 ---
+
+## Transient methods and mesh kinetics
+
+`transient(method=...)` runs the kinetics with another angular method; the
+default stays diffusion:
+
+| `method` | Models | Time stepping | Not available (raises) |
+|---|---|---|---|
+| `"diffusion"` | all, `MeshModel` included | every scheme, adaptive, events | |
+| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp1"`..`"sdp3"` | `Model`, `CylindricalModel` | backward Euler, fixed `dt` | volume mix, `initial_steady`, events, `on_step`, per-material kinetics |
+| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | backward Euler or BDF, fixed `dt` | as for the steady S_N, plus `initial_steady` and events |
+
+```python
+result = core.transient(0.5, 0.01, method="sn", transport=SN(n_polar=2, n_azi=8),
+                        materials_at=lambda t: {"fuel": hot_fuel} if t > 0 else {})
+result.steady.method        # "sn": the transient starts from the S_N eigenstate
+```
+
+The transient of each method starts from that method's eigenstate (`k0`
+equals `steady(method).k_eff`) and equals its low-level solver run by hand
+(`tests/verification/test_model_transient_methods.py`).
+
+`transient(..., quasistatic=True, shape_dt=...)` runs the neutron transient
+quasi-statically, with no thermal physics: point kinetics on the fine step
+`dt` and the flux shape updated every `shape_dt` (default `4 * dt`; `shape_method="iqs"`,
+the predictor-corrector improved quasi-static method, or `"adiabatic"`).
+With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
+two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
+adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
+shapes are diffusion only. The coupled thermal version stays
+`coupled_transient(..., quasistatic=True)` (`quasistatic_transient()` was removed).
+
+`MeshModel` has kinetics too: `set_kinetics(Kinetics(...))`, then
+`transient(t_end, dt, materials_at=...)` with the diffusion time controls,
+and `steady(adjoint=True)` (the exact transpose of the non-orthogonal
+operator). Both run on the mesh transient framework's solver, whose
+eigenvalue equals the forward `steady()` to 1e-10
+(`tests/verification/test_model_mesh_kinetics.py`).
+
+## Transport methods: S_N and hybrid S_N/diffusion
+
+`steady(method="sn")` runs discrete ordinates on the model's own arrays, and
+`steady(method="hybrid-sn")` runs S_N in a region and diffusion elsewhere.
+Settings come only as a `garnet.SN` options object (a dict is refused):
+
+```python
+from garnet import SN
+core = build_hpmr2d(refine=4, drum_angle_deg=30, absorber="polar").to_model()
+fwd = core.steady("sn", transport=SN(n_polar=2, n_azi=8, scheme="scb"))
+adj = core.steady("sn", adjoint=True, transport=SN(n_polar=2, n_azi=8, scheme="scb"))
+hyb = core.steady("hybrid-sn", transport=SN(n_polar=2, n_azi=8),
+                  transport_region=["hpmr-drum_be (placeholder)"])
+fwd.sweeps                     # transport sweeps of the solve (None for hybrid/diffusion)
+```
+
+| `SN` field | Meaning | Engines |
+|---|---|---|
+| `n_polar`, `n_azi` | product quadrature order | all |
+| `scheme` | `"step"` or `"scb"` on triangles; Cartesian is diamond difference | triangular |
+| `scattering_order` | Legendre order of the scattering source | triangular 2-D |
+| `acceleration` | within-group: `"dsa"`, `"dsa-gmres"`, `"gmres"`, `"si"` | all |
+| `outer` | fission source: `"cmfd"` or `"power"` | pure S_N |
+| `engine` | `"lu"` (CPU) or `"levels"` | triangular |
+
+What each model supports, and what raises (boundary laws are never changed
+behind your back):
+
+| | `TriReactor` | `Model` |
+|---|---|---|
+| `"sn"` geometry | 2-D and prismatic | 2-D only (3-D: `"sn-2d1d"`, below) |
+| boundary | vacuum core edge; vacuum axial faces | vacuum or reflective per face |
+| volume mix | yes | no (raises) |
+| adjoint | yes | no (raises) |
+| `"hybrid-sn"` | 2-D, any core-edge law | 2-D, one law on all faces, rectangular regions |
+
+`transport_region` takes material names or a bool mask. A material that
+appears only through the volume mix (the polar drum absorber) fills no cell
+and cannot name a region; name the drum body instead. The result equals the
+hand-built engine call bit for bit
+(`tests/verification/test_model_transport_api.py`).
+
+On an SP_N/SDP_N method, `transport_region` marks the cells that keep the
+angular block, with diffusion elsewhere (the solvers' `hybrid_mask`):
+`core.steady("sp3", transport_region=["drum body"])`.
+
+### 2D/1D transport: `method="sn-2d1d"`
+
+On an extruded `TriReactor` or a 3-D `Model`, `steady("sn-2d1d",
+transport=SN2D1D(...))` runs planar S_N in every axial layer, an axial
+diffusion or SP_N closure, and a 3-D CMFD (`TriSN2D1DSolver`,
+`CartSN2D1DSolver`; equal to them bit for bit,
+`tests/verification/test_model_coupling_api.py`):
+
+```python
+from garnet import SN2D1D
+core3d = lattice.extrude(160.0, 32, boundary="vacuum").build()
+r = core3d.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8, scheme="scb",
+                                              axial="sp3"))
+```
+
+`SN2D1D` holds the planar S_N fields of `SN` plus `axial` (`"diffusion"`,
+`"sp3"`, `"sp5"`, `"sdp1"`, `"sdp2"`), `axial_discretization` (`"fd"`,
+`"nodal"`) and `axial_diffusion`; CMFD and inner-iteration settings go in
+`solver_kwargs`. The radial boundary is vacuum (the stacked-plane layout
+needs it) and the axial faces take the model's z law; anything else raises,
+as do an adjoint and, on a Cartesian model, a non-diamond scheme or
+anisotropic scattering.
+
+## Analysis on results and models
+
+| Call | Returns | Wraps |
+|---|---|---|
+| `model.reactivity_worth(perturbed, forward=, adjoint=, exact=False)` | `ReactivityWorth` (first-order pcm, optional exact pcm) | `perturbation.first_order_reactivity` (diffusion) |
+| `result.effective_kinetics(adjoint, kinetics=None)` | `EffectiveKinetics` (beta_eff, Lambda) | `project_effective_kinetics`; triangular S_N via `sn_effective_kinetics` (both solves with `keep_solver=True`) |
+| `result.pin_powers(sites, pin_centres, form, pin_kind=, layer=)` | `(power, xy)` | `pin_power.reconstruct_pin_powers` (reactors with a raster) |
+| `result.power_at(points, layer=)` | power density at points | `pin_power.sample_power_shape` |
+| `result.homogenize(regions)` / `result.region_flux(regions)` | `Homogenized` / (R, G) | `sph.flux_weighted_homogenize` / `region_average` (active cells, true cell volumes) |
+| `coarse.sph(reference, reference_regions, **opts)` | `SphResult` with `.model` corrected | `sph.sph_correct` (flux-volume) |
+| `coarse.sph(reference, reference_regions, boundary_regions=[...])` | `SphResult` with `.model`, `.bcf`, `.bcf_field` | `sph.sph_bcf_correct` (SPH-DF; 2-D `TriReactor`; diffusion or kept-solver S_N reference) |
+| `model.noise(omega, source, detectors={name: Detector(where, response)})` | `NoiseResult`, `.detectors[name]` a `DetectorReading` (value, static, relative) | `NoiseSolver`; `source` per material name or grid-shaped |
+| `lattice.drum_worth(angles)` | `DrumWorth` | `set_drum_angle` + `build` + `steady`; angles restored |
+| `lattice.critical_angle(bracket, target_k=1.0)` | `CriticalAngle` | Brent root of k(angle), neutronics |
+| `lattice.configure_thermal(...)` then `lattice.critical_angle(..., coupled=True)` | `CriticalAngle` with `.coupled` | Brent root of the coupled k(angle) (`coupled_steady` per angle), the question of `coupling.criticality_search` |
+
+```python
+fwd, adj = core.steady(), core.steady(adjoint=True)
+worth = core.reactivity_worth(core.with_materials({"fuel": hot_fuel}),
+                              forward=fwd, adjoint=adj, exact=True)
+ek = fwd.effective_kinetics(adj)                 # ek.beta_total, ek.generation_time
+curve = lattice.drum_worth(range(0, 181, 15))     # curve.k_eff, curve.worth_pcm
+```
+
+Each call equals the low-level function on the same arrays
+(`tests/verification/test_model_analysis_api.py`,
+`tests/verification/test_model_analysis_extras.py`). A detector reading is
+`sum response_g * delta-phi_g * V` over its cells; SPH-DF's corrected model
+reproduces the reference k only with its boundary factors:
+`out.model.steady(solver_kwargs={"bcf": out.bcf_field})`.
+
+## Coupling hosts: steppers, preCICE, MOOSE
+
+`model.stepper(t_end, dt, materials_at=..., method=...)` is `transient()` as
+a checkpointable, step-wise solver (diffusion, SP_N/SDP_N except `sdp1`,
+S_N): `advance(width)`, `save_state()` / `restore_state()`,
+`state_to_bytes()` / `state_from_bytes()` (a restart into a fresh stepper),
+`result()`. With `with_inputs=True`, `materials_at(t, inputs)` sees the
+coupled fields set by `set_input`. `model.precice_participant(participant,
+stepper, mesh=..., reads=...)` and `model.moose_app(stepper, ...)` wrap it
+for preCICE and MOOSE on the model's active cells (`model.field_map()`).
+See [coupling.md](coupling.md), section 8.
 
 ## Reference
 

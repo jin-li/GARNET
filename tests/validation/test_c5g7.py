@@ -13,7 +13,7 @@ not accuracy: homogenizing each pin cell raises k by 380-660 pcm against the
 pin-resolved model, and one cell per pin lowers it by about 225 pcm. The
 pin-resolved comparison with Carreno et al. (2024) and the NEA MCNP pin powers
 is the slow test at the end; the V&V report is
-benchmark-results/carreno2024-sdpn-vv/.
+vv/validation/carreno2024-sdpn/.
 """
 
 import numpy as np

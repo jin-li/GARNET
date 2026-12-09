@@ -1,0 +1,11 @@
+staged: 2026-12-08T12:49:20+01:00 by poncet_m on login002
+source: /data/user/poncet_m/GARNET
+stage: /data/scratch/shared/poncet_m/garnet-stage-api-checks-2/repo
+HEAD: e6c47a9a4689ef5beeed7a3ccbe2eaa6bf8cebf3
+commit: e6c47a9a4689ef5beeed7a3ccbe2eaa6bf8cebf3 2026-12-08 12:47:36 +0100 test_exponential_damping: take the real dominant eigenpair explicitly
+
+# git status --short
+?? claude-memory/
+?? scratch-tmp-misc/
+
+# git diff --stat HEAD

@@ -1,0 +1,95 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:10:52",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "cases": [
+  {
+   "per_family": false,
+   "scheme": "backward-euler",
+   "step_solver": "fixed-point",
+   "power": 2.3003821070233244e-13,
+   "flux": 7.741585150711217e-13,
+   "precursors": 7.993605777301127e-15,
+   "p_end": 1.0027236968137405,
+   "seconds": 0.035366944008274004
+  },
+  {
+   "per_family": false,
+   "scheme": "backward-euler",
+   "step_solver": "monolithic",
+   "power": 1.1102230246251565e-15,
+   "flux": 1.3322676295501878e-15,
+   "precursors": 1.1102230246251565e-16,
+   "p_end": 1.0027236968139723,
+   "seconds": 0.017365956999128684
+  },
+  {
+   "per_family": false,
+   "scheme": "bdf2",
+   "step_solver": "fixed-point",
+   "power": 2.935873766318764e-12,
+   "flux": 3.3769653740023386e-12,
+   "precursors": 7.838174553853605e-14,
+   "p_end": 1.0027163692842858,
+   "seconds": 0.04452472101547755
+  },
+  {
+   "per_family": false,
+   "scheme": "bdf2",
+   "step_solver": "monolithic",
+   "power": 2.220446049250313e-16,
+   "flux": 2.220446049250313e-16,
+   "precursors": 9.992007221626409e-16,
+   "p_end": 1.0027163692872296,
+   "seconds": 0.02278092101914808
+  },
+  {
+   "per_family": true,
+   "scheme": "backward-euler",
+   "step_solver": "fixed-point",
+   "power": 2.3647750424515834e-13,
+   "flux": 7.891465259035613e-13,
+   "precursors": 8.881784197001252e-15,
+   "p_end": 1.0027241644417337,
+   "seconds": 0.029471850022673607
+  },
+  {
+   "per_family": true,
+   "scheme": "backward-euler",
+   "step_solver": "monolithic",
+   "power": 2.220446049250313e-16,
+   "flux": 9.992007221626409e-16,
+   "precursors": 1.1102230246251565e-15,
+   "p_end": 1.002724164441971,
+   "seconds": 0.013295173004735261
+  },
+  {
+   "per_family": true,
+   "scheme": "bdf2",
+   "step_solver": "fixed-point",
+   "power": 3.036237927744878e-12,
+   "flux": 3.493760836192905e-12,
+   "precursors": 8.260059303211165e-14,
+   "p_end": 1.002716799514761,
+   "seconds": 0.029461622005328536
+  },
+  {
+   "per_family": true,
+   "scheme": "bdf2",
+   "step_solver": "monolithic",
+   "power": 6.661338147750939e-16,
+   "flux": 9.992007221626409e-16,
+   "precursors": 9.992007221626409e-16,
+   "p_end": 1.0027167995178061,
+   "seconds": 0.013969720021123067
+  }
+ ]
+}

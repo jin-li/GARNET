@@ -26,7 +26,7 @@ from scipy.integrate import solve_ivp, trapezoid
 from scipy.interpolate import interp1d
 from scipy.linalg import expm
 
-from garnet import Kinetics, Material, Model
+from garnet import FTM, AdaptiveBDF, AdaptiveFTM, Kinetics, Material, Model, TimeControl
 from garnet.timescheme import ExponentialTheta
 from tools.assess_exponential_twigl import (Reference, TwiglSystem, error_gate, graded_widths,
                                             measure)
@@ -75,18 +75,18 @@ def configurations(duration, event, *, rtols, output_rtols, max_dt, graded_max):
         for rtol in rtols:
             for output in output_rtols:
                 rows.append((f'ftm2-{mode}', dict(production=mode, rtol=rtol, output_rtol=output),
-                             dict(time_scheme='ftm2', ftm_kwargs={'precursor_production': mode},
-                                  adaptive_ftm=dict(rtol=rtol, output_rtol=output, estimator='history',
-                                                    min_dt=1e-11, max_dt=max_dt, max_rejections=40))))
+                             dict(time=TimeControl(scheme='ftm2', ftm=FTM(precursor_production=mode),
+                                  adaptive=AdaptiveFTM(rtol=rtol, output_rtol=output, estimator='history',
+                                                       min_dt=1e-11, max_dt=max_dt, max_rejections=40)))))
         widths = graded_widths(duration, graded_max, event)
         for frequency in (None, 0.):
             rows.append((f'ftm2-{mode}', dict(production=mode, frequency=frequency, shared_mesh=True),
-                         dict(time_scheme='ftm2', dt=widths,
-                              ftm_kwargs={'precursor_production': mode, 'frequency': frequency})))
+                         dict(dt=widths, time=TimeControl(scheme='ftm2', ftm=FTM(
+                              precursor_production=mode, frequency=frequency)))))
     for rtol in rtols:
         rows.append(('adaptive-bdf', dict(rtol=rtol, max_dt=max_dt),
-                     dict(time_scheme='bdf5', adaptive_bdf=dict(
-                         rtol=rtol, min_dt=1e-11, max_dt=max_dt, max_rejections=40, automatic_order=True))))
+                     dict(time=TimeControl(scheme='bdf5', adaptive=AdaptiveBDF(
+                         rtol=rtol, min_dt=1e-11, max_dt=max_dt, max_rejections=40, automatic_order=True)))))
     return rows
 
 
@@ -288,8 +288,8 @@ def twigl_case(kind, refinement):
             and ('shared_mesh' not in r[1] or r[1]['frequency'] is None)]
     rtol, cap = TWIGL_BDF[kind, refinement]
     runs.append(('adaptive-bdf', dict(rtol=rtol, max_dt=cap, chunk7_selection=True),
-                 dict(time_scheme='bdf5', adaptive_bdf=dict(rtol=rtol, min_dt=1e-11, max_dt=cap,
-                                                            max_rejections=40, automatic_order=True))))
+                 dict(time=TimeControl(scheme='bdf5', adaptive=AdaptiveBDF(
+                     rtol=rtol, min_dt=1e-11, max_dt=cap, max_rejections=40, automatic_order=True)))))
     for method, configuration, options in runs:
         dt = options.pop('dt', 0.005)
         snapshots = [system.initial[:2 * system.count].reshape(2, system.count)]
@@ -329,7 +329,7 @@ def main():
     parser.add_argument('--parts', nargs='+', choices=['kinetics', 'localized', 'twigl'],
                         default=['kinetics', 'localized', 'twigl'])
     parser.add_argument('--workers', type=int, default=4)
-    parser.add_argument('--output', type=Path, default=ROOT / 'benchmark-results/exponential-second-order/chunk8-precursor-production.json')
+    parser.add_argument('--output', type=Path, default=ROOT / 'vv/studies/exponential-second-order/chunk8-precursor-production.json')
     args = parser.parse_args()
     tasks = ([('kinetics', name) for name in KINETICS_CASES] if 'kinetics' in args.parts else [])
     tasks += [('localized',)] if 'localized' in args.parts else []

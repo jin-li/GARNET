@@ -4,6 +4,10 @@ The preconditioner must change the *path* to the solution, never the
 solution: k must match plain Jacobi to solver tolerance while the CG
 iteration count drops materially (cf. E et al., NED 320 (2017), where
 degree-3 Neumann-PCG was the fastest GPU solver for 2e4-3e6 unknowns).
+On CPU degree 3 costs ~2x Jacobi wall time; on a GH200 it is 1.2-1.3x
+faster than degree 0 at matched accuracy (IAEA-3D r12 1.21x, HP-MR r8z100
+1.31x; vv/studies/neumann-precond-gpu, job 638328). This test checks
+the iteration count and the unchanged k, not wall time.
 """
 
 import numpy as np

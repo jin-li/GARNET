@@ -80,6 +80,20 @@ Read it as follows:
 - A coarser base does not compensate: refine 3 with the band x4 (6,210 cells)
   gave 48 pcm.
 
+**Mesh for worth curves and drum transients: drum cells of refine ≥ 12.**
+The exact area fraction keeps the absorber area right, but each cell the arc
+cuts holds a linear volume mix of the near-black absorber, which misses its
+self-shielding. How much is missed depends on how the arc sits in the cut
+cells, so `k` carries an angular ripple as the drum turns. On the 2-D HP-MR
+core (polar drums) the ripple, RMS / max, is 25 / 57 pcm at refine 4,
+18 / 50 at refine 6, 12 / 32 at refine 8 and 1.8 / 4.7 pcm at refine 12
+(2026-12-04). It grows with absorber strength; flux-weighted mixing only
+halves it. For drum-worth curves, differential worths and drum transients,
+use refine ≥ 12, or refine only the drum band with
+`lattice.build_mesh(levels=...)` so that `refine * 2**levels >= 12`
+(ripple not measured separately for that variant). Below that, a transient
+that rotates the drums sees the ripple as a spurious reactivity oscillation.
+
 For any `HexLattice` core, `build_mesh(levels=...)` does the same (2-D,
 vacuum boundary; `levels=0` reproduces the raster exactly), and
 `garnet.equivalence.drum_core_zones` gives its equivalence zones (§4).
@@ -132,6 +146,12 @@ The workflow of Kumar et al. 2026, implemented on branch SPH-dev:
    - **Drum hexes, inside:** each drum is one merged hex whose inner part becomes a core (within 10.25 cm of the drum centre) and 8 ring sectors fixed in space. The sector boundaries lie on the drum's outward line and every 45° from it, so the arc edges cross them at drum angles that are multiples of 45°. The arc moves through the sectors, so their absorber content changes continuously with angle.
    - **Drum hexes, outer layer:** it holds Be only; the absorber fraction of its cells goes to the ring sector at the same azimuth.
    - **Zone maps:** identical on node and reference rasters (exact nesting).
+   - **Ties on sector boundaries** (fixed 2026-12-07, `_SECTOR_TIE` in
+     `garnet/equivalence.py`): with aligned sectors, 48 drum-ring cells per angle
+     sit exactly on a sector boundary. They used to be assigned by floating-point
+     round-off, which differs between GH200 (aarch64) and x86, so tables made on
+     the GH200 before the fix miss their own reference on x86 by up to 14 pcm.
+     Regenerate tables made before 2026-12-07 on the machine that uses them.
 
    **No zone with a vacuum face may hold B4C.** A uniform boundary zone that holds part of the arc cannot reproduce where the reference leaks, and SPH-DF has no solution at some angles (`tools/probe_sph_drum_zonings.py`).
 

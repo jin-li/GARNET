@@ -1,0 +1,36 @@
+{\small
+\begin{tabular}{|r|l|r|r|r|l|}
+\hline
+rtol & variant & steps & rej. & final $P$ err. & steps at order 1/2/3/4/5 \\
+\hline
+$1\times10^{-3}$ & auto BDF5, before & 33 & 12 & $2.92\times10^{-4}$ & 13 / 15 / 3 / 2 / 0 \\
+ & fixed BDF1 & 47 & 0 & $3.08\times10^{-3}$ & 47 / 0 / 0 / 0 / 0 \\
+ & fixed BDF2 & 22 & 1 & $5.80\times10^{-4}$ & 1 / 21 / 0 / 0 / 0 \\
+ & fixed BDF3 & 19 & 0 & $2.06\times10^{-4}$ & 1 / 1 / 17 / 0 / 0 \\
+ & fixed BDF4 & 19 & 1 & $9.97\times10^{-5}$ & 1 / 1 / 1 / 16 / 0 \\
+ & fixed BDF5 & 24 & 0 & $2.73\times10^{-5}$ & 1 / 1 / 1 / 1 / 20 \\
+ & auto BDF5, after & 19 & 2 & $1.20\times10^{-4}$ & 3 / 6 / 5 / 5 / 0 \\
+$1\times10^{-4}$ & auto BDF5, before & 28 & 3 & $1.90\times10^{-5}$ & 3 / 5 / 3 / 12 / 5 \\
+ & fixed BDF1 & 142 & 0 & $9.70\times10^{-4}$ & 142 / 0 / 0 / 0 / 0 \\
+ & fixed BDF2 & 43 & 1 & $1.26\times10^{-4}$ & 1 / 42 / 0 / 0 / 0 \\
+ & fixed BDF3 & 32 & 0 & $3.90\times10^{-5}$ & 1 / 1 / 30 / 0 / 0 \\
+ & fixed BDF4 & 28 & 1 & $1.39\times10^{-5}$ & 1 / 1 / 1 / 25 / 0 \\
+ & fixed BDF5 & 31 & 0 & $9.99\times10^{-6}$ & 1 / 1 / 1 / 1 / 27 \\
+ & auto BDF5, after & 26 & 3 & $2.24\times10^{-5}$ & 1 / 3 / 5 / 9 / 8 \\
+$1\times10^{-5}$ & auto BDF5, before & 39 & 1 & $3.01\times10^{-6}$ & 3 / 6 / 4 / 8 / 18 \\
+ & fixed BDF1 & 443 & 0 & $3.06\times10^{-4}$ & 443 / 0 / 0 / 0 / 0 \\
+ & fixed BDF2 & 89 & 0 & $2.74\times10^{-5}$ & 1 / 88 / 0 / 0 / 0 \\
+ & fixed BDF3 & 55 & 0 & $7.03\times10^{-6}$ & 1 / 1 / 53 / 0 / 0 \\
+ & fixed BDF4 & 43 & 1 & $2.13\times10^{-6}$ & 1 / 1 / 1 / 40 / 0 \\
+ & fixed BDF5 & 46 & 1 & $1.32\times10^{-6}$ & 1 / 1 / 1 / 1 / 42 \\
+ & auto BDF5, after & 37 & 1 & $3.00\times10^{-6}$ & 1 / 4 / 5 / 7 / 20 \\
+$1\times10^{-7}$ & auto BDF5, before & 76 & 5 & $3.10\times10^{-8}$ & 3 / 7 / 5 / 4 / 57 \\
+ & fixed BDF1 & 4418 & 2 & $3.06\times10^{-5}$ & 4418 / 0 / 0 / 0 / 0 \\
+ & fixed BDF2 & 401 & 3 & $1.26\times10^{-6}$ & 1 / 400 / 0 / 0 / 0 \\
+ & fixed BDF3 & 161 & 2 & $2.21\times10^{-7}$ & 1 / 1 / 159 / 0 / 0 \\
+ & fixed BDF4 & 98 & 4 & $6.85\times10^{-8}$ & 1 / 1 / 1 / 95 / 0 \\
+ & fixed BDF5 & 89 & 4 & $3.03\times10^{-8}$ & 1 / 1 / 1 / 1 / 85 \\
+ & auto BDF5, after & 73 & 3 & $3.04\times10^{-8}$ & 1 / 5 / 6 / 5 / 56 \\
+\hline
+\end{tabular}
+}

@@ -1,0 +1,18 @@
+{\small
+\begin{tabular}{|l|r|r|r|r|l|}
+\hline
+case & $k_{\rm exact}$ & $n$ & err. coarse (pcm) & err. finest (pcm) & observed orders \\
+\hline
+Cartesian 3D, 1 group, diffusion & 1.007135 & 8--64 & 176.38 & 2.765 & 2.00, 2.00, 2.00 \\
+Cartesian 3D, 2 groups, diffusion & 1.122419 & 8--64 & 167.24 & 2.623 & 2.00, 2.00, 2.00 \\
+Cartesian 3D, 1 group, SP$_3$ & 1.009123 & 8--48 & 172.07 & 4.795 & 2.00, 2.00, 2.00 \\
+Cartesian 3D, 2 groups, SP$_3$ & 1.124077 & 8--48 & 163.54 & 4.559 & 2.00, 2.00, 2.00 \\
+r-z cylinder, 1 group (Bessel $J_0$ mode) & 1.104941 & 10--160 & 16.51 & 0.065 & 2.00, 2.00, 2.00, 2.00 \\
+tri-z prisms, axial slab, 2 groups & 1.238800 & 8--128 & 37.66 & 0.148 & 1.99, 2.00, 2.00, 2.00 \\
+unstructured 3D hexahedra, 1 group & 1.007135 & 8--32 & 176.38 & 11.059 & 2.00, 2.00 \\
+diagonal-cut squares, corrected & 1.008769 & 8--64 & \ensuremath{-}178.80 & \ensuremath{-}4.385 & 1.57, 1.85, 1.94 \\
+jittered triangles ($\pm$25\%), corrected & 1.008769 & 16--128 & \ensuremath{-}55.60 & \ensuremath{-}1.174 & 1.67, 1.87, 2.03 \\
+diagonal-cut squares, plain TPFA & 1.008769 & 8--64 & \ensuremath{-}5754.06 & \ensuremath{-}6227.117 & \ensuremath{-}0.09, \ensuremath{-}0.02, \ensuremath{-}0.01 \\
+\hline
+\end{tabular}
+}

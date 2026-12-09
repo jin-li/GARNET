@@ -43,7 +43,7 @@ def hpmr(drum_angle_deg):
         lat.set_drum(s, body=drum_body, absorber=b4c,
                      inner_radius=DRUM_ABSORBER_INNER, outer_radius=DRUM_RADIUS,
                      arc_deg=2 * DRUM_ARC_HALF_DEG, angle_deg=drum_angle_deg)
-    return lat.run(device=device, tol_k=1e-9, tol_source=1e-8, samples=10)
+    return lat.steady(device=device, tol_k=1e-9, tol_source=1e-8)
 
 
 print(f"HP-MR via HexLattice, refine={refine}, {len(HPMR_DRUM_SITES)} control drums, on {device}\n")

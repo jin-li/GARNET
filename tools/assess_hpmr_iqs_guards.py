@@ -22,6 +22,18 @@ updates and catches up in jumps. ``reference_stalls`` counts, per sample
 window, the accepted steps whose relative power change is below
 ``--stall-tol`` (after the first step that moves). Errors inside those windows
 are only resolved to about the size of the catch-up jumps.
+
+The test is a heuristic and also flags genuine plateaus. The feedback is
+updated every ``dt_thermal`` (0.5 s), so a converged reference is a staircase:
+a prompt jump on the first step after each exchange, then a smooth
+delayed-neutron response whose per-step change can pass through zero, or a
+first step where the jump cancels the trend. The 2026-12-04 rerun reference
+(after the O12 fix) has 24 flagged steps of this kind out of 4000, none exactly
+zero; the pre-fix 2026-10-29 one had 498, 79 of them exactly zero and 451
+below 1e-6 (vv/studies/hpmr-iqs-gh200, stall analysis). Inspect the
+flagged steps before reading a window as a stall: O12 stalls are runs of
+(near-)zero changes, and they too follow a prompt jump, so ignoring
+plateaus after a jump would hide them.
 """
 
 from __future__ import annotations
@@ -109,6 +121,10 @@ def summarize(results, sample, stall_tol=2e-5):
                 i = int(np.argmax(np.abs(every)))
                 row.update(max_abs_relative_error_unstalled=float(abs(every[i])),
                            max_error_time_unstalled=float(times[keep][i]))
+        if case.startswith("reference"):
+            # Every full-diffusion history gets the same stall check, e.g. the
+            # halved-dt reference-dt0.025 compared above against "reference".
+            row["stalls"] = stalled_windows(times, power, sample, stall_tol)
         if record is not None:
             counters = record.get("counters", {})
             disagreement = record.get("predictor_disagreement") or []
@@ -121,6 +137,9 @@ def summarize(results, sample, stall_tol=2e-5):
                 adjoint_solves=counters.get("adjoint_eigen_solves"),
                 fallbacks=counters.get("full_diffusion_fallbacks"),
                 interval_rejections=counters.get("iqs_interval_rejections"),
+                fixed_point_sweeps=counters.get("neutron_fixed_point_sweeps"),
+                tol_step=(record.get("provenance") or {}).get("tol_step"),
+                commit=(record.get("provenance") or {}).get("commit"),
                 fallback_times=record.get("fallback_times"),
                 shape_update_reasons=_count(record.get("shape_update_reasons") or []),
                 max_predictor_disagreement=(max(disagreement) if disagreement else None),
@@ -162,6 +181,11 @@ def main():
         if row.get("missing"):
             print(f"{case:<15} (no history yet)")
             continue
+        if case != "reference":
+            for w in row.get("stalls") or []:
+                print(f"  {case} stalls {w['t_from']:5.0f}-{w['t_to']:<5.0f} s: "
+                      f"{w['stalled']:3d}/{w['steps']} steps, largest jump "
+                      f"{w['largest_jump']:.1e}")
         err = row.get("max_abs_relative_error")
         every = row.get("max_abs_relative_error_unstalled")
         print(f"{case:<15} {'' if err is None else f'{100 * err:8.3f}%':>9} "

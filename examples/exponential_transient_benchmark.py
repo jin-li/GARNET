@@ -3,7 +3,7 @@
 Run from a checkout with NumPy and SciPy available::
 
     python3 examples/exponential_transient_benchmark.py \
-        --repeats 3 --output benchmark-results/exponential-prototype/results.json
+        --repeats 3 --output vv/studies/exponential-prototype/results.json
 
 Default cases are manufactured homogeneous one-group diffusion, with delayed
 neutrons, and the actual split conduction/feedback coupler at two heat

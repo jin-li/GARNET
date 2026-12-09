@@ -6,7 +6,9 @@ cases and return a :class:`ReactorResult` that prints a transparent report
 (k_eff, reactivity, where the neutrons go, flux peaking, per-material power):
 
 * :class:`Model`       -- a rectangular Cartesian core, painted with boxes in cm
-                          (diffusion or SP3; 1-D / 2-D / 3-D; forward or adjoint).
+                          (diffusion, SP1-SP7 or SDP1-SDP3; 1-D / 2-D / 3-D;
+                          forward or adjoint).
+* :class:`CylindricalModel` -- the same on an r-z grid.
 * :class:`MeshModel`   -- an arbitrary unstructured mesh (a Gmsh file or an
                           assembled :class:`~garnet.Mesh`), 2-D or 3-D, materials
                           assigned by physical region or mesh tag.
@@ -23,7 +25,10 @@ Example -- a reflected Cartesian core::
     import garnet
     m = garnet.Model(size=(120, 120), cells=(60, 60))     # 2-D, cm
     m.fill(reflector).add_box(fuel, x=(30, 90), y=(30, 90)).set_boundary("vacuum")
-    print(m.run())
+    print(m.steady())
+
+Every model class solves with ``steady(method, device, adjoint, tol_k,
+tol_source, *, solver_kwargs)``.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ import math
 import numbers
 import os
 import warnings
-from copy import copy
+from copy import copy, deepcopy
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -51,6 +56,9 @@ from .solver import (DiffusionEigenSolver, SDP1EigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver, SP3EigenSolver,
                      SP5EigenSolver, SP7EigenSolver)
 from .transient import TransientSolver
+from . import _model_transport as _transport
+from ._model_analysis import (CriticalAngle, DetectorReading, DrumWorth, Homogenized,  # noqa: F401
+                              ReactivityWorth)
 from .tri import (TriDiffusionEigenSolver, TriGrid, TriSDP1EigenSolver,
                   TriSDP2EigenSolver, TriSDP3EigenSolver, TriSP1EigenSolver,
                   TriSP3EigenSolver, TriSP5EigenSolver, TriSP7EigenSolver)
@@ -64,15 +72,131 @@ _TRI = {"diffusion": TriDiffusionEigenSolver, "sp1": TriSP1EigenSolver,
         "sp7": TriSP7EigenSolver, "sdp1": TriSDP1EigenSolver,
         "sdp2": TriSDP2EigenSolver, "sdp3": TriSDP3EigenSolver}
 _AXES = ("x", "y", "z")
+_DEVICE_NAMES = ("auto", "cpu", "gpu", "cuda")
+
+
+def _check_keywords(kwargs, func, where):
+    """Reject keywords ``func`` does not take before any solver is built (a
+    misspelt option used to fail only inside the solve)."""
+    import inspect
+    params = inspect.signature(func).parameters
+    allowed = {n for n in params if n not in ("self", "t_end", "dt") and not n.startswith("_")}
+    unknown = sorted(set(kwargs) - allowed)
+    if unknown:
+        raise TypeError(f"{where} got unexpected keyword argument(s) {unknown}; "
+                        f"accepted: {sorted(allowed)}")
+
+
+def _scalar_face_bc(spec, owner):
+    """Validate a single boundary name or albedo (the lattice/mesh edge law)."""
+    if np.ndim(spec) != 0:
+        raise ValueError(f"{owner} boundary must be a single face name or albedo")
+    try:
+        a = face_alpha(normalize_bc(spec)[0][0])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {owner} boundary {spec!r}: {exc}") from None
+    if math.isnan(a):
+        raise ValueError(f"{owner} boundary albedo cannot be NaN")
+    return a
+
+
+def _checked_mix(mix_material, mix_weight, shape, n_materials):
+    """Validated copies of a volume-mix pair (``None, None`` without mixing).
+
+    mix_material : per-cell index of the blend partner, -1 where the cell is pure.
+    mix_weight   : per-cell volume fraction of that partner, in [0, 1].
+    """
+    if (mix_material is None) != (mix_weight is None):
+        raise ValueError("mix_material and mix_weight must be supplied together")
+    if mix_material is None:
+        return None, None
+    mix_material = np.array(mix_material, dtype=np.int64, copy=True)
+    mix_weight = np.array(mix_weight, dtype=float, copy=True)
+    if mix_material.shape != tuple(shape) or mix_weight.shape != tuple(shape):
+        raise ValueError("volume-mix arrays must match the grid shape")
+    has_mix = mix_material >= 0
+    if (np.any(mix_weight < 0.0) or np.any(mix_weight > 1.0) or
+            np.any(has_mix & (mix_material >= n_materials))):
+        raise ValueError("invalid volume-mix material index or weight")
+    return mix_material, mix_weight
+
+
+def _keep(out, solver, keep_solver):
+    """Attach the solver to a result when asked (it can hold GPU memory)."""
+    if not isinstance(keep_solver, bool):
+        raise TypeError("keep_solver must be True or False")
+    out.solver = solver if keep_solver else None
+    return out
+
+
+def _time_options(owner, time, solve_kwargs):
+    """Solve keywords with ``time=TimeControl(...)`` expanded. The loose time
+    keywords (time_scheme=, adaptive_bdf=, ...) were removed (2026-12-08):
+    they raise, naming ``time=``."""
+    from .options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
+    if loose:
+        raise TypeError(f"{owner}.transient() takes the time controls through "
+                        f"time=TimeControl(...) only, not {loose}")
+    if time is None:
+        return dict(solve_kwargs)
+    if not isinstance(time, TimeControl):
+        raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
+    return dict(solve_kwargs, **time.solve_options())
+
+
+def _kinetics_argument(kinetics):
+    """The Kinetics of a set_kinetics call (a garnet.Kinetics object only)."""
+    if not isinstance(kinetics, Kinetics):
+        raise TypeError("set_kinetics needs a garnet.Kinetics object, got "
+                        f"{type(kinetics).__name__}")
+    return kinetics
+
+
+def _checked_transient_method(method):
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    method = method.lower()
+    if method not in _transport.TRANSIENT_METHODS:
+        raise ValueError(f"transient method must be one of "
+                         f"{list(_transport.TRANSIENT_METHODS)}, got {method!r}")
+    return method
+
+
+def _checked_method(method, table, transport, transport_region):
+    """Lower-cased method name; transport settings only with the S_N methods,
+    a transport region only with "hybrid-sn" and the SP_N/SDP_N methods."""
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    method = method.lower()
+    allowed = sorted(table) + list(_transport.SN_METHODS) + [_transport.SN2D1D_METHOD]
+    if method not in allowed:
+        raise ValueError(f"method must be one of {allowed}, got {method!r}")
+    if (method not in _transport.SN_METHODS and method != _transport.SN2D1D_METHOD
+            and transport is not None):
+        raise TypeError(f"transport= applies to the S_N methods, not {method!r}")
+    if method in ("diffusion", "sn", _transport.SN2D1D_METHOD) and transport_region is not None:
+        raise TypeError("transport_region= applies to method='hybrid-sn' and the SP_N/SDP_N "
+                        f"methods, not {method!r}")
+    return method
+
+
+def _hybrid_mask_options(model, transport_region, solver_kwargs, materials, material_map):
+    """solver_kwargs with the SP_N/SDP_N ``hybrid_mask`` of ``transport_region``
+    (the angular block in those cells, diffusion elsewhere)."""
+    if transport_region is None:
+        return solver_kwargs
+    if "hybrid_mask" in (solver_kwargs or {}):
+        raise ValueError("give the SP_N transport region as transport_region=, "
+                         "not solver_kwargs['hybrid_mask']")
+    mask = _transport.transport_mask(transport_region, materials, material_map,
+                                     model.grid.shape)
+    return dict(solver_kwargs or {}, hybrid_mask=mask)
 
 
 def _albedo(spec) -> float:
     """Robin coefficient for a boundary name/albedo (zero-flux -> a large finite alpha)."""
-    if np.ndim(spec) != 0:
-        raise ValueError("MeshModel boundary must be a single face name or albedo")
-    a = face_alpha(normalize_bc(spec)[0][0])
-    if math.isnan(a):
-        raise ValueError("boundary albedo cannot be NaN")
+    a = _scalar_face_bc(spec, "MeshModel")
     return 1e8 if a == float("inf") else float(a)
 
 
@@ -160,7 +284,14 @@ class ReactorResult:
                  cell_volume=1.0, active=None, geometry_line="", boundary_line="",
                  adjoint=False, absorption_correction=0.0,
                  mix_material=None, mix_weight=None, grid=None,
-                 boundary_conditions=None):
+                 boundary_conditions=None, model=None):
+        # the model object that produced this result (Model, CylindricalModel,
+        # MeshModel or TriReactor)
+        self.model = model
+        # the eigen-solver, only with steady(keep_solver=True)
+        self.solver = None
+        # transport sweeps of an S_N solve (None for diffusion and SP_N)
+        self.sweeps = None
         self.k_eff = float(k_eff)
         self.reactivity_pcm = (1.0 - 1.0 / self.k_eff) * 1e5
         self.converged = bool(converged)
@@ -187,24 +318,54 @@ class ReactorResult:
         self._mix_weight = None if mix_weight is None else np.asarray(mix_weight).copy()
         self._geometry_line = geometry_line
         self._boundary_line = boundary_line
+        # The neutron balance, peaking and material table are computed on first
+        # use (report, attributes below) from the copies above: on a large
+        # GPU solve they cost a noticeable part of the solve itself.
+        self._absorption_correction = absorption_correction
+        self._report_values = None
 
-        flat = flux.reshape(self.n_groups, -1)    # (G, ncells)
-        act = (np.ones(flat.shape[1], bool) if active is None
-               else np.asarray(active).reshape(-1).astype(bool))
-        prod, absorb, rows = _diagnostics(
-            materials, cell_material, flat, self.cell_volumes.reshape(-1), act,
-            mix_material=mix_material, mix_weight=mix_weight)
-        absorb += absorption_correction           # volume-mixed sub-cell absorbers (drum arcs)
-        loss = prod / self.k_eff                  # neutrons available per generation
-        self.absorbed_fraction = absorb / loss if loss > 0 else float("nan")
-        self.leakage_fraction = 1.0 - self.absorbed_fraction
-        thermal = flat[-1][act]
-        self.peaking = (float(thermal.max() / np.average(
-            thermal, weights=self.cell_volumes.reshape(-1)[act]))
-            if thermal.size else float("nan"))
-        self._material_stats = rows
-        self.material_summary = tuple(MaterialSummary(name, volf, fisf)
-                                      for name, volf, _fis, fisf in rows)
+    def _report(self):
+        """(absorbed fraction, peaking, material rows), computed once."""
+        if self._report_values is None:
+            flat = self.flux.reshape(self.n_groups, -1)    # (G, ncells)
+            act = self._active.reshape(-1)
+            volumes = self.cell_volumes.reshape(-1)
+            prod, absorb, rows = _diagnostics(
+                self._materials, self._material_map, flat, volumes, act,
+                mix_material=self._mix_material, mix_weight=self._mix_weight)
+            absorb += self._absorption_correction  # volume-mixed sub-cell absorbers (drum arcs)
+            loss = prod / self.k_eff                  # neutrons available per generation
+            absorbed = absorb / loss if loss > 0 else float("nan")
+            thermal = flat[-1][act]
+            peaking = (float(thermal.max() / np.average(thermal, weights=volumes[act]))
+                       if thermal.size else float("nan"))
+            self._report_values = (absorbed, peaking, rows)
+        return self._report_values
+
+    @property
+    def absorbed_fraction(self):
+        """Fraction of the fission neutrons (per generation) absorbed in the core."""
+        return self._report()[0]
+
+    @property
+    def leakage_fraction(self):
+        """Fraction of the fission neutrons (per generation) that leak out."""
+        return 1.0 - self._report()[0]
+
+    @property
+    def peaking(self):
+        """Thermal-group flux peaking: peak / volume-weighted average over active cells."""
+        return self._report()[1]
+
+    @property
+    def _material_stats(self):
+        return self._report()[2]
+
+    @property
+    def material_summary(self):
+        """Volume and fission fractions per material (:class:`MaterialSummary`)."""
+        return tuple(MaterialSummary(name, volf, fisf)
+                     for name, volf, _fis, fisf in self._report()[2])
 
     @property
     def flux_numpy(self):
@@ -275,15 +436,56 @@ class ReactorResult:
         return (f"ReactorResult({tag}k_eff={self.k_eff:.6f}, {self.reactivity_pcm:+.0f} pcm, "
                 f"{s}, {self.method} on {self.device})")
 
+    # ---- analysis (model-API P3) -----------------------------------------
+    def effective_kinetics(self, adjoint, kinetics=None):
+        """beta_eff, generation time and reactivity weighted by ``adjoint``.
+
+        ``self`` is the forward solve and ``adjoint`` the adjoint solve of the
+        same model (``steady(adjoint=True)``); ``kinetics`` defaults to the
+        model's. Diffusion results use the projected (adjoint-weighted)
+        operators of the model; triangular S_N results need both solves run
+        with ``keep_solver=True``. Returns
+        :class:`garnet.quasistatic.EffectiveKinetics`.
+        """
+        from ._model_analysis import effective_kinetics
+        return effective_kinetics(self, adjoint, kinetics)
+
+    def pin_powers(self, sites, pin_centres, form, *, pin_kind=None, layer=None):
+        """Pin powers of a hex-lattice reactor (:func:`garnet.pin_power.reconstruct_pin_powers`).
+
+        sites : (n_sites, 2) assembly centres; pin_centres : (n_pins, 2) pin
+        positions relative to the assembly centre; form : (n_pins,) form
+        function. Returns ``(power (n_sites, n_pins[, nz]), xy)``.
+        """
+        from ._model_analysis import pin_powers
+        return pin_powers(self, sites, pin_centres, form, pin_kind, layer)
+
+    def power_at(self, points, *, layer=None):
+        """Power density at (n, 2) points of a hex-lattice reactor (nearest cell)."""
+        from ._model_analysis import power_at
+        return power_at(self, points, layer)
+
+    def homogenize(self, regions):
+        """Flux-volume weighted constants per region of an integer region map
+        (one entry per cell; inactive cells are ignored). Returns
+        :class:`garnet.model.Homogenized`."""
+        from ._model_analysis import homogenize
+        return homogenize(self, regions)
+
+    def region_flux(self, regions):
+        """(R, G) volume-average flux per region of an integer region map."""
+        from ._model_analysis import region_flux
+        return region_flux(self, regions)
+
 
 class ModelResult(ReactorResult):
     """:class:`ReactorResult` for a structured :class:`Model` (keeps ``.model``)."""
 
     def __init__(self, model, result, method, adjoint=False, *, problem=None):
-        self.model = model
         self.raw = result
         materials, material_map, mix, weight = (
-            (model.materials, model._map, None, None) if problem is None else problem)
+            (model.materials, model._map, model._mix_material, model._mix_weight)
+            if problem is None else problem)
         if isinstance(materials, Material):
             materials = [materials]
         if material_map is None:
@@ -297,7 +499,8 @@ class ModelResult(ReactorResult):
             cell_material=material_map, cell_volume=model.grid.cell_volumes, adjoint=adjoint,
             mix_material=mix, mix_weight=weight,
             grid=model.grid, boundary_conditions=(normalize_bc(model._full_bc()), None),
-            geometry_line=model._geometry_line(), boundary_line=model._boundary_line())
+            geometry_line=model._geometry_line(), boundary_line=model._boundary_line(),
+            model=model)
 
 
 _SPARK = " ▁▂▃▄▅▆▇█"
@@ -312,19 +515,31 @@ class TransientModelResult:
     time and power arrays (:attr:`times`, :attr:`power`) are plain NumPy.
     """
 
-    def __init__(self, model, tres, kinetics, *, steady_problem=None):
+    def __init__(self, model, tres, kinetics, *, steady_problem=None, method="diffusion"):
         self.model = model
-        self.reactor = model
         self.raw = tres
         self.kinetics = kinetics
         self.k0 = float(tres.k0)
         self.times = np.asarray(tres.times)
         self.power = np.asarray(tres.power)
         self.device = tres.device
-        self.solve_seconds = tres.solve_seconds
-        self.total_inner_iterations = tres.total_inner_iterations
-        self.flux = tres.flux_numpy                    # final scalar flux
-        self.steady = model._wrap_result(tres.steady, problem=steady_problem)
+        # a QuasiStaticResult has seconds/flux instead of solve_seconds/flux_numpy
+        self.solve_seconds = getattr(tres, "solve_seconds", getattr(tres, "seconds", None))
+        self.total_inner_iterations = getattr(tres, "total_inner_iterations", None)
+        self.quasistatic = False
+        if hasattr(tres, "flux_numpy"):
+            self.flux = tres.flux_numpy                # final scalar flux
+        else:
+            flux = tres.flux
+            self.flux = (np.stack([asnumpy(f) for f in flux])
+                         if isinstance(flux, (list, tuple)) else np.asarray(asnumpy(flux)))
+        self.method = method
+        steady = tres.steady
+        if method == "sn":                     # an SNResult: adapt its fields
+            steady = _transport.sn_result(steady, model.grid.shape, tres.device, "sn")
+        self.steady = model._wrap_result(steady, method, problem=steady_problem)
+        if method == "sn":
+            self.steady.sweeps, self.steady.raw = steady.sweeps, steady.sn
         ip = int(np.argmax(self.power))
         self.peak_power, self.peak_time = float(self.power[ip]), float(self.times[ip])
         self.final_power, self.final_time = float(self.power[-1]), float(self.times[-1])
@@ -383,6 +598,9 @@ class TransientModelResult:
     def summary(self) -> str:
         kin = self.kinetics
         fam = "family" if kin.n_families == 1 else "families"
+        scheme = (f"quasi-static {self.shape_method}, shape every {self.shape_dt:g} s"
+                  if self.quasistatic else getattr(self.raw, "time_scheme", None) or
+                  "backward-euler")
         lines = [
             "GARNET reactor transient",
             "=======================",
@@ -395,7 +613,7 @@ class TransientModelResult:
             f"  initial steady state : k0 = {self.k0:.6f}  "
             f"(fission source normalised by k0; unperturbed -> P/P0 stays 1)",
             f"  time span            : 0 -> {self.final_time:g} s, "
-            f"{self.n_steps} steps ({self.time_scheme}), {self.solve_seconds:.2f} s on {self.device}",
+            f"{self.n_steps} steps ({scheme}), {self.solve_seconds:.2f} s on {self.device}",
             "",
             "  power P/P0:",
             f"    peak      : {self.peak_power:.4f} at t = {self.peak_time:g} s",
@@ -503,10 +721,28 @@ class _CoupledModel:
         return result.raw
 
     def transient(self, t_end, dt, kinetics=None, materials_at=None, at=None,
-                  device="auto", *, state_at=None, event_times=None, on_step=None,
-                  precond_degree=0, precond_dtype=None, linear_solver="cg",
-                  solver_kwargs=None, **solve_kwargs) -> TransientModelResult:
-        """Solve diffusion kinetics from a time-zero critical equilibrium.
+                  device="auto", *, method="diffusion", transport=None, state_at=None,
+                  event_times=None, on_step=None, precond_degree=0, precond_dtype=None,
+                  linear_solver="cg", solver_kwargs=None, time=None, quasistatic=False,
+                  shape_dt=None, shape_method="iqs",
+                  **solve_kwargs) -> TransientModelResult:
+        """Solve neutron kinetics from a time-zero critical equilibrium.
+
+        ``method`` is ``"diffusion"`` (default), an SP_N/SDP_N name (``"sp3"``,
+        ``"sdp3"``, ...; Cartesian and r-z models, backward Euler, fixed
+        steps) or ``"sn"`` (``transport=SN(...)``; TriReactor and 2-D Model,
+        backward Euler or BDF). Settings a method's solver lacks raise.
+
+        ``time`` is a :class:`garnet.TimeControl` (scheme, adaptive steps,
+        frequency-transform settings); backward Euler with fixed steps when
+        omitted.
+
+        ``quasistatic=True`` runs the same neutron transient quasi-statically:
+        point kinetics on the fine step ``dt`` with the flux shape updated
+        every ``shape_dt`` (default ``4 * dt``; ``shape_method`` ``"iqs"``,
+        predictor-corrector improved quasi-static, or ``"adiabatic"``); no
+        thermal physics is needed. With ``shape_dt == dt`` IQS reproduces the
+        full transient.
 
         ``materials_at(t)`` returns a partial name/index mapping or an ordered
         material list. ``state_at(t)`` selects cached models on the same grid;
@@ -515,7 +751,8 @@ class _CoupledModel:
         events and restarts its history. ``on_step(t, flux, power)`` runs after
         each accepted step; flux remains on the selected device.
 
-        Time controls (time_scheme, adaptive_bdf, adaptive_ftm, tolerances) go here.
+        Tolerances and step-solver options go here as keywords; the time scheme
+        and step control go in ``time=TimeControl(...)``.
         Adaptive controllers select monolithic stepping unless overridden.
         Additional constructor settings belong in ``solver_kwargs``. A public
         ``initial_steady`` is checked against the actual t=0 model before reuse.
@@ -527,19 +764,86 @@ class _CoupledModel:
         returned materials, so mutating a Material's arrays in place and
         returning the same object leaves the time-zero operator in use, silently.
         """
-        from .tri import TriGroupOperator
-
+        method = _checked_transient_method(method)
+        if quasistatic is True and time is not None:
+            raise ValueError("quasi-static transients march backward Euler; time= is not "
+                             "available with quasistatic=True")
+        solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs)
+        if method == "diffusion":
+            if transport is not None:
+                raise TypeError("transport= applies to method='sn', not 'diffusion'")
+            _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
         kinetics_data = self.kinetics if kinetics is None else kinetics
         if kinetics_data is None:
             raise ValueError("no kinetics: call set_kinetics() or pass kinetics=")
         checked_kinetics(kinetics_data, self.n_groups, material_count=len(self.materials))
         problem_at = self._transient_problem(materials_at, state_at, at)
+        if quasistatic is not True and quasistatic is not False:
+            raise TypeError("quasistatic must be True or False")
+        if quasistatic:
+            return self._neutron_quasistatic(
+                t_end, dt, method, kinetics_data, problem_at, device, transport,
+                event_times, on_step, precond_degree, precond_dtype, linear_solver,
+                solver_kwargs, shape_dt, shape_method, solve_kwargs)
+        if shape_dt is not None or shape_method != "iqs":
+            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
+        if method != "diffusion":
+            if (event_times is not None or precond_degree != 0 or precond_dtype is not None
+                    or linear_solver != "cg"):
+                raise ValueError("event_times, precond_degree, precond_dtype and "
+                                 f"linear_solver are diffusion settings, not {method!r}")
+            if solve_kwargs.get("initial_steady") is not None:
+                raise NotImplementedError(f"initial_steady is a diffusion option; the "
+                                          f"{method!r} transient solves its own steady state")
+            if np.ndim(dt) != 0:
+                raise ValueError(f"the {method!r} transient takes a fixed step (scalar dt)")
+            from .options import LOOSE_TIME_KEYWORDS
+            timed = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
+            if method != "sn" and timed:
+                raise ValueError(f"the {method!r} transient is backward Euler with fixed steps; "
+                                 "time=TimeControl(...) is not available for it")
+            if method == "sn" and set(timed) - {"time_scheme"}:
+                raise ValueError("the S_N transient takes TimeControl(scheme=...) only "
+                                 "(backward Euler or BDF, fixed steps)")
+            options = dict(solver_kwargs or {})
+            if on_step is not None:
+                if method != "sn":
+                    raise ValueError(f"on_step is not available for the {method!r} transient")
+                options["on_step"] = on_step
+            solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
+                                                 device, transport, options)
+            _check_keywords(solve_kwargs, type(solver).solve, "transient()")
+            result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
+            initial = problem_at(0.0)
+            initial = tuple(initial) + (None,) * (4 - len(initial))
+            return TransientModelResult(self, result, kinetics_data, method=method,
+                                        steady_problem=initial[:4])
+        solver, options = self._diffusion_transient_solver(
+            problem_at, kinetics_data, device, precond_degree, precond_dtype, linear_solver,
+            solver_kwargs, on_step)
+        initial_problem = solver._unpack(problem_at(0.0))[:4]
+        if solve_kwargs.get("initial_steady") is not None:
+            solve_kwargs["initial_steady"] = self._initial_steady(
+                solve_kwargs["initial_steady"], initial_problem,
+                external_xs=options.get("xs_update_at") is not None)
+        dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
+        result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
+        result_view = TransientModelResult(self, result, kinetics_data, steady_problem=initial_problem)
+        result_view.steady._external_xs = options.get("xs_update_at") is not None
+        return result_view
+
+    def _diffusion_transient_solver(self, problem_at, kinetics_data, device, precond_degree,
+                                    precond_dtype, linear_solver, solver_kwargs, on_step):
+        """The diffusion TransientSolver of :meth:`transient` / :meth:`stepper`
+        and its constructor options."""
+        from .tri import TriGroupOperator
+
         geometry = self._coupling_geometry()
         eig_solver = geometry.pop("solver_cls", TriDiffusionEigenSolver)
         constructor_options = dict(geometry, device=device, eig_solver=eig_solver,
-                    precond_degree=precond_degree, precond_dtype=precond_dtype,
-                    linear_solver=linear_solver)
+                                   precond_degree=precond_degree, precond_dtype=precond_dtype,
+                                   linear_solver=linear_solver)
         constructor_options.pop("material_map")
         constructor_options.pop("grid")
         if isinstance(self.grid, TriGrid):
@@ -551,22 +855,195 @@ class _CoupledModel:
             options["on_step"] = on_step
         if options.get("on_step") is not None and not callable(options["on_step"]):
             raise TypeError("on_step must be callable")
-        solver = TransientSolver(
-            self.grid,
-            problem_at,
-            kinetics_data,
-            **solver_options(constructor_options, options),
-        )
-        initial_problem = solver._unpack(problem_at(0.0))[:4]
-        if solve_kwargs.get("initial_steady") is not None:
-            solve_kwargs["initial_steady"] = self._initial_steady(
-                solve_kwargs["initial_steady"], initial_problem,
-                external_xs=options.get("xs_update_at") is not None)
-        dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
-        result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
-        result_view = TransientModelResult(self, result, kinetics_data, steady_problem=initial_problem)
-        result_view.steady._external_xs = options.get("xs_update_at") is not None
-        return result_view
+        solver = TransientSolver(self.grid, problem_at, kinetics_data,
+                                 **solver_options(constructor_options, options))
+        return solver, options
+
+    def stepper(self, t_end, dt, materials_at=None, at=None, device="auto", *,
+                method="diffusion", transport=None, state_at=None, kinetics=None,
+                solver_kwargs=None, time=None, with_inputs=False, **solve_kwargs):
+        """The transient of :meth:`transient` as a step-wise, checkpointable
+        solver for a coupling host (:mod:`garnet.rollback`,
+        :mod:`garnet.coupling_backends`), initialized at t = 0.
+
+        ``advance(width)`` takes one step (an adaptive diffusion stepper: one
+        coupling window, its steps chosen inside); ``save_state`` /
+        ``restore_state`` and ``state_to_bytes`` / ``state_from_bytes`` go
+        back to a saved state, bit for bit; ``result()`` is the transient
+        result so far. ``dt`` is the first step width (the step operators are
+        built for it); ``t_end`` is the run's horizon (an adaptive controller
+        needs it). Methods: ``"diffusion"``
+        (:class:`~garnet.diffusion_stepper.DiffusionTransientStepper`, every
+        scheme of ``time=TimeControl(...)`` except a graded start), SP_N/SDP_N
+        except ``"sdp1"`` (:class:`~garnet.spn_stepper.SDPNTransientStepper`,
+        backward Euler) and ``"sn"``
+        (:class:`~garnet.sn_stepper.SNTransientStepper`, backward Euler or
+        BDF). Other keywords as for :meth:`transient`; the stepper's own
+        settings (``tol_step``, ...) are the ``solve()`` keywords.
+
+        ``with_inputs=True``: ``materials_at(t, inputs)`` also receives the
+        stepper's coupled input fields (``stepper.inputs``, set by
+        ``set_input`` -- what the preCICE and MOOSE adapters call), e.g. a
+        temperature field the cross sections depend on. Return the SAME
+        Material objects while nothing changed (operators are rebuilt on a
+        new object).
+        """
+        method = _checked_transient_method(method)
+        if with_inputs is not True and with_inputs is not False:
+            raise TypeError("with_inputs must be True or False")
+        holder = {}
+        if with_inputs:
+            if materials_at is None or at is not None or state_at is not None:
+                raise ValueError("with_inputs=True takes materials_at(t, inputs) only")
+            coupled_materials = materials_at
+
+            def materials_at(t):
+                return coupled_materials(t, holder["stepper"].inputs)
+        solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs)
+        checked_materials(self.materials)
+        kinetics_data = self.kinetics if kinetics is None else kinetics
+        if kinetics_data is None:
+            raise ValueError("no kinetics: call set_kinetics() or pass kinetics=")
+        checked_kinetics(kinetics_data, self.n_groups, material_count=len(self.materials))
+        problem_at = self._transient_problem(materials_at, state_at, at)
+        if np.ndim(dt) != 0 or not float(dt) > 0.0:
+            raise ValueError("dt must be one positive step width")
+        if method == "diffusion":
+            if transport is not None:
+                raise TypeError("transport= applies to method='sn', not 'diffusion'")
+            from .diffusion_stepper import DiffusionTransientStepper
+            _check_keywords(solve_kwargs, TransientSolver.solve, "stepper()")
+            if solve_kwargs.get("initial_steady") is not None:
+                raise NotImplementedError("the stepper computes its own t = 0 steady state")
+            solver, _ = self._diffusion_transient_solver(
+                problem_at, kinetics_data, device, 0, None, "cg", solver_kwargs, None)
+            stepper = DiffusionTransientStepper(solver, t_end=t_end, **solve_kwargs)
+        else:
+            if method == "sdp1":
+                raise NotImplementedError("the sdp1 transient has no stepper; use sdp2, sdp3 or "
+                                          "an SP_N method")
+            from .options import LOOSE_TIME_KEYWORDS
+            timed = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
+            if method != "sn" and timed:
+                raise ValueError(f"the {method!r} stepper is backward Euler with fixed steps; "
+                                 "time=TimeControl(...) is not available for it")
+            if method == "sn" and set(timed) - {"time_scheme"}:
+                raise ValueError("the S_N stepper takes TimeControl(scheme=...) only "
+                                 "(backward Euler or BDF)")
+            solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
+                                                 device, transport, dict(solver_kwargs or {}))
+            _check_keywords(solve_kwargs, type(solver).solve, "stepper()")
+            if method == "sn":
+                from .sn_stepper import SNTransientStepper
+                stepper = SNTransientStepper(solver, **solve_kwargs)
+            else:
+                from .spn_stepper import SDPNTransientStepper
+                stepper = SDPNTransientStepper(solver, **solve_kwargs)
+        holder["stepper"] = stepper
+        stepper.initialize(float(dt))
+        return stepper
+
+    def field_map(self, fill: float = 0.0):
+        """The active cells as a coupling vertex set
+        (:class:`garnet.coupling_backends.CellFieldMap`: cell centroids, in
+        the order of :func:`garnet.coupling.coupling_vertices`)."""
+        from .coupling_backends import CellFieldMap
+        return CellFieldMap.from_problem(self, fill)
+
+    def _checked_stepper(self, stepper):
+        from .rollback import Steppable
+        if not isinstance(stepper, Steppable):
+            raise TypeError(f"{type(stepper).__name__} is not a checkpointable stepper: "
+                            "use stepper()")
+        grid = getattr(stepper.solver, "grid", None)
+        if grid is not None and tuple(grid.shape) != tuple(self.grid.shape):
+            raise ValueError("the stepper was not built on this model's grid")
+        return stepper
+
+    def precice_participant(self, participant, stepper, *, mesh, reads=None, writes=None,
+                            write_scale=1.0, max_step=None, on_window=None):
+        """GARNET as a preCICE participant on this model's active cells
+        (:class:`garnet.coupling_backends.PreciceAdapter`; ``run()`` it).
+
+        participant : a ``precice.Participant`` (v3 API) built by the caller.
+        stepper     : from :meth:`stepper`, initialized at t = 0.
+        mesh        : the participant's mesh name in the configuration.
+        reads       : {preCICE data name: stepper input name}.
+        writes      : {preCICE data name: callable(stepper) -> cell field}
+                      (default: ``{"Power": fission_rate_density}``).
+        Implicit coupling rolls the stepper back through its checkpoints.
+        """
+        from .coupling_backends import PreciceAdapter, fission_rate_density
+        return PreciceAdapter(
+            participant, self._checked_stepper(stepper), mesh, self.field_map(),
+            reads=dict(reads or {}),
+            writes=dict(writes) if writes is not None else {"Power": fission_rate_density},
+            write_scale=write_scale, max_step=max_step, on_window=on_window)
+
+    def moose_app(self, stepper, *, fields_in=None, fields_out=None, out_scale=1.0,
+                  max_step=None):
+        """GARNET as a MOOSE MultiApp sub-application on this model's active
+        cells (:class:`garnet.coupling_backends.MooseExternalApp`): the Python
+        face of an ``ExternalProblem`` wrapper (solve, transfers, backup and
+        restore as bytes)."""
+        from .coupling_backends import MooseExternalApp
+        return MooseExternalApp(self._checked_stepper(stepper), self.field_map(),
+                                fields_in=fields_in, fields_out=fields_out,
+                                out_scale=out_scale, max_step=max_step)
+
+    _QUASISTATIC_OPTIONS = frozenset((
+        "initial_steady", "steady_kwargs", "shape_kwargs", "adjoint_kwargs", "adjoint_every",
+        "shape_on_final", "residual_tol", "fallback_residual", "adjoint_residual_tol",
+        "iqs_kwargs", "iqs_precond_degree", "iqs_substeps", "iqs_predictor_tol",
+        "iqs_iteration_tol", "iqs_max_iterations", "profile", "verbose"))
+
+    def _neutron_quasistatic(self, t_end, dt, method, kinetics, problem_at, device, transport,
+                             event_times, on_step, precond_degree, precond_dtype,
+                             linear_solver, solver_kwargs, shape_dt, shape_method, options):
+        """transient(quasistatic=True): the quasi-static driver without thermal physics."""
+        from .coupling import CouplingContext
+        from .quasistatic import quasistatic_coupled_transient
+
+        if method != "diffusion":
+            raise NotImplementedError(
+                "quasi-static shapes are diffusion only: the adjoint-weighted projection "
+                f"needs a scalar-flux diffusion solver, not {method!r}")
+        if transport is not None:
+            raise TypeError("transport= applies to method='sn'")
+        if (event_times is not None or on_step is not None or precond_degree != 0
+                or precond_dtype is not None or linear_solver != "cg" or solver_kwargs):
+            raise ValueError("event_times, on_step, precond_degree, precond_dtype, "
+                             "linear_solver and solver_kwargs are full-transient settings, "
+                             "not quasi-static ones")
+        if shape_dt is None:
+            # Four fine steps per shape: 2e-3 power error on the two-group
+            # test core (x-z, x2.2 in 10 ms), 5x better than adiabatic, with a
+            # quarter of the shape solves (test_model_quasistatic_neutron.py).
+            shape_dt = 4.0 * float(dt)
+        if shape_method not in ("iqs", "adiabatic"):
+            raise ValueError(f"shape_method must be 'iqs' or 'adiabatic', got {shape_method!r}")
+        if np.ndim(dt) != 0:
+            raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
+        unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS)
+        if unknown:
+            raise TypeError(f"transient(quasistatic=True) got unexpected keyword argument(s) "
+                            f"{unknown}; accepted: {sorted(self._QUASISTATIC_OPTIONS)}")
+        options = dict(options)
+        initial = problem_at(0.0)
+        initial = tuple(initial) + (None,) * (4 - len(initial))
+        steady = options.pop("initial_steady", None)
+        if steady is not None:
+            options["initial_coupled"] = self._initial_steady(steady, initial[:4])
+        ctx = CouplingContext(materials=self.materials, kinetics=kinetics, device=device,
+                              thermal_materials=None, feedback=None, total_power=None,
+                              **self._coupling_geometry())
+        result = quasistatic_coupled_transient(ctx, t_end, dt, shape_dt=shape_dt,
+                                               shape_method=shape_method,
+                                               problem_at=problem_at, **options)
+        view = TransientModelResult(self, result, kinetics, steady_problem=initial[:4])
+        view.quasistatic = True
+        view.shape_method, view.shape_dt = shape_method, float(shape_dt)
+        return view
 
     def _ordered_thermal_materials(self, spec):
         from .thermal import ThermalMaterial
@@ -695,20 +1172,47 @@ class _CoupledModel:
         return CoupledSolver(ctx).solve(**solve_kwargs)
 
     def coupled_transient(self, t_end, dt, *, device="auto", problem_at=None,
-                          state_at=None, materials_at=None, on_step=None, **kwargs):
+                          state_at=None, materials_at=None, on_step=None, quasistatic=False,
+                          shape_dt=None, shape_method="iqs", **kwargs):
         """Run a coupled diffusion/conduction transient.
 
         Named ``materials_at`` and cached ``state_at`` follow neutron kinetics.
         ``on_step(t, flux, power, temperature)`` observes accepted neutron steps,
         after any due thermal exchange. Arrays stay on their current device and
         must be treated as read-only; copy them to retain a history.
+
+        ``quasistatic=True`` runs it quasi-statically: the adjoint-weighted
+        population amplitude and precursors advance every ``dt`` while the full
+        spatial shape is corrected every ``shape_dt`` (default 2.0 s, a thermal
+        time scale); the returned power includes the shape's adjoint-weighted
+        fission-power factor. ``shape_method`` is ``"iqs"`` (time-dependent
+        improved quasi-static, default) or ``"adiabatic"`` (instantaneous eigen
+        shapes). Residual thresholds can force early corrections or
+        full-diffusion fallback intervals for rapid localized motion;
+        ``iqs_predictor_tol`` rejects the current shape interval and retries it
+        at half width when the corrector's end power disagrees with the
+        amplitude march by more than that relative amount.
+        ``adjoint_residual_tol`` can refresh a reused importance shape before
+        its configured ``adjoint_every`` maximum age.
         """
         from .coupling import coupled_transient
 
         if self.kinetics is None:
             raise ValueError("no kinetics: call set_kinetics() first")
+        if quasistatic is not True and quasistatic is not False:
+            raise TypeError("quasistatic must be True or False")
         if any(callback is not None for callback in (materials_at, state_at, problem_at)):
             problem_at = self._transient_problem(materials_at, state_at, problem_at)
+        if quasistatic:
+            from .quasistatic import quasistatic_coupled_transient
+            if on_step is not None:
+                raise ValueError("on_step is not available for quasi-static transients")
+            ctx = self.coupling_context(device=device)
+            return quasistatic_coupled_transient(
+                ctx, t_end=t_end, dt=dt, shape_dt=2.0 if shape_dt is None else shape_dt,
+                shape_method=shape_method, problem_at=problem_at, **kwargs)
+        if shape_dt is not None or shape_method != "iqs":
+            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
         if kwargs.get("transient_kwargs") is not None:
             _, kwargs["transient_kwargs"] = transient_schedule(
                 t_end, dt, None, kwargs["transient_kwargs"])
@@ -716,33 +1220,66 @@ class _CoupledModel:
         return coupled_transient(ctx, t_end=t_end, dt=dt,
                                  problem_at=problem_at, on_step=on_step, **kwargs)
 
-    def quasistatic_transient(self, t_end, dt, *, shape_dt=2.0,
-                              device="auto", problem_at=None, state_at=None,
-                              materials_at=None, **kwargs):
-        """Run an improved quasi-static coupled transient.
+    def _solve_2d1d(self, solver, device, tol_k, tol_source, keep_solver, solve_kwargs):
+        """steady(method="sn-2d1d"): solve the 2D/1D solver and wrap its result."""
+        _check_keywords(solve_kwargs, type(solver).solve, "steady()")
+        raw = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kwargs)
+        res = _transport.sn_result(raw, self.grid.shape, device, _transport.SN2D1D_METHOD)
+        out = self._wrap_result(res, _transport.SN2D1D_METHOD)
+        out.sweeps, out.raw = res.sweeps, raw
+        return _keep(out, solver, keep_solver)
 
-        The adjoint-weighted population amplitude and precursors advance every
-        ``dt`` while the full spatial shape is corrected every ``shape_dt``;
-        the returned power includes the shape's adjoint-weighted fission-power
-        factor. Time-dependent IQS is the default; ``shape_method="adiabatic"``
-        selects instantaneous eigen shapes. Residual thresholds can force early
-        corrections or full-diffusion fallback intervals for rapid localized
-        motion; ``iqs_predictor_tol`` rejects the current shape interval and
-        retries it at half width when the corrector's end power disagrees with
-        the amplitude march by more than that relative amount.
-        ``adjoint_residual_tol`` can refresh a reused importance shape before
-        its configured ``adjoint_every`` maximum age.
+    # ---- analysis (model-API P3) -----------------------------------------
+    def reactivity_worth(self, perturbed, *, forward=None, adjoint=None, exact=False,
+                         device="auto", tol_k=1e-8, tol_source=1e-7):
+        """Reactivity worth of ``perturbed`` (same grid and boundaries, other
+        materials, e.g. ``self.with_materials(...)``) by first-order
+        perturbation theory, in pcm; ``exact=True`` adds 1/k - 1/k' from a
+        second eigenvalue solve. ``forward``/``adjoint`` are this model's
+        diffusion solves (computed when omitted). Returns
+        :class:`garnet.model.ReactivityWorth`.
         """
-        from .quasistatic import quasistatic_coupled_transient
+        from ._model_analysis import reactivity_worth
+        return reactivity_worth(self, perturbed, forward, adjoint, exact, device,
+                                tol_k, tol_source)
 
-        if self.kinetics is None:
-            raise ValueError("no kinetics: call set_kinetics() first")
-        if any(callback is not None for callback in (materials_at, state_at, problem_at)):
-            problem_at = self._transient_problem(materials_at, state_at, problem_at)
-        ctx = self.coupling_context(device=device)
-        return quasistatic_coupled_transient(
-            ctx, t_end=t_end, dt=dt, shape_dt=shape_dt,
-            problem_at=problem_at, **kwargs)
+    def sph(self, reference, reference_regions, *, method="diffusion", device="auto",
+            tol_k=1e-9, tol_source=1e-8, boundary_regions=None, **options):
+        """SPH factors for this coarse model against a reference result.
+
+        This model holds one homogenized material per region (region i is the
+        cells of material i); ``reference_regions`` maps the reference's cells
+        to the same region numbers. Further keywords go to
+        :func:`garnet.sph.sph_correct` (``normalization``, ``tol``, ...).
+        Returns its :class:`garnet.sph.SphResult` with ``.model``, this model
+        with the corrected materials.
+
+        ``boundary_regions`` (2-D TriReactor): the regions on the vacuum
+        boundary that also get a boundary discontinuity factor -- SPH-DF
+        (Laboure et al. 2019, :func:`garnet.sph.sph_bcf_correct`), which
+        reproduces k as well as the region rates and boundary leakages. The
+        reference is a diffusion result, or an S_N one solved with
+        ``keep_solver=True`` (its boundary currents). The result adds
+        ``bcf_field``; solve the corrected model with
+        ``out.model.steady(solver_kwargs={"bcf": out.bcf_field})``.
+        """
+        from ._model_analysis import sph
+        return sph(self, reference, reference_regions, method, device, tol_k, tol_source,
+                   boundary_regions, **options)
+
+    def noise(self, omega, source, *, detectors=None, angular="diffusion", device="auto",
+              **solve_kw):
+        """Frequency-domain neutron noise at angular frequency ``omega`` (rad/s).
+
+        ``source`` is a :class:`garnet.noise.NoiseSource` with grid-shaped
+        entries, or ``{material name: NoiseSource}`` with scalar entries that
+        apply to every cell of that material. ``detectors`` is
+        ``{name: garnet.Detector}``; their readings land in
+        ``result.detectors`` (:class:`garnet.model.DetectorReading`). Needs
+        kinetics. Returns :class:`garnet.noise.NoiseResult`.
+        """
+        from ._model_analysis import noise
+        return noise(self, omega, source, angular, device, detectors, **solve_kw)
 
 
 class Model(_CoupledModel):
@@ -752,7 +1289,7 @@ class Model(_CoupledModel):
             its length sets the dimensionality. cells : cells per axis.
 
     Call :meth:`fill` (the background material), then any :meth:`add_box` /
-    :meth:`set_boundary`, then :meth:`run`. Methods return ``self`` for chaining.
+    :meth:`set_boundary`, then :meth:`steady`. Methods return ``self`` for chaining.
     """
 
     def __init__(self, size, cells):
@@ -779,13 +1316,20 @@ class Model(_CoupledModel):
         self._bc = ["vacuum"] * self.ndim
         self._kinetics = None
         self._thermal_config = None
+        self._mix_material = self._mix_weight = None
         self.grid = Grid(shape=self._shape, size=self._size3)
         self._centers = [(np.arange(n) + 0.5) * (L / n)
                          for n, L in zip(self._shape, self._size3)]
 
     @classmethod
-    def from_grid(cls, grid, materials, material_map=None, *, bc="vacuum", kinetics=None):
+    def from_grid(cls, grid, materials, material_map=None, *, bc="vacuum", kinetics=None,
+                  mix_material=None, mix_weight=None):
         """Wrap an existing structured problem without repainting its regions.
+
+        ``mix_material``/``mix_weight`` (per cell, shaped like the grid) blend a
+        partner material into a cell by volume fraction, as the solvers' own
+        volume mixing does (pin-resolved C5G7: the fuel-covered fraction of a
+        moderator cell). Painting a cell later (:meth:`add_box`) makes it pure.
 
         Cylindrical grids return a :class:`CylindricalModel`. On a Cartesian
         grid, trailing single-cell axes are collapsed exactly as in a model
@@ -822,6 +1366,8 @@ class Model(_CoupledModel):
         out.grid = grid
         out._materials = checked_materials([materials] if isinstance(materials, Material) else materials)
         out._map = checked_map(material_map, grid.shape, len(out._materials))
+        out._mix_material, out._mix_weight = _checked_mix(
+            mix_material, mix_weight, grid.shape, len(out._materials))
         if kinetics is not None:
             out.set_kinetics(kinetics)
         return out
@@ -843,6 +1389,7 @@ class Model(_CoupledModel):
         self._materials = checked_materials([material])
         self._thermal_config = None
         self._map[...] = 0
+        self._mix_material = self._mix_weight = None
         return self
 
     def add_box(self, material, x=None, y=None, z=None) -> "Model":
@@ -864,6 +1411,11 @@ class Model(_CoupledModel):
         if not np.any(mask):
             raise ValueError("box selects no cell centres; check its bounds and mesh resolution")
         self._map[mask] = self._index(material)
+        if self._mix_material is not None:      # a painted cell is pure
+            self._mix_material = self._mix_material.copy()
+            self._mix_weight = self._mix_weight.copy()
+            self._mix_material[mask] = -1
+            self._mix_weight[mask] = 0.0
         return self
 
     def set_boundary(self, spec=None, *, x=None, y=None, z=None) -> "Model":
@@ -885,6 +1437,16 @@ class Model(_CoupledModel):
     def material_map(self) -> np.ndarray:
         """Per-cell material index, squeezed to the model's dimension."""
         return self._map.reshape(self.cells).copy()
+
+    @property
+    def mix_material(self):
+        """Per-cell volume-mix partner index (-1 where pure), or ``None``."""
+        return None if self._mix_material is None else self._mix_material.reshape(self.cells).copy()
+
+    @property
+    def mix_weight(self):
+        """Per-cell volume fraction of the mix partner, or ``None``."""
+        return None if self._mix_weight is None else self._mix_weight.reshape(self.cells).copy()
 
     @property
     def materials(self) -> list:
@@ -911,14 +1473,28 @@ class Model(_CoupledModel):
         out = copy(self)
         out._materials = values
         out._map = self._map.copy()
+        out._mix_material, out._mix_weight = _checked_mix(
+            self._mix_material, self._mix_weight, self.grid.shape, len(values))
         out._bc = list(self._bc)
         out._thermal_config = (None if self._thermal_config is None else
                                dict(self._thermal_config))
         return out
 
+    def _noise_map(self):
+        return self._map
+
+    def _noise_geometry(self):
+        geometry = dict(bc=self._full_bc())
+        if self._mix_material is not None:
+            geometry.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
+        return geometry
+
     def _coupling_geometry(self):
-        return dict(grid=self.grid, material_map=self._map, bc=self._full_bc(),
-                    solver_cls=DiffusionEigenSolver)
+        geometry = dict(grid=self.grid, material_map=self._map, bc=self._full_bc(),
+                        solver_cls=DiffusionEigenSolver)
+        if self._mix_material is not None:
+            geometry.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
+        return geometry
 
     def _state_problem(self, state):
         if not isinstance(state, Model):
@@ -929,10 +1505,16 @@ class Model(_CoupledModel):
             raise ValueError("state_at must preserve boundary conditions")
         checked_materials(state.materials, count=len(self.materials),
                           groups=self.n_groups, context="state_at materials")
-        return state._materials, state._map
+        return state._materials, state._map, state._mix_material, state._mix_weight
 
     def _full_bc(self):
         return tuple(self._bc[ax] if ax < self.ndim else "reflective" for ax in range(3))
+
+    @property
+    def boundary_conditions(self):
+        """The per-axis boundary specs ``(x, y, z)`` the solvers receive; axes
+        collapsed by a lower dimension are reflective."""
+        return self._full_bc()
 
     def _geometry_line(self):
         dims = " x ".join(f"{s:g}" for s in self.size) + " cm"
@@ -949,65 +1531,81 @@ class Model(_CoupledModel):
             parts.append("collapsed axes reflective")
         return " | ".join(parts)
 
-    def run(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
-            tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-            **solve_kw) -> ModelResult:
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               keep_solver: bool = False, transport=None, transport_region=None,
+               **solve_kw) -> ModelResult:
         """Solve the k-eigenvalue problem and return a :class:`ModelResult`.
 
-        method : ``"diffusion"``, ``"sp3"``, or the simplified double-PN
-        approximations ``"sdp1"``/``"sdp2"``/``"sdp3"`` (equal-cost to
-        SP3/SP5/SP7, more accurate than SPN in strongly heterogeneous media).
+        method : ``"diffusion"``, ``"sp1"``/``"sp3"``/``"sp5"``/``"sp7"``, the
+        simplified double-PN approximations ``"sdp1"``/``"sdp2"``/``"sdp3"``
+        (equal-cost to SP3/SP5/SP7, more accurate than SPN in strongly
+        heterogeneous media), ``"sn"`` (discrete ordinates, 2-D),
+        ``"hybrid-sn"`` (S_N in ``transport_region``, diffusion elsewhere) or
+        ``"sn-2d1d"`` (3-D: planar S_N per z layer, axial diffusion/SP_N,
+        3-D CMFD).
+        transport : :class:`garnet.SN` settings for the S_N methods,
+                    :class:`garnet.SN2D1D` for ``"sn-2d1d"``.
+        transport_region : for ``"hybrid-sn"``: material names or a bool mask
+                           (each connected region a rectangle); for an
+                           SP_N/SDP_N method, the cells that keep the angular
+                           block (the solver's ``hybrid_mask``), diffusion
+                           elsewhere.
         device : ``"auto"``/``"cpu"``/``"gpu"``.
         adjoint : solve the adjoint (importance) problem instead of the forward one.
         solver_kwargs : constructor settings such as precond_degree or dtype;
                         the remaining keywords are passed to solve().
+        keep_solver : keep the eigen-solver on the result as ``result.solver``
+                      (off by default: on a GPU it holds the device arrays).
         """
         if not self._materials:
             raise ValueError("empty model: call fill() with a material first")
-        method = method.lower()
-        if method not in _STRUCTURED:
-            raise ValueError(f"method must be one of {sorted(_STRUCTURED)}, got {method!r}")
+        method = _checked_method(method, _STRUCTURED, transport, transport_region)
+        if method == _transport.SN2D1D_METHOD:
+            solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
+            return self._solve_2d1d(solver, device, tol_k, tol_source, keep_solver, solve_kw)
+        if method in _transport.SN_METHODS:
+            solver = _transport.cartesian_solver(self, method, device, adjoint, transport,
+                                                 transport_region, solver_kwargs)
+            _check_keywords(solve_kw, type(solver).solve, "steady()")
+            raw = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kw)
+            res = _transport.sn_result(raw, self.grid.shape, device, method)
+            out = self._wrap_result(res, method, adjoint=adjoint)
+            out.sweeps, out.raw = res.sweeps, raw
+            return _keep(out, solver, keep_solver)
+        _check_keywords(solve_kw, _STRUCTURED[method].solve, "steady()")
+        solver_kwargs = _hybrid_mask_options(self, transport_region, solver_kwargs,
+                                             self._materials, self._map)
+        solver = self._eigen_solver(method, device, solver_kwargs)
+        res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=adjoint, **solve_kw)
+        out = self._wrap_result(res, method, adjoint=adjoint)
+        out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
+        return _keep(out, solver, keep_solver)
+
+    def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
+        """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        if not self._materials:
+            raise ValueError("empty model: call fill() with a material first")
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
-
-        grid = self.grid
         material = self._materials[0] if len(self._materials) == 1 else self._materials
         kw = dict(bc=self._full_bc(), device=device)
         if len(self._materials) > 1:
             kw["material_map"] = self._map
-        solver = _STRUCTURED[method](grid, material, **solver_options(kw, solver_kwargs))
-        res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=adjoint, **solve_kw)
-        out = self._wrap_result(res, method, adjoint=adjoint)
-        out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
-        return out
+        if self._mix_material is not None:
+            kw.update(mix_material=self._mix_material, mix_weight=self._mix_weight)
+        return _STRUCTURED[method](self.grid, material, **solver_options(kw, solver_kwargs))
 
-    steady = run
+    def set_kinetics(self, kinetics) -> "Model":
+        """Attach delayed-neutron and velocity data, a :class:`garnet.Kinetics`.
 
-    def set_kinetics(self, velocities=None, beta=None, decay=None, chi_delayed=None,
-                     *, kinetics=None) -> "Model":
-        """Attach a Kinetics object or velocity/beta/decay component arrays.
-
-        Both ``set_kinetics(kinetics_object)`` and the original
-        ``set_kinetics(velocities=..., beta=..., decay=...)`` are supported.
-        ``chi_delayed`` accepts a shared (groups,) spectrum or a
+        ``chi_delayed`` (on the Kinetics) is a shared (groups,) spectrum or a
         (families, groups) table, distinct from total ``Material.chi``.
         """
-        if isinstance(velocities, Kinetics):
-            if kinetics is not None:
-                raise ValueError("pass one Kinetics object")
-            kinetics, velocities = velocities, None
-        if kinetics is not None:
-            if any(value is not None for value in (velocities, beta, decay, chi_delayed)):
-                raise ValueError("pass a Kinetics object or its component arrays, not both")
-        else:
-            if velocities is None or beta is None or decay is None:
-                raise ValueError("velocities, beta and decay are required")
-            kinetics = Kinetics(velocities, beta, decay, chi_delayed)
+        kinetics = _kinetics_argument(kinetics)
         if self._materials:
             checked_kinetics(kinetics, self.n_groups, material_count=len(self.materials))
-        elif not isinstance(kinetics, Kinetics):
-            raise TypeError("kinetics must be a Kinetics object")
         self._kinetics = kinetics
         return self
 
@@ -1102,7 +1700,7 @@ class MeshModel:
 
     Assign with :meth:`fill` (all cells), then :meth:`assign` (by mesh tag or a
     boolean/callable selector) and :meth:`add_box` (by cell centroid), then
-    :meth:`set_boundary` and :meth:`run`. Solves with the matrix-free
+    :meth:`set_boundary` and :meth:`steady`. Solves with the matrix-free
     finite-volume diffusion solver on CPU or GPU.
     """
 
@@ -1110,6 +1708,8 @@ class MeshModel:
         self.mesh = read_gmsh(os.fspath(mesh)) if isinstance(mesh, (str, os.PathLike)) else mesh
         self._materials: list[Material] = []
         self._cellmat = np.zeros(self.mesh.n_cells, dtype=np.int64)
+        self._mix_material = self._mix_weight = None
+        self._kinetics = None
         self._bc = "vacuum"
         self._dim = self.mesh.coords.shape[1]
 
@@ -1125,6 +1725,7 @@ class MeshModel:
         """Fill every cell, clearing earlier material assignments."""
         self._materials = checked_materials([material])
         self._cellmat[...] = 0
+        self._mix_material = self._mix_weight = None
         return self
 
     def assign(self, material, tag=None, where=None) -> "MeshModel":
@@ -1150,6 +1751,11 @@ class MeshModel:
         if not np.any(sel):
             raise ValueError("assignment selects no cells; check the tag or selector")
         self._cellmat[sel] = self._index(material)
+        if self._mix_material is not None:      # an assigned cell is pure
+            self._mix_material = self._mix_material.copy()
+            self._mix_weight = self._mix_weight.copy()
+            self._mix_material[sel] = -1
+            self._mix_weight[sel] = 0.0
         return self
 
     def add_box(self, material, x=None, y=None, z=None) -> "MeshModel":
@@ -1188,21 +1794,57 @@ class MeshModel:
         out = copy(self)
         out._materials = replace_materials(self._materials, materials)
         out._cellmat = self._cellmat.copy()
+        out._mix_material, out._mix_weight = _checked_mix(
+            self._mix_material, self._mix_weight, (self.mesh.n_cells,), len(out._materials))
         return out
 
     def _geometry_line(self):
         return (f"{self.mesh.n_cells:,} cells, {len(self.mesh.faces):,} interior faces, "
                 f"volume {self.mesh.area.sum():.3g} cm^{self._dim}  [{self._dim}D unstructured]")
 
-    def run(self, device: str = "auto", tol_k: float = 1e-6, tol_source: float = 1e-5,
-            *, solver_kwargs=None, **solve_kw) -> ReactorResult:
-        """Solve on the unstructured mesh and return a :class:`ReactorResult`."""
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               keep_solver: bool = False, **solve_kw) -> ReactorResult:
+        """Solve on the unstructured mesh and return a :class:`ReactorResult`.
+
+        Same signature as the other model classes; ``method="diffusion"`` only.
+        ``adjoint=True`` solves the exact transpose (non-orthogonal correction
+        included) with the mesh transient framework's solver. A volume-mixed
+        cell (``TriMeshProblem.to_model()``) is solved as its own blended
+        material, by the raster solvers' rules (linear cross sections,
+        harmonic D); the report keeps the base materials.
+        """
+        if isinstance(method, str) and method.lower() in _DEVICE_NAMES:
+            # the former MeshModel.steady/run took the device first (removed 2026-12-08)
+            raise TypeError("MeshModel.steady takes the method first: "
+                            "steady(method, device=...)")
+        if method.lower() != "diffusion":
+            raise ValueError(f"MeshModel supports method='diffusion' only, got {method!r}")
         if not self._materials:
             raise ValueError("empty model: call fill() first")
+        if adjoint:
+            # the exact transpose of the volume-integrated operator (non-orthogonal
+            # correction included), on the transient framework's mesh solver
+            from .mesh import MeshDiffusionEigenSolver
+            _check_keywords(solve_kw, MeshDiffusionEigenSolver.solve, "steady()")
+            solver = MeshDiffusionEigenSolver(
+                self._mesh_grid(), self._materials, self._cellmat,
+                **solver_options(dict(mix_material=self._mix_material,
+                                      mix_weight=self._mix_weight, device=device,
+                                      linear_solver="gmres"), solver_kwargs))
+            res = solver.solve(tol_k=tol_k, tol_source=tol_source, adjoint=True, **solve_kw)
+            return _keep(self._wrap_result(res, adjoint=True), solver, keep_solver)
+        _check_keywords(solve_kw, UnstructuredDiffusionSolver.solve, "steady()")
         groups = self._materials[0].n_groups
         if any(m.n_groups != groups for m in self._materials):
             raise ValueError("all materials must have the same number of groups")
-        solver = UnstructuredDiffusionSolver(self.mesh, self._materials, self._cellmat,
+        if self._mix_material is None:
+            solve_materials, solve_map = self._materials, self._cellmat
+        else:
+            from .blend import per_cell_blended_materials
+            solve_materials, solve_map = per_cell_blended_materials(
+                self._materials, self._cellmat, self._mix_material, self._mix_weight)
+        solver = UnstructuredDiffusionSolver(self.mesh, solve_materials, solve_map,
             **solver_options(dict(alpha_boundary=_albedo(self._bc), device=device),
                              solver_kwargs))
         res = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kw)
@@ -1211,12 +1853,92 @@ class MeshModel:
             inner_iterations=res.inner_iterations, solve_seconds=res.solve_seconds,
             device=res.device, method="diffusion", flux=res.flux, materials=self._materials,
             cell_material=self._cellmat, cell_volume=self.mesh.area,
+            mix_material=self._mix_material, mix_weight=self._mix_weight,
             geometry_line=self._geometry_line(), boundary_line=f"all faces: {self._bc}")
         out.model = self
         out.raw = res
+        return _keep(out, solver, keep_solver)
+
+    # ---- kinetics (model-API P4) -----------------------------------------
+    @property
+    def kinetics(self):
+        return self._kinetics
+
+    def set_kinetics(self, kinetics) -> "MeshModel":
+        """Attach delayed-neutron and velocity data (a :class:`garnet.Kinetics`)."""
+        if not self._materials:
+            raise ValueError("call fill() before set_kinetics()")
+        self._kinetics = checked_kinetics(kinetics, self._materials[0].n_groups,
+                                          material_count=len(self._materials))
+        return self
+
+    def _mesh_grid(self):
+        from .mesh import MeshGrid
+        return MeshGrid(self.mesh, _albedo(self._bc))
+
+    def _wrap_result(self, result, method="diffusion", adjoint=False, *, problem=None):
+        materials, cells, mix, weight = (
+            (self._materials, self._cellmat, self._mix_material, self._mix_weight)
+            if problem is None else problem)
+        flux = result.flux_numpy if hasattr(result, "flux_numpy") else np.asarray(result.flux)
+        out = ReactorResult(
+            k_eff=result.k_eff, converged=result.converged,
+            outer_iterations=result.outer_iterations, inner_iterations=result.inner_iterations,
+            solve_seconds=result.solve_seconds, device=result.device, method=method,
+            flux=flux, materials=materials, cell_material=cells, cell_volume=self.mesh.area,
+            mix_material=mix, mix_weight=weight, adjoint=adjoint,
+            geometry_line=self._geometry_line(), boundary_line=f"all faces: {self._bc}")
+        out.model = self
+        out.raw = result
         return out
 
-    steady = run
+    def transient(self, t_end, dt, materials_at=None, at=None, device="auto", *,
+                  event_times=None, on_step=None, linear_solver="gmres", solver_kwargs=None,
+                  time=None, **solve_kwargs) -> "TransientModelResult":
+        """Diffusion kinetics on the mesh from a time-zero critical equilibrium.
+
+        ``materials_at(t)`` returns a partial name/index mapping or an ordered
+        material list (new Material objects whenever the cross sections
+        change); ``at(t)`` is the raw ``(materials, cell_material[, mix,
+        weight])`` escape hatch. Time controls go here as for
+        :meth:`Model.transient`. The boundary is the model's single Robin law.
+        """
+        from .mesh import MeshDiffusionEigenSolver, MeshGroupOperator
+        from .transient import TransientSolver as _Transient
+
+        solve_kwargs = _time_options("MeshModel", time, solve_kwargs)
+        _check_keywords(solve_kwargs, _Transient.solve, "transient()")
+        if self._kinetics is None:
+            raise ValueError("no kinetics: call set_kinetics() first")
+        if solve_kwargs.get("initial_steady") is not None:
+            raise NotImplementedError("MeshModel.transient solves its own initial state "
+                                      "(initial_steady is not reused on meshes)")
+        if materials_at is not None and at is not None:
+            raise ValueError("use materials_at or at, not both")
+        if at is None:
+            base, cache = self._materials, {}
+
+            def at(t):
+                materials = (base if materials_at is None else
+                             replace_materials(base, materials_at(t), context="materials_at"))
+                key = tuple(id(m) for m in materials)
+                if key not in cache:
+                    cache.clear()
+                    cache[key] = materials
+                return cache[key], self._cellmat, self._mix_material, self._mix_weight
+        elif not callable(at):
+            raise TypeError("at must be callable")
+        options = dict(solver_kwargs or {})
+        if on_step is not None:
+            options["on_step"] = on_step
+        solver = _Transient(self._mesh_grid(), at, self._kinetics,
+                            **solver_options(dict(device=device, group_operator=MeshGroupOperator,
+                                                  eig_solver=MeshDiffusionEigenSolver,
+                                                  linear_solver=linear_solver), options))
+        initial = solver._unpack(at(0.0))[:4]
+        dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
+        result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
+        return TransientModelResult(self, result, self._kinetics, steady_problem=initial)
 
 
 # ---------------------------------------------------------------------------
@@ -1296,20 +2018,8 @@ class TriReactor(_CoupledModel):
         used = self.material_map
         if used.size and (used.min() < 0 or used.max() >= len(self.materials)):
             raise ValueError("material_map contains an out-of-range material index")
-        if (mix_material is None) != (mix_weight is None):
-            raise ValueError("mix_material and mix_weight must be supplied together")
-        self.mix_material = (None if mix_material is None else
-                             np.array(mix_material, dtype=np.int64, copy=True))
-        self.mix_weight = (None if mix_weight is None else
-                           np.array(mix_weight, dtype=float, copy=True))
-        if self.mix_material is not None:
-            if (self.mix_material.shape != tuple(grid.shape) or
-                    self.mix_weight.shape != tuple(grid.shape)):
-                raise ValueError("volume-mix arrays must match the grid shape")
-            has_mix = self.mix_material >= 0
-            if (np.any(self.mix_weight < 0.0) or np.any(self.mix_weight > 1.0) or
-                    np.any(has_mix & (self.mix_material >= len(self.materials)))):
-                raise ValueError("invalid volume-mix material index or weight")
+        self.mix_material, self.mix_weight = _checked_mix(
+            mix_material, mix_weight, grid.shape, len(self.materials))
         groups = self.materials[0].n_groups
         if any(m.n_groups != groups for m in self.materials):
             raise ValueError("all materials must have the same number of groups")
@@ -1333,6 +2043,21 @@ class TriReactor(_CoupledModel):
     @property
     def is_3d(self):
         return len(self.shape) == 4
+
+    def set_boundary(self, spec=None, *, z=None) -> "TriReactor":
+        """Set the core-edge law (``mask_bc``: name or albedo) and, on prisms,
+        the z faces (``z``: one law or a (bottom, top) pair). Returns self."""
+        if spec is not None:
+            _scalar_face_bc(spec, "TriReactor core-edge")
+            self.mask_bc = spec
+        if z is not None:
+            if not self.is_3d:
+                raise ValueError("z faces exist only on a 3-D (prism) TriReactor")
+            normalize_bc(z)
+            radial = (tuple(self.bc[:2]) if isinstance(self.bc, (tuple, list))
+                      and len(self.bc) == 3 else (self.bc, self.bc))
+            self.bc = (*radial, z)
+        return self
 
     def _boundary_line(self):
         z_spec = (self.bc[2] if self.is_3d and isinstance(self.bc, (tuple, list))
@@ -1360,9 +2085,16 @@ class TriReactor(_CoupledModel):
             geometry_line=self._geometry, boundary_line=self._boundary_line(),
             mix_material=mix, mix_weight=weight, grid=self.grid,
             boundary_conditions=(normalize_bc(self.bc), self.mask_bc))
-        out.reactor = self
+        out.model = self
         out.raw = result
         return out
+
+    def _noise_map(self):
+        return self.material_map
+
+    def _noise_geometry(self):
+        return dict(bc=self.bc, active=self.active, mask_bc=self.mask_bc,
+                    mix_material=self.mix_material, mix_weight=self.mix_weight)
 
     def _coupling_geometry(self):
         return dict(grid=self.grid, material_map=self.material_map,
@@ -1381,20 +2113,10 @@ class TriReactor(_CoupledModel):
                           groups=self.n_groups, context="state_at materials")
         return state.materials, state.material_map, state.mix_material, state.mix_weight
 
-    def set_kinetics(self, kinetics=None, *, velocities=None, beta=None,
-                     decay=None, chi_delayed=None) -> "TriReactor":
-        """Attach delayed-neutron data for :meth:`transient` and coupling.
-
-        ``chi_delayed`` accepts a shared (groups,) spectrum or a
-        (families, groups) table, distinct from total ``Material.chi``.
-        """
-        if kinetics is not None and any(x is not None for x in
-                                        (velocities, beta, decay, chi_delayed)):
-            raise ValueError("pass a Kinetics object or its component arrays, not both")
-        if kinetics is None:
-            if velocities is None or beta is None or decay is None:
-                raise ValueError("velocities, beta and decay are required")
-            kinetics = Kinetics(velocities, beta, decay, chi_delayed)
+    def set_kinetics(self, kinetics) -> "TriReactor":
+        """Attach delayed-neutron data (a :class:`garnet.Kinetics`) for
+        :meth:`transient` and coupling."""
+        kinetics = _kinetics_argument(kinetics)
         self.kinetics = checked_kinetics(kinetics, self.n_groups,
                                         material_count=len(self.materials))
         return self
@@ -1420,24 +2142,53 @@ class TriReactor(_CoupledModel):
         return out
 
     def steady(self, method="diffusion", device="auto", adjoint=False,
-               tol_k=1e-6, tol_source=1e-5, solver_kwargs=None,
+               tol_k=1e-6, tol_source=1e-5, *, solver_kwargs=None,
+               keep_solver=False, transport=None, transport_region=None,
                **solve_kwargs) -> ReactorResult:
-        """Solve a steady k-eigenvalue problem on this reusable geometry."""
-        method = method.lower()
-        if method not in _TRI:
-            raise ValueError(f"method must be one of {sorted(_TRI)}, got {method!r}")
-        init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
-                    mix_material=self.mix_material, mix_weight=self.mix_weight,
-                    device=device)
-        init = solver_options(init, solver_kwargs)
-        solver = _TRI[method](self.grid, self.materials, self.material_map, **init)
+        """Solve a steady k-eigenvalue problem on this reusable geometry.
+
+        method : as :meth:`Model.steady`; ``"sn"`` runs the triangular S_N
+        engine (2-D and prismatic, forward and adjoint, vacuum core edge only)
+        and ``"hybrid-sn"`` S_N in ``transport_region`` (material names or a
+        bool mask) with diffusion elsewhere (2-D). ``transport`` is a
+        :class:`garnet.SN`. ``"sn-2d1d"`` is 2D/1D transport on an extruded
+        reactor (planar S_N per layer, axial diffusion/SP_N, 3-D CMFD;
+        ``transport`` a :class:`garnet.SN2D1D`). With an SP_N/SDP_N method,
+        ``transport_region`` marks the cells that keep the angular block
+        (the solver's ``hybrid_mask``), diffusion elsewhere. ``keep_solver=True`` keeps the eigen-solver on the
+        result as ``result.solver`` (off by default: on a GPU it holds the
+        device arrays).
+        """
+        method = _checked_method(method, _TRI, transport, transport_region)
+        if method == _transport.SN2D1D_METHOD:
+            solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
+            return self._solve_2d1d(solver, device, tol_k, tol_source, keep_solver, solve_kwargs)
+        if method in _transport.SN_METHODS:
+            solver = _transport.tri_solver(self, method, device, adjoint, transport,
+                                           transport_region, solver_kwargs)
+            _check_keywords(solve_kwargs, type(solver).solve, "steady()")
+            raw = solver.solve(tol_k=tol_k, tol_source=tol_source, **solve_kwargs)
+            res = _transport.sn_result(raw, self.grid.shape, device, method)
+            out = self._wrap_result(res, method, adjoint=adjoint)
+            out.sweeps, out.raw = res.sweeps, raw
+            return _keep(out, solver, keep_solver)
+        _check_keywords(solve_kwargs, _TRI[method].solve, "steady()")
+        solver_kwargs = _hybrid_mask_options(self, transport_region, solver_kwargs,
+                                             self.materials, self.material_map)
+        solver = self._eigen_solver(method, device, solver_kwargs)
         res = solver.solve(tol_k=tol_k, tol_source=tol_source,
                            adjoint=adjoint, **solve_kwargs)
         out = self._wrap_result(res, method, adjoint=adjoint)
         out._external_xs = (solver_kwargs or {}).get("xs_update") is not None
-        return out
+        return _keep(out, solver, keep_solver)
 
-    run = steady
+    def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
+        """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
+                    mix_material=self.mix_material, mix_weight=self.mix_weight,
+                    device=device)
+        init = solver_options(init, solver_kwargs)
+        return _TRI[method](self.grid, self.materials, self.material_map, **init)
 
 
 
@@ -1528,7 +2279,43 @@ def annular_sector_fraction(vertices, centre, inner, outer, azimuth, half_angle)
     return 0.0 if covered <= 1e-12 * area else min(covered / area, 1.0)
 
 
-def _drum_absorber_mix(raster, pitch, drums, samples=None):
+def _may_meet_arc(raster, cells, centres, drums):
+    """Boolean mask over ``cells`` (index arrays of a raster): False where the
+    triangle cannot overlap its drum's absorber arc, so its exact fraction is
+    zero and need not be computed.
+
+    A triangle is skipped when all its vertices lie inside the inner circle
+    (the disk is convex, so the whole triangle does), or, for an arc of at most
+    180 deg (a convex wedge), when all its vertices lie on the outer side of
+    one bounding ray, with the half-planes of :func:`_sector_polygon_area`.
+    Both tests keep a margin of 1e-9 of the drum size, so a cell that touches
+    the arc within round-off still gets the exact area.
+    """
+    a, b, t = cells
+    h = raster.side
+    av = np.array([h * math.sqrt(3.0) / 2.0, h * 0.5])
+    bv = np.array([0.0, h])
+    i0, j0 = raster.origin
+    O = (i0 + a - 1)[:, None] * bv + (j0 + b - 1)[:, None] * av            # (n, 2)
+    down = np.stack([O, O + av, O + bv], axis=1)
+    up = np.stack([O + av, O + bv, O + av + bv], axis=1)
+    rel = np.where((t == 1)[:, None, None], up, down) - centres[:, None, :]  # (n, 3, 2)
+    inner = np.array([d["inner"] for d in drums], dtype=float)
+    outer = np.array([d["outer"] for d in drums], dtype=float)
+    half = np.array([d["arc_half"] for d in drums], dtype=float)
+    az = np.array([d["arc_az"] for d in drums], dtype=float)
+    margin = 1e-9 * (outer + h)
+    keep = np.sqrt((rel ** 2).sum(axis=-1)).max(axis=1) >= inner - margin
+    lo, hi = az - half, az + half
+    x, y = rel[..., 0], rel[..., 1]
+    left_of_lo = -np.sin(lo)[:, None] * x + np.cos(lo)[:, None] * y            # >= 0 inside
+    right_of_hi = np.sin(hi)[:, None] * x - np.cos(hi)[:, None] * y            # >= 0 inside
+    outside = (half <= 0.5 * math.pi) & ((left_of_lo.max(axis=1) < -margin)
+                                         | (right_of_hi.max(axis=1) < -margin))
+    return keep & ~outside
+
+
+def _drum_absorber_mix(raster, pitch, drums):
     """Per-cell volume fraction of each drum's absorber arc (mix_material/weight).
 
     ``drums`` is a list of dicts with ``rc``, ``inner``, ``outer``, ``arc_half``
@@ -1539,9 +2326,7 @@ def _drum_absorber_mix(raster, pitch, drums, samples=None):
     area equals the analytic sector area at any refinement. The fraction is
     non-zero even where the thin arc only partly crosses a cell, and varies
     smoothly as the drum rotates, so it drives the volume-mix (mix a fraction of
-    the absorber into the drum-body cell) rather than a staircase. ``samples``
-    is accepted for compatibility and ignored (it set the resolution of the
-    former, biased, barycentric-lattice estimate). Returns (mix_material,
+    the absorber into the drum-body cell) rather than a staircase. Returns (mix_material,
     mix_weight) shaped like the material map (sentinel mix_material = -1 where
     there is no absorber).
     """
@@ -1551,24 +2336,28 @@ def _drum_absorber_mix(raster, pitch, drums, samples=None):
     mix = np.full((ni, nj, 2), -1, dtype=np.int64)
     centres = np.array([hex_site_xy(rc[0], rc[1], pitch) for d in drums for rc in (d["rc"],)])
     outers = np.array([d["outer"] for d in drums])
-    for a in range(ni):
-        for b in range(nj):
-            for t in (0, 1):
-                if mmap[a, b, t] == 0:
-                    continue
-                V = raster.cell_vertices(a, b, t)
-                cx, cy = V.mean(0)
-                d2 = (centres[:, 0] - cx) ** 2 + (centres[:, 1] - cy) ** 2
-                d = int(d2.argmin())
-                reach = outers[d] + raster.side
-                if d2[d] > reach * reach:
-                    continue
-                dm = drums[d]
-                f = annular_sector_fraction(V, centres[d], dm["inner"], dm["outer"],
-                                            dm["arc_az"], dm["arc_half"])
-                if f > 0.0:
-                    weight[a, b, t] = f
-                    mix[a, b, t] = dm["absorber_id"]
+    # Nearest drum of every cell, vectorized; only cells within reach of it
+    # (a cell side beyond the absorber's outer radius) get the exact area,
+    # computed cell by cell as before. The centroids are V.mean(0) of the
+    # same vertices, so the candidate set and every fraction are unchanged.
+    from .pin_power import tri_cell_centroids
+    cen = tri_cell_centroids(raster)                              # (ni, nj, 2, 2)
+    d2 = ((cen[..., None, 0] - centres[:, 0]) ** 2 +
+          (cen[..., None, 1] - centres[:, 1]) ** 2)               # (ni, nj, 2, D)
+    nearest = d2.argmin(axis=-1)
+    reach = outers[nearest] + raster.side
+    near = (mmap != 0) & (np.take_along_axis(d2, nearest[..., None], -1)[..., 0]
+                          <= reach * reach)
+    cells = np.nonzero(near)
+    keep = _may_meet_arc(raster, cells, centres[nearest[cells]], [drums[k] for k in nearest[cells]])
+    for a, b, t in zip(*(c[keep] for c in cells)):
+        dm = drums[int(nearest[a, b, t])]
+        f = annular_sector_fraction(raster.cell_vertices(a, b, t),
+                                    centres[nearest[a, b, t]], dm["inner"], dm["outer"],
+                                    dm["arc_az"], dm["arc_half"])
+        if f > 0.0:
+            weight[a, b, t] = f
+            mix[a, b, t] = dm["absorber_id"]
     return mix, weight
 
 
@@ -1583,7 +2372,8 @@ class HexLattice:
 
     Place assemblies with :meth:`set_site` (axial coordinates ``(R, C)``) or, for a
     control drum, :meth:`set_drum` (a hex with a rotatable absorber arc), set the
-    lattice-edge boundary, then :meth:`run` with diffusion or SP3 transport.
+    lattice-edge boundary, then :meth:`build` (or the :meth:`steady` shorthand);
+    every diffusion, SP_N and SDP_N method is available on the built reactor.
     """
 
     def __init__(self, pitch: float, refine: int = 4):
@@ -1599,6 +2389,11 @@ class HexLattice:
         self._z_bc = "vacuum"
         self._axial_regions = []
         self._kinetics = None
+        self._thermal = None
+        # The last raster and drum mix, keyed on exactly the inputs they are
+        # computed from; build() hands out copies (a built reactor may be
+        # changed), so a drum-angle sweep rasterizes once.
+        self._cache = {}
 
     def set_site(self, rc, material) -> "HexLattice":
         """Place ``material`` at hex site ``rc = (R, C)`` (axial coordinates)."""
@@ -1697,29 +2492,49 @@ class HexLattice:
         self._axial_regions.append((material, (lo, hi), replace))
         return self
 
-    def set_kinetics(self, kinetics=None, **components) -> "HexLattice":
-        """Attach kinetics that :meth:`build` copies to the TriReactor."""
-        if kinetics is None:
-            kinetics = Kinetics(**components)
-        elif components:
-            raise ValueError("pass a Kinetics object or component arrays, not both")
-        if not isinstance(kinetics, Kinetics):
-            raise TypeError("kinetics must be a Kinetics object")
+    def set_kinetics(self, kinetics) -> "HexLattice":
+        """Attach kinetics (a :class:`garnet.Kinetics`) that :meth:`build`
+        copies to the TriReactor."""
+        kinetics = _kinetics_argument(kinetics)
+        if self._sites:
+            # check the group count now rather than at build()
+            checked_kinetics(kinetics, next(iter(self._sites.values())).n_groups)
         self._kinetics = kinetics
+        return self
+
+    def configure_thermal(self, thermal_materials, *, total_power, feedback=None,
+                          thermal_bc="adiabatic", thermal_mask_bc="adiabatic",
+                          ambient_temperature=300.0, warm_start=True,
+                          eigen_kwargs=None) -> "HexLattice":
+        """Thermal set-up that :meth:`build` passes to every built reactor's
+        :meth:`TriReactor.configure_thermal` (same arguments; give
+        ``thermal_materials`` and ``feedback`` by material name, so they hold
+        for every drum angle). Needed by ``critical_angle(coupled=True)``."""
+        if not isinstance(thermal_materials, Mapping) or (
+                feedback is not None and not isinstance(feedback, Mapping)):
+            raise TypeError("HexLattice.configure_thermal takes thermal_materials (and "
+                            "feedback) as {material name: ...} mappings")
+        self._thermal = dict(thermal_materials=dict(thermal_materials), total_power=total_power,
+                             feedback=None if feedback is None else dict(feedback),
+                             thermal_bc=thermal_bc, thermal_mask_bc=thermal_mask_bc,
+                             ambient_temperature=ambient_temperature, warm_start=warm_start,
+                             eigen_kwargs=None if eigen_kwargs is None else dict(eigen_kwargs))
+        if self._sites:
+            self.build()                      # validate now rather than at the first solve
         return self
 
     def set_boundary(self, spec) -> "HexLattice":
         """Set the boundary condition on the lattice edge (name or albedo)."""
+        _scalar_face_bc(spec, "HexLattice edge")
         self._bc = spec
         return self
 
-    def build(self, samples: int = 8, name="hex-lattice reactor") -> TriReactor:
+    def build(self, *, name="hex-lattice reactor") -> TriReactor:
         """Rasterize once and return a reusable :class:`TriReactor`.
 
         The returned model exposes its grid/maps for inspection and supports
         steady, transient, thermal, and coupled calculations. Control-drum
-        absorber area fractions are computed exactly; ``samples`` is accepted
-        for compatibility and ignored.
+        absorber area fractions are computed exactly.
         """
         if not self._sites:
             raise ValueError("place at least one assembly with set_site()")
@@ -1740,12 +2555,19 @@ class HexLattice:
         groups = uniq[0].n_groups
         if any(m.n_groups != groups for m in uniq):
             raise ValueError("all assemblies must have the same number of groups")
+        if any(m.name == "void" for m in uniq):
+            raise ValueError("the material name 'void' is reserved for the cells "
+                             "outside the lattice (material 0); rename the material")
         void = Material(name="void", diffusion=[1.0] * groups, sigma_a=[0.0] * groups,
                         nu_sigma_f=[0.0] * groups)
         materials = [void] + uniq
 
         site_material = {rc: id_of[id(mat)] for rc, mat in self._sites.items()}
-        raster = rasterize_hex_sites(site_material, self.pitch, self.refine)
+        raster_key = (self.pitch, self.refine, tuple(site_material.items()))
+        if self._cache.get("raster", (None,))[0] != raster_key:
+            self._cache["raster"] = (raster_key, rasterize_hex_sites(site_material, self.pitch,
+                                                                     self.refine))
+        raster = deepcopy(self._cache["raster"][1])
         mix_material = mix_weight = None
         if self._drums:
             specs = []
@@ -1755,7 +2577,10 @@ class HexLattice:
                                   arc_half=dm["arc_half"],
                                   arc_az=math.atan2(y, x) + math.radians(180.0 + dm["angle_deg"]),
                                   absorber_id=id_of[id(dm["absorber"])]))
-            mix_material, mix_weight = _drum_absorber_mix(raster, self.pitch, specs, samples)
+            mix_key = (raster_key, tuple(tuple(spec.values()) for spec in specs))
+            if self._cache.get("mix", (None,))[0] != mix_key:
+                self._cache["mix"] = (mix_key, _drum_absorber_mix(raster, self.pitch, specs))
+            mix_material, mix_weight = (a.copy() for a in self._cache["mix"][1])
         mmap = raster.material_map
         if self._height is None:
             grid = TriGrid(shape=mmap.shape, side=raster.side)
@@ -1799,11 +2624,14 @@ class HexLattice:
         geo = (f"{len(self._sites)} hex sites{drum_note}, pitch {self.pitch:g} cm, "
                f"{6 * self.refine ** 2} triangles/hex, {ntri:,} active cells "
                f"[{dimension}]")
-        return TriReactor(
+        reactor = TriReactor(
             grid, materials, mmap, active=active, bc=bc, mask_bc=self._bc,
             mix_material=mix_material, mix_weight=mix_weight,
             kinetics=self._kinetics, raster=raster, name=name,
             geometry_line=geo)
+        if self._thermal is not None:
+            reactor.configure_thermal(**self._thermal)
+        return reactor
 
     def _material_ids(self):
         """(materials with the void first, {id(material): index})."""
@@ -1844,9 +2672,9 @@ class HexLattice:
         ``refine * 2**levels`` at a fraction of the cells a uniform mesh needs.
         The arc is volume-mixed at its exact area fraction (``absorber=
         "polar"``) or painted by centroid (``"centroid"``). Returns a
-        :class:`garnet.drum_mesh.TriMeshProblem` for
-        :class:`garnet.mesh.UnstructuredDiffusionSolver`; the boundary is
-        vacuum. 2-D only, and the lattice needs at least one drum.
+        :class:`garnet.drum_mesh.TriMeshProblem`; its ``.to_model()`` is the
+        :class:`MeshModel` to solve. The boundary is vacuum. 2-D only, and the
+        lattice needs at least one drum.
         """
         from .drum_mesh import refine_drum_band
         if self._height is not None:
@@ -1862,10 +2690,38 @@ class HexLattice:
                                 band_margin=band_margin, absorber=absorber,
                                 refine=self.refine)
 
-    def run(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
-            tol_k: float = 1e-6, tol_source: float = 1e-5, samples: int = 8,
-            **solve_kw) -> ReactorResult:
-        """Backward-compatible shorthand for ``build(samples).steady(...)``."""
-        return self.build(samples=samples).steady(
-            method=method, device=device, adjoint=adjoint,
-            tol_k=tol_k, tol_source=tol_source, **solve_kw)
+    def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
+               tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
+               **solve_kw) -> ReactorResult:
+        """Shorthand for ``build().steady(...)``: one steady solve of the lattice."""
+        return self.build().steady(method, device, adjoint, tol_k, tol_source,
+                                   solver_kwargs=solver_kwargs, **solve_kw)
+
+    def drum_worth(self, angles, *, drums=None, method="diffusion", device="auto",
+                   tol_k=1e-8, tol_source=1e-7, **solve_kw):
+        """k and worth (pcm, relative to the first angle) with the drums turned
+        together through ``angles`` (deg); ``drums`` limits it to some sites.
+        The drum angles are restored afterwards. Returns
+        :class:`garnet.model.DrumWorth`."""
+        from ._model_analysis import drum_worth
+        return drum_worth(self, angles, drums, method, device, tol_k, tol_source, **solve_kw)
+
+    def critical_angle(self, bracket=(0.0, 180.0), *, target_k=1.0, drums=None,
+                       method="diffusion", device="auto", tol_angle=1e-3, tol_k=None,
+                       tol_source=None, coupled=False, **solve_kw):
+        """Drum angle (deg, all drums together unless ``drums``) at which k
+        equals ``target_k``, by Brent's method within ``bracket`` (to
+        ``tol_angle``). The drum angles are restored afterwards. Returns
+        :class:`garnet.model.CriticalAngle`.
+
+        ``coupled=False``: neutronics k (``steady(method)``, eigen tolerances
+        ``tol_k``/``tol_source``, default 1e-9/1e-8). ``coupled=True``: the
+        k of the self-consistent neutronics/thermal state at each angle
+        (``coupled_steady``, with the set-up of :meth:`configure_thermal`;
+        ``tol_k``/``tol_source`` override its eigen tolerances, further
+        keywords go to :meth:`garnet.coupling.CoupledSolver.solve`), the
+        question :func:`garnet.coupling.criticality_search` answers by secant
+        steps; ``CriticalAngle.coupled`` holds the coupled state found."""
+        from ._model_analysis import critical_angle
+        return critical_angle(self, bracket, target_k, drums, method, device, tol_angle,
+                              tol_k, tol_source, coupled, **solve_kw)

@@ -28,7 +28,7 @@ def test_model_reproduces_low_level_solver_homogeneous():
     # The wrapper must not change the physics: same grid, material and BC give
     # the identical eigenvalue as building the solver by hand.
     size, cells = (90.0, 90.0, 90.0), (30, 30, 30)
-    k_model = Model(size=size, cells=cells).fill(_FUEL).set_boundary("vacuum").run(**TOL).k_eff
+    k_model = Model(size=size, cells=cells).fill(_FUEL).set_boundary("vacuum").steady(**TOL).k_eff
     k_low = DiffusionEigenSolver(Grid(shape=cells, size=size), _FUEL, bc="vacuum",
                                  device="cpu").solve(**TOL).k_eff
     assert k_model == pytest.approx(k_low, rel=0, abs=1e-9)
@@ -40,7 +40,7 @@ def test_model_reproduces_low_level_solver_heterogeneous():
     size, cells = (120.0, 120.0, 20.0), (24, 24, 4)
     model = (Model(size=size, cells=cells).fill(_REFLECTOR)
              .add_box(_FUEL, x=(30, 90), y=(30, 90)).set_boundary("vacuum"))
-    k_model = model.run(**TOL).k_eff
+    k_model = model.steady(**TOL).k_eff
 
     grid = Grid(shape=cells, size=size)
     xc, yc = grid.cell_centers(0), grid.cell_centers(1)
@@ -66,14 +66,14 @@ def test_zero_flux_bare_cube_converges_to_analytic():
     # With the Dirichlet (zero-flux) boundary the bare cube matches the exact
     # analytic k_bare_box, so the wrapper's geometry/BC plumbing is correct.
     size = (90.0, 90.0, 90.0)
-    k = Model(size=size, cells=(32, 32, 32)).fill(_FUEL).set_boundary("zero-flux").run(**TOL).k_eff
+    k = Model(size=size, cells=(32, 32, 32)).fill(_FUEL).set_boundary("zero-flux").steady(**TOL).k_eff
     assert k == pytest.approx(k_bare_box(_FUEL, size), abs=2e-4)
 
 
 def test_neutron_balance_and_material_report_are_consistent():
     model = (Model(size=(120.0, 120.0, 120.0), cells=(24, 24, 24)).fill(_REFLECTOR)
              .add_box(_FUEL, x=(30, 90), y=(30, 90), z=(30, 90)).set_boundary("vacuum"))
-    res = model.run(**TOL)
+    res = model.steady(**TOL)
     # absorbed + leaked account for every produced neutron
     assert res.absorbed_fraction + res.leakage_fraction == pytest.approx(1.0, abs=1e-9)
     assert 0.0 < res.leakage_fraction < 1.0
@@ -84,14 +84,14 @@ def test_neutron_balance_and_material_report_are_consistent():
 
 
 def test_dimensionality_and_flux_shape():
-    r1 = Model(size=(100.0,), cells=(40,)).fill(ONE_GROUP_DEMO).run(**TOL)
+    r1 = Model(size=(100.0,), cells=(40,)).fill(ONE_GROUP_DEMO).steady(**TOL)
     assert r1.flux.shape == (1, 40, 1, 1) and r1.model.ndim == 1
-    r2 = Model(size=(80.0, 80.0), cells=(20, 20)).fill(_FUEL).run(**TOL)
+    r2 = Model(size=(80.0, 80.0), cells=(20, 20)).fill(_FUEL).steady(**TOL)
     assert r2.flux.shape == (2, 20, 20, 1) and r2.model.ndim == 2
 
 
 def test_summary_is_human_readable():
-    res = Model(size=(90.0, 90.0, 90.0), cells=(16, 16, 16)).fill(_FUEL).run(**TOL)
+    res = Model(size=(90.0, 90.0, 90.0), cells=(16, 16, 16)).fill(_FUEL).steady(**TOL)
     text = res.summary()
     assert str(res) == text
     for token in ("k_eff", "reactivity", "pcm", "absorbed", "leaked", "peaking"):
@@ -103,19 +103,19 @@ def test_helpful_errors():
     with pytest.raises(ValueError):
         Model(size=(10.0, 10.0), cells=(4,))          # length mismatch
     with pytest.raises(ValueError):
-        Model(size=(10.0,), cells=(4,)).run()         # empty (no fill)
+        Model(size=(10.0,), cells=(4,)).steady()         # empty (no fill)
     with pytest.raises(ValueError):
         Model(size=(10.0,), cells=(4,)).fill(_FUEL).add_box(_REFLECTOR, y=(0, 5))  # no y axis
     with pytest.raises(ValueError):
         (Model(size=(10.0,), cells=(4,)).fill(ONE_GROUP_DEMO)  # mixed group counts
-         .add_box(_FUEL, x=(0, 5)).run())
+         .add_box(_FUEL, x=(0, 5)).steady())
 
 
 # --- structured adjoint --------------------------------------------------
 def test_adjoint_run_matches_forward_eigenvalue():
     build = lambda: Model(size=(90.0, 90.0, 90.0), cells=(16, 16, 16)).fill(_FUEL).set_boundary("vacuum")
-    fwd = build().run(**TOL)
-    adj = build().run(adjoint=True, **TOL)
+    fwd = build().steady(**TOL)
+    adj = build().steady(adjoint=True, **TOL)
     assert adj.adjoint and not fwd.adjoint
     assert adj.k_eff == pytest.approx(fwd.k_eff, abs=1e-6)
     text = adj.summary()
@@ -145,7 +145,7 @@ def test_meshmodel_reproduces_low_level_solver():
     mesh = _hex_mesh(12, 120.0)
     mm = (MeshModel(mesh).fill(_REFLECTOR)
           .add_box(_FUEL, x=(30, 90), y=(30, 90), z=(30, 90)).set_boundary("vacuum"))
-    k_model = mm.run(**TOL).k_eff
+    k_model = mm.steady(**TOL).k_eff
 
     cm = np.zeros(mesh.n_cells, np.int64)
     c = mesh.centroid
@@ -176,7 +176,7 @@ def test_meshmodel_assign_by_tag_and_balance():
                 tags.append(1 if i < 4 else 2)          # left half tag 1, right half tag 2
     mesh = assemble_mesh_3d(coords, cells, tags)
     mm = MeshModel(mesh).fill(_REFLECTOR).assign(_FUEL, tag=1).set_boundary("vacuum")
-    res = mm.run(**TOL)
+    res = mm.steady(**TOL)
     assert res.absorbed_fraction + res.leakage_fraction == pytest.approx(1.0, abs=1e-9)
     rows = {name: (volf, fisf) for name, volf, _f, fisf in res._material_stats}
     assert rows["fuel"][0] == pytest.approx(0.5, abs=1e-9)       # tag 1 is half the cells
@@ -189,7 +189,7 @@ def test_hexlattice_reproduces_low_level_tri_solver():
     lat.set_site((0, 0), _FUEL)
     for rc in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
         lat.set_site(rc, _REFLECTOR)
-    k_model = lat.run(method="diffusion", **TOL).k_eff
+    k_model = lat.steady(method="diffusion", **TOL).k_eff
 
     # rebuild the same raster/solver by hand: ids 1=fuel, 2=reflector, 0=void
     void = Material(name="void", diffusion=[1.0, 1.0], sigma_a=[0.0, 0.0], nu_sigma_f=[0.0, 0.0])
@@ -206,8 +206,8 @@ def test_hexlattice_sp3_differs_from_diffusion():
     lat = HexLattice(pitch=18.0, refine=3).set_boundary("vacuum").set_site((0, 0), _FUEL)
     for rc in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]:
         lat.set_site(rc, _REFLECTOR)
-    kd = lat.run(method="diffusion", **TOL).k_eff
-    ks = lat.run(method="sp3", **TOL).k_eff
+    kd = lat.steady(method="diffusion", **TOL).k_eff
+    ks = lat.steady(method="sp3", **TOL).k_eff
     assert abs(ks - kd) * 1e5 > 20.0                    # SP3 is a distinct transport solution
 
 
@@ -220,7 +220,7 @@ _KIN = dict(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
 
 def _transient_core():
     return (Model(size=(200.0, 200.0, 200.0), cells=(10, 10, 10))
-            .fill(_FUEL).set_boundary("vacuum").set_kinetics(**_KIN))
+            .fill(_FUEL).set_boundary("vacuum").set_kinetics(Kinetics(**_KIN)))
 
 
 def test_transient_unperturbed_stays_at_equilibrium():
@@ -284,7 +284,7 @@ def test_hexlattice_builds_the_hpmr_core():
         lat.set_site(s, mats[BE_REFLECTOR])
     for s in _DRUM_SITES:
         lat.set_site(s, mats[DRUM_BE])
-    k_api = lat.run(method="diffusion", tol_k=1e-9, tol_source=1e-8).k_eff
+    k_api = lat.steady(method="diffusion", tol_k=1e-9, tol_source=1e-8).k_eff
 
     raster = hpmr_raster(3, 0.0, paint_absorber=False)
     grid = TriGrid(shape=raster.material_map.shape, side=raster.side)
@@ -317,7 +317,7 @@ def test_hexlattice_drum_arc_matches_polar_benchmark():
             lat.set_drum(s, body=m[DRUM_BE], absorber=m[DRUM_ABSORBER],
                          inner_radius=DRUM_ABSORBER_INNER, outer_radius=DRUM_RADIUS,
                          arc_deg=2 * DRUM_ARC_HALF_DEG, angle_deg=angle)
-        return lat.run(tol_k=1e-9, tol_source=1e-8, samples=10).k_eff
+        return lat.steady(tol_k=1e-9, tol_source=1e-8).k_eff
 
     def ref_k(angle):
         p = build_hpmr2d(refine=4, drum_angle_deg=angle, absorber="polar", samples=10)

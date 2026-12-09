@@ -55,13 +55,13 @@ iteration = 0
 # pure function of the temperature it reads, so a read-checkpoint has nothing
 # to restore. The warm-start flux is only an initial GUESS, and it is kept
 # deliberately OUTSIDE the checkpoint. Restoring it to the window start -- as
-# an earlier version did, saving (ctx._state, ctx._k) at the write-checkpoint
+# an earlier version did, saving the warm state at the write-checkpoint
 # -- silently made --warm-start a no-op: the one-window steady scheme writes
 # its checkpoint before the first solve, so every iteration was rolled back to
 # the empty cache and solved cold. Carrying the latest converged flux into the
 # next iteration does not change the fixed point, only how fast each solve
 # reaches it.
-warm = (ctx._state, ctx._k)
+warm = ctx.warm_state()
 
 while participant.is_coupling_ongoing():
     if participant.requires_writing_checkpoint():
@@ -71,9 +71,9 @@ while participant.is_coupling_ongoing():
     t_vertices = participant.read_data(MESH, "Temperature", vertex_ids, dt)
     temperature = scatter(t_vertices, flat_idx, ctx.shape, ctx.ambient_temperature)
 
-    ctx._state, ctx._k = warm
+    ctx.restore_warm_state(warm)
     power, result = neutronics_step(temperature, ctx)
-    warm = (ctx._state, ctx._k)
+    warm = ctx.warm_state()
     iteration += 1
 
     participant.write_data(MESH, "Power", vertex_ids, gather(power, flat_idx))

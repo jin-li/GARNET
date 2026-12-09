@@ -278,9 +278,48 @@ def test_fused_dispatch_uses_correct_directed_weights(monkeypatch):
     assert calls
 
 
+def test_bernal_map_matches_the_paper():
+    """examples.bernal_adf_benchmark.paper_map against what Bernal-Garcia et
+    al. (Ann. Nucl. Energy 97 (2016) 76-85) state independently of each
+    other: section 3.1 (1170 nodes of 20 cm, 10 levels, bottom level material
+    4, top level material 5), Fig. 8 (assembly power errors: the fuel region
+    is 9 x 9 nodes without its four corners, 77 per level), and Figs. 5/6
+    (levels 2-9: material 6 outside the fuel, material 2 on the fuel's outer
+    ring, material-1 columns at the centre and at (2,2), (3,0), (0,3) of 6, 6
+    and 4 levels from the top of level 9; the centre counted on Fig. 5, (2,2)
+    read from the perspective of Fig. 6 only, the least certain entry).
+    Broken on purpose (2026-12-07): the map used until then
+    (provisional_map: fuel at the inner corners, 81 fuel nodes per level)
+    fails the Fig. 8 footprint; a centre column of 7 levels (the reading used
+    until 2026-12-07) or 8, (2,2) of 5 or 7, or axis columns of 3 or 5 fail
+    the column heights."""
+    from examples.bernal_adf_benchmark import paper_map
+    m = paper_map()
+    assert m.shape == (11, 11, 10) and np.count_nonzero(m) == 1170
+    assert np.all(m[:, :, 0][m[:, :, 0] > 0] == 4) and np.all(m[:, :, 9][m[:, :, 9] > 0] == 5)
+    a = np.abs(np.arange(11) - 5)[:, None] * np.ones(11, dtype=int)[None, :]
+    b = a.T
+    for z in range(1, 9):
+        level = m[:, :, z]
+        fuel = np.isin(level, (1, 2, 3))
+        expected = (np.maximum(a, b) <= 4) & ~((a == 4) & (b == 4))
+        assert np.array_equal(fuel, expected), z                     # Fig. 8 footprint, 77 nodes
+        assert np.all(level[(np.maximum(a, b) == 5) & (level > 0)] == 6)
+        assert np.all(level[(a == 4) & (b == 4)] == 6)
+        assert np.all(level[(np.maximum(a, b) == 4) & ~((a == 4) & (b == 4))] == 2)
+    heights = {(0, 0): 6, (2, 2): 6, (3, 0): 4, (0, 3): 4}
+    for x in range(11):
+        for y in range(11):
+            col = m[x, y, 1:9]
+            rod = int(np.count_nonzero(col == 1))
+            assert rod == heights.get((abs(x - 5), abs(y - 5)), 0), (x, y, rod)
+            if rod:                                                   # rods hang from the top
+                assert np.all(col[8 - rod:] == 1) and not np.any(col[:8 - rod] == 1)
+
+
 def test_bernal_case_setup_and_base_solve():
-    from examples.bernal_adf_benchmark import make_problem, provisional_map, run
-    base = provisional_map()
+    from examples.bernal_adf_benchmark import make_problem, paper_map, run
+    base = paper_map()
     assert np.count_nonzero(base) == 1170
     solver, mmap = make_problem(base, 2, True)
     assert np.all(solver.ops[0].wx[::2] == solver.ops[0]._high_weights[0][::2])
@@ -456,8 +495,8 @@ def test_gpu_two_group_adf_solve_matches_cpu(cuda):
 
 
 def test_gpu_bernal_base_case_matches_cpu(cuda):
-    from examples.bernal_adf_benchmark import provisional_map, run
-    base = provisional_map()
+    from examples.bernal_adf_benchmark import paper_map, run
+    base = paper_map()
     cpu, gpu = run(base, 1, True), run(base, 1, True, device='gpu')
     assert gpu['k_eff'] == pytest.approx(cpu['k_eff'], abs=1e-8)
     np.testing.assert_allclose(gpu['normalized_assembly_fission_production'],

@@ -52,3 +52,9 @@ markers = [
     "legacy: preserved low-level tests collected with --run-legacy",
 ]
 addopts = "-m 'not slow'"
+# A deprecated spelling (garnet.model._deprecated: "X is deprecated; use Y")
+# fails the suite: tests, examples and docs use the canonical API; the old
+# spellings are checked on purpose with pytest.warns.
+filterwarnings = [
+    "error:.* is deprecated; use :DeprecationWarning",
+]

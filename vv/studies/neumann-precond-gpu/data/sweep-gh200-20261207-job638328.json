@@ -1,0 +1,1643 @@
+{
+ "script": "benchmark-results/neumann-precond-gpu/run_sweep.py",
+ "argv": [
+  "--device",
+  "gpu",
+  "--preset",
+  "gpu",
+  "--repeats",
+  "3",
+  "--output",
+  "/data/user/poncet_m/GARNET/results/neumann-precond-gpu/sweep-gh200-20261207T094655.json"
+ ],
+ "provenance": {
+  "python": "3.13.7",
+  "machine": "aarch64",
+  "node": "gpu002",
+  "numpy": "2.3.2",
+  "started": "2026-12-07T09:48:25+0100",
+  "omp_num_threads": "1",
+  "slurm_job_id": "638328",
+  "stage_provenance": [
+   "staged: 2026-12-07T09:47:59+01:00 by poncet_m on login002",
+   "source: /data/user/poncet_m/GARNET",
+   "stage: /data/scratch/shared/poncet_m/garnet-stage-neumann-precond-gpu/repo",
+   "HEAD: 07391bf0dba291721d7a194ca5329ff5f52bd9cf",
+   "commit: 07391bf0dba291721d7a194ca5329ff5f52bd9cf 2026-12-07 09:40:26 +0100 V&V basis: rerun records, rebuilt reports, benchmark index (review queue)",
+   ""
+  ]
+ },
+ "device": {
+  "device": "cuda (cupy): NVIDIA GH200 120GB",
+  "cupy": "13.6.0",
+  "cuda_driver": 13020,
+  "cuda_runtime": 12090,
+  "device_memory_total": 102005473280
+ },
+ "tolerances": {
+  "eigen": {
+   "tol_k": 1e-08,
+   "tol_source": 1e-07
+  },
+  "eigen_reference": {
+   "tol_k": 1e-09,
+   "tol_source": 1e-08
+  },
+  "cold_rtol": 1e-10,
+  "k_agree": 2e-08
+ },
+ "repeats": 3,
+ "degrees": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "rows": [
+  {
+   "section": "cold",
+   "case": "cube-n32",
+   "cells": 32768,
+   "groups": 1,
+   "label": "jacobi",
+   "degree": null,
+   "rtol": 1e-10,
+   "iterations": 50,
+   "applies": 50,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 6.016575045447119e-11,
+   "t": 0.01016252301633358,
+   "t_all": [
+    0.01060884678736329,
+    0.01047861110419035,
+    0.01016252301633358
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n32",
+   "cells": 32768,
+   "groups": 1,
+   "label": "neumann-d0",
+   "degree": 0,
+   "rtol": 1e-10,
+   "iterations": 50,
+   "applies": 50,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 6.016575045447119e-11,
+   "t": 0.010050397831946611,
+   "t_all": [
+    0.010373685043305159,
+    0.010386132635176182,
+    0.010050397831946611
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n32",
+   "cells": 32768,
+   "groups": 1,
+   "label": "neumann-d1",
+   "degree": 1,
+   "rtol": 1e-10,
+   "iterations": 27,
+   "applies": 54,
+   "rel_diff_vs_jacobi": 2.7180651387036133e-11,
+   "rel_residual": 4.8942670665339874e-11,
+   "t": 0.010122907813638449,
+   "t_all": [
+    0.011081473901867867,
+    0.010122907813638449,
+    0.010370132979005575
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n32",
+   "cells": 32768,
+   "groups": 1,
+   "label": "neumann-d2",
+   "degree": 2,
+   "rtol": 1e-10,
+   "iterations": 26,
+   "applies": 78,
+   "rel_diff_vs_jacobi": 3.6114113212483585e-11,
+   "rel_residual": 3.50468461836894e-11,
+   "t": 0.010701356921344995,
+   "t_all": [
+    0.011450809426605701,
+    0.011053988244384527,
+    0.010701356921344995
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n32",
+   "cells": 32768,
+   "groups": 1,
+   "label": "neumann-d3",
+   "degree": 3,
+   "rtol": 1e-10,
+   "iterations": 19,
+   "applies": 76,
+   "rel_diff_vs_jacobi": 4.83858121388158e-11,
+   "rel_residual": 4.656173593867123e-11,
+   "t": 0.009316944982856512,
+   "t_all": [
+    0.009822594933211803,
+    0.009380463045090437,
+    0.009316944982856512
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n96",
+   "cells": 884736,
+   "groups": 1,
+   "label": "jacobi",
+   "degree": null,
+   "rtol": 1e-10,
+   "iterations": 157,
+   "applies": 157,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 8.563610011329182e-11,
+   "t": 0.03551815915852785,
+   "t_all": [
+    0.03551815915852785,
+    0.036943850107491016,
+    0.03552583931013942
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n96",
+   "cells": 884736,
+   "groups": 1,
+   "label": "neumann-d0",
+   "degree": 0,
+   "rtol": 1e-10,
+   "iterations": 157,
+   "applies": 157,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 8.563610011329182e-11,
+   "t": 0.035370034631341696,
+   "t_all": [
+    0.03654408361762762,
+    0.03617254178971052,
+    0.035370034631341696
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n96",
+   "cells": 884736,
+   "groups": 1,
+   "label": "neumann-d1",
+   "degree": 1,
+   "rtol": 1e-10,
+   "iterations": 81,
+   "applies": 162,
+   "rel_diff_vs_jacobi": 1.8029663857545716e-11,
+   "rel_residual": 8.391930541168637e-11,
+   "t": 0.03082435904070735,
+   "t_all": [
+    0.03151154099032283,
+    0.03082435904070735,
+    0.031210429966449738
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n96",
+   "cells": 884736,
+   "groups": 1,
+   "label": "neumann-d2",
+   "degree": 2,
+   "rtol": 1e-10,
+   "iterations": 86,
+   "applies": 258,
+   "rel_diff_vs_jacobi": 2.0065119767145205e-11,
+   "rel_residual": 7.5204083483097e-11,
+   "t": 0.03458509501069784,
+   "t_all": [
+    0.03648741403594613,
+    0.03458509501069784,
+    0.03487603086978197
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n96",
+   "cells": 884736,
+   "groups": 1,
+   "label": "neumann-d3",
+   "degree": 3,
+   "rtol": 1e-10,
+   "iterations": 57,
+   "applies": 228,
+   "rel_diff_vs_jacobi": 5.009108535211937e-11,
+   "rel_residual": 8.792779477247689e-11,
+   "t": 0.02700417023152113,
+   "t_all": [
+    0.027804437093436718,
+    0.02810110105201602,
+    0.02700417023152113
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n192",
+   "cells": 7077888,
+   "groups": 1,
+   "label": "jacobi",
+   "degree": null,
+   "rtol": 1e-10,
+   "iterations": 320,
+   "applies": 320,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 9.42607031167753e-11,
+   "t": 0.1762587958946824,
+   "t_all": [
+    0.1762587958946824,
+    0.17669724905863404,
+    0.1768327970057726
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n192",
+   "cells": 7077888,
+   "groups": 1,
+   "label": "neumann-d0",
+   "degree": 0,
+   "rtol": 1e-10,
+   "iterations": 320,
+   "applies": 320,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 9.42607031167753e-11,
+   "t": 0.17635354632511735,
+   "t_all": [
+    0.1763658979907632,
+    0.17635354632511735,
+    0.1770762470550835
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n192",
+   "cells": 7077888,
+   "groups": 1,
+   "label": "neumann-d1",
+   "degree": 1,
+   "rtol": 1e-10,
+   "iterations": 163,
+   "applies": 326,
+   "rel_diff_vs_jacobi": 1.4504691431352155e-11,
+   "rel_residual": 9.636972254833913e-11,
+   "t": 0.17257466726005077,
+   "t_all": [
+    0.1728122285567224,
+    0.17257466726005077,
+    0.17439990025013685
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n192",
+   "cells": 7077888,
+   "groups": 1,
+   "label": "neumann-d2",
+   "degree": 2,
+   "rtol": 1e-10,
+   "iterations": 178,
+   "applies": 534,
+   "rel_diff_vs_jacobi": 1.2757116134426301e-11,
+   "rel_residual": 9.628159081846066e-11,
+   "t": 0.22090635308995843,
+   "t_all": [
+    0.2211986011825502,
+    0.22202552342787385,
+    0.22090635308995843
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n192",
+   "cells": 7077888,
+   "groups": 1,
+   "label": "neumann-d3",
+   "degree": 3,
+   "rtol": 1e-10,
+   "iterations": 115,
+   "applies": 460,
+   "rel_diff_vs_jacobi": 3.0538145880630427e-11,
+   "rel_residual": 9.92484880299324e-11,
+   "t": 0.18378538684919477,
+   "t_all": [
+    0.18544908799231052,
+    0.18378538684919477,
+    0.1847452661022544
+   ],
+   "converged": true
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r2",
+   "cells": 43928,
+   "active_cells": 36632,
+   "groups": 2,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0290584506745768,
+   "k_ref": 1.0290584300993255,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.002057525128051907,
+   "k_agrees": false,
+   "flux_max_rel_diff": 2.0161422720763343e-06,
+   "outers": 53,
+   "inners": 402,
+   "applies": 402,
+   "t": 0.2620744458399713,
+   "t_all": [
+    0.2645323979668319,
+    0.26406527403742075,
+    0.2620744458399713
+   ],
+   "t_wall_all": [
+    0.26456442987546325,
+    0.2640967941842973,
+    0.2621070211753249
+   ],
+   "pool_bytes": 2300788736,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 2.845067457690753,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0290584300993255,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 61,
+    "inners": 461,
+    "applies": 461,
+    "t": 0.3068514713086188
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r2",
+   "cells": 43928,
+   "active_cells": 36632,
+   "groups": 2,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0290584270545617,
+   "k_ref": 1.0290584300993255,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.00030447637744401845,
+   "k_agrees": true,
+   "flux_max_rel_diff": 9.736639891757204e-07,
+   "outers": 51,
+   "inners": 255,
+   "applies": 510,
+   "t": 0.23409442882984877,
+   "t_all": [
+    0.23409442882984877,
+    0.23944357177242637,
+    0.23601681180298328
+   ],
+   "t_wall_all": [
+    0.23412918066605926,
+    0.2394752176478505,
+    0.23604762693867087
+   ],
+   "pool_bytes": 2300788736,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 2.842705456185257,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0290584278583577,
+    "dk_pcm": -0.00022409678557266943,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 57,
+    "inners": 285,
+    "applies": 570,
+    "t": 0.26707598101347685
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r2",
+   "cells": 43928,
+   "active_cells": 36632,
+   "groups": 2,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.029058438592839,
+   "k_ref": 1.0290584300993255,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0008493513448115664,
+   "k_agrees": true,
+   "flux_max_rel_diff": 5.528436257698745e-06,
+   "outers": 53,
+   "inners": 230,
+   "applies": 690,
+   "t": 0.25327742379158735,
+   "t_all": [
+    0.25327742379158735,
+    0.2559418361634016,
+    0.25474272994324565
+   ],
+   "t_wall_all": [
+    0.25330686336383224,
+    0.2559754657559097,
+    0.2547740573063493
+   ],
+   "pool_bytes": 2300788736,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 2.8438592839075127,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.029058429084746,
+    "dk_pcm": -0.00010145795314997486,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 60,
+    "inners": 263,
+    "applies": 789,
+    "t": 0.2846284261904657
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r2",
+   "cells": 43928,
+   "active_cells": 36632,
+   "groups": 2,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0290584470492439,
+   "k_ref": 1.0290584300993255,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0016949918357767046,
+   "k_agrees": true,
+   "flux_max_rel_diff": 2.6913861125876996e-06,
+   "outers": 57,
+   "inners": 199,
+   "applies": 796,
+   "t": 0.24954913603141904,
+   "t_all": [
+    0.24954913603141904,
+    0.2515479000285268,
+    0.25361920706927776
+   ],
+   "t_wall_all": [
+    0.24958087923005223,
+    0.25157932424917817,
+    0.2536501497961581
+   ],
+   "pool_bytes": 2300788736,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 2.844704924398478,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0290584282543964,
+    "dk_pcm": -0.00018449290983824085,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 65,
+    "inners": 228,
+    "applies": 912,
+    "t": 0.28071300592273474
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r4",
+   "cells": 351424,
+   "active_cells": 293056,
+   "groups": 2,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0286616172556158,
+   "k_ref": 1.0286616219469955,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.00046913797291381343,
+   "k_agrees": true,
+   "flux_max_rel_diff": 4.107960226344575e-06,
+   "outers": 53,
+   "inners": 830,
+   "applies": 830,
+   "t": 0.36335670575499535,
+   "t_all": [
+    0.36335670575499535,
+    0.3781966120004654,
+    0.36831027502194047
+   ],
+   "t_wall_all": [
+    0.36338694486767054,
+    0.3782351389527321,
+    0.36833923403173685
+   ],
+   "pool_bytes": 208441344,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -36.838274438411034,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0286616219469955,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 66,
+    "inners": 1039,
+    "applies": 1039,
+    "t": 0.47659325087442994
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r4",
+   "cells": 351424,
+   "active_cells": 293056,
+   "groups": 2,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0286616114735758,
+   "k_ref": 1.0286616219469955,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0010473419687073715,
+   "k_agrees": true,
+   "flux_max_rel_diff": 4.435048477167765e-06,
+   "outers": 55,
+   "inners": 483,
+   "applies": 966,
+   "t": 0.33581846999004483,
+   "t_all": [
+    0.3381377700716257,
+    0.3365687862969935,
+    0.33581846999004483
+   ],
+   "t_wall_all": [
+    0.338173960801214,
+    0.33660305803641677,
+    0.33584611723199487
+   ],
+   "pool_bytes": 236555264,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -36.83885264240683,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0286616198305203,
+    "dk_pcm": -0.00021164752173064016,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 65,
+    "inners": 571,
+    "applies": 1142,
+    "t": 0.39733618404716253
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r4",
+   "cells": 351424,
+   "active_cells": 293056,
+   "groups": 2,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0286616035998966,
+   "k_ref": 1.0286616219469955,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0018347098951210228,
+   "k_agrees": true,
+   "flux_max_rel_diff": 4.088803280688521e-06,
+   "outers": 53,
+   "inners": 472,
+   "applies": 1416,
+   "t": 0.33436317928135395,
+   "t_all": [
+    0.33436317928135395,
+    0.3355392129160464,
+    0.33934820303693414
+   ],
+   "t_wall_all": [
+    0.3344055777415633,
+    0.3355666999705136,
+    0.3393775140866637
+   ],
+   "pool_bytes": 219686912,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -36.83964001033324,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.028661619113882,
+    "dk_pcm": -0.0002833113521560904,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 62,
+    "inners": 552,
+    "applies": 1656,
+    "t": 0.4011298790574074
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r4",
+   "cells": 351424,
+   "active_cells": 293056,
+   "groups": 2,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0286616465609377,
+   "k_ref": 1.0286616219469955,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0024613942217754925,
+   "k_agrees": false,
+   "flux_max_rel_diff": 2.8869207355946897e-06,
+   "outers": 51,
+   "inners": 329,
+   "applies": 1316,
+   "t": 0.2918935506604612,
+   "t_all": [
+    0.2918935506604612,
+    0.29501107102259994,
+    0.2941585476510227
+   ],
+   "t_wall_all": [
+    0.29192746989428997,
+    0.29504108615219593,
+    0.29418859584257007
+   ],
+   "pool_bytes": 225309696,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -36.835343906216345,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0286616236412987,
+    "dk_pcm": 0.00016943031422300692,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 59,
+    "inners": 377,
+    "applies": 1508,
+    "t": 0.3420581487007439
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r8",
+   "cells": 2811392,
+   "active_cells": 2344448,
+   "groups": 2,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0288947374055268,
+   "k_ref": 1.0288947182837778,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0019121749073036653,
+   "k_agrees": true,
+   "flux_max_rel_diff": 5.5206163565700995e-06,
+   "outers": 57,
+   "inners": 1928,
+   "applies": 1928,
+   "t": 0.7756902319379151,
+   "t_all": [
+    0.7927476493641734,
+    0.7756902319379151,
+    0.7845617760904133
+   ],
+   "t_wall_all": [
+    0.7927760011516511,
+    0.775726807769388,
+    0.7845905749127269
+   ],
+   "pool_bytes": 1848537600,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -13.526259447305122,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0288947182837778,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 65,
+    "inners": 2206,
+    "applies": 2206,
+    "t": 0.9040718507021666
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r8",
+   "cells": 2811392,
+   "active_cells": 2344448,
+   "groups": 2,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0288947191986326,
+   "k_ref": 1.0288947182837778,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 9.148548585358185e-05,
+   "k_agrees": true,
+   "flux_max_rel_diff": 6.499731780978381e-06,
+   "outers": 52,
+   "inners": 898,
+   "applies": 1796,
+   "t": 0.5827555991709232,
+   "t_all": [
+    0.5833674008026719,
+    0.5932810949161649,
+    0.5827555991709232
+   ],
+   "t_wall_all": [
+    0.5834008078090847,
+    0.5933072711341083,
+    0.5827877903357148
+   ],
+   "pool_bytes": 1893519872,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -13.528080136726572,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0288947202291006,
+    "dk_pcm": 0.00019453227917409777,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 63,
+    "inners": 1104,
+    "applies": 2208,
+    "t": 0.6975863720290363
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r8",
+   "cells": 2811392,
+   "active_cells": 2344448,
+   "groups": 2,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0288947142792857,
+   "k_ref": 1.0288947182837778,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.00040044920712745125,
+   "k_agrees": true,
+   "flux_max_rel_diff": 5.666916339971965e-06,
+   "outers": 49,
+   "inners": 975,
+   "applies": 2925,
+   "t": 0.6801344491541386,
+   "t_all": [
+    0.6801344491541386,
+    0.7258540219627321,
+    0.7087985938414931
+   ],
+   "t_wall_all": [
+    0.680173103697598,
+    0.725888998247683,
+    0.7088281940668821
+   ],
+   "pool_bytes": 1758573056,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -13.528572071419553,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.02889471400864,
+    "dk_pcm": -0.00042751377993255346,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 57,
+    "inners": 1135,
+    "applies": 3405,
+    "t": 0.8085083207115531
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r8",
+   "cells": 2811392,
+   "active_cells": 2344448,
+   "groups": 2,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0288947350082347,
+   "k_ref": 1.0288947182837778,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0016724456930461429,
+   "k_agrees": true,
+   "flux_max_rel_diff": 4.257612442856265e-06,
+   "outers": 51,
+   "inners": 655,
+   "applies": 2620,
+   "t": 0.6029446739703417,
+   "t_all": [
+    0.6032589222304523,
+    0.6029446739703417,
+    0.6239395197480917
+   ],
+   "t_wall_all": [
+    0.6032978012226522,
+    0.6029732809402049,
+    0.6239676801487803
+   ],
+   "pool_bytes": 1893519872,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -13.52649917651938,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0288947183071022,
+    "dk_pcm": 2.332445347974499e-06,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 59,
+    "inners": 751,
+    "applies": 3004,
+    "t": 0.6962096090428531
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r12",
+   "cells": 9488448,
+   "active_cells": 7912512,
+   "groups": 2,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0289853538049771,
+   "k_ref": 1.028985363751358,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0009946380830072599,
+   "k_agrees": true,
+   "flux_max_rel_diff": 5.352578941934969e-06,
+   "outers": 55,
+   "inners": 2903,
+   "applies": 2903,
+   "t": 2.6561437980271876,
+   "t_all": [
+    2.65734997484833,
+    2.6561437980271876,
+    2.663245470263064
+   ],
+   "t_wall_all": [
+    2.6574443080462515,
+    2.6562330443412066,
+    2.6633435478433967
+   ],
+   "pool_bytes": 6240291840,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -4.464619502275724,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.028985363751358,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 64,
+    "inners": 3374,
+    "applies": 3374,
+    "t": 3.1395948748104274
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r12",
+   "cells": 9488448,
+   "active_cells": 7912512,
+   "groups": 2,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0289853397750672,
+   "k_ref": 1.028985363751358,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.002397629073058738,
+   "k_agrees": false,
+   "flux_max_rel_diff": 3.128817343412762e-06,
+   "outers": 51,
+   "inners": 1361,
+   "applies": 2722,
+   "t": 2.0060712941922247,
+   "t_all": [
+    2.0171041912399232,
+    2.0060712941922247,
+    2.0241163289174438
+   ],
+   "t_wall_all": [
+    2.017199740745127,
+    2.00616741925478,
+    2.024210661649704
+   ],
+   "pool_bytes": 6240291840,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -4.4660224932657755,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.028985367601519,
+    "dk_pcm": 0.0003850161078844394,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 61,
+    "inners": 1638,
+    "applies": 3276,
+    "t": 2.4356663627550006
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r12",
+   "cells": 9488448,
+   "active_cells": 7912512,
+   "groups": 2,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.0289853631037884,
+   "k_ref": 1.028985363751358,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -6.475695535357318e-05,
+   "k_agrees": true,
+   "flux_max_rel_diff": 3.1554348251583946e-06,
+   "outers": 49,
+   "inners": 1514,
+   "applies": 4542,
+   "t": 2.5652512502856553,
+   "t_all": [
+    2.5715691009536386,
+    2.5795408939011395,
+    2.5652512502856553
+   ],
+   "t_wall_all": [
+    2.5716636586003006,
+    2.5796343642286956,
+    2.565346511080861
+   ],
+   "pool_bytes": 6392107008,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -4.46368962114807,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0289853665959956,
+    "dk_pcm": 0.0002844637636556513,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 59,
+    "inners": 1825,
+    "applies": 5475,
+    "t": 3.1094064451754093
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r12",
+   "cells": 9488448,
+   "active_cells": 7912512,
+   "groups": 2,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.028985370830573,
+   "k_ref": 1.028985363751358,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0007079214991989602,
+   "k_agrees": true,
+   "flux_max_rel_diff": 4.613268294825761e-06,
+   "outers": 51,
+   "inners": 995,
+   "applies": 3980,
+   "t": 2.2049552416428924,
+   "t_all": [
+    2.2049552416428924,
+    2.221280736848712,
+    2.2171100303530693
+   ],
+   "t_wall_all": [
+    2.205044296104461,
+    2.2213699189014733,
+    2.217204011976719
+   ],
+   "pool_bytes": 6088476672,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": -4.462916942693518,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0289853636416546,
+    "dk_pcm": -1.0970335750926097e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 60,
+    "inners": 1168,
+    "applies": 4672,
+    "t": 2.6037636883556843
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r4z50",
+   "cells": 562500,
+   "active_cells": 264000,
+   "groups": 11,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1184069130846652,
+   "k_ref": 1.1184069159001435,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0002815478294948548,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.5106288364942948e-07,
+   "outers": 304,
+   "inners": 46114,
+   "applies": 46114,
+   "t": 13.303003340028226,
+   "t_all": [
+    13.303003340028226,
+    14.30276742298156,
+    15.279006518889219
+   ],
+   "t_wall_all": [
+    13.303028106689453,
+    14.302801277954131,
+    15.279032662976533
+   ],
+   "pool_bytes": 2183958528,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1184069159001435,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 337,
+    "inners": 49460,
+    "applies": 49460,
+    "t": 16.737249944824725
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r4z50",
+   "cells": 562500,
+   "active_cells": 264000,
+   "groups": 11,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1184069130762033,
+   "k_ref": 1.1184069159001435,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0002823940192797636,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.5613204141497102e-07,
+   "outers": 304,
+   "inners": 24509,
+   "applies": 49018,
+   "t": 8.72752509592101,
+   "t_all": [
+    9.777700605336577,
+    8.72752509592101,
+    10.075506300665438
+   ],
+   "t_wall_all": [
+    9.777735100127757,
+    8.727562503423542,
+    10.075531772803515
+   ],
+   "pool_bytes": 2530469888,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1184069158897154,
+    "dk_pcm": -1.042810282569917e-06,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 337,
+    "inners": 26284,
+    "applies": 52568,
+    "t": 12.396269957069308
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r4z50",
+   "cells": 562500,
+   "active_cells": 264000,
+   "groups": 11,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1184069130748138,
+   "k_ref": 1.1184069159001435,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0002825329747935257,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.5441796158056296e-07,
+   "outers": 308,
+   "inners": 26736,
+   "applies": 80208,
+   "t": 10.466587781906128,
+   "t_all": [
+    11.422862499020994,
+    11.604212855920196,
+    10.466587781906128
+   ],
+   "t_wall_all": [
+    11.422897793818265,
+    11.604237240273505,
+    10.466612836811692
+   ],
+   "pool_bytes": 2530469888,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1184069158688728,
+    "dk_pcm": -3.1270763756197084e-06,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 341,
+    "inners": 28719,
+    "applies": 86157,
+    "t": 14.427343544084579
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r4z50",
+   "cells": 562500,
+   "active_cells": 264000,
+   "groups": 11,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1184069128241372,
+   "k_ref": 1.1184069159001435,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0003076006338531556,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.6216048004299416e-07,
+   "outers": 300,
+   "inners": 17584,
+   "applies": 70336,
+   "t": 7.758407928049564,
+   "t_all": [
+    8.00136900274083,
+    8.006359624210745,
+    7.758407928049564
+   ],
+   "t_wall_all": [
+    8.00140644190833,
+    8.00638816691935,
+    7.75843253498897
+   ],
+   "pool_bytes": 2530469888,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1184069158815684,
+    "dk_pcm": -1.8575141425003494e-06,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 334,
+    "inners": 18915,
+    "applies": 75660,
+    "t": 10.235209412872791
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r8z100",
+   "cells": 4321800,
+   "active_cells": 2112000,
+   "groups": 11,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1185919546845156,
+   "k_ref": 1.1185920779221092,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.012323759368548792,
+   "k_agrees": false,
+   "flux_max_rel_diff": 4.396569898094336e-06,
+   "outers": 217,
+   "inners": 71519,
+   "applies": 71519,
+   "t": 30.308627643156797,
+   "t_all": [
+    30.308627643156797,
+    31.95079935900867,
+    31.813639343716204
+   ],
+   "t_wall_all": [
+    30.30880261398852,
+    31.950975704938173,
+    31.813821482937783
+   ],
+   "pool_bytes": 16811743232,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1185920779221092,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 265,
+    "inners": 87718,
+    "applies": 87718,
+    "t": 38.61160204792395
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r8z100",
+   "cells": 4321800,
+   "active_cells": 2112000,
+   "groups": 11,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1185920868734271,
+   "k_ref": 1.1185920779221092,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0008951317909122736,
+   "k_agrees": true,
+   "flux_max_rel_diff": 3.367040123626538e-07,
+   "outers": 306,
+   "inners": 49096,
+   "applies": 98192,
+   "t": 30.23048454336822,
+   "t_all": [
+    30.23048454336822,
+    30.33735620882362,
+    30.311013001948595
+   ],
+   "t_wall_all": [
+    30.230652378872037,
+    30.33753044391051,
+    30.311191620770842
+   ],
+   "pool_bytes": 17537810432,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1185920894999506,
+    "dk_pcm": 0.0011577841352305995,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 339,
+    "inners": 52731,
+    "applies": 105462,
+    "t": 32.41251866193488
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r8z100",
+   "cells": 4321800,
+   "active_cells": 2112000,
+   "groups": 11,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.1185920868221562,
+   "k_ref": 1.1185920779221092,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0008900046921667126,
+   "k_agrees": true,
+   "flux_max_rel_diff": 3.349014842603346e-07,
+   "outers": 306,
+   "inners": 56009,
+   "applies": 168027,
+   "t": 41.80438599176705,
+   "t_all": [
+    41.80438599176705,
+    42.36566486209631,
+    42.1151218181476
+   ],
+   "t_wall_all": [
+    41.80455555487424,
+    42.365849785041064,
+    42.115303796716034
+   ],
+   "pool_bytes": 17918129152,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.118592089497552,
+    "dk_pcm": 0.0011575442826483595,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 340,
+    "inners": 60468,
+    "applies": 181404,
+    "t": 45.43247496988624
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r8z100",
+   "cells": 4321800,
+   "active_cells": 2112000,
+   "groups": 11,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cuda (cupy): NVIDIA GH200 120GB",
+   "converged": true,
+   "k_eff": 1.118591947881438,
+   "k_ref": 1.1185920779221092,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.01300406713422575,
+   "k_agrees": false,
+   "flux_max_rel_diff": 4.624746302608709e-06,
+   "outers": 216,
+   "inners": 25712,
+   "applies": 102848,
+   "t": 24.02293992228806,
+   "t_all": [
+    24.057129371911287,
+    24.02293992228806,
+    24.077708705794066
+   ],
+   "t_wall_all": [
+    24.057310039177537,
+    24.023128300905228,
+    24.07789404504001
+   ],
+   "pool_bytes": 19059085312,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1185920773119873,
+    "dk_pcm": -6.1012195295973015e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 264,
+    "inners": 31597,
+    "applies": 126388,
+    "t": 29.499483101069927
+   }
+  }
+ ],
+ "references": [
+  {
+   "case": "iaea3d-r2",
+   "k": 1.0290584300993255,
+   "outers": 61,
+   "inners": 461,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 0.3607425014488399
+  },
+  {
+   "case": "iaea3d-r4",
+   "k": 1.0286616219469955,
+   "outers": 66,
+   "inners": 1039,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 0.47191935405135155
+  },
+  {
+   "case": "iaea3d-r8",
+   "k": 1.0288947182837778,
+   "outers": 65,
+   "inners": 2206,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 1.056041776202619
+  },
+  {
+   "case": "iaea3d-r12",
+   "k": 1.028985363751358,
+   "outers": 64,
+   "inners": 3374,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 3.100506740156561
+  },
+  {
+   "case": "hpmr3d-r4z50",
+   "k": 1.1184069159001435,
+   "outers": 337,
+   "inners": 49460,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 15.179089020937681
+  },
+  {
+   "case": "hpmr3d-r8z100",
+   "k": 1.1185920779221092,
+   "outers": 265,
+   "inners": 87718,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 37.02367369318381
+  }
+ ],
+ "elapsed_seconds": 848.2887151520699
+}

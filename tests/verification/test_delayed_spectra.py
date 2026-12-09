@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from garnet import Grid, Kinetics, Material, Model, TransientSolver
+from garnet import TimeControl
 
 
 @pytest.mark.parametrize("step_solver", ["fixed-point", "monolithic"])
@@ -62,7 +63,7 @@ def test_delayed_spectra_match_full_neutron_precursor_system(
     result = core.transient(
         at=lambda time: ([base if time == 0 else perturbed], None),
         device="cpu", t_end=steps * width, dt=width, initial_steady=steady,
-        step_solver=step_solver, time_scheme=time_scheme, tol_step=1e-11,
+        step_solver=step_solver, time=TimeControl(scheme=time_scheme), tol_step=1e-11,
         multigroup_kwargs={"rtol": 1e-12})
     np.testing.assert_allclose(result.power, reference_power, rtol=2e-9, atol=1e-11)
     np.testing.assert_allclose(result.flux_numpy.reshape(2), history[-1][:2],

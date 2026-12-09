@@ -5,6 +5,15 @@ the production solvers are unchanged. The accompanying
 [inventory](qa/moc-feasibility-2026-10-26.json) records source hashes and CPU
 allocation probes. No GPU timing or MOC solution was generated in this study.
 
+Follow-on work: the
+[planar S_N / axial diffusion milestones](sn_2d1d_implementation_plan.md) turned
+the S_N-first recommendation into implementation steps, and the
+[benchmark shortlist](sn_2d1d_benchmarks.md) lists supplied multigroup data.
+The [CPU prototype](sn_2d1d_prototype.md) (October 2026) was followed by the
+CMFD-accelerated, GPU-capable [2D/1D solver](sn_2d1d_solver.md) (November
+2026), and by a measured [MOC assessment](sn_2d1d_moc_assessment.md) for the
+planar engine.
+
 ## Recommendation
 
 **A 2D/1D transport option makes sense for GARNET's extruded reactor models.

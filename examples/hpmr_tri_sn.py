@@ -32,9 +32,8 @@ import time
 
 import numpy as np
 
+from garnet import SN
 from garnet.benchmarks import build_hpmr2d
-from garnet.tri import TriDiffusionEigenSolver, TriSP3EigenSolver
-from garnet.tri_sn import TriSNTransportSolver
 
 refines = [int(a) for a in sys.argv[1:]] or [4, 6, 8]
 
@@ -46,16 +45,13 @@ def worths(refine):
     n_cell = 0
     for a in (0.0, 180.0):
         p = build_hpmr2d(refine=refine, drum_angle_deg=a, absorber="raster")
-        kw = dict(active=p.active, mask_bc=p.mask_bc, device="cpu")
-        kd = TriDiffusionEigenSolver(p.grid, p.materials, p.material_map,
-                                     **kw).solve(tol_k=1e-8, tol_source=1e-7).k_eff
-        ks = TriSP3EigenSolver(p.grid, p.materials, p.material_map,
-                               **kw).solve(tol_k=1e-8, tol_source=1e-7).k_eff
+        core = p.to_model()
+        kd = core.steady(device="cpu", tol_k=1e-8, tol_source=1e-7).k_eff
+        ks = core.steady("sp3", device="cpu", tol_k=1e-8, tol_source=1e-7).k_eff
         snk = {}
         for scheme in ("step", "scb"):
-            snk[scheme] = TriSNTransportSolver(
-                p.grid, p.materials, p.material_map, active=p.active, n_polar=2,
-                n_azi=8, bc="vacuum", scheme=scheme).solve(
+            snk[scheme] = core.steady(
+                "sn", device="cpu", transport=SN(n_polar=2, n_azi=8, scheme=scheme),
                 tol_k=5e-7, tol_source=5e-6, max_outer=200).k_eff
         K[a] = (kd, ks, snk["step"], snk["scb"])
         n_cell = int((np.asarray(p.material_map) > 0).sum())

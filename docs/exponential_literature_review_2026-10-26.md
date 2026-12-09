@@ -2,7 +2,7 @@
 
 26 October 2026. Reviewed the five PDFs in `~/Downloads/for_GARNET` against
 the current working-tree implementation, including the
-{download}`physical-state adaptive checkpoint <../benchmark-results/exponential-second-order/CHUNK4.md>`.
+{download}`physical-state adaptive checkpoint <../vv/studies/exponential-second-order/CHUNK4.md>`.
 The [inventory](qa/exponential-literature-inventory-2026-10-26.json) records
 filenames, page counts, hashes and the sections used. Original PDFs remain
 outside the repository. Page references below are PDF page numbers.

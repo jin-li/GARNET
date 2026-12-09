@@ -52,8 +52,13 @@ def test_signature_entries_of_corrected_tables():
 
 # ------------------------------------------------- full re-derivation (sympy)
 
-def _derive(N):
-    """Re-derive (c^(m) list, g) for SDPN order N from the paper's Eq. (34)."""
+def _derive(N, collision=None):
+    """Re-derive (c^(m) list, g) for SDPN order N from the paper's Eq. (34).
+
+    Every Legendre order l keeps its own collision cross section S_l (the P_l
+    removal Sigma_t - Sigma_s,l of anisotropic scattering); ``collision(l,
+    Sig)`` overrides which symbol multiplies phi_l (a deliberate break for
+    test_tables_hold_for_per_order_cross_sections)."""
     x = sp.Symbol('x')
     M, L = N + 1, 2 * N + 1
     C = {(n, l): sp.integrate(sp.legendre(n, 2 * x - 1) * sp.legendre(l, x),
@@ -73,7 +78,8 @@ def _derive(N):
         for l in range(L + 1):
             dc = R(1, 2) * ((l + 1) * Cpm(n, l + 1, s)
                             + (l * Cpm(n, l - 1, s) if l > 0 else 0))
-            e += dc * dphi[l] + R(2 * l + 1, 2) * Cpm(n, l, s) * Sig[l] * phi[l]
+            sig_l = Sig[l] if collision is None else collision(l, Sig)
+            e += dc * dphi[l] + R(2 * l + 1, 2) * Cpm(n, l, s) * sig_l * phi[l]
         return sp.expand(e)
 
     sums = [sp.expand(eq(n, 1) + eq(n, -1)) for n in range(M)]
@@ -133,3 +139,23 @@ def test_tables_match_first_principles(N):
     derived_g = np.array(g.tolist(), dtype=float)
     assert np.allclose(derived_g, np.array(_SDPN_G[N], dtype=float),
                        atol=1e-14), f"SDP{N} Marshak g mismatch"
+
+
+@pytest.mark.parametrize("N", [1, 2, 3])
+def test_tables_hold_for_per_order_cross_sections(N):
+    """The SDPN U-form slots hold for a separate Sigma_l per Legendre order,
+    i.e. for anisotropic scattering (Sigma_l = Sigma_t - Sigma_s,l): with S_l
+    symbolic in every collision term, the closure gives D_j = 1/((4j+3)
+    S_{2j+1}) (the K V^-1 = diag(1/(4j+3)) check inside _derive) and every
+    even-moment reaction is a numeric table times S_{2m} -- the derived c^(m)
+    and the Marshak g carry no symbol. This is what lets
+    SDPNEigenSolver(anisotropic_scattering=True) put Sigma_t - Sigma_s,l in
+    those slots for SDPN as for SPN. Broken on purpose: if the order-2
+    collision term used S_0 instead of S_2, c^(2) would keep S_0/S_2 (asserted
+    below)."""
+    c, g = _derive(N)
+    for m, cm in enumerate(c):
+        assert not cm.free_symbols, (N, m, cm.free_symbols)
+    assert not g.free_symbols
+    broken, _ = _derive(N, collision=lambda l, Sig: Sig[0] if l == 2 else Sig[l])
+    assert any(cm.free_symbols for cm in broken)

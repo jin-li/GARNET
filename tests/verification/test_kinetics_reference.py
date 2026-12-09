@@ -39,7 +39,8 @@ LAM = np.array([0.0127, 0.0317, 0.115, 0.311, 1.4, 3.87])
 KIN = Kinetics(velocities=[V], beta=BETA, decay=LAM)
 
 T_END = 0.2
-# Sigma_a -> Sigma_a - 1.2e-4 is rho = 1.2e-4 / 0.030 = 0.004 = 0.615 $.
+# Sigma_a -> Sigma_a - 1.2e-4 is rho = 1.2e-4 / 0.030 = 0.004 = 0.537 $
+# (beta = sum(BETA) = 0.00745).
 STEP = 0.00012
 # Ramp of the same total worth over the window: d(Sigma_a)/dt = -6e-4 1/s.
 RAMP_RATE = 0.0006
@@ -173,7 +174,7 @@ _ADAPTIVE = dict(dt=1e-3, step_solver="monolithic",
 ])
 def test_step_insertion_matches_exact_point_kinetics(label, kwargs, end_tol,
                                                      trajectory_tol):
-    """0.615 $ step, six delayed families: trajectory vs expm."""
+    """0.537 $ step, six delayed families: trajectory vs expm."""
     result = _solve(_step_problem(_one_group(), _one_group(STEP)), **kwargs)
     assert result.times[-1] == pytest.approx(T_END, abs=1e-14)
     reference = _step_reference(_one_group(), _one_group(STEP), KIN,
@@ -493,6 +494,18 @@ def test_slow_steps_are_solved_not_accepted_unchanged(dollars, outer):
 # every angular model reduces to the same backward-Euler kinetics, so one tight
 # diffusion solve is the reference. Reflective SDP3 runs in the congruence
 # basis, whose P0 balance row is not a unit row.
+# At the defaults S_N sits ~1e-6 off the reference and the other models ~1e-11
+# (vv-transient-kinetics `slowstep`). Not a model difference and not a looser
+# S_N default (all use tol_step 1e-6): the diffusion-type steps solve this
+# uniform 2x2 medium essentially exactly once the amplitude test passes, while
+# the S_N step keeps a genuine within-step error (scattering source iteration
+# and reflective-boundary fixed point stopped at the tolerance it is given),
+# plus the initial S_N k0, converged to the steady default tol_k 1e-8
+# (k0 - nu Sigma_f/Sigma_a = -2.35e-9, a reactivity offset 1.3e-4 of this
+# step's). Measured 2026-12-04 (max |P/P_ref - 1| over 2 s): defaults 8.2e-7;
+# tol_step 1e-10 alone 4.1e-7 (k0 offset left); steady tol_k 1e-12 alone
+# 1.2e-6 (step tolerance left, ~1x tol_step); both 2.0e-10. The fixed point
+# floors near 2e-10 in amplitude (tol_step 1e-12 raises "did not converge").
 _O13_MODELS = {
     "sdp1": lambda p: TransientSDP1Solver(GRID, p, KIN, bc="reflective", device="cpu"),
     "sp3": lambda p: TransientSPNSolver(GRID, p, KIN, order=1, bc="reflective",

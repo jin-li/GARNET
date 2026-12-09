@@ -4,6 +4,13 @@ right sign, magnitude and structure when on.
 The single most likely way to get a feedback law wrong is a sign, and the
 second is to scale ``removal`` instead of adding to absorption -- which is
 invisible in k but wrong in the spectrum. Both are pinned here.
+
+The k-eigenvalue problem is a 50 x 50 cm 2D core (fuel 37.5 cm square in a
+6.25 cm reflector) with vacuum x/y faces and reflective z faces, k = 1.00237.
+Near criticality the pcm/K values are those of a real core: Doppler
+-1.833 pcm/K at c_D = 1e-3 K^-1/2, expansion -3.039 pcm/K at beta = 1e-4 1/K
+(2026-12-04). The earlier 120 x 120 x 1 cm slab with vacuum on the 1 cm z
+faces had k = 0.0175, which inflated every pcm/K value ~57x.
 """
 
 import numpy as np
@@ -16,6 +23,8 @@ from garnet.solver import Fields
 from garnet.backend import get_backend
 
 T_REF = 800.0
+# x, y vacuum; z reflective: the 1 cm thickness is a 2D slice, not a slab.
+BC = ("vacuum", "vacuum", "reflective")
 
 
 def _materials():
@@ -28,7 +37,7 @@ def _materials():
 
 
 def _problem(n=16):
-    grid = Grid(shape=(n, n, 1), size=(120.0, 120.0, 1.0))
+    grid = Grid(shape=(n, n, 1), size=(50.0, 50.0, 1.0))
     mmap = np.zeros(grid.shape, dtype=int)
     mmap[2:-2, 2:-2] = 1
     return grid, mmap
@@ -43,7 +52,7 @@ def _feedback(doppler=1e-3, expansion=None):
 
 def _factory(grid, mmap):
     def build(xs_update):
-        return DiffusionEigenSolver(grid, _materials(), mmap, bc="vacuum",
+        return DiffusionEigenSolver(grid, _materials(), mmap, bc=BC,
                                     device="cpu", xs_update=xs_update)
     return build
 
@@ -105,6 +114,56 @@ def test_only_the_named_materials_respond():
 
 # -- the physics ---------------------------------------------------------------
 
+def test_problem_is_near_critical():
+    """pcm/K is d(1 - 1/k)/dT = (dk/dT)/k^2: far from k = 1 every coefficient
+    below is scaled by 1/k^2 and means nothing. Vacuum z faces give 0.017."""
+    grid, mmap = _problem()
+    k = _solve(grid, mmap).k_eff
+    assert 0.99 < k < 1.02, k
+
+
+def test_doppler_coefficient_matches_first_order_perturbation_theory():
+    """The direct central difference must equal the importance-weighted
+    absorption change of the documented law,
+
+        alpha = -1e5 c_D (sqrt(T+dT) - sqrt(T-dT)) / (2 dT)
+                * <phi*, Sigma_a,fuel phi> / <phi*, F phi>,
+
+    computed from the unperturbed forward and adjoint fluxes and the bare
+    material data, not from the hook. The D update (1/D += 3 dSigma_a) is
+    switched off so the estimate is complete; the residual is then the
+    third-order flux-perturbation term: measured 1.6e-6 relative (2026-12-04),
+    tolerance 1e-4. Scaling removal instead of adding to absorption misses by
+    +51%; a law linear in T instead of sqrt(T) by a factor ~56."""
+    from garnet.quasistatic import _fission_apply
+
+    grid, mmap = _problem()
+    solver = _factory(grid, mmap)(None)
+    forward = solver.solve(tol_k=1e-10, tol_source=1e-9)
+    adjoint = solver.solve(adjoint=True, tol_k=1e-10, tol_source=1e-9)
+    phi = [np.asarray(f) for f in forward.flux]
+    star = [np.asarray(f) for f in adjoint.flux]
+    fuel = mmap == 1
+    sigma_a = _materials()[1].sigma_a
+    absorption = sum(np.sum(star[g][fuel] * sigma_a[g] * phi[g][fuel]) for g in range(2))
+    production = sum(np.sum(s * p) for s, p in zip(star, _fission_apply(solver, phi)))
+
+    c_d, dT = 1e-3, 50.0
+    law = (np.sqrt(T_REF + dT) - np.sqrt(T_REF - dT)) / (2.0 * dT)
+    expected = -1e5 * c_d * law * absorption / production
+
+    no_d_update = ThermalFeedback(t_ref=[T_REF, T_REF], doppler=[0.0, c_d],
+                                  doppler_updates_diffusion=False)
+    kw = dict(t_cal=T_REF, dT=dT, tol_k=1e-10, tol_source=1e-9)
+    alpha = measure_pcm_per_K(_factory(grid, mmap), grid.shape, no_d_update, **kw)
+    assert alpha == pytest.approx(expected, rel=1e-4)
+
+    # With the D update the extra absorption also shortens the diffusion
+    # length, cutting leakage: |alpha| drops slightly (measured 0.40%).
+    with_d = measure_pcm_per_K(_factory(grid, mmap), grid.shape,
+                               _feedback(doppler=c_d), **kw)
+    assert 0.0 < 1.0 - with_d / expected < 0.01, with_d / expected
+
 def test_doppler_coefficient_is_negative():
     grid, mmap = _problem()
     alpha = measure_pcm_per_K(_factory(grid, mmap), grid.shape, _feedback(),
@@ -113,13 +172,17 @@ def test_doppler_coefficient_is_negative():
 
 
 def test_reactivity_is_linear_in_the_coefficient_amplitude():
-    """What justifies fitting the amplitude from a single probe."""
+    """What justifies fitting the amplitude from a single probe. The genuine
+    nonlinearity is second order: a2/a1 - 2 = -3.3e-6 (2026-12-04); the
+    tolerance 2e-4 on the ratio sits 60x above it. A response with a part that
+    does not scale with the amplitude (an offset of 0.2% of c_D) misses by
+    2e-3 (it passed the former 2% tolerance)."""
     grid, mmap = _problem()
     fac, shape = _factory(grid, mmap), grid.shape
     kw = dict(t_cal=T_REF, dT=50.0, tol_k=1e-10, tol_source=1e-9)
     a1 = measure_pcm_per_K(fac, shape, _feedback(doppler=1e-3), **kw)
     a2 = measure_pcm_per_K(fac, shape, _feedback(doppler=2e-3), **kw)
-    assert a2 / a1 == pytest.approx(2.0, rel=0.02)
+    assert a2 / a1 == pytest.approx(2.0, rel=1e-4)
 
 
 def test_calibration_hits_the_requested_coefficient():
@@ -128,7 +191,10 @@ def test_calibration_hits_the_requested_coefficient():
     cal, measured = calibrate(_factory(grid, mmap), grid.shape, _feedback(),
                               target_pcm_per_K=target, t_cal=T_REF, dT=50.0,
                               tol_k=1e-10, tol_source=1e-9)
-    assert measured == pytest.approx(target, rel=0.01)
+    # One linear rescale: the miss is the amplitude nonlinearity, measured
+    # 6e-7 relative (2026-12-04); the 0.2%-offset defect of the linearity
+    # test misses by 5.3e-4.
+    assert measured == pytest.approx(target, rel=1e-4)
     assert cal.doppler[1, 0] > 0.0            # a positive c_D on the fuel...
     assert cal.doppler[0, 0] == 0.0           # ...and still nothing on the reflector
 
@@ -142,7 +208,11 @@ def test_positive_target_is_refused():
 
 def test_doppler_and_expansion_are_separable_and_additive():
     """Each mechanism alone, then both: the total must be the sum to within the
-    genuine second-order cross term, not to machine precision."""
+    genuine second-order cross term, not to machine precision. Measured
+    a_both / (a_dop + a_exp) - 1 = -3.6e-6 (2026-12-04), tolerance 1e-4.
+    Dropping the Doppler D update only when expansion is also on misses by
+    1.5e-3 (it passed the former 5% tolerance); dropping Doppler altogether
+    by 38%."""
     grid, mmap = _problem()
     fac, shape = _factory(grid, mmap), grid.shape
     kw = dict(t_cal=T_REF, dT=50.0, tol_k=1e-10, tol_source=1e-9)
@@ -150,7 +220,7 @@ def test_doppler_and_expansion_are_separable_and_additive():
     a_exp = measure_pcm_per_K(fac, shape, _feedback(doppler=0.0, expansion=1e-4), **kw)
     a_both = measure_pcm_per_K(fac, shape, _feedback(doppler=1e-3, expansion=1e-4), **kw)
     assert a_exp < 0.0
-    assert a_both == pytest.approx(a_dop + a_exp, rel=0.05)
+    assert a_both == pytest.approx(a_dop + a_exp, rel=1e-4)
 
 
 def test_expansion_scales_every_cross_section_and_inverts_the_diffusion_coefficient():

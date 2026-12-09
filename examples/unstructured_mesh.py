@@ -9,7 +9,7 @@ region need not be box-shaped.
 
     m = garnet.MeshModel("core.msh")     # or MeshModel(mesh_object)
     m.fill(reflector).assign(fuel, tag=1).set_boundary("vacuum")
-    print(m.run())
+    print(m.steady())
 
 Usage: python examples/unstructured_mesh.py [cells_per_side] [radius_cm] [cpu|gpu|auto]
 """
@@ -60,4 +60,4 @@ model = (
 )
 
 print(f"Spherical fuel region r={radius:.0f} cm in a {L:.0f} cm reflector cube, on {device}\n")
-print(model.run(device=device))
+print(model.steady(device=device))

@@ -29,13 +29,13 @@ def _two_region_2d():
 
 def test_from_grid_keeps_a_2d_grid_two_dimensional():
     direct = _two_region_2d()
-    k_direct = direct.run(device="cpu", **TOL).k_eff
+    k_direct = direct.steady(device="cpu", **TOL).k_eff
     wrapped = Model.from_grid(direct.grid, direct.materials,
                               direct.material_map.reshape(direct.grid.shape))
     assert wrapped.ndim == 2
-    assert wrapped._full_bc()[2] == "reflective"
+    assert wrapped.boundary_conditions[2] == "reflective"
     # Before the fix the collapsed 1 cm z axis got vacuum faces: k = 0.0175.
-    assert wrapped.run(device="cpu", **TOL).k_eff == pytest.approx(k_direct, abs=1e-9)
+    assert wrapped.steady(device="cpu", **TOL).k_eff == pytest.approx(k_direct, abs=1e-9)
 
 
 def test_from_grid_honours_an_explicit_face_on_a_single_cell_axis():
@@ -44,7 +44,7 @@ def test_from_grid_honours_an_explicit_face_on_a_single_cell_axis():
     slab = Model.from_grid(direct.grid, direct.materials, mmap,
                            bc=("vacuum", "vacuum", "vacuum"))
     assert slab.ndim == 3                       # deliberately a one-cell slab
-    assert slab.run(device="cpu", **TOL).k_eff < 0.1
+    assert slab.steady(device="cpu", **TOL).k_eff < 0.1
     one_d = Model.from_grid(Model(size=(50.0,), cells=(10,)).grid, PWR_TWO_GROUP)
     assert one_d.ndim == 1 and one_d.size == (50.0,)
 

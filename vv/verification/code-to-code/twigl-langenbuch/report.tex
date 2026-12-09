@@ -1,0 +1,287 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../../../common/garnetvv}
+\vvheader{GARNET verification}{TWIGL 2D and Langenbuch 3D kinetics}
+\input{tables/numbers}
+
+\title{\textbf{TWIGL 2D and Langenbuch (LMW) 3D Kinetics Benchmarks}\\
+\large Diffusion kinetics against published eigenvalues and power histories}
+\author{\garnet{} V\&V report}
+\date{4 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{TWIGL static}: $k_0$ approaches the published 0.91321
+  (\twStaticFine{} pcm at $h = 0.5$~cm, inside the reference's $\pm 0.5$~pcm
+  rounding). The error ratios per halving (\twRatios) approach 4 only on the
+  finest meshes; the coarsest mesh lies on the other side of the reference.
+\item \textbf{TWIGL transients}: from 2 cells per 8~cm onwards, step and
+  ramp powers at 0.1 and 0.5~s match Hageman \& Yasinsky to within
+  \twMaxDev{} (references quoted to two decimals, $\pm 0.005$). The coarsest
+  mesh (1 cell per 8~cm, used by the fast unit test) is about 1\pct{} high.
+  The Model-API path reproduces the same numbers.
+\item \textbf{Time integration}: backward Euler converges at first order
+  (0.8--1.0 observed), BDF2 at up to second order against a fine BDF2
+  reference. On the ramp the observed BDF2 order is only 1.2--2.0: its
+  two-step history spans the slope discontinuity at 0.2~s (no restart
+  there).
+\item \textbf{Langenbuch static}: against FEMFFUSION's FE3 limit (the same
+  input: corners excised, zero-flux boundaries, the same five compositions)
+  $k_0$ is $-9.0$, $-12.4$ and $-4.4$~pcm at 5, 2.5 and 1.25~cm cells
+  (GH200, \code{garnet-vs-femffusion}): \garnet's ladder is not yet
+  asymptotic there (re-entrant staircase corners), so these differences are
+  its own mesh error.
+\item \textbf{Langenbuch transient, mesh convergence}: on 20, 10, 5 and
+  2.5~cm cells (the three fine meshes on a GH200) the peak is
+  \lmwPeakOne, \lmwPeakTwo, \lmwPeakFour, \lmwPeakEight{} at
+  $t \approx 20.8$~s. Richardson extrapolation (observed order
+  \lmwPeakOrder) gives a mesh limit $P_{\max} = \lmwPeakExt \pm \lmwPeakU$.
+  The 20~cm mesh of the unit test is \lmwTwentyBelow\pct{} below it. Steps
+  of 0.25 and 0.1~s differ by at most \lmwDtEffect{} in $P$.
+\item \textbf{Langenbuch transient, against Smith (1979), first hand}:
+  the mesh-converged trace is within \lmwRefGapMin{} to \lmwRefGapMax\pct{}
+  of the thesis's best reference (Table~6-13, Richardson-extrapolated CUBBOX,
+  ``probably not accurate to better than one percent'') at 5--60~s, and
+  within \lmwCuspGapMin{} to \lmwCuspGapMax\pct{} of QUANDRY with Smith's
+  rod-cusping adjustment. The ``unexplained 3\pct{} gap'' of the earlier
+  edition was against the trace of Valavi et al.\ (2021), which is Smith's
+  Table~6-10 QUANDRY run \emph{without} the cusping adjustment, on 20~cm
+  axial nodes; Smith himself puts that run more than 5\pct{} off CUBBOX.
+  The gap is explained. The reference is not a test target: the unit test
+  mesh is far from converged.
+\item \textbf{Test pin}: \code{test\_langenbuch\_transient\_shape} now checks
+  \garnet's own 20~cm values ($P_{\max}$, $t_{\max}$, $P$ at 10, 20, 30,
+  60~s) to a relative $10^{-5}$. It fails on $\beta \times 1.02$, on rod
+  speeds $\times 1.05$, on $\Delta t = 0.5$~s and on backward Euler, each by
+  at least 42 times the tolerance.
+\end{itemize}
+
+\section{Problems}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.38\textwidth}|p{0.38\textwidth}|}
+\hline
+ & TWIGL (Hageman \& Yasinsky 1969) & Langenbuch / LMW (Nucl.\ Sci.\ Eng.\ 63 (1977) 437; spec.\ as in Smith 1979, App.~A4.5) \\
+\hline
+Core & 2D quarter core, $80 \times 80$~cm, seed--blanket & 3D, $220\times220\times200$~cm, 20~cm nodes \\
+Groups / families & 2 / 1 & 2 / 6 \\
+Perturbation & $\Sigma_{a2}$ of the central seed: step $\times 0.976667$, or ramp $\times(1-0.11667t)$ to 0.2~s & bank 1 withdraws at 3~cm/s from 0~s; bank 2 inserts at 3~cm/s, 7.5--47.5~s \\
+Reference & $k_0 = 0.91321$; $P(0.1)$, $P(0.5)$ & $k_0$: FEMFFUSION FE3 three-level limit; $P(t)$: Smith (1979) Table~6-13, Richardson-extrapolated CUBBOX (first hand) \\
+\garnet{} & Cartesian FV, \code{TransientSolver}, BDF2 & Cartesian FV, BDF2; static with the corners excised (FEMFFUSION geometry), transient with reflector-filled corners (benchmark default) \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{TWIGL}
+
+\subsection*{Static eigenvalue}
+\tablefile{twigl_static.tex}
+
+\subsection*{Power at the reference times (BDF2, $\Delta t = 2$~ms)}
+\tablefile{twigl_mesh.tex}
+
+\fig{twigl_history.pdf}{0.98}{TWIGL relative power for four meshes, with the
+published values (squares).}{fig:tw}
+
+\subsection*{Time-step convergence (2 cells per 8~cm)}
+
+Maximum relative power deviation over $t = 0.02, 0.04, \dots, 0.5$~s from a
+BDF2 run at $\Delta t = 0.25$~ms on the same mesh:
+
+\tablefile{twigl_dt.tex}
+
+\fig{twigl_convergence.pdf}{0.95}{Left: static eigenvalue error (blue)
+and increment to the finest mesh (red). Right: temporal convergence.}{fig:twc}
+
+\subsection*{Model API path}
+
+\code{tests/benchmarks/test\_model\_twigl.py}: the same core built through
+\code{garnet.Model} (regions painted with \code{add\_box}), 4 cells per 8~cm,
+$\Delta t = 5$~ms, backward Euler:
+
+\tablefile{twigl_api.tex}
+
+Independent temporal references (sparse Radau on an independently assembled
+generator) for TWIGL on $20\times20$ and $40\times40$ meshes are recorded in
+\code{vv/studies/exponential-second-order/CHUNK7.md}.
+
+\section{Langenbuch / LMW}
+
+\subsection*{Static eigenvalue}
+\tablefile{lmw_static.tex}
+
+\subsection*{Transient runs}
+
+The 20~cm runs and the 10~cm CPU run are from \code{run\_cases.py}. The
+10, 5 and 2.5~cm GH200 runs (\lmwFineGpu, commit \code{\lmwFineCommit},
+\code{run\_fine\_mesh.py}) are in \code{data/fine-mesh-20261204/}. All of
+them use BDF2 and the default step tolerance ($10^{-6}$). The CPU and GH200
+10~cm records agree to a relative \lmwGpuCpu{} in $P_{\max}$.
+
+\tablefile{lmw_transient.tex}
+
+\fig{lmw_history.pdf}{0.99}{Left: Langenbuch relative power on four meshes
+($\Delta t = 0.1$~s), with Smith's reference (dots) and the uncorrected
+QUANDRY trace of his Table~6-10 (squares). Right: deviation from Smith's
+reference (Table~6-13); diamonds are the Richardson mesh limits with their
+uncertainty, triangles QUANDRY with the cusping adjustment, squares the
+uncorrected QUANDRY run; the band is Smith's own $\pm1$\pct{} estimate of
+his reference.}{fig:lmw}
+
+\subsection*{Mesh convergence and the published traces}
+
+At each reference time and for the peak, the three fine meshes (refinement
+ratio 2) give an observed order $p = \log_2[(P_{10}-P_5)/(P_5-P_{2.5})]$
+and a limit $P_{2.5} + (P_{2.5}-P_5)/(2^p-1)$. The uncertainty is
+$|P_{2.5}-P_5|$. This is conservative: it is 2.5 times the Richardson
+correction for the peak. Up to 20~s the increments are monotone with
+$p = 1.8$--2.6. From 30~s on they are not asymptotic: $p < 1$ at 30~s, a
+sign change at 40~s, and a vanishing 5$\to$2.5~cm increment at 50--60~s.
+There, marked $^*$, the 2.5~cm value is kept with uncertainty
+$\max(|P_{2.5}-P_5|,\ |P_5-P_{10}|/4)$. The values are in
+\code{data/fine-mesh-20261204/richardson.json}.
+
+\tablefile{lmw_fine.tex}
+
+\fig{lmw_convergence.pdf}{0.95}{Left: peak power (and $P$ at 20~s) against
+the cell size, with the extrapolated peak and its uncertainty band;
+Smith's reference and the uncorrected QUANDRY $P(20$~s$)$ are drawn at
+$h \to 0$. Right: increments between
+successive meshes, with a slope-2 guide.}{fig:lmwc}
+
+\subsection*{Which reference for which number}
+
+\begin{itemize}
+\item \textbf{Static $k_0$}: FEMFFUSION's FE3 limit 0.999484 ($\pm 0.3$~pcm),
+  the same problem as \garnet's default composition with
+  \code{excise\_corners=True}. Smith's 0.99966 (QUANDRY, nodal, not
+  converged, and on his specification with the fissile top-reflector rod
+  positions, $+15$~pcm) is not a reference for $k_0$.
+\item \textbf{Transient $P(t)$}: no converged code-to-code trace exists.
+  The best literature trace is Smith's Table~6-13 reference (Richardson
+  CUBBOX, $\approx 1$\pct), but it is for Smith's specification: against
+  \garnet's default it carries a known offset of about $-0.6$ to $-0.75$\pct{}
+  (10~cm cells) besides its own 1\pct. Like for like is
+  \code{top\_reflector\_rods="fuel"}, converged (cluster run prepared, not
+  run). Smith's Table~6-10 (the former ``QUANDRY'' constant) is not a
+  reference.
+\item \textbf{Unit test}: \garnet's own 20~cm trace (regression pin).
+\end{itemize}
+
+\subsection*{Smith (1979), first hand}\label{sec:smith}
+
+K.\,S.\ Smith, \emph{An analytic nodal method for solving the two-group,
+multidimensional, static and transient neutron diffusion equations}, MIT
+NuclE/MS thesis, March 1979 (local copy, not redistributed), gives three
+families of LMW traces (mean power density, 150~W/cc at $t=0$):
+Table~6-10, QUANDRY with volume-weighted partially rodded nodes on 20~cm
+axial nodes ($\Delta t$ = 2, 1, 0.5~s); Table~6-11, QUANDRY with a
+flux-weighted ``cusping adjustment'' of those nodes; and Table~6-13, the most
+accurate QUANDRY run (cusping adjustment, 10~cm axial nodes, 250~ms),
+QUABOX and CUBBOX (125~ms), and a reference obtained by Richardson
+extrapolation of CUBBOX, ``probably not accurate to better than one
+percent''. The trace used here until now (Valavi et al.\ 2021, Table~7) is
+the 0.5~s column of Table~6-10, digit for digit; Smith writes that it shows
+``considerable control rod cusping effects'' and differs from CUBBOX by more
+than 5\pct.
+
+Against the Table~6-13 reference the converged \garnet{} trace is within
+\lmwRefGapMin{} to \lmwRefGapMax\pct{} at 5--60~s (\lmwRefGapTwenty\pct{} at
+20~s, $\lmwTwentyLimit \pm \lmwTwentyU$ against \lmwSmithTwenty;
+\lmwRefGapThirty\pct{} at 30~s), and within \lmwCuspGapMin{} to
+\lmwCuspGapMax\pct{} of the cusping-adjusted QUANDRY run: inside the stated
+accuracy of the reference, with a mesh uncertainty of 0.1--0.6\pct{} and a
+time-step effect below $10^{-4}$. Against the uncorrected Table~6-10 run
+it is +\lmwGapEarly{} to \lmwGapTwenty\pct{} (the earlier ``unexplained
+gap'').
+
+\textbf{Problem specification} (Smith, Appendix~A4.5) against
+\code{garnet/benchmarks/langenbuch.py}: geometry (77 assemblies of 20~cm,
+two fuel zones, 20~cm water reflector, core height 160~cm, the four corner
+columns outside the core), rod positions and banks (4 rods on the axes at
+60~cm, half inserted; 5 rods at the centre and the diagonals, parked in the
+upper reflector), rod speeds and times, the two-group constants (all
+digits; \garnet{} stores $\Sigma_{\rm tr} = 1/(3D)$), $\chi$, $\nu$,
+velocities and the six delayed families all agree. Two differences:
+\begin{itemize}
+\item The corner columns: Smith (like FEMFFUSION) leaves them out of the
+  core; \garnet's transient fills them with reflector. Static effect
+  \lmwStaticCorner~pcm.
+\item The rod positions in the top reflector (z = 180--200~cm): Smith's
+  Fig.~A4-13 labels them composition~2 (fuel~1 rodded, fissile) and his
+  material table has no other rodded composition; \garnet{} uses reflector
+  plus the rod increment (non-fissile), exactly as FEMFFUSION's
+  \code{examples/3D\_Langenbuch} input (material~5, ``Absorber 2'', in the
+  top plane). Static $k$ at 2.5~cm cells: \lmwStaticRepoEight{} (\garnet)
+  against \lmwStaticFuelEight{} (Smith), \lmwStaticCompDiff~pcm. (An earlier
+  draft of this section read the closeness of the second value to
+  FEMFFUSION's FE3 limit as evidence that FEMFFUSION follows Smith; it does
+  not: FEMFFUSION's input has the non-fissile composition, and the 12~pcm at
+  2.5~cm is \garnet's non-asymptotic mesh error, $-4.4$~pcm at 1.25~cm.) On 10~cm cells
+  the Smith composition lowers $P$ by \lmwCompTransTwenty\pct{} (20~s) and
+  \lmwCompTransThirty\pct{} (30~s), which would move the converged trace to
+  about $-1.4$ and $-2.1$\pct{} of the reference. The original paper
+  (Langenbuch, Maurer \& Werner, Nucl.\ Sci.\ Eng.\ 63, 1977) was not
+  checked; \code{build\_langenbuch(top\_reflector\_rods="fuel")} selects
+  Smith's composition, and a converged rerun with it is prepared
+  (\code{GARNET\_LMW\_TOP=fuel slurm/stage\_and\_submit\_langenbuch\_fine.sh}).
+\end{itemize}
+The ``literature peak'' constant (\code{PEAK\_REFERENCE} = 1.6 near 21~s)
+is a rounded value. It lies 7\pct{} below the converged peak and is no
+longer used as a check.
+
+\subsection*{Test pin}
+\label{sec:pin}
+
+\code{tests/benchmarks/test\_twigl\_langenbuch.py::test\_langenbuch\_transient\_shape}
+runs the 20~cm mesh with BDF2 at $\Delta t = 0.25$~s on the CPU through
+\code{Model.transient}. It now runs BDF2, at the same cost (about 30~s on
+one thread; backward Euler before). It asserts \garnet's own values:
+$k_0$ to $10^{-7}$, $t_{\max} = 20.75$~s, and $P_{\max}$ and $P$ at 10, 20,
+30 and 60~s to a relative $10^{-5}$. The same case reproduces to
+\lmwPathRepro{} between this path and the stored \code{TransientSolver}
+record of an older commit, and to \lmwGpuCpu{} between CPU and GH200 at
+10~cm. The step tolerance is $10^{-6}$. Each deliberate break below was run
+through the test function and fails it:
+
+\tablefile{lmw_pin.tex}
+
+\section*{Caveats}
+
+\begin{itemize}
+\item \textbf{Langenbuch reference}: the best published trace (Smith 1979
+  Table~6-13) is itself a Richardson extrapolation of a nodal code, good to
+  about 1\pct, so agreement better than that cannot be shown. The
+  composition of the top-reflector rod positions differs between Smith's
+  specification and \garnet's default (Section~\ref{sec:smith}); which one
+  the original paper uses is unchecked. The unit test is a regression pin on the 20~cm mesh, which is
+  \lmwTwentyBelow\pct{} below the mesh limit at the peak; it does not
+  check accuracy.
+\item \textbf{TWIGL references} are quoted to two decimals, so agreement
+  better than $\pm 0.005$ cannot be demonstrated against them. The fast unit
+  test runs 1 cell per 8~cm, \twCoarseDev{} off the reference at worst, with a
+  tolerance of 0.05.
+\end{itemize}
+
+\section*{Reproducibility}
+
+Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread on a
+shared host; times are indicative). The fine-mesh Langenbuch runs are
+from 2026-12-04 on a GH200 (Slurm jobs 535458--535463, commit
+\code{\lmwFineCommit}; staging record in
+\code{data/fine-mesh-20261204/PROVENANCE.txt}); the 2.5~cm, 0.1~s run
+took \lmwFineSeconds~s. They are rerun with
+\code{slurm/stage\_and\_submit\_langenbuch\_fine.sh}, which calls
+\code{run\_fine\_mesh.py}. \code{make data} reruns all cases
+(about 20 minutes), \code{make} rebuilds this PDF from \code{data/}. The
+FEMFFUSION reference is read from
+\code{vv/verification/code-to-code/garnet-vs-femffusion/data/reference/langenbuch3d.json}.
+Unit tests covered: \code{tests/benchmarks/test\_twigl\_langenbuch.py},
+\code{tests/benchmarks/test\_model\_twigl.py}.
+
+\end{document}

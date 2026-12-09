@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / (
-        "benchmark-results/exponential-second-order/chunk1-neutrons.json"))
+        "vv/studies/exponential-second-order/chunk1-neutrons.json"))
     args = parser.parse_args()
     path = ROOT / "examples/exponential_transient_benchmark.py"
     spec = importlib.util.spec_from_file_location("ftm2_benchmark", path)

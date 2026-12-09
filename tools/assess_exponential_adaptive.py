@@ -19,7 +19,7 @@ import numpy as np
 import scipy
 from scipy.integrate import quad, trapezoid
 
-from garnet import Kinetics, Material, Model
+from garnet import FTM, AdaptiveBDF, AdaptiveFTM, Kinetics, Material, Model, TimeControl
 from tools.assess_exponential_damping import BETA, DECAY, GENERATION, CASES, problem
 
 
@@ -44,22 +44,22 @@ def case(name, tolerances, *, output_rtol=None, estimator="step-doubling"):
             controls = {'rtol': tolerance, 'min_dt': 1e-11, 'max_dt': 0.02,
                         'max_rejections': 40}
             if method == 'adaptive-bdf':
-                options = {'time_scheme': 'bdf5', 'adaptive_bdf': dict(
-                    controls, automatic_order=True)}
+                control = TimeControl(scheme='bdf5', adaptive=AdaptiveBDF(
+                    **controls, automatic_order=True))
             else:
                 if estimator != 'step-doubling':
                     controls['estimator'] = estimator
                 if output_rtol is not None:
                     controls['output_rtol'] = output_rtol
-                options = {'time_scheme': 'ftm2' if method.startswith('ftm2-') else 'ftm-bdf2',
-                           'adaptive_ftm': controls}
-                if method.endswith('-zero'):
-                    options['ftm_kwargs'] = {'frequency': 0.0}
+                control = TimeControl(
+                    scheme='ftm2' if method.startswith('ftm2-') else 'ftm-bdf2',
+                    adaptive=AdaptiveFTM(**controls),
+                    ftm=FTM(frequency=0.0) if method.endswith('-zero') else None)
             result = model.transient(duration, 0.01, device='cpu', initial_steady=steady,
                 event_times=[event] if event else None,
                 materials_at=lambda t: {'fuel': changed} if t > event else {},
                 step_solver='monolithic', tol_step=1e-10,
-                multigroup_kwargs={'rtol': 1e-11}, **options)
+                multigroup_kwargs={'rtol': 1e-11}, time=control)
             endpoint_error = float(np.max(np.abs(result.power / reference(result.times)[:, 0] - 1)))
             output_error = float(np.max(np.abs(result.power_at(sample) / expected - 1)))
             final_precursor = float(np.max(np.abs(result.precursors_numpy.ravel()
@@ -139,7 +139,7 @@ def main():
     parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
     parser.add_argument('--rtols', nargs='+', type=float, default=[1e-3, 1e-4, 1e-5, 1e-6, 1e-7])
     parser.add_argument('--output', type=Path, default=ROOT / (
-        'benchmark-results/exponential-second-order/chunk4-adaptive.json'))
+        'vv/studies/exponential-second-order/chunk4-adaptive.json'))
     args = parser.parse_args()
     sources = ['garnet/timescheme.py', 'garnet/transient.py', 'garnet/_model_support.py',
                'garnet/_exponential.py', 'tools/assess_exponential_adaptive.py',

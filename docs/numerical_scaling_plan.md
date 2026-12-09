@@ -19,7 +19,7 @@ is independent of the [exponential transformation plan](exponential_transformati
 | [`stencil.py`](../garnet/stencil.py): cylindrical metric weighting and matching `rhs_weight` | Equation scaling already preserves symmetry for PCG. Arbitrary row scaling could undo it. |
 | [`multigroup.py`](../garnet/multigroup.py): independent forward/test energy-mode normalization and coarse condition checks | Small coarse projection systems are scaled; this is not general production equilibration of the full system. |
 | [`timescheme.py`](../garnet/timescheme.py): BDF time nodes normalized by trial width | The coefficient Vandermonde system is already dimensionless. |
-| [Mixed-precision experiment](../benchmark-results/transient-acceleration/step-04a-mixed-precision-preconditioning.md) | FP32 preconditioning was accurate but 4.7% slower than equivalent FP64 on the recorded GPU. Full FP32 was slower and required more Krylov work. Scaling has not been shown to reverse that result. |
+| [Mixed-precision experiment](../vv/studies/transient-acceleration/step-04a-mixed-precision-preconditioning.md) | FP32 preconditioning was accurate but 4.7% slower than equivalent FP64 on the recorded GPU. Full FP32 was slower and required more Krylov work. Scaling has not been shown to reverse that result. |
 | [`Material`](../garnet/materials.py), [`Grid`](../garnet/grid.py), [`thermal.py`](../garnet/thermal.py) | Public conventions are cm, seconds, cross sections in 1/cm, temperature in K and power in watts. A broad conversion would touch boundaries, feedback, coupling and I/O. |
 
 No systematic full-state nondimensionalization or general multigroup row/column
@@ -59,7 +59,7 @@ arbitrary left-scaled `D_r A` is not valid in general. Symmetric diagonal
 normalization is closely related to GARNET's existing Jacobi PCG;
 [PETSc documents both forms](https://petsc.org/release/manualpages/PC/PCJACOBI/).
 
-**Balancing error control.** This was the clearest unresolved opportunity. *Status 2026-10-29 (audit O11):* adaptive BDF now defaults to `error_norm="blockwise"`, the simpler dimensionless variant suggested below: Eq. (44) per flux group, precursor family and external field, accepting on the largest. `"concatenated"` preserves the legacy mode. The volume-weighted componentwise RMS and `T - T_ref` thermal scaling remain unimplemented; see [adaptive-bdf-error-norm](../benchmark-results/adaptive-bdf-error-norm/) for the measured effect.
+**Balancing error control.** This was the clearest unresolved opportunity. *Status 2026-10-29 (audit O11):* adaptive BDF now defaults to `error_norm="blockwise"`, the simpler dimensionless variant suggested below: Eq. (44) per flux group, precursor family and external field, accepting on the largest. `"concatenated"` preserves the legacy mode. The volume-weighted componentwise RMS and `T - T_ref` thermal scaling remain unimplemented; see [adaptive-bdf-error-norm](../vv/studies/adaptive-bdf-error-norm/) for the measured effect.
 `BDF.error_norm()` computes
 
 ```text
@@ -85,7 +85,7 @@ measurement. Common scaling of every field cancels at `atol=0`; relative
 block scaling is what matters here.
 
 The probe is preserved in
-[analytic-probes.json](../benchmark-results/transient-numerics-assessment/analytic-probes.json).
+[analytic-probes.json](../vv/studies/transient-numerics-assessment/analytic-probes.json).
 SUNDIALS supplies an established alternative with componentwise absolute
 tolerances and a weighted RMS norm; see its
 [CVODE tolerance interfaces](https://sundials.readthedocs.io/en/v7.2.1/cvode/Usage/index.html).
@@ -196,12 +196,12 @@ Reproduce the independent norm-formula and point-kinetics probes with:
 
 ```bash
 python3 tools/assess_transient_numerics.py \
-  --output benchmark-results/transient-numerics-assessment/analytic-probes.json
+  --output vv/studies/transient-numerics-assessment/analytic-probes.json
 ```
 
 They use only the standard library and passed internal consistency checks.
 They do not execute GARNET. At this initial assessment the environment lacked
 NumPy, SciPy and CuPy, and no new solver conditioning or performance result
 was claimed. NumPy/SciPy were subsequently installed for the separate
-[FTM prototype study](../benchmark-results/exponential-prototype/README.md).
+[FTM prototype study](../vv/studies/exponential-prototype/README.md).
 Systematic scaling experiments and GPU measurements remain future work.

@@ -1,15 +1,19 @@
 """Unstructured finite volume on non-orthogonal (skewed) triangulations.
 
-The two-point flux in garnet.mesh couples neighbours through the
-centroid-to-centroid distance alone, which is consistent only when that line
-is orthogonal to the shared face. Splitting every square of a uniform grid
-along the same diagonal gives triangles whose centroid lines are skewed to
-every face, and there the bare TPFA k did not converge: +177, -197, -292,
--316 pcm at n = 8, 16, 32, 64 (the same squares uncut converge at second
-order: +863, +215, +54 pcm at n = 8, 16, 32). With the deferred
-non-orthogonal correction (normal-distance two-point flux plus lagged
-least-squares tangential gradients) the cut squares converge at second order
-too: -179, -60, -17, -4 pcm.
+A bare two-point flux (TPFA) couples neighbours through one distance only,
+which is consistent only when the centroid line is orthogonal to the shared
+face. Splitting every square of a uniform grid along the same diagonal gives
+triangles whose centroid lines are skewed to the axis-aligned faces, and there
+the bare TPFA k does not converge. With ``nonorthogonal_correction=False`` the
+current code (normal-distance TPFA, no tangential term) gives -5754, -6112,
+-6204, -6227 pcm (Δk x 1e5) at n = 8, 16, 32, 64 (CPU, 2026-12-04). The
+numbers quoted here before (+177, -197, -292, -316 pcm) came from the
+pre-audit centroid-distance TPFA, which is no longer in the code; it was not
+consistent either. The same squares uncut converge at second order: +863,
++215, +54 pcm at n = 8, 16, 32. With the deferred non-orthogonal correction
+(normal-distance two-point flux plus lagged least-squares tangential
+gradients) the cut squares converge at second order too: -179, -60, -17,
+-4 pcm.
 """
 
 import math

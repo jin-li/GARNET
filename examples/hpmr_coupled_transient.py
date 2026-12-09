@@ -33,13 +33,23 @@ threshold, a full-diffusion fine-step fallback. Use ``--unguarded-iqs`` only
 for fixed-cadence benchmark comparisons. ``--shape-method adiabatic`` selects
 instantaneous eigen shapes.
 Omit the quasi-static option to retain the full transient-diffusion reference.
+``--tol-step`` tightens the diffusion step's fixed point (a reference run);
+the ``--json`` record carries a ``provenance`` block (commit, host, dates,
+versions, effective ``tol_step``).
 """
 
 import argparse
+import inspect
+import os
+import platform
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
+from garnet import TransientSolver
 from garnet.benchmarks.hpmr import HPMR_KINETICS, build_hpmr2d, build_hpmr3d
 from garnet.benchmarks.hpmr_thermal import (RATED_POWER_W,
                                            hpmr_angle_for_dollars,
@@ -90,7 +100,7 @@ ap.add_argument("--iqs-predictor-tol", type=float, default=None,
                      "disagrees with the amplitude march by this relative amount "
                      "(guarded IQS default: 0.02; re-checked on the GH200 under the "
                      "predictor-corrector IQS, where 0.01 and 0.02 never bind; see "
-                     "benchmark-results/hpmr-iqs-gh200)")
+                     "vv/studies/hpmr-iqs-gh200)")
 ap.add_argument("--unguarded-iqs", action="store_true",
                 help="disable the preferred HP-MR IQS residual, fallback, and "
                      "predictor guards for fixed-cadence benchmark comparisons")
@@ -101,7 +111,13 @@ ap.add_argument("--json", default=None,
 ap.add_argument("--progress", default=None,
                 help="full diffusion only: append 't P/P0' after every accepted "
                      "step, so a reference cut off by a time limit keeps its history")
+ap.add_argument("--tol-step", type=float, default=None,
+                help="within-step fixed-point tolerance of the diffusion step "
+                     "(TransientSolver.solve tol_step). Full diffusion: every "
+                     "step. IQS: the shape solves and full-diffusion fallbacks. "
+                     "Default: the library default, as production runs use it")
 args = ap.parse_args()
+started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 if args.progress is not None and args.quasistatic_shape_dt is not None:
     ap.error("--progress applies to the full-diffusion reference only")
 
@@ -160,6 +176,12 @@ print(f"  {args.t_end:g} s at dt = {args.dt:g} s → {n_steps:,} neutronics step
 print(f"  fuel thermal time constant rho*cp/h = {tau:.0f} s "
       f"({tau/args.t_end:.1f}x the run length)\n")
 
+step_options = {} if args.tol_step is None else {"tol_step": args.tol_step}
+tol_step = (args.tol_step if args.tol_step is not None else
+            inspect.signature(TransientSolver.solve).parameters["tol_step"].default)
+print(f"  diffusion step tol_step {tol_step:g}"
+      f"{'' if args.tol_step is not None else ' (library default)'}\n")
+
 t0 = time.perf_counter()
 if args.quasistatic_shape_dt is None:
     on_step = None
@@ -171,7 +193,8 @@ if args.quasistatic_shape_dt is None:
     res = coupled_transient(
         ctx, t_end=args.t_end, dt=args.dt,
         dt_thermal=args.dt_thermal, problem_at=problem_at,
-        verbose=not args.quiet, profile=args.profile, on_step=on_step)
+        verbose=not args.quiet, profile=args.profile, on_step=on_step,
+        transient_kwargs=step_options or None)
     mode = "full diffusion"
 else:
     res = quasistatic_coupled_transient(
@@ -182,6 +205,7 @@ else:
         residual_tol=args.residual_tol,
         fallback_residual=args.fallback_residual,
         iqs_predictor_tol=args.iqs_predictor_tol,
+        iqs_kwargs=step_options or None,
         profile=args.profile, verbose=not args.quiet)
     guard_label = "guarded adaptive, " if guarded_iqs else ""
     mode = (f"{guard_label}{args.shape_method} quasi-static, shape dt "
@@ -235,10 +259,48 @@ for j in np.linspace(0, len(res.times) - 1, min(21, len(res.times))).astype(int)
 if args.groups != "11":
     print("\n(placeholder 2-group cross sections: illustrative, not predictive)")
 
+
+def provenance():
+    """Which code, where and when: enough to tie a record to its source state.
+
+    A staged snapshot has no .git; slurm/stage_and_submit_hpmr_iqs_gh.sh writes
+    the commit and the uncommitted changes to PROVENANCE.txt at its root.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    out = dict(started=started, finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+               host=platform.node(), argv=sys.argv, repo=str(repo),
+               slurm_job_id=os.environ.get("SLURM_JOB_ID"),
+               slurm_partition=os.environ.get("SLURM_JOB_PARTITION"),
+               python=platform.python_version(), numpy=np.__version__,
+               tol_step=tol_step)
+    staged = repo / "PROVENANCE.txt"
+    if staged.exists():
+        text = staged.read_text()
+        out["provenance_txt"] = text
+        out["commit"] = next((line.split()[1] for line in text.splitlines()
+                              if line.startswith("commit:")), None)
+    else:
+        try:
+            out["commit"] = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                text=True, timeout=30).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            out["commit"] = None
+    try:
+        import scipy
+        out["scipy"] = scipy.__version__
+        import cupy
+        out["cupy"] = cupy.__version__
+    except ImportError:
+        pass
+    return out
+
+
 if args.json is not None:
     import json
 
-    record = dict(args=vars(args), mode=mode, insertion=insertion, k0=res.k0,
+    record = dict(args=vars(args), provenance=provenance(),
+                  mode=mode, insertion=insertion, k0=res.k0,
                   device=res.device, steps=res.steps, build_seconds=t_build,
                   transient_seconds=wall, times=res.times, power=res.power,
                   mean_temperature=res.mean_temperature,

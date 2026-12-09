@@ -50,7 +50,7 @@ largest assembly-interface net-current error (group sum, both solutions
 normalized to unit fission production), relative to the largest reference
 interface current. Iterations are outers / inners. Times are single runs on
 `lclrs81` (x86_64, NumPy 2.3.5, one thread). The GPU runs are pending (see
-[the GH200 campaign](https://github.com/jin-li/GARNET/tree/main/benchmark-results/adf-gh200)).
+[the GH200 campaign](https://github.com/jin-li/GARNET/blob/main/vv/studies/adf-gh200/README.md)).
 
 Isolated-assembly library at s = 4: k∞ is 1.3406619 for UO2 and 1.1743673 for
 MOX. The thermal-group (g7) ADF is 0.879 for UO2 and 1.126 for MOX, and g6
@@ -101,7 +101,7 @@ factor exists there; see the findings below. The s = 2 run gives the same
 pattern. Its fine k_ref is 33–52 pcm lower and its N = 17 library-ADF power
 improvements are larger: Pmax drops from 0.42 to 0.28% in `checker2`, from
 0.93 to 0.43% in `checker3`, and from 1.06 to 0.25% in `island3`. That run's
-JSON is `benchmark-results/adf-gh200/colorset-cpu-s2-s4.json`.
+JSON is `vv/studies/adf-gh200/colorset-cpu-s2-s4.json`.
 
 ## Findings
 
@@ -142,7 +142,7 @@ JSON is `benchmark-results/adf-gh200/colorset-cpu-s2-s4.json`.
 The s = 8 and 16 runs were made on the CPU while the GH200 nodes were
 unavailable (Merlin7 `daily`, `cn018`, x86_64, NumPy 2.3.5, one thread; fine
 solve 426 s for island3 at s = 16). JSON:
-`benchmark-results/adf-gh200/colorset-cpu-s8-s16.json`. From s = 8 to 16 the
+`vv/studies/adf-gh200/colorset-cpu-s8-s16.json`. From s = 8 to 16 the
 fine k_ref changes by 2–4 pcm, and every N = 17 error below by at most 0.5 pcm
 and 0.01 percentage points, so s = 16 is converged for these purposes.
 The N = 1 and 2 rows change by less than 1 pcm from s = 4, and those

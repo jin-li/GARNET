@@ -10,6 +10,7 @@ from garnet._exponential import ExponentialBDF2Step, ExponentialSDIRK2Step
 from garnet.timescheme import ExponentialBDF2, make_time_scheme
 from tools.assess_exponential_damping import (BETA, DECAY, GENERATION,
     integrate_damped, point_matrix)
+from garnet import AdaptiveBDF, FTM, TimeControl
 
 
 FUEL = Material(name="fuel", diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035])
@@ -30,11 +31,11 @@ def run_uniform(*, geometry="cartesian", rho=0.002, widths=0.002, duration=0.02,
                 frequency=None, scheme="ftm-bdf2", **kwargs):
     model = core(geometry)
     changed = FUEL.replace(sigma_a=[0.03 * (1 - rho)])
-    options = {'ftm_kwargs': {'frequency': frequency}} if scheme == 'ftm-bdf2' else {}
-    return model.transient(duration, widths, device="cpu", time_scheme=scheme,
+    ftm = FTM(frequency=frequency) if scheme == 'ftm-bdf2' else None
+    return model.transient(duration, widths, device="cpu", time=TimeControl(scheme=scheme, ftm=ftm),
         materials_at=lambda t: {'fuel': changed} if t > 0 else {},
         tol_step=1e-11, step_solver="monolithic", multigroup_kwargs={'rtol': 1e-12},
-        **options, **kwargs)
+        **kwargs)
 
 
 @pytest.mark.parametrize("frequency", [-0.7, 0.0, 0.7, None])
@@ -54,9 +55,11 @@ def test_dense_sdirk2_has_second_order_for_smooth_time_dependence(frequency):
 def test_prescribed_complete_kinetic_eigenmodes_are_exact(method, rho):
     matrix = point_matrix(rho)
     values, vectors = np.linalg.eig(matrix)
-    index = int(np.argmax(values))
-    omega = float(values[index])
-    initial = vectors[:, index] / vectors[0, index]
+    index = int(np.argmax(values.real))
+    # The dominant mode is real, though eig may return complex arrays.
+    assert values[index].imag == 0 and not np.any(vectors[:, index].imag)
+    omega = float(values[index].real)
+    initial = (vectors[:, index] / vectors[0, index]).real
     result = integrate_damped(lambda t: matrix, initial, [0.03, 0.01, 0.02, 0.025],
                               frequency=omega, method=method)
     exact = np.exp(result.times[:, None] * omega) * initial
@@ -102,8 +105,7 @@ def test_fv_smooth_prompt_problem_retains_second_order(frequency):
              .set_kinetics(Kinetics([2.2e5], [0.0], [DECAY])))
     errors = []
     for width in (0.02, 0.01, 0.005):
-        result = model.transient(0.2, width, device='cpu', time_scheme='ftm-bdf2',
-            ftm_kwargs={'frequency': frequency}, step_solver='monolithic', tol_step=1e-12,
+        result = model.transient(0.2, width, device='cpu', time=TimeControl(scheme='ftm-bdf2', ftm=FTM(frequency=frequency)), step_solver='monolithic', tol_step=1e-12,
             multigroup_kwargs={'rtol': 1e-13},
             materials_at=lambda t: {'fuel': FUEL.replace(sigma_a=[0.03 - 2 * t / 2.2e5])})
         errors.append(np.max(np.abs(result.power / np.exp(result.times**2) - 1)))
@@ -144,7 +146,7 @@ def test_interior_event_restarts_history_after_the_continuous_event_state():
     model = core()
     changed = FUEL.replace(sigma_a=[0.03 * (1 - 0.002)])
     observed = []
-    result = model.transient(0.04, 0.002, device='cpu', time_scheme='ftm-bdf2',
+    result = model.transient(0.04, 0.002, device='cpu', time=TimeControl(scheme='ftm-bdf2'),
         event_times=[0.02], materials_at=lambda t: {'fuel': changed} if t > 0.02 else {},
         on_step=lambda t, phi, p: observed.append(t), step_solver='monolithic',
         tol_step=1e-11, multigroup_kwargs={'rtol': 1e-12})
@@ -157,9 +159,8 @@ def test_interior_event_restarts_history_after_the_continuous_event_state():
 
 
 def test_refinement_counts_repeated_solves_without_advancing_history_twice():
-    result = core().transient(0.02, 0.002, device='cpu', time_scheme='ftm-bdf2',
+    result = core().transient(0.02, 0.002, device='cpu', time=TimeControl(scheme='ftm-bdf2', ftm=FTM(frequency_iterations=4, frequency_tolerance=1e-10)),
         materials_at=lambda t: {'fuel': FUEL.replace(sigma_a=[0.03 - 2 * t / 2.2e5])},
-        ftm_kwargs={'frequency_iterations': 4, 'frequency_tolerance': 1e-10},
         step_solver='monolithic', tol_step=1e-12, multigroup_kwargs={'rtol': 1e-13})
     assert sum(result.step_frequency_refinements) > 0
     assert sum(result.feedback_iterations) == result.n_steps + sum(result.step_frequency_refinements)
@@ -171,8 +172,7 @@ def test_refinement_counts_repeated_solves_without_advancing_history_twice():
 
 def test_adaptive_bdf_cannot_silently_control_a_frequency_transformed_recurrence():
     with pytest.raises(ValueError, match='requires bdf'):
-        core().transient(0.02, 0.002, device='cpu', time_scheme='ftm-bdf2',
-                         adaptive_bdf={'rtol': 1e-3})
+        core().transient(0.02, 0.002, device='cpu', time=TimeControl(scheme='ftm-bdf2', adaptive=AdaptiveBDF(rtol=1e-3)))
     assert isinstance(make_time_scheme('ftm-bdf2'), ExponentialBDF2)
 
 
@@ -195,8 +195,7 @@ def test_six_family_nonequilibrium_precursors_against_independent_radau(frequenc
     assert reference.success
     errors = []
     for width in (0.00125, 0.000625, 0.0003125):
-        result = model.transient(0.05, width, device='cpu', time_scheme='ftm-bdf2',
-            ftm_kwargs={'frequency': frequency}, step_solver='monolithic', tol_step=1e-12,
+        result = model.transient(0.05, width, device='cpu', time=TimeControl(scheme='ftm-bdf2', ftm=FTM(frequency=frequency)), step_solver='monolithic', tol_step=1e-12,
             multigroup_kwargs={'rtol': 1e-13},
             initial_precursors=(initial[1:] * GENERATION).reshape(6, 1, 1, 1),
             materials_at=lambda t: {'fuel': FUEL.replace(sigma_a=[0.03 * (1 - 0.001 * t / 0.05)])})
@@ -236,8 +235,8 @@ def test_two_group_distinct_delayed_spectra_against_matrix_exponential(frequency
     expected = expm(0.2 * matrix) @ initial
     errors = []
     for width in (0.01, 0.005, 0.0025):
-        result = model.transient(0.2, width, device='cpu', time_scheme='ftm-bdf2',
-            initial_steady=steady, ftm_kwargs={'frequency': frequency},
+        result = model.transient(0.2, width, device='cpu', time=TimeControl(scheme='ftm-bdf2', ftm=FTM(frequency=frequency)),
+            initial_steady=steady,
             materials_at=lambda t: {'fuel': changed} if t > 0 else {},
             step_solver='monolithic', tol_step=1e-12, multigroup_kwargs={'rtol': 1e-13})
         actual = np.r_[result.flux.ravel(), result.precursors_numpy.ravel()]
@@ -254,9 +253,10 @@ def test_mapped_material_kinetics_agree_between_spatial_solvers():
              .set_boundary('reflective').set_kinetics(Kinetics(
                  [[1e7, 2e5], [0.9e7, 2.1e5]], [[0.005, 0.0025], [0.006, 0.002]],
                  [0.08, 0.4], chi_delayed=[[0.95, 0.05], [0.85, 0.15]])))
-    options = dict(t_end=0.004, dt=0.001, device='cpu', time_scheme='ftm-bdf2',
+    options = dict(t_end=0.004, dt=0.001, device='cpu',
+        time=TimeControl(scheme='ftm-bdf2', ftm=FTM(frequency=0.5)),
         materials_at=lambda t: {'other': other.replace(sigma_a=[0.0119, 0.1399])} if t > 0 else {},
-        ftm_kwargs={'frequency': 0.5}, tol_step=1e-11, max_sweeps=2000)
+        tol_step=1e-11, max_sweeps=2000)
     groupwise = model.transient(**options)
     block = model.transient(**options, step_solver='monolithic', multigroup_kwargs={'rtol': 1e-12})
     np.testing.assert_allclose(groupwise.power, block.power, rtol=2e-8)
