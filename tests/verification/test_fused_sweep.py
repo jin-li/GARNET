@@ -137,7 +137,10 @@ def test_wielandt_cmfd_assembly_and_eigenpair_match_the_power_cmfd(shape):
 
 
 def _cuda():
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         if cp.cuda.runtime.getDeviceCount() < 1:
             pytest.skip("no CUDA device")
