@@ -277,8 +277,8 @@ Other inconsistencies:
   docstring before trusting it, as in test_mesh_transient.py.
 - **One vocabulary across classes:**
   - `steady(method=…)` and `transient(method=…)` on every model class
-    (`run()` is deprecated);
-  - `result.model` on every result (`result.reactor` is deprecated);
+    (`run()` was removed on 2026-12-08);
+  - `result.model` on every result (`result.reactor` was removed);
   - typed option objects (`SN`, `TimeControl`, ...) only: plain dicts are not
     accepted where an options class exists.
 

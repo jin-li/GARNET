@@ -8,7 +8,7 @@ diffusion and time-integration solvers remain available for specialized work.
 ## A timed material change
 
 ```python
-from garnet import CylindricalModel, Kinetics, PWR_TWO_GROUP
+from garnet import CylindricalModel, Kinetics, PWR_TWO_GROUP, TimeControl
 
 fuel = PWR_TWO_GROUP.replace(name="fuel")
 core = (CylindricalModel(radius=60, height=120, cells=(12, 24))
@@ -18,7 +18,7 @@ steady = core.steady(device="auto")
 poisoned = fuel.replace(sigma_a=fuel.sigma_a * [1.0, 1.003])
 
 run = core.transient(
-    t_end=0.1, dt=0.01, time_scheme="bdf2", device="auto",
+    t_end=0.1, dt=0.01, time=TimeControl(scheme="bdf2"), device="auto",
     initial_steady=steady,
     materials_at=lambda t: {"fuel": poisoned} if 0.035 < t <= 0.08 else {},
     event_times=[0.035, 0.08],
@@ -48,7 +48,10 @@ and accepts `--device cpu`, `--device gpu`, and `--adaptive`.
 
 `dt` is a scalar fixed width, an explicit list of widths summing to `t_end`,
 or the initial width for adaptive BDF. Backward Euler remains the default.
-Select `time_scheme="bdf2"` through `"bdf6"` explicitly for higher orders.
+Select `time=TimeControl(scheme="bdf2")` through `"bdf6"` explicitly for
+higher orders. All time-integration settings go in that one typed argument
+(see [the model API](model_api.md)); the former loose keywords
+(`time_scheme=`, `adaptive_bdf=`, ...) were removed and raise a `TypeError`.
 
 `event_times` must lie strictly inside `(0, t_end)`. For fixed BDF steps, the
 API splits the schedule at those times and includes a final short interval if
@@ -66,15 +69,18 @@ for fixed and adaptive steps and for low-level `bdf_restart_times`. Before
 recommended `t >= event`; the observed order then fell to about one.
 
 ```python
+from garnet import AdaptiveBDF
+
 adaptive = core.transient(
-    t_end=0.1, dt=0.005, time_scheme="bdf3", device="auto",
+    t_end=0.1, dt=0.005, device="auto",
+    time=TimeControl(scheme="bdf3",
+                     adaptive=AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01)),
     materials_at=lambda t: {"fuel": poisoned} if t > 0.035 else {},
     event_times=[0.035],
-    adaptive_bdf={"rtol": 1e-3, "min_dt": 1e-7, "max_dt": 0.01},
 )
 ```
 
-Supplying `adaptive_bdf` selects monolithic stepping unless `step_solver` was
+Supplying `AdaptiveBDF` selects monolithic stepping unless `step_solver` was
 explicitly supplied. If the time scheme is omitted, it uses adaptive BDF1
 (backward Euler). Existing low-level `bdf_restart_times` and
 `step_alignment_times` are still available. Use `event_times` or
@@ -93,37 +99,41 @@ with a smaller error constant than BDF2. Their BDF1/BDF2 startup steps, at t=0
 and after each restart, run at the full width, and the startup error persists.
 Higher order needs startup widths that shrink faster than `dt`. The adaptive
 controller selects such widths. With a fixed step, BDF3 and BDF4 accept
-`bdf_startup="graded"`: the solver then starts at t=0 and after each
+`TimeControl(startup="graded")`: the solver then starts at t=0 and after each
 `bdf_restart_times` event from `dt*(dt/t_end)**((q-1)/2)` and grows the width
 by 1.5 up to `dt` (measured orders 2.97 and 4.19, against 2.09 and 2.00, for
 8–17 extra steps). BDF5 and BDF6 diverge on such growing steps and refuse it.
 The graded steps are ordinary steps in `result.times` and `on_step`.
 A driver with its own schedule, such as `run_lra2d_cpu`, passes
 `garnet.graded_bdf_widths(t_end, dt, order)` as `dt`. The S_N driver supports
-only constant-width BDF and keeps the second-order cap. `time_scheme="crank-nicolson"` is second order for data that are
+only constant-width BDF and keeps the second-order cap.
+`TimeControl(scheme="crank-nicolson")` is second order for data that are
 continuous at t=0, and it stays second order across restarts, which re-seed
 its explicit half from the post-event state. For a perturbation applied at t=0
 it is first order, because its first explicit half uses the t=0 steady state.
 
-Experimental `time_scheme="ftm2"` and `"ftm-bdf2"` also use this interface
+Experimental schemes `"ftm2"` and `"ftm-bdf2"` also use this interface
 with fixed or explicit widths. The latter supplies a damped, full-state
-transformed BDF2 recurrence. Both refuse `adaptive_bdf`; see the
+transformed BDF2 recurrence. Both refuse `AdaptiveBDF`; see the
 [damping checkpoint](../vv/studies/exponential-second-order/CHUNK3.md)
 for safeguards, precursor differences and the measured limits.
 
 For neutron/precursor adaptation, use the separate opt-in controller:
 
 ```python
+from garnet import AdaptiveFTM
+
 transformed = core.transient(
-    t_end=0.1, dt=0.005, time_scheme="ftm-bdf2", device="cpu",
-    adaptive_ftm={"rtol": 1e-4, "output_rtol": 1e-4,
-                  "min_dt": 1e-10, "max_dt": 0.01},
+    t_end=0.1, dt=0.005, device="cpu",
+    time=TimeControl(scheme="ftm-bdf2",
+                     adaptive=AdaptiveFTM(rtol=1e-4, output_rtol=1e-4,
+                                          min_dt=1e-10, max_dt=0.01)),
     materials_at=lambda t: {"fuel": poisoned} if t > 0.035 else {},
     event_times=[0.035],
 )
 ```
 
-`adaptive_ftm` supports `ftm2` and `ftm-bdf2`; omitting the scheme selects
+`AdaptiveFTM` supports `ftm2` and `ftm-bdf2`; omitting the scheme selects
 `ftm-bdf2`, and omitting the spatial solver selects `monolithic`. It compares
 a full step with two half steps in physical flux and precursor fields, then
 commits the two-half-step state once per macro endpoint. Rejections restore
@@ -137,7 +147,7 @@ maximum controls acceptance. Scaling uses
 `atol + rtol * max(abs(start), abs(fine))`, with scalar `atol=0` by default.
 The raw full/fine difference has no Richardson divisor. The width controller
 defaults to `max_factor=1.2` and `rejection_strategy="error"`; other width
-controls match `adaptive_bdf`, excluding automatic order selection.
+controls match `AdaptiveBDF`, excluding automatic order selection.
 `min_dt` and `max_dt` bound macro widths; internal half widths are half that.
 Adaptive BDF applies the same per-field principle to its predictor defect (`error_norm="blockwise"`, the default since 2026-10-29); `error_norm="concatenated"` keeps the original joined-state Eq. (44).
 
@@ -174,7 +184,7 @@ precursor-family, then scalar-power order. Output arrays stay empty when
 the option is omitted or `output_rtol=None`. Macro times, callbacks and the
 linear `power_at` formula keep their existing meaning.
 
-An experimental `adaptive_ftm['estimator']` selects the state check:
+An experimental `AdaptiveFTM(estimator=...)` selects the state check:
 
 | Value | State check and solve cost |
 |---|---|
@@ -209,7 +219,7 @@ records same-trial calibration and matched physical error/work comparisons.
 
 The [TWIGL assessment](../vv/studies/exponential-second-order/CHUNK7.md)
 also checks spatial fields and region powers. Its ramp shows that a smaller
-`adaptive_bdf['max_dt']` can satisfy the linear-output budget with less work
+`AdaptiveBDF(max_dt=...)` can satisfy the linear-output budget with less work
 than tightening `rtol` at a larger cap. Select output resolution independently
 of state tolerance for every scheme, and keep mesh error separate from
 temporal error. This study does not establish an FTM performance promotion.
@@ -226,7 +236,7 @@ records its resolution and the remaining cost comparison.
 
 Constructor settings such as `dtype` belong in `solver_kwargs`. Common
 `precond_degree`, `precond_dtype`, and `linear_solver` controls are also direct
-arguments. `tol_step`, `time_scheme`, `adaptive_bdf`, `adaptive_ftm`, `linsolve_kwargs`, and
+arguments. `time=TimeControl(...)`, `tol_step`, `linsolve_kwargs`, and
 `multigroup_kwargs` go to the time integrator. Mixed preconditioning is still
 opt-in and is not supported by monolithic steps.
 
@@ -317,7 +327,7 @@ collapsed z axis of a 2-D grid too. Physical extents are preserved either way.
 ## Thermal coupling
 
 The [thermal configuration](model_api.md#thermal-coupling) works for all three
-grid types. `coupled_transient` and `quasistatic_transient` now accept named
+grid types. `coupled_transient` (also with `quasistatic=True`) accepts named
 `materials_at` as well as cached `state_at` and the raw `problem_at` callback.
 Only one perturbation callback may be supplied. Material count/order and the
 configured thermal/feedback indexing stay fixed across states.
@@ -334,7 +344,8 @@ for neutron-only runs. Thermal exchange times are aligned by the coupled
 driver without restarting BDF history. For fixed stepping, `dt_thermal` must
 remain an integer multiple of `dt`.
 
-`quasistatic_transient` with the default `shape_method="iqs"` iterates each
+`coupled_transient(..., quasistatic=True)` (the former `quasistatic_transient`,
+removed 2026-12-08) with the default `shape_method="iqs"` iterates each
 shape interval as a predictor–corrector. The interval is replayed from its
 start, with the end-shape correction to ρ, Λ and β interpolated in time,
 until the end power changes by at most `iqs_iteration_tol` (default `1e-4`).
