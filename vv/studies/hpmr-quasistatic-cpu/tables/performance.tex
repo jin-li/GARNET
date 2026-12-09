@@ -1,0 +1,20 @@
+{\small
+\begin{tabular}{|l|l|r|r|r|r|r|r|}
+\hline
+case & method & dynamic (s) & speedup & shape upd. & adjoints & fallbacks & inner its. \\
+\hline
+Slow symmetric & Full diffusion & 13.93 & 1.00$\times$ & 0 & 0 & 0 & 73524 \\
+ & Adiabatic QS & 2.76 & 5.05$\times$ & 12 & 7 & 0 & 0 \\
+ & Time-dependent IQS & 4.56 & 3.06$\times$ & 12 & 7 & 0 & 12268 \\
+ & Guarded IQS & 4.86 & 2.87$\times$ & 13 & 6 & 0 & 13104 \\
+Fast symmetric & Full diffusion & 15.11 & 1.00$\times$ & 0 & 0 & 0 & 71616 \\
+ & Adiabatic QS & 3.87 & 3.90$\times$ & 12 & 7 & 0 & 0 \\
+ & Time-dependent IQS & 4.67 & 3.23$\times$ & 12 & 7 & 0 & 9096 \\
+ & Guarded IQS & 5.82 & 2.59$\times$ & 16 & 5 & 0 & 13348 \\
+Asymmetric (four drums) & Full diffusion & 47.31 & 1.00$\times$ & 0 & 0 & 0 & 211516 \\
+ & Adiabatic QS & 5.96 & 7.94$\times$ & 12 & 7 & 0 & 0 \\
+ & Time-dependent IQS & 12.53 & 3.77$\times$ & 12 & 7 & 0 & 38384 \\
+ & Guarded IQS & 18.12 & 2.61$\times$ & 18 & 9 & 1 & 51864 \\
+\hline
+\end{tabular}
+}

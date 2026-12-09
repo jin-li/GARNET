@@ -1,0 +1,12 @@
+{\small
+\begin{tabular}{|l|p{0.55\textwidth}|}
+\hline
+S$_N$ steady case (2026-12-03, CPU) & archived value \\
+\hline
+implicit window, no acceleration & 22 iterations, 21 rollbacks; bit-identical to explicit windows \\
+constant relaxation 0.5, rel. conv. $10^{-12}$ & 38 iterations; final $T$ within $3.9\times10^{-9}$~K, $k$ within $8\times10^{-13}$ of 40 explicit windows \\
+same, second iterate & differs by 3.0~K (a different path) \\
+real preCICE vs in-process stand-in & $3\times10^{-12}$~K (different NumPy/SciPy builds) \\
+\hline
+\end{tabular}
+}

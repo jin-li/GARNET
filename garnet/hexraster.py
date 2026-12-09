@@ -150,19 +150,27 @@ def rasterize_hex_sites(site_material: dict, pitch: float, refine: int,
     i0 = r * imin - 2 * r; j0 = r * jmin - 2 * r
     ni = r * imax + 2 * r - i0 + 1; nj = r * jmax + 2 * r - j0 + 1
 
+    # Every cell at once, with the same floating-point operations per cell as
+    # the former scalar loop (O = (i0+a) bv + (j0+b) av, centroid at 1/3 or
+    # 2/3 of the rhombus diagonal, cube rounding by point_sites), so the map
+    # is bit-identical to it.
+    ia = (i0 + np.arange(ni, dtype=float))[:, None, None, None]
+    jb = (j0 + np.arange(nj, dtype=float))[None, :, None, None]
+    O = ia * bv + jb * av                                     # (ni, nj, 1, 2)
+    f = np.array([1.0 / 3.0, 2.0 / 3.0])[None, None, :, None]
+    cen = O + (av + bv) * f                                   # (ni, nj, 2, 2)
+    R, C = point_sites(cen, pitch)
     out = np.zeros((ni, nj, 2), dtype=np.int64)
-    for a in range(ni):
-        for b in range(nj):
-            O = (i0 + a) * bv + (j0 + b) * av
-            for t, f in ((0, 1.0 / 3.0), (1, 2.0 / 3.0)):
-                cx, cy = O + (av + bv) * f
-                Rf = cy / (pitch * _SQRT3 / 2)
-                C, R = hex_round(cx / pitch - Rf / 2, Rf)
-                mid = site_material.get((R, C))
-                if mid is None:
-                    continue
-                if paint is not None:
-                    mid = paint(cx, cy, (R, C), mid)
-                out[a, b, t] = mid
+    pairs = np.stack([R.reshape(-1), C.reshape(-1)], axis=1)
+    uniq, inverse = np.unique(pairs, axis=0, return_inverse=True)
+    ids = np.array([site_material.get((int(r), int(c)), 0) for r, c in uniq], dtype=np.int64)
+    flat = ids[inverse.reshape(-1)]
+    if paint is not None:
+        # the callback sees the cells in the former loop's (a, b, t) order
+        for n in np.flatnonzero(flat):
+            a, b, t = np.unravel_index(n, (ni, nj, 2))
+            flat[n] = paint(float(cen[a, b, t, 0]), float(cen[a, b, t, 1]),
+                            (int(R[a, b, t]), int(C[a, b, t])), int(flat[n]))
+    out[...] = flat.reshape(ni, nj, 2)
     return TriRaster(material_map=np.pad(out, ((1, 1), (1, 1), (0, 0))),
                      side=h, origin=(i0, j0))

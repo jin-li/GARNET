@@ -29,7 +29,7 @@ rsync -a --delete \
     --exclude '__pycache__' \
     --exclude '.pytest_cache' \
     --exclude 'results' \
-    --exclude 'benchmark-results' \
+    --exclude '/vv' \
     "$src_root/" "$stage_root/repo/"
 
 # .git is not staged, so record exactly which source state the jobs ran.

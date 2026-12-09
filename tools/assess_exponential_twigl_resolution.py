@@ -51,7 +51,7 @@ def main():
         fields=['fast flux','thermal flux','equilibrium precursor'],
         comparison='Physical density normalization and conservative area restriction',
         source_sha256={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in sources},records=rows)
-    output = ROOT/'benchmark-results/exponential-second-order/chunk7-initial-resolution.json'
+    output = ROOT/'vv/studies/exponential-second-order/chunk7-initial-resolution.json'
     output.write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
 
 

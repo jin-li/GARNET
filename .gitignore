@@ -16,6 +16,7 @@ venv/
 
 # Local reference copies of papers (not redistributable) + Windows ADS junk
 docs/*.pdf
+dev-refs/*.pdf
 *Zone.Identifier
 results/
 
@@ -52,3 +53,6 @@ precice-*-convergence.log
 
 # Generated manuals
 /docs/_build/
+
+envs/
+vv/**/build_log.txt

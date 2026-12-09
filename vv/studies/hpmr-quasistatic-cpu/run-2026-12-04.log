@@ -1,0 +1,47 @@
+HP-MR quasi-static CPU benchmark: refine=3, groups=2
+
+[Slow symmetric] building 17 cached drum frames
+  cold static worth: +164.6 pcm (+0.253 $)
+  Full diffusion         14.21 s; peak=1.6267; dPmax=0.000%; fallbacks=0
+  Adiabatic QS            3.01 s; peak=1.6241; dPmax=1.159%; fallbacks=0
+  Time-dependent IQS      4.80 s; peak=1.6273; dPmax=0.400%; fallbacks=0
+  Guarded IQS             5.12 s; peak=1.6274; dPmax=0.558%; fallbacks=0
+
+[Fast symmetric] building 11 cached drum frames
+  cold static worth: +164.6 pcm (+0.253 $)
+  Full diffusion         15.37 s; peak=1.4488; dPmax=0.000%; fallbacks=0
+  Adiabatic QS            4.13 s; peak=1.4475; dPmax=6.226%; fallbacks=0
+  Time-dependent IQS      4.97 s; peak=1.4492; dPmax=2.431%; fallbacks=0
+  Guarded IQS             6.12 s; peak=1.4489; dPmax=0.903%; fallbacks=0
+
+[Asymmetric (four drums)] building 11 cached drum frames
+  cold static worth: +127.7 pcm (+0.197 $)
+  Full diffusion         47.61 s; peak=1.3716; dPmax=0.000%; fallbacks=0
+  Adiabatic QS            6.24 s; peak=1.3681; dPmax=5.166%; fallbacks=0
+  Time-dependent IQS     12.83 s; peak=1.3719; dPmax=2.332%; fallbacks=0
+  Guarded IQS            18.37 s; peak=1.3719; dPmax=0.630%; fallbacks=1
+
+Completed in 151.6 s; artifacts in /tmp/claude-1000/s/713734160025/scratchpad/t1run
+	Command being timed: "/tmp/claude-1000/s/713734160025/scratchpad/venv/bin/python examples/hpmr_quasistatic_benchmark.py --refine 3 --output-dir /tmp/claude-1000/s/713734160025/scratchpad/t1run"
+	User time (seconds): 153.18
+	System time (seconds): 1.17
+	Percent of CPU this job got: 96%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:39.42
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 134868
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 6
+	Minor (reclaiming a frame) page faults: 177535
+	Voluntary context switches: 453
+	Involuntary context switches: 806
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 0
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

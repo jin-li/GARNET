@@ -9,41 +9,41 @@ the phase tables and next-work priorities reflect the new evidence.
 available as `time_scheme="ftm"`. Per the requested priority, the first
 comparators are fixed/adaptive BE and adaptive BDF, including thermal coupling;
 IQS comparisons are deferred. See the
-[implementation, CPU measurements and remaining work](../benchmark-results/exponential-prototype/README.md).
+[implementation, CPU measurements and remaining work](../vv/studies/exponential-prototype/README.md).
 Neutron/precursor adaptive FTM is now available in the fourth checkpoint;
 diagonal-only operator updates and coupled thermal adaptation remain pending.
 The [proposal follow-up](exponential_proposal_review.md) identifies true
 second-order exponential theta, source-group precursor weights and optional
 frequency correction as separate experiments, and adds a CN/work comparison.
-The [second-order development checkpoint](../benchmark-results/exponential-second-order/README.md)
+The [second-order development checkpoint](../vv/studies/exponential-second-order/README.md)
 now implements shared-frequency `ftm2` with linear transformed precursor
 production. Further work proceeds in small chunks. The heat-transfer solve
 is outside the exponential-transformation scope.
-The [second checkpoint](../benchmark-results/exponential-second-order/CHUNK2.md)
+The [second checkpoint](../vv/studies/exponential-second-order/CHUNK2.md)
 adds BE start-up and optional frequency refinement. A resolved rapid-growth
 case now demonstrates a temporal benefit from the transform at equal work;
 adaptive BDF still uses fewer tested solves. That checkpoint motivated the
 subsequent damping experiment before expanding the spatial frequency model.
-The [third checkpoint](../benchmark-results/exponential-second-order/CHUNK3.md)
+The [third checkpoint](../vv/studies/exponential-second-order/CHUNK3.md)
 now tests a two-stage damped candidate independently and adds the one-solve
 `ftm-bdf2` recurrence to the FV engine. It transforms neutron and precursor
 histories together, with BE safeguards and explicit event restart. The
 196-configuration comparison retains adaptive BDF as the strongest tested
 comparator. It left physical-state error control and a localized shape case
 as the next steps, completed below; group/local frequencies remain pending.
-The [fourth checkpoint](../benchmark-results/exponential-second-order/CHUNK4.md)
+The [fourth checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
 adds opt-in `adaptive_ftm` with physical flux/precursor step doubling, complete
 history rollback, exact event alignment and a localized two-group matrix
 reference. Adaptive BDF still uses less tested work at matched output error.
-The [fifth checkpoint](../benchmark-results/exponential-second-order/CHUNK5.md)
+The [fifth checkpoint](../vv/studies/exponential-second-order/CHUNK5.md)
 adds optional `output_rtol` midpoint/chord width control in each physical
 field and in power. It resolves the rapid-growth linear-output discrepancy
 at a declared physical budget, without extra solves per attempt.
-The [sixth checkpoint](../benchmark-results/exponential-second-order/CHUNK6.md)
+The [sixth checkpoint](../vv/studies/exponential-second-order/CHUNK6.md)
 adds opt-in two-solve physical-history estimation and a same-trial audit
 against the retained step-doubling oracle. It reduces tested FTM solves at
 the 0.1% output/integral/precursor budget, while adaptive BDF remains cheaper.
-The [seventh checkpoint](../benchmark-results/exponential-second-order/CHUNK7.md)
+The [seventh checkpoint](../vv/studies/exponential-second-order/CHUNK7.md)
 assesses TWIGL step/ramp on 20×20 and 40×40 meshes with independent temporal
 references, an 80×80 spatial check and stronger output-width BE/BDF controls.
 Adaptive BDF remains cheaper at the declared 0.1% temporal budget. Thermal
@@ -52,7 +52,7 @@ gate remains open. Retain the initial-state resolution diagnosis before
 larger transient claims. Setup reuse was subsequently closed (chunk 8). Tight
 exponential tails can make physical-history checking more restrictive;
 keep its audit mode available and hold local/group frequency expansion.
-The [eighth checkpoint](../benchmark-results/exponential-second-order/CHUNK8.md)
+The [eighth checkpoint](../vv/studies/exponential-second-order/CHUNK8.md)
 closes setup reuse by measurement: rebuilds are 0.15-0.93% of CPU march time,
 so caching cannot approach the promotion gate. It adds the E5a control,
 `precursor_production="quadratic-physical"` (PARCS physical production), and
@@ -97,14 +97,14 @@ the error metric must not be mistaken for an FTM improvement.
 | Adaptive integration requires a `BDF` object and `step_solver="monolithic"` | Adding an FTM class alone will not enable adaptivity: type checks, prediction, history and acceptance need an explicit extension. |
 | [`quasistatic.py`](../garnet/quasistatic.py): guarded amplitude/shape factorization and full-diffusion fallback | FTM overlaps with some IQS benefits. Compare independently before composing them. |
 
-The [raw-flux chronological predictor](../benchmark-results/transient-acceleration/step-01-chronological-initial-guess.md)
+The [raw-flux chronological predictor](../vv/studies/transient-acceleration/step-01-chronological-initial-guess.md)
 increased work on the stiff 11-group case. A transformed time discretization
 changes the approximation, so that result does not reject FTM; it does warn
 against assuming that amplitude prediction improves nested multigroup solves.
 
-The [matched HP-MR study](../benchmark-results/transient-acceleration/step-07j-hpmr-speedup-and-coupling.md)
+The [matched HP-MR study](../vv/studies/transient-acceleration/step-07j-hpmr-speedup-and-coupling.md)
 found adaptive BE and automatic BDF essentially tied on mild motion. The
-[LRA stored summary](../benchmark-results/lra2d-adaptive-bdf-report/benchmark-summary.json)
+[LRA stored summary](../vv/verification/code-to-code/lra2d-adaptive-bdf/benchmark-summary.json)
 instead records a 5.10x CPU reduction for BDF over BE at comparable first-peak
 temporal error (201 versus 3180 accepted steps). FTM must compete with these
 existing methods, rather than only a deliberately fine fixed-BE reference.
@@ -187,7 +187,7 @@ For a close, fixed frequency its leading growth-rate error depends on
 on near-exponential segments; it gives no general speedup factor for a
 superposition of spatial and precursor modes.
 
-Independent [analytic probes](../benchmark-results/transient-numerics-assessment/analytic-probes.json)
+Independent [analytic probes](../vv/studies/transient-numerics-assessment/analytic-probes.json)
 use one-family point kinetics with `beta=0.0065`, `lambda=0.08/s`,
 `Lambda=1e-4 s`, and reactivity step `rho=0.002`. Frequency is lagged from two
 populations. Errors are maximum relative population errors at each run's
@@ -231,7 +231,7 @@ Reasons a benefit may disappear:
 - Control frames, thermal exchanges and required output endpoints limit step
   widths. Dense output would need its own error check.
 - Guarded IQS already removes most fine-step spatial work on slow maneuvers.
-  Its [GH200 acceptance](../benchmark-results/hpmr-iqs-gh200/README.md)
+  Its [GH200 acceptance](../vv/studies/hpmr-iqs-gh200/README.md)
   establishes the production comparator, not a measured FTM headroom.
 
 ## Separate development plan
@@ -339,7 +339,7 @@ independent probes with:
 
 ```bash
 python3 tools/assess_transient_numerics.py \
-  --output benchmark-results/transient-numerics-assessment/analytic-probes.json
+  --output vv/studies/transient-numerics-assessment/analytic-probes.json
 ```
 
 At the initial assessment, the environment had Python 3.14.4 but no NumPy,

@@ -68,7 +68,7 @@ stage="$stage_root/$stamp/repo"
 mkdir -p "$stage" "$work_root/results" "$work_root/plans"
 rsync -a --exclude '.git' --exclude '.agents' --exclude '.codex' \
     --exclude '__pycache__' --exclude '.pytest_cache' --exclude 'results' \
-    --exclude 'benchmark-results' "$src_root/" "$stage/"
+    --exclude '/vv' "$src_root/" "$stage/"
 commit="$(git -C "$src_root" rev-parse HEAD)"
 {
     printf 'staged: %s by %s on %s\n' "$(date -Is)" "$(id -un)" "$(hostname)"

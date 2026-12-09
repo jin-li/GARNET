@@ -1,0 +1,19 @@
+{\small
+\begin{tabular}{|l|r|r|r|r|r|}
+\hline
+quantity & guarded 0.005 & guarded 0.01 & guarded 0.02 & fixed cadence & full diffusion \\
+\hline
+transient wall time (s) & 4{,}564 & 4{,}664 & 3{,}602 & 1{,}822 & 45{,}638 \\
+shape updates & 197 & 175 & 175 & 100 & -- \\
+IQS shape solves & 186 & 163 & 163 & 100 & -- \\
+adjoint solves & 50 & 46 & 46 & 21 & -- \\
+full-diffusion fallbacks & 12 & 12 & 12 & 0 & -- \\
+predictor interval rejections & 1 & 0 & 0 & -- & -- \\
+largest predictor disagreement (\%) & 0.47 & 0.64 & 0.64 & 6.68 & -- \\
+peak $P/P_0$ (time) & 7.3762 (37 s) & 7.3762 (37 s) & 7.3762 (37 s) & 7.3742 (37 s) & 7.3746 (37 s) \\
+final $P/P_0$ (200 s) & 1.3203 & 1.3203 & 1.3203 & 1.3210 & 1.3241 \\
+max error, 10 s samples (\%) & 0.288 & 0.288 & 0.288 & 1.057 & -- \\
+max error, every step outside stalls (\%) & 0.181 & 0.181 & 0.181 & 8.155 & -- \\
+\hline
+\end{tabular}
+}

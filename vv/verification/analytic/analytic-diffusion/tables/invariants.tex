@@ -1,0 +1,13 @@
+\begin{tabular}{|l|r|r|c|}
+\hline
+exact invariant & $|\Delta k|$ & test tolerance &  \\
+\hline
+Cartesian diffusion, reflective: $k = k_\infty$ & $2.3\times10^{-12}$ & $1\times10^{-6}$ & \pass \\
+Cartesian SP$_3$, reflective: $k = k_\infty$ & $8.0\times10^{-12}$ & $1\times10^{-6}$ & \pass \\
+tri-z, all reflective: $k = k_\infty$ & $5.2\times10^{-12}$ & $1\times10^{-9}$ & \pass \\
+r-z: axis bc is inert (reflective vs zero-flux at $r=0$) & 0 & $1\times10^{-12}$ & \pass \\
+unstructured hexes, reflective: $k = k_\infty$ & $3.1\times10^{-13}$ & $1\times10^{-6}$ & \pass \\
+unstructured hexes = structured Cartesian (2 groups, vacuum) & $1.9\times10^{-10}$ & $1\times10^{-5}$ & \pass \\
+VVER-440 extruded to tri-z (reflective z) = 2D & $3.3\times10^{-11}$ & $1\times10^{-7}$ & \pass \\
+\hline
+\end{tabular}

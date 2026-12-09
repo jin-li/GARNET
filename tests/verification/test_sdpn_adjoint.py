@@ -47,12 +47,16 @@ CASES = [
     ("sp3-vacuum", SP3EigenSolver, VAC, {}),
     ("sdp1-vacuum", SDP1EigenSolver, VAC, {}),
     ("sdpn1-marshak", SDPN1, VAC, {"marshak_vacuum": True}),
-    ("sdp2-vacuum-symmetrized", SDP2EigenSolver, VAC, {}),
-    ("sdp2-vacuum-plain", SDP2EigenSolver, VAC, {"symmetrize": False}),
+    # Per-moment Robin vacuum must be asked for: the default is coupled
+    # Marshak wherever it applies, which made these two cases and sdp3-vacuum
+    # bit-identical to their -marshak twins (see test_vacuum_cases_are_distinct).
+    ("sdp2-vacuum-symmetrized", SDP2EigenSolver, VAC, {"marshak_vacuum": False}),
+    ("sdp2-vacuum-plain", SDP2EigenSolver, VAC,
+     {"marshak_vacuum": False, "symmetrize": False}),
     ("sdp2-marshak", SDP2EigenSolver, VAC, {"marshak_vacuum": True}),
     ("sdp2-marshak-spn-precond", SDP2EigenSolver, VAC,
      {"marshak_vacuum": True, "spn_precondition": 2}),
-    ("sdp3-vacuum", SDP3EigenSolver, VAC, {}),
+    ("sdp3-vacuum", SDP3EigenSolver, VAC, {"marshak_vacuum": False}),
     ("sdp3-marshak", SDP3EigenSolver, VAC, {"marshak_vacuum": True}),
     ("sdp3-congruence", SDP3EigenSolver, FIXED, {}),
     ("sp5-marshak", SP5EigenSolver, VAC, {"marshak_vacuum": True}),
@@ -171,3 +175,56 @@ def test_three_group_settled_scattering_adjoint_matches_dense_transpose(cls):
     assert adjoint.k_eff == pytest.approx(k_ref, rel=1e-9)
     np.testing.assert_allclose(_normalized(adjoint.flux_numpy),
                                _normalized(importance_ref), atol=1e-7, rtol=0)
+
+
+def _build(name):
+    _, cls, bc, kw = next(c for c in CASES if c[0] == name)
+    return cls(GRID, [WATER, FUEL], material_map=MAP, bc=bc, device="cpu", **kw)
+
+
+def test_vacuum_cases_are_distinct():
+    # Per-moment Robin and coupled Marshak are different boundary operators,
+    # so the dense eigenvalues must differ (measured: SDP2 Robin 0.2409395 vs
+    # Marshak 0.2407263, SDP3 0.2405755 vs 0.2400763, i.e. 2.1e-4 and 5.0e-4).
+    # Before the vacuum cases passed marshak_vacuum=False they silently took
+    # the Marshak default and matched their -marshak twins bit for bit.
+    # (sdp2-marshak-spn-precond shares sdp2-marshak's operator by design: it
+    # only changes the Krylov preconditioner.)
+    for robin, marshak in (("sdp2-vacuum-symmetrized", "sdp2-marshak"),
+                           ("sdp2-vacuum-plain", "sdp2-marshak"),
+                           ("sdp3-vacuum", "sdp3-marshak")):
+        r, m = _build(robin), _build(marshak)
+        assert not r.marshak_vacuum and m.marshak_vacuum
+        assert abs(_dense_reference(r)[0] - _dense_reference(m)[0]) > 2e-5
+
+
+def _dense_block(s, g):
+    shape = s._initial_state()[0].shape
+    size = int(np.prod(shape))
+    A = np.empty((size, size))
+    for c in range(size):
+        e = np.zeros(size)
+        e[c] = 1.0
+        A[:, c] = np.asarray(s.ops[g].apply(e.reshape(shape))).ravel()
+    return A
+
+
+def test_symmetrize_changes_the_block_not_the_eigenpair():
+    # The SDP2 diagonal similarity must really transform the block (symmetric
+    # -> CG) while leaving k and the scalar importance unchanged. Measured: the
+    # symmetrized block is symmetric to 1e-16, the plain one is not (relative
+    # asymmetry 0.0063 / 0.20 in groups 1 / 2) and the two blocks differ by
+    # 0.36% / 11%; dense k agree exactly and importances to 7e-16.
+    sym, plain = _build("sdp2-vacuum-symmetrized"), _build("sdp2-vacuum-plain")
+    assert sym._symmetrize and not plain._symmetrize
+    assert sym._linsolve.__name__ == "pcg" and plain._linsolve.__name__ != "pcg"
+    for g in range(sym.n_groups):
+        A_s, A_p = _dense_block(sym, g), _dense_block(plain, g)
+        scale = np.abs(A_p).max()
+        assert np.abs(A_s - A_s.T).max() < 1e-12 * scale
+        assert np.abs(A_p - A_p.T).max() > 1e-3 * scale
+        assert np.abs(A_s - A_p).max() > 1e-3 * scale
+    k_s, imp_s = _dense_reference(sym)
+    k_p, imp_p = _dense_reference(plain)
+    assert k_s == pytest.approx(k_p, rel=1e-12)
+    assert np.abs(_normalized(imp_s) - _normalized(imp_p)).max() < 1e-10

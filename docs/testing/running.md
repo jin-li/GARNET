@@ -48,7 +48,7 @@ test provides no evidence for the omitted path. Optional checks include:
 - FEMFFUSION reader and VVER mesh checks that require a separate local reference
   checkout; inspect the module's path guard and obtain the documented public
   revision before running them.
-- `tests/validation/test_coupled_precice.py`, which uses
+- `tests/benchmarks/test_coupled_precice.py`, which uses
   `pytest.importorskip("precice")`; install the compatible preCICE library and
   Python bindings as described in the [coupling guide](../coupling.md).
 - Symbolic SDP derivation (`sympy`) and selected transport preconditioning

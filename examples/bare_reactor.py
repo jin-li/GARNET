@@ -19,7 +19,7 @@ size = (150.0, 150.0, 150.0)  # cm
 
 # Define the reactor: one material filling a cube, zero-flux (bare) boundary.
 model = garnet.Model(size=size, cells=(n, n, n)).fill(PWR_TWO_GROUP).set_boundary("zero-flux")
-result = model.run(device=device)
+result = model.steady(device=device)
 
 print(result)                                    # the transparent solution report
 

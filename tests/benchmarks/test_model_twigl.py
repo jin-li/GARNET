@@ -1,0 +1,72 @@
+"""The TWIGL benchmark built through the Model API, checked against literature.
+
+This is an end-to-end verification of the high-level Model API -- region painting,
+boundary conditions, the steady solve, kinetics and the transient -- against the
+published TWIGL seed-blanket references (Hageman & Yasinsky, 1969): the static
+eigenvalue and the transient power at 0.1 s / 0.5 s for the step and ramp
+perturbations. The cross sections match the FEMFFUSION 2D_TWIGL example, the same
+data the low-level benchmark (garnet.benchmarks.twigl) is transcribed from, so a
+mismatch would flag a wrapper bug rather than a data disagreement.
+"""
+import numpy as np
+import pytest
+
+import garnet
+from garnet import Kinetics, Material
+
+_SEED = dict(diffusion=1 / (3 * np.array([0.238095, 0.83333])),
+             sigma_a=[0.010, 0.150], nu_sigma_f=[0.007, 0.200],
+             sigma_s=[[0.0, 0.01], [0.0, 0.0]], chi=[1, 0])
+_BLANKET = dict(diffusion=1 / (3 * np.array([0.25641, 0.66667])),
+                sigma_a=[0.008, 0.050], nu_sigma_f=[0.003, 0.060],
+                sigma_s=[[0.0, 0.01], [0.0, 0.0]], chi=[1, 0])
+
+
+def _twigl(r=4):
+    blanket = Material(name="blanket", **_BLANKET)
+    seed = Material(name="seed", **_SEED)
+    seed_c = Material(name="seed-c", **_SEED)         # distinct object -> its own region
+    model = (garnet.Model(size=(80, 80), cells=(10 * r, 10 * r))
+             .fill(blanket)
+             .add_box(seed, x=(0, 24), y=(24, 56)).add_box(seed, x=(24, 56), y=(0, 24))
+             .add_box(seed_c, x=(24, 56), y=(24, 56))
+             .set_boundary(x=("reflective", "zero-flux"), y=("reflective", "zero-flux"))
+             .set_kinetics(Kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])))
+    return model, blanket, seed
+
+
+def test_twigl_static_eigenvalue_matches_literature():
+    # Published static k = 0.91321 (5 digits, +-0.5 pcm rounding). Measured FV
+    # error (vv/verification/code-to-code/twigl-langenbuch/data/twigl.json, 2026-12-04):
+    # h = 8 / 4 / 2 / 1 / 0.5 cm -> +26.3 / -20.9 / -11.0 / -3.4 / -0.9 pcm.
+    # The 8 cm mesh lies on the other side of the reference; from 4 cm on the
+    # error approaches it from below with ratios 1.9, 3.2, 3.7 per halving,
+    # i.e. not yet a clean second-order rate, and the last step is limited by
+    # the reference's own rounding (-0.9 pcm error vs +-0.5 pcm). Checked here:
+    # h = 1 cm within 10 pcm, and closer than h = 4 cm.
+    k_coarse = _twigl(2)[0].steady(tol_k=1e-9, tol_source=1e-8).k_eff
+    k_fine = _twigl(8)[0].steady(tol_k=1e-9, tol_source=1e-8).k_eff
+    assert k_fine == pytest.approx(0.91321, abs=1e-4)     # within 10 pcm at 1 cm cells
+    assert abs(k_fine - 0.91321) < abs(k_coarse - 0.91321)  # refining approaches the reference
+
+
+@pytest.mark.parametrize("kind,p01,p05", [("step", 2.06, 2.13), ("ramp", 1.31, 2.11)])
+def test_twigl_transient_power_matches_literature(kind, p01, p05):
+    model, blanket, seed = _twigl(4)
+
+    def perturbed(f):
+        return Material(name="pert", **{**_SEED, "sigma_a": [0.010, 0.150 * f]})
+
+    def materials_at(t):
+        f = (0.976667 if (kind == "step" and t > 0) else
+             1.0 - 0.11667 * min(max(t, 0.0), 0.2))
+        return [blanket, seed, perturbed(round(f, 12))]
+
+    res = model.transient(t_end=0.5, dt=0.005, materials_at=materials_at)
+    at = lambda tt: res.power[np.argmin(np.abs(res.times - tt))]
+    # Measured P - P_ref: step +0.0005 (0.1 s), +0.0006 (0.5 s); ramp -0.0013,
+    # -0.0004. The references are quoted to two decimals (+-0.005), so the
+    # tolerance is that rounding half-unit (~4x the largest observed error).
+    assert at(0.1) == pytest.approx(p01, abs=0.005)
+    assert at(0.5) == pytest.approx(p05, abs=0.005)
+    assert res.k0 == pytest.approx(res.steady.k_eff, abs=1e-12)   # transient carries its steady state

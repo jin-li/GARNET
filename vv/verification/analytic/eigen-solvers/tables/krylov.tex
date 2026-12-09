@@ -1,0 +1,17 @@
+\begin{tabular}{|l|l|r|r|}
+\hline
+system & solver & iterations & error / residual \\
+\hline
+SPD stencil $12^3$ & CG & 36 & ref. \\
+ & GMRES & 36 & $7.1\times10^{-11}$ \\
+ & GMRES + Neumann 2 & 19 & $5.7\times10^{-11}$ \\
+ & BiCGStab & 51 & $9.8\times10^{-11}$ \\
+ & BiCGStab + Neumann 2 & 25 & $5.0\times10^{-11}$ \\
+random non-symmetric, $n=200$ & GMRES & 11 & $9.2\times10^{-13}$ \\
+ & GMRES restart 5 & 11 & $9.5\times10^{-13}$ \\
+ & BiCGStab & 12 & $1.3\times10^{-13}$ \\
+convection, Péclet 40, $n=64$ & CG & -- & diverges \\
+ & BiCGStab & 117 & $3.3\times10^{-11}$ \\
+ & GMRES full memory & 64 & $3.1\times10^{-14}$ \\
+\hline
+\end{tabular}

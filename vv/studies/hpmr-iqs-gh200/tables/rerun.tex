@@ -1,0 +1,23 @@
+{\small
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+quantity & guarded 0.02 & fixed cadence & full diffusion & full diffusion \\
+\hline
+Slurm job (all on gpu002) & 531654 & 531655 & 531653 & 531656 \\
+time step, end time & 0.05 s, 200 s & 0.05 s, 200 s & 0.05 s, 200 s & 0.025 s, 60 s \\
+diffusion step \code{tol\_step} & $1\times10^{-6}$ (default) & $1\times10^{-6}$ (default) & $1\times10^{-8}$ & $1\times10^{-8}$ \\
+transient wall time (s) & 801 & 410 & 6{,}968 & 4{,}058 \\
+shape updates & 175 & 100 & -- & -- \\
+IQS shape solves & 163 & 100 & -- & -- \\
+adjoint solves & 46 & 21 & -- & -- \\
+full-diffusion fallbacks & 12 & 0 & -- & -- \\
+predictor interval rejections & 0 & -- & -- & -- \\
+largest predictor disagreement (\%) & 0.66 & 6.63 & -- & -- \\
+peak $P/P_0$ (time) & 7.3762 (37 s) & 7.3742 (37 s) & 7.3798 (37 s) & 7.3805 (37 s) \\
+$P/P_0$ at the end & 1.3203 & 1.3210 & 1.3217 & 5.5837 \\
+max error, every step (\%, time) & 0.103 (199.55 s) & 8.190 (4.95 s) & -- & 0.881 (4.85 s)$^\dagger$ \\
+max error, 10 s samples (\%, time) & 0.103 (200 s) & 1.134 (10 s) & -- & 0.126 (10 s) \\
+2026-10-29 record, every step outside stalls (\%) & 0.181 & 8.155 & -- & -- \\
+\hline
+\end{tabular}
+}

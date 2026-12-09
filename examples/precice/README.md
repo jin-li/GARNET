@@ -11,7 +11,7 @@ exchanging volume fields:
 The same problem also runs in a single process via `garnet.coupling.CoupledSolver`
 (`examples/hpmr_coupled.py`). That is deliberate: the internal driver is the
 reference this coupling is verified against, in
-`tests/validation/test_coupled_precice.py`.
+`tests/benchmarks/test_coupled_precice.py`.
 
 ## Install
 

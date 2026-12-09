@@ -1,0 +1,27 @@
+{\footnotesize
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+configuration & max $P$ err. (\%) & block solves & FGMRES its. & PCG its. \\
+\hline
+backward-euler-h0.02 & 0.5292 & 50 & 140 & 692 \\
+backward-euler-h0.01 & 0.2759 & 100 & 255 & 1180 \\
+backward-euler-h0.005 & 0.1410 & 200 & 491 & 2232 \\
+backward-euler-h0.002 & 0.0576 & 500 & 1139 & 4972 \\
+backward-euler-h0.001 & 0.0290 & 1000 & 2160 & 9157 \\
+crank-nicolson-h0.02 & 0.1838 & 50 & 126 & 572 \\
+crank-nicolson-h0.01 & 0.0598 & 100 & 243 & 1096 \\
+crank-nicolson-h0.005 & 0.0174 & 200 & 463 & 2023 \\
+crank-nicolson-h0.002 & 0.0031 & 500 & 1099 & 4653 \\
+crank-nicolson-h0.001 & 0.0008 & 1000 & 2076 & 8484 \\
+ftm-h0.02 & 0.5906 & 50 & 143 & 706 \\
+ftm-h0.01 & 0.3172 & 100 & 255 & 1180 \\
+ftm-h0.005 & 0.1639 & 200 & 488 & 2201 \\
+ftm-h0.002 & 0.0670 & 500 & 1136 & 4933 \\
+ftm-h0.001 & 0.0338 & 1000 & 2159 & 9181 \\
+adaptive-bdf1-rtol0.0001 & 0.0383 & 160 & 364 & 1434 \\
+adaptive-bdf1-rtol1e-05 & 0.0123 & 476 & 993 & 3572 \\
+adaptive-bdf5-rtol0.0001 & 0.0678 & 141 & 324 & 1248 \\
+adaptive-bdf5-rtol1e-05 & 0.0314 & 96 & 212 & 845 \\
+\hline
+\end{tabular}
+}

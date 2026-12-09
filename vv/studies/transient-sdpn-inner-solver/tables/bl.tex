@@ -1,0 +1,20 @@
+{\small
+\begin{tabular}{|l|l|r|r|r|r|r|r|}
+\hline
+mesh & solver & tol\_step & max $|\Delta P|/P$ & inners & $t$ (s) & ms/apply & max/min of 3 \\
+\hline
+$20\times20$ & BiCGStab & $1\times10^{-6}$ & $1.33\times10^{-4}$ & 13370 & 2.17 & 0.162 & 1.01 \\
+ & BiCGStab $\times0.1$ & $1\times10^{-6}$ & $1.44\times10^{-4}$ & 14986 & 2.40 & 0.160 & 1.01 \\
+ & GMRES & $1\times10^{-6}$ & $9.28\times10^{-5}$ & 10681 & 3.07 & 0.287 & 1.00 \\
+ & BiCGStab & $1\times10^{-8}$ & $7.03\times10^{-7}$ & 20383 & 3.26 & 0.160 & 1.01 \\
+ & BiCGStab $\times0.1$ & $1\times10^{-8}$ & $1.32\times10^{-6}$ & 23049 & 3.61 & 0.157 & 1.00 \\
+ & GMRES & $1\times10^{-8}$ & $1.41\times10^{-6}$ & 16227 & 4.69 & 0.289 & 1.00 \\
+$40\times40$ & BiCGStab & $1\times10^{-6}$ & $4.34\times10^{-5}$ & 29969 & 6.36 & 0.212 & 1.00 \\
+ & BiCGStab $\times0.1$ & $1\times10^{-6}$ & $1.39\times10^{-4}$ & 30109 & 6.40 & 0.213 & 1.00 \\
+ & GMRES & $1\times10^{-6}$ & $1.33\times10^{-4}$ & 21140 & 8.75 & 0.414 & 1.01 \\
+ & BiCGStab & $1\times10^{-8}$ & $1.72\times10^{-6}$ & 43422 & 9.21 & 0.212 & 1.01 \\
+ & BiCGStab $\times0.1$ & $1\times10^{-8}$ & $1.27\times10^{-6}$ & 46013 & 9.58 & 0.208 & 1.01 \\
+ & GMRES & $1\times10^{-8}$ & $1.02\times10^{-6}$ & 33897 & 13.63 & 0.402 & 1.00 \\
+\hline
+\end{tabular}
+}

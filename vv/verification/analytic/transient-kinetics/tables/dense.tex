@@ -1,0 +1,16 @@
+{\small
+\begin{tabular}{|l|l|l|r|r|r|r|c|}
+\hline
+$\chi_d$ & scheme & step solver & power & flux & precursors & $P$(0.08 s) & $<2\times10^{-9}$ \\
+\hline
+shared & backward-euler & fixed-point & $2.3\times10^{-13}$ & $7.7\times10^{-13}$ & $8.0\times10^{-15}$ & 1.002724 & \pass \\
+shared & backward-euler & monolithic & $1.1\times10^{-15}$ & $1.3\times10^{-15}$ & $1.1\times10^{-16}$ & 1.002724 & \pass \\
+shared & bdf2 & fixed-point & $2.9\times10^{-12}$ & $3.4\times10^{-12}$ & $7.8\times10^{-14}$ & 1.002716 & \pass \\
+shared & bdf2 & monolithic & $2.2\times10^{-16}$ & $2.2\times10^{-16}$ & $1.0\times10^{-15}$ & 1.002716 & \pass \\
+per family & backward-euler & fixed-point & $2.4\times10^{-13}$ & $7.9\times10^{-13}$ & $8.9\times10^{-15}$ & 1.002724 & \pass \\
+per family & backward-euler & monolithic & $2.2\times10^{-16}$ & $1.0\times10^{-15}$ & $1.1\times10^{-15}$ & 1.002724 & \pass \\
+per family & bdf2 & fixed-point & $3.0\times10^{-12}$ & $3.5\times10^{-12}$ & $8.3\times10^{-14}$ & 1.002717 & \pass \\
+per family & bdf2 & monolithic & $6.7\times10^{-16}$ & $1.0\times10^{-15}$ & $1.0\times10^{-15}$ & 1.002717 & \pass \\
+\hline
+\end{tabular}
+}

@@ -12,7 +12,7 @@ The following are primary method or vendor references. They explain the underlyi
 
 ## Implementation map
 
-- **Standard eigenvalue diffusion**: `solver.py`, `stencil.py`, `tri.py`, `mesh.py`. Evidence: `tests/verification`, `tests/validation`.
+- **Standard eigenvalue diffusion**: `solver.py`, `stencil.py`, `tri.py`, `mesh.py`. Evidence: `tests/verification`, `tests/benchmarks`, `tests/validation`.
 
 - **SPN/SDPN**: `sp3.py`, `spn.py`, `solver.py`. Evidence: SPN/SDPN and Brantley–Larsen tests/examples.
 

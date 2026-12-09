@@ -62,8 +62,15 @@ def method_tag(method: str) -> str:
     return method.replace(":", "")
 
 
-def cache_path(cache: str, method: str, refine: int, angle: float) -> str:
-    return os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle:g}.npz")
+def angle_tag(angle) -> str:
+    """File-name tag of a drum state: ``f"{angle:g}"`` for all 12 drums at one
+    angle, or the label of a per-drum state (a string, e.g. "asym1"); a
+    labelled state needs its ``problem`` passed to the solve functions."""
+    return angle if isinstance(angle, str) else f"{angle:g}"
+
+
+def cache_path(cache: str, method: str, refine: int, angle) -> str:
+    return os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle_tag(angle)}.npz")
 
 
 def parse(method: str):
@@ -131,7 +138,7 @@ def load_or_solve(refine: int, angle: float, method: str, device: str = "auto",
 def currents_path(cache: str, method: str, refine: int, angle: float,
                   per_hex: bool = False) -> str:
     tag = "_currents_hex" if per_hex else "_currents"
-    return os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle:g}{tag}.npz")
+    return os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle_tag(angle)}{tag}.npz")
 
 
 def load_or_solve_currents(refine: int, angle: float, method: str, device: str = "auto",
@@ -151,7 +158,8 @@ def load_or_solve_currents(refine: int, angle: float, method: str, device: str =
     from garnet.benchmarks.hpmr import hpmr_assembly_zones
 
     path = (currents_path(cache, method, refine, angle, per_hex) if region_map is None
-            else os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle:g}_currents_{tag}.npz"))
+            else os.path.join(cache, f"{method_tag(method)}_r{refine}_a{angle_tag(angle)}"
+                              f"_currents_{tag}.npz"))
     if region_map is not None and not tag:
         raise ValueError("a custom region_map needs a cache tag")
     if os.path.exists(path):

@@ -1,7 +1,7 @@
 # Review of the proposed ExponentialTheta method
 
 Date: 2026-10-25. Follow-up to the
-{download}`first prototype study <../benchmark-results/exponential-prototype/README.md>`.
+{download}`first prototype study <../vv/studies/exponential-prototype/README.md>`.
 
 Subsequent implementation checkpoints are linked from the
 {download}`current development plan <exponential_transformation_plan.md>`. The
@@ -143,7 +143,7 @@ Representative configurations within the same 0.1% power-error budget:
 | Existing exponential BE | h=0.002 s | 0.067026% | 500 | 4,933 |
 | Adaptive BDF1--5 | rtol=1e-5 | 0.031374% | 96 | 845 |
 
-The [CSV](../benchmark-results/exponential-prototype/proposal-error-work.csv)
+The [CSV](../vv/studies/exponential-prototype/proposal-error-work.csv)
 provides all curve samples. Switching the horizontal axis to solves does not
 expose an advantage for the current transform here. CN's lower work motivates
 a genuinely second-order exponential experiment.
@@ -207,6 +207,6 @@ Reproduce the analysis with GARNET installed:
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/assess_exponential_proposal.py
 ```
 
-The [JSON](../benchmark-results/exponential-prototype/proposal-review.json)
+The [JSON](../vv/studies/exponential-prototype/proposal-review.json)
 records source hashes, all CN/ramp results, correction controls and probe
 parameters. Original prototype data/timings are preserved.

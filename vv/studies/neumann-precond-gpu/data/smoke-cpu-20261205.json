@@ -1,0 +1,597 @@
+{
+ "script": "benchmark-results/neumann-precond-gpu/run_sweep.py",
+ "argv": [
+  "--device",
+  "cpu",
+  "--preset",
+  "smoke",
+  "--repeats",
+  "2",
+  "--output",
+  "/tmp/claude-1000/s/713734160025/scratchpad/smoke.json"
+ ],
+ "provenance": {
+  "python": "3.12.3",
+  "machine": "x86_64",
+  "node": "PC15901",
+  "numpy": "2.5.5",
+  "started": "2026-12-05T10:08:18+0100",
+  "omp_num_threads": "1",
+  "slurm_job_id": null,
+  "git_head": "409c1e338079646d13a7e13d66deafaa8403b521",
+  "git_dirty_files": [
+   " M benchmark-results/adf-gh200/README.md",
+   " M benchmark-results/carreno2024-sdpn-vv/slide/power_maps.py",
+   " M benchmark-results/exponential-second-order/CHUNK4.md",
+   " M benchmark-results/hpmr-iqs-gh200/README.md",
+   " M benchmark-results/hpmr-iqs-gh200/figures/guard_activity.pdf",
+   " M benchmark-results/hpmr-iqs-gh200/figures/history.pdf",
+   " M benchmark-results/hpmr-iqs-gh200/hpmr-iqs-gh200.pdf",
+   " M benchmark-results/hpmr-iqs-gh200/make_figures.py",
+   " M benchmark-results/hpmr-iqs-gh200/report.tex",
+   " M benchmark-results/hpmr-iqs-gh200/tables/numbers.tex",
+   " M benchmark-results/hpmr-quasistatic-cpu/README.md",
+   " M benchmark-results/hpmr-quasistatic-cpu/figures/histories.pdf",
+   " M benchmark-results/hpmr-quasistatic-cpu/figures/histories.png",
+   " M benchmark-results/hpmr-quasistatic-cpu/figures/tradeoffs.pdf",
+   " M benchmark-results/hpmr-quasistatic-cpu/figures/tradeoffs.png",
+   " M benchmark-results/hpmr-quasistatic-cpu/hpmr-quasistatic-cpu.pdf",
+   " M benchmark-results/hpmr-quasistatic-cpu/make_figures.py",
+   " M benchmark-results/hpmr-quasistatic-cpu/report.tex",
+   " M benchmark-results/hpmr-quasistatic-cpu/tables/accuracy.tex",
+   " M benchmark-results/hpmr-quasistatic-cpu/tables/cases.tex",
+   " M benchmark-results/hpmr-quasistatic-cpu/tables/numbers.tex",
+   " M benchmark-results/hpmr-quasistatic-cpu/tables/performance.tex",
+   " M benchmark-results/lra2d-adaptive-bdf-report/Makefile",
+   " M benchmark-results/lra2d-adaptive-bdf-report/README.md",
+   " M benchmark-results/lra2d-adaptive-bdf-report/adaptive-bdf-lra-benchmark.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/anl_accuracy.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/anl_accuracy.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/cherezov_cpu.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/cherezov_cpu.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/controller_history.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/controller_history.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/lra_geometry.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/lra_geometry.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/matched_cost.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/matched_cost.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/power_history.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/power_history.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/spatial_convergence.pdf",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/spatial_convergence.png",
+   " M benchmark-results/lra2d-adaptive-bdf-report/figures/tolerance_tradeoff.pdf"
+  ]
+ },
+ "device": {
+  "device": "cpu (numpy)"
+ },
+ "tolerances": {
+  "eigen": {
+   "tol_k": 1e-08,
+   "tol_source": 1e-07
+  },
+  "eigen_reference": {
+   "tol_k": 1e-09,
+   "tol_source": 1e-08
+  },
+  "cold_rtol": 1e-10,
+  "k_agree": 2e-08
+ },
+ "repeats": 2,
+ "degrees": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "rows": [
+  {
+   "section": "cold",
+   "case": "cube-n16",
+   "cells": 4096,
+   "groups": 1,
+   "label": "jacobi",
+   "degree": null,
+   "rtol": 1e-10,
+   "iterations": 24,
+   "applies": 24,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 7.824741046771001e-11,
+   "t": 0.00401667197002098,
+   "t_all": [
+    0.00401667197002098,
+    0.007512109004892409
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n16",
+   "cells": 4096,
+   "groups": 1,
+   "label": "neumann-d0",
+   "degree": 0,
+   "rtol": 1e-10,
+   "iterations": 24,
+   "applies": 24,
+   "rel_diff_vs_jacobi": 0.0,
+   "rel_residual": 7.824741046771001e-11,
+   "t": 0.004225812968797982,
+   "t_all": [
+    0.004225812968797982,
+    0.007553800009191036
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n16",
+   "cells": 4096,
+   "groups": 1,
+   "label": "neumann-d1",
+   "degree": 1,
+   "rtol": 1e-10,
+   "iterations": 14,
+   "applies": 28,
+   "rel_diff_vs_jacobi": 1.0777520466841565e-10,
+   "rel_residual": 1.3239379666058574e-11,
+   "t": 0.008646777016110718,
+   "t_all": [
+    0.008646777016110718,
+    0.011162456998135895
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n16",
+   "cells": 4096,
+   "groups": 1,
+   "label": "neumann-d2",
+   "degree": 2,
+   "rtol": 1e-10,
+   "iterations": 12,
+   "applies": 36,
+   "rel_diff_vs_jacobi": 9.024229346201581e-11,
+   "rel_residual": 2.3236490427630613e-11,
+   "t": 0.012168799992650747,
+   "t_all": [
+    0.012741506041493267,
+    0.012168799992650747
+   ],
+   "converged": true
+  },
+  {
+   "section": "cold",
+   "case": "cube-n16",
+   "cells": 4096,
+   "groups": 1,
+   "label": "neumann-d3",
+   "degree": 3,
+   "rtol": 1e-10,
+   "iterations": 10,
+   "applies": 40,
+   "rel_diff_vs_jacobi": 9.724330214089163e-11,
+   "rel_residual": 5.07727248025167e-12,
+   "t": 0.013313004979863763,
+   "t_all": [
+    0.01385178294731304,
+    0.013313004979863763
+   ],
+   "converged": true
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r1",
+   "cells": 5491,
+   "active_cells": 4579,
+   "groups": 2,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.0322966687704618,
+   "k_ref": 1.03229668366737,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0014896908151484922,
+   "k_agrees": true,
+   "flux_max_rel_diff": 2.9849379715530365e-06,
+   "outers": 59,
+   "inners": 277,
+   "applies": 277,
+   "t": 0.33529941097367555,
+   "t_all": [
+    0.3460968169965781,
+    0.33529941097367555
+   ],
+   "t_wall_all": [
+    0.3461369579890743,
+    0.3353421660140157
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 326.6668770461889,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.03229668366737,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 64,
+    "inners": 302,
+    "applies": 302,
+    "t": 0.5350651970366016
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r1",
+   "cells": 5491,
+   "active_cells": 4579,
+   "groups": 2,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.0322966714394861,
+   "k_ref": 1.03229668366737,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0012227883816606777,
+   "k_agrees": true,
+   "flux_max_rel_diff": 2.4509988860911555e-06,
+   "outers": 49,
+   "inners": 147,
+   "applies": 294,
+   "t": 0.25918863201513886,
+   "t_all": [
+    0.3803015679586679,
+    0.25918863201513886
+   ],
+   "t_wall_all": [
+    0.3803334099939093,
+    0.25921792903682217
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 326.6671439486224,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0322966812215664,
+    "dk_pcm": -0.0002445803559680826,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 57,
+    "inners": 171,
+    "applies": 342,
+    "t": 0.3852753359824419
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r1",
+   "cells": 5491,
+   "active_cells": 4579,
+   "groups": 2,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.0322966928293003,
+   "k_ref": 1.03229668366737,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0009161930325518597,
+   "k_agrees": true,
+   "flux_max_rel_diff": 2.55818713136345e-06,
+   "outers": 54,
+   "inners": 154,
+   "applies": 462,
+   "t": 0.36253482894971967,
+   "t_all": [
+    0.36253482894971967,
+    0.5110250159632415
+   ],
+   "t_wall_all": [
+    0.3625586020061746,
+    0.5110690339934081
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 326.6692829300366,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0322966822163333,
+    "dk_pcm": -0.0001451036624189328,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 64,
+    "inners": 183,
+    "applies": 549,
+    "t": 0.5103244429919869
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "iaea3d-r1",
+   "cells": 5491,
+   "active_cells": 4579,
+   "groups": 2,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.0322966928463402,
+   "k_ref": 1.03229668366737,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": 0.0009178970250545149,
+   "k_agrees": true,
+   "flux_max_rel_diff": 2.9983988224434655e-06,
+   "outers": 54,
+   "inners": 128,
+   "applies": 512,
+   "t": 0.4317424059845507,
+   "t_all": [
+    0.4317424059845507,
+    0.5659376249532215
+   ],
+   "t_wall_all": [
+    0.4317907280055806,
+    0.5659807519987226
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "dk_pcm_vs_published": 326.6692846340291,
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.0322966833430378,
+    "dk_pcm": -3.243321167190061e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 62,
+    "inners": 148,
+    "applies": 592,
+    "t": 0.6176118170260452
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r1z10",
+   "cells": 8820,
+   "active_cells": 3300,
+   "groups": 11,
+   "label": "neumann-d0",
+   "degree": 0,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.115643333085221,
+   "k_ref": 1.1156433410723945,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0007987173589185659,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.3254515992415537e-07,
+   "outers": 334,
+   "inners": 12373,
+   "applies": 12373,
+   "t": 11.515366293955594,
+   "t_all": [
+    11.515366293955594,
+    11.712583226035349
+   ],
+   "t_wall_all": [
+    11.515398675983306,
+    11.712609830021393
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1156433410723945,
+    "dk_pcm": 0.0,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 366,
+    "inners": 13254,
+    "applies": 13254,
+    "t": 11.77344939095201
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r1z10",
+   "cells": 8820,
+   "active_cells": 3300,
+   "groups": 11,
+   "label": "neumann-d1",
+   "degree": 1,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.1156433298474857,
+   "k_ref": 1.1156433410723945,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.001122490878024962,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.874329846255582e-07,
+   "outers": 327,
+   "inners": 8570,
+   "applies": 17140,
+   "t": 12.26256318599917,
+   "t_all": [
+    12.811577500018757,
+    12.26256318599917
+   ],
+   "t_wall_all": [
+    12.811686597997323,
+    12.262604142015334
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1156433416550944,
+    "dk_pcm": 5.8269988834069864e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 369,
+    "inners": 9275,
+    "applies": 18550,
+    "t": 13.812142438953742
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r1z10",
+   "cells": 8820,
+   "active_cells": 3300,
+   "groups": 11,
+   "label": "neumann-d2",
+   "degree": 2,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.11564333287984,
+   "k_ref": 1.1156433410723945,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.0008192554412644881,
+   "k_agrees": true,
+   "flux_max_rel_diff": 1.2444103635358193e-07,
+   "outers": 333,
+   "inners": 6262,
+   "applies": 18786,
+   "t": 13.29113317898009,
+   "t_all": [
+    13.340242692967877,
+    13.29113317898009
+   ],
+   "t_wall_all": [
+    13.340277426992543,
+    13.291172822006047
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1156433413654694,
+    "dk_pcm": 2.9307489768370942e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 367,
+    "inners": 6748,
+    "applies": 20244,
+    "t": 13.727839340979699
+   }
+  },
+  {
+   "section": "eigen",
+   "case": "hpmr3d-r1z10",
+   "cells": 8820,
+   "active_cells": 3300,
+   "groups": 11,
+   "label": "neumann-d3",
+   "degree": 3,
+   "device": "cpu (numpy)",
+   "converged": true,
+   "k_eff": 1.1156431008739918,
+   "k_ref": 1.1156433410723945,
+   "ref": "jacobi-tight (same mesh)",
+   "dk_pcm": -0.024019840272337944,
+   "k_agrees": false,
+   "flux_max_rel_diff": 3.3698100157170205e-06,
+   "outers": 264,
+   "inners": 3566,
+   "applies": 14264,
+   "t": 10.039587419014424,
+   "t_all": [
+    10.150003498012666,
+    10.039587419014424
+   ],
+   "t_wall_all": [
+    10.150086498993915,
+    10.039622045995202
+   ],
+   "pool_bytes": null,
+   "tol": {
+    "tol_k": 1e-08,
+    "tol_source": 1e-07
+   },
+   "tight": {
+    "tol": {
+     "tol_k": 1e-09,
+     "tol_source": 1e-08
+    },
+    "k_eff": 1.1156433413914812,
+    "dk_pcm": 3.1908675701686207e-05,
+    "k_agrees": true,
+    "converged": true,
+    "outers": 373,
+    "inners": 5365,
+    "applies": 21460,
+    "t": 16.60085125901969
+   }
+  }
+ ],
+ "references": [
+  {
+   "case": "iaea3d-r1",
+   "k": 1.03229668366737,
+   "outers": 64,
+   "inners": 302,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 0.3813991310307756
+  },
+  {
+   "case": "hpmr3d-r1z10",
+   "k": 1.1156433410723945,
+   "outers": 366,
+   "inners": 13254,
+   "tol": {
+    "tol_k": 1e-09,
+    "tol_source": 1e-08
+   },
+   "seconds": 21.31492886901833
+  }
+ ],
+ "elapsed_seconds": 181.876049355953
+}
