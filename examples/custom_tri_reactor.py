@@ -13,6 +13,7 @@ import argparse
 import numpy as np
 
 import garnet
+from garnet import Kinetics
 
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -43,7 +44,7 @@ model = (
     .extrude(height=100.0, nz=10, boundary="vacuum")
     .add_axial_region(axial_reflector, z=(0.0, 10.0), replace=fuel)
     .add_axial_region(axial_reflector, z=(90.0, 100.0), replace=fuel)
-    .set_kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08]))
     .build(name="19-assembly demonstration core")
 )
 

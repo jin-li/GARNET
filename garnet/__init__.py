@@ -51,7 +51,10 @@ from .hybrid_sn import HybridSNDiffusionSolver, HybridSNResult
 from .hybrid_tri_sn import HybridTriSNDiffusionSolver
 from .ldfe import ldfe_quadrature_2d, ldfe_sphere, mirror_maps
 from .sn import SNResult, SNTransportSolver, quadrature_2d
+from .options import FTM, SN, SN2D1D, AdaptiveBDF, AdaptiveFTM, Detector, TimeControl
 from .tri_sn import TriSNTransportSolver, sn_effective_kinetics
+from .sn_2d1d import TriSN2D1DResult, TriSN2D1DSolver
+from .cart_2d1d import CartSN2D1DSolver
 from .drum_mesh import TriMeshProblem, refine_drum_band
 from .equivalence import (EquivalenceZones, NodeCells, SphDfNode, SphDfState, SphDfTable,
                           drum_core_zones, inherit_zones)
@@ -66,12 +69,22 @@ try:
                             TransientSDP3Solver, TransientSDPNSolver,
                             TransientSNSolver, TransientSPNSolver,
                             TransientSolver)
+    from .sn_stepper import SNTransientStepper
 except ModuleNotFoundError as exc:
     # Keep steady-state imports usable even if the transient helper module
     # is missing from a staged checkout. The transient path can be restored
     # separately without blocking CPU smoke tests.
     if exc.name != "garnet.multigroup":
         raise
+
+from .rollback import Checkpointable, RollbackController, StateCheckpointMixin, Steppable
+from .coupling_backends import (CellFieldMap, MooseExternalApp, PreciceAdapter,
+                                moose_reference_loop)
+from .steady_steppers import (ConductionStepper, ConductionTransientStepper, EigenStepper,
+                              SNEigenStepper)
+from .kinetics_stepper import KineticsStepper
+from .spn_stepper import SDPNTransientStepper
+from .diffusion_stepper import DiffusionTransientStepper
 
 __version__ = "0.1.0"
 
@@ -115,6 +128,22 @@ __all__ = [
     "TransientSDP3Solver",
     "TransientSPNSolver",
     "TransientSNSolver",
+    "SNTransientStepper",
+    "Checkpointable",
+    "Steppable",
+    "RollbackController",
+    "StateCheckpointMixin",
+    "SNEigenStepper",
+    "EigenStepper",
+    "ConductionTransientStepper",
+    "KineticsStepper",
+    "SDPNTransientStepper",
+    "DiffusionTransientStepper",
+    "ConductionStepper",
+    "CellFieldMap",
+    "PreciceAdapter",
+    "MooseExternalApp",
+    "moose_reference_loop",
     "TransientResult",
     "BDF",
     "BDF2",
@@ -186,7 +215,17 @@ __all__ = [
     "SphResult",
     "SNTransportSolver",
     "TriSNTransportSolver",
+    "TriSN2D1DSolver",
+    "TriSN2D1DResult",
+    "CartSN2D1DSolver",
     "SNResult",
+    "SN",
+    "SN2D1D",
+    "Detector",
+    "TimeControl",
+    "AdaptiveBDF",
+    "AdaptiveFTM",
+    "FTM",
     "quadrature_2d",
     "ldfe_quadrature_2d",
     "ldfe_sphere",

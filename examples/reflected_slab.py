@@ -41,4 +41,4 @@ a, b = p.core_half_width, p.reflector_width
 model = (garnet.Model(size=(a + b,), cells=(cells,))
          .fill(SLAB_CORE).add_box(SLAB_REFLECTOR, x=(a, a + b))
          .set_boundary(x=("reflective", "zero-flux")))
-print(model.run(device=device, tol_k=1e-10, tol_source=1e-9))
+print(model.steady(device=device, tol_k=1e-10, tol_source=1e-9))

@@ -66,6 +66,8 @@ class Result:
     # Wielandt-shifted solves only: FGMRES applications of the shifted
     # multigroup operator, summed over the outers (0 on the plain path).
     multigroup_iterations: int = 0
+    # coarse-mesh CMFD (solve(cmfd=...)) only: shifted coarse multigroup solves.
+    cmfd_iterations: int = 0
 
     @property
     def flux_numpy(self) -> np.ndarray:
@@ -201,8 +203,17 @@ class Fields:
         # The per-material tables, for xs_update hooks that evaluate each
         # material's law separately before blending (ThermalFeedback).
         self.materials = mats
+        self._lin = lin
         if xs_update is not None:
             xs_update(self)
+
+    def sigma_moment(self, order):
+        """Per-group per-cell P_l removal Sigma_l = Sigma_t - Sigma_s,l[g->g]
+        (:meth:`garnet.Material.sigma_moment`), linearly blended like the other
+        cross sections; built on request only (anisotropic SPN solves), after
+        any xs_update -- which sees, and can change, only the isotropic fields."""
+        table = np.array([m.sigma_moment(order) for m in self.materials])  # (M, G)
+        return [self._lin(table[:, g]) for g in range(self.n_groups)]
 
     def exclude_inactive(self, active):
         """Remove the group-coupling sources of excised (inactive) cells.
@@ -455,10 +466,13 @@ class _PowerIterationSolver:
                    inner CG (0 = plain Jacobi, the default). Each degree adds
                    one stencil apply per CG iteration but cuts the iteration
                    count -- and with it the global reductions that are the
-                   GPU's only synchronization points. Degree 1 or 3 is a good
-                   setting (cf. E et al., NED 320 (2017), where degree-3
-                   Neumann-PCG was the fastest GPU solver for 2e4-3e6 cells);
-                   the splitting is damped automatically so odd degrees stay
+                   GPU's only synchronization points. On a GPU degree 3 (or 1)
+                   is the setting to use: on a GH200 degree 3 was 1.21-1.31x
+                   faster than degree 0 at matched accuracy on IAEA-3D (2.8e6,
+                   9.5e6 cells) and HP-MR 3-D (4.3e6 cells), degree 1 1.19-1.30x,
+                   degree 2 no gain (vv/studies/neumann-precond-gpu;
+                   cf. E et al., NED 320 (2017)). On a CPU every degree >= 1 is
+                   slower than Jacobi, hence the default 0. The splitting is damped automatically so odd degrees stay
                    SPD on the SP5/SP7 blocks too (see neumann_preconditioner).
     linear_solver : "cg" (default), "gmres", or "bicgstab" -- the within-group
                    Krylov solver. CG applies to symmetric positive definite
@@ -621,7 +635,8 @@ class _PowerIterationSolver:
               adjoint: bool = False, anderson_depth: int = 8,
               state0=None, wielandt_shift: float | None = None,
               wielandt_mode: str = "fixed",
-              multigroup_kwargs: dict | None = None) -> Result:
+              multigroup_kwargs: dict | None = None,
+              cmfd: dict | None = None) -> Result:
         """Run power iteration until |dk| < tol_k and the relative L2 change of
         the normalized fission source < tol_source.
 
@@ -632,7 +647,9 @@ class _PowerIterationSolver:
         collapses the slow modes into a handful. ``anderson_depth`` <= 1 recovers
         the plain power iteration; the converged eigenpair is identical either way.
         If Anderson keeps restarting without progress (a map made noisy by its
-        inner solves) the loop falls back to plain power iteration.
+        inner solves) the loop first tightens the inner tolerance a decade and
+        restarts Anderson; only if that stalls too does it fall back to plain
+        power iteration.
 
         Stopping test: with Anderson it is on the per-outer change (|dk|,
         src_err). Plain power iteration (anderson_depth <= 1, and always for
@@ -683,13 +700,24 @@ class _PowerIterationSolver:
         ``"fixed"`` (default): classic Wielandt, ``k_s = k + wielandt_shift``
         frozen after the first outer (re-anchored only if k climbs past half
         the offset). It was 9-25% faster than "adaptive" on every HP-MR mesh,
-        CPU and GH200 (benchmark-results/garnet-vs-femffusion).
+        CPU and GH200 (vv/verification/code-to-code/garnet-vs-femffusion).
         ``"adaptive"``: ``k_s = k + delta`` at every outer, with
         ``delta`` starting at ``wielandt_shift`` and steered so a shifted solve
         costs about ``_ADAPTIVE_TARGET_ITERATIONS`` FGMRES iterations (cheap
         solves afford a smaller shift), kept above ten times the latest |dk|.
         It paid on the two-group IAEA adjoint (40% fewer inner iterations
         than fixed), where cheap shifted solves let the shift shrink.
+
+        cmfd : None (default), or a dict switching on the coarse-mesh CMFD
+        of :mod:`garnet._diffusion_cmfd` (Cartesian DiffusionEigenSolver,
+        forward): ``blocks`` (bx, by, bz) cells per coarse cell (required),
+        ``shift`` (relative Wielandt shift of the coarse eigensolve, 0.03),
+        ``backend`` ("auto"/"host"/"device"), ``precond`` ("auto"/"amg"/"lu"),
+        ``options`` (StackedCMFD options). After every outer -- group sweep
+        or, with ``wielandt_shift``, shifted solve -- the coarse
+        drift-corrected eigenproblem replaces the iterate (flux-ratio
+        prolongation) and k; Anderson mixing is off while it runs. Same
+        eigenpair. ``result.cmfd_iterations`` / ``self.cmfd_seconds``.
 
         multigroup_kwargs : tunes the shifted solve: ``scatter_sweeps`` (2 with
         upscatter, else 1), ``inner_rtol`` (0.1), ``inner_maxiter`` (200),
@@ -716,6 +744,20 @@ class _PowerIterationSolver:
         def integral(field):
             return xp.sum(field if weights is None else weights * field)
         norm_measure = self.grid.n_cells if weights is None else xp.sum(weights)
+        cm = None
+        if cmfd is not None:
+            if adjoint:
+                raise ValueError("cmfd is forward-only")
+            from ._diffusion_cmfd import DiffusionCoarseCMFD
+            opts = dict(cmfd)
+            key = repr(sorted(opts.items()))
+            if getattr(self, "_dcmfd", (None, None))[0] != key:
+                blocks = opts.pop("blocks")
+                self._dcmfd = (key, DiffusionCoarseCMFD(self, blocks, **opts))
+            cm = self._dcmfd[1]
+            anderson_depth = 1                  # the CMFD does the outer acceleration
+        self.cmfd_seconds = 0.0
+        cmfd_shifted0 = 0 if cm is None else cm.c.cmfd.iterations["shifted"]
         synchronize(xp)
         t0 = time.perf_counter()
 
@@ -766,9 +808,17 @@ class _PowerIterationSolver:
         hist = []                                # (fsrc_in, raw_iterate) for Anderson
         # Anderson safeguard: restarts that make no progress (the source error
         # at a restart not at least halved since the previous restart) mean the
-        # map is too noisy for extrapolation; after a few the outer loop falls
-        # back to plain power iteration, which always converges.
+        # map is too noisy for extrapolation. The first time a few pile up,
+        # the inner solves are tightened a decade (inner_scale) and Anderson
+        # gets a fresh start; if it stalls again the outer loop falls back to
+        # plain power iteration, which always converges. Going straight to
+        # plain power cost IAEA-3D SDP3 (albedo faces: non-symmetric Robin
+        # block on GMRES, whose rtol-level error bumps src_err by ~1.2x every
+        # third outer) 877 outers at the default tolerance and 1434 at
+        # tol_k=1e-11, against 51 and 73 with the tightened inners. Runs that
+        # never stall are unchanged.
         restart_err, stalled_restarts = None, 0
+        inner_scale, inner_tightened = self._inner_rtol_scale, False
         # Plain power iteration contracts the error by the dominance ratio rho
         # per outer, so the error left after a step of size src_err is
         # ~ src_err * rho / (1 - rho): the step alone overstates convergence by
@@ -784,8 +834,9 @@ class _PowerIterationSolver:
             # Inner tolerance tracks the *outer residual* (src_err): cheap early,
             # tight late. Not tied to tol_source (that pinned the inner solve loose
             # when converging on k alone, stalling k and letting Anderson drift).
-            # A non-monotone inner solver (BiCGStab) runs a decade tighter.
-            rtol = max(self._inner_rtol_scale * min(1e-3, 0.1 * src_err),
+            # A non-monotone inner solver (BiCGStab) runs a decade tighter, and
+            # so does any solve after the Anderson safeguard tightened it.
+            rtol = max(inner_scale * min(1e-3, 0.1 * src_err),
                        inner_rtol_floor)
             fsrc_in = fsrc                       # this iteration's input (for Anderson)
 
@@ -811,7 +862,7 @@ class _PowerIterationSolver:
                 lam_s = 1.0 / k_s
                 if outer == 2:
                     hist = []                    # the map changed: fresh Anderson history
-                rtol = max(self._inner_rtol_scale * min(shifted.rtol_cap, 0.1 * src_err),
+                rtol = max(inner_scale * min(shifted.rtol_cap, 0.1 * src_err),
                            inner_rtol_floor)
                 state, n_mg = shifted.solve(state, fsrc, lam - lam_s, lam_s, rtol)
                 mg_total += n_mg
@@ -857,6 +908,24 @@ class _PowerIterationSolver:
                 fsrc_new = fission_source()
                 total_new = integral(fsrc_new)
                 k_new = k * float(total_new / total)
+
+            if cm is not None:
+                # coarse-mesh CMFD on the fine iterate: currents of the fine
+                # stencil, drift-corrected coarse eigensolve, flux-ratio prolongation
+                tcm = time.perf_counter()
+                phis = [self._phi(state[g]) for g in range(G)]
+                tol_c = min(1e-4, max(1e-10, 0.01 * src_err))
+                phi_c, k_c, ok_c = cm.update(phis, k_new, tol_c)
+                if ok_c:
+                    for g in range(G):
+                        state[g] = xp.asarray(phi_c[g], dtype=self.dtype)
+                    if batch is not None:
+                        batch["phi"][...] = xp.stack([state[g] for g in range(G)])
+                    fsrc_new = fission_source()
+                    total_new = xp.sum(fsrc_new)
+                    k_new = k_c
+                synchronize(xp)
+                self.cmfd_seconds += time.perf_counter() - tcm
 
             diff = fsrc_new / total_new - fsrc / total
             src_err = float(xp.sqrt(integral(diff * diff) / integral((fsrc_new / total_new) ** 2)))
@@ -913,8 +982,12 @@ class _PowerIterationSolver:
                 else:
                     stalled_restarts = 0
                 restart_err = src_err
-                if stalled_restarts >= 3:
-                    anderson_depth = 1                    # noisy map: plain power
+                if stalled_restarts >= 3 and not inner_tightened:
+                    inner_scale *= 0.1                    # noisy map: tighter inners,
+                    inner_tightened = True                # fresh safeguard count
+                    restart_err, stalled_restarts = None, 0
+                elif stalled_restarts >= 3:
+                    anderson_depth = 1                    # still noisy: plain power
             if anderson_depth > 1:
                 hist.append((fsrc_in, raw_fission_source))
                 if len(hist) > anderson_depth:
@@ -941,6 +1014,8 @@ class _PowerIterationSolver:
             k_history=k_hist,
             source_error_history=err_hist,
             multigroup_iterations=mg_total,
+            cmfd_iterations=(0 if cm is None
+                             else cm.c.cmfd.iterations["shifted"] - cmfd_shifted0),
         )
 
 
@@ -1009,6 +1084,7 @@ class DiffusionEigenSolver(_PowerIterationSolver):
                 expected = (self.n_groups, *shape)
                 if any(a.shape != expected for a in pair):
                     raise ValueError(f"adf axis {axis} factors must have shape {expected}")
+        self._bc = bc                        # for the coarse-mesh CMFD (_diffusion_cmfd)
         self.ops = [GroupOperator(self.xp, grid, diffusion[g], removal[g], bc=bc,
                                   active=self.active, mask_bc=self.mask_bc,
                                   symmetric=self.symmetric_operator,
@@ -1038,11 +1114,25 @@ class SP3EigenSolver(_PowerIterationSolver):
     # "sdp1" (simplified double-P1); see SP3GroupOperator. Same solve otherwise.
     _sp_variant = "sp3"
 
-    def __init__(self, *args, marshak_vacuum: bool | None = None, **kwargs):
+    def __init__(self, *args, marshak_vacuum: bool | None = None,
+                 anisotropic_scattering: bool = False, **kwargs):
+        # anisotropic_scattering: False (default) is the isotropic data model
+        # -- D1 from the material's (transport-corrected) diffusion
+        # coefficient, Sigma_2 = Sigma_3 = Sigma_t. True builds every moment
+        # slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l of the
+        # materials' ``sigma_s_moments`` (Material.sigma_moment): D1 =
+        # 1/(3 Sigma_1) (the material's ``diffusion`` is then not used),
+        # D2 from Sigma_3, the phi2 reaction from Sigma_2. Needs the true
+        # ``total``. Exact in one group; with several groups only within-group
+        # moments enter (Material.sigma_moment). Verified against the
+        # semi-analytic SP3 solutions of Babcsany & Kis (2020)
+        # (tests/verification/test_sp3_semianalytic.py).
+        self._anisotropic = bool(anisotropic_scattering)
         # marshak_vacuum: vacuum-face treatment of the block (see
         # SP3GroupOperator's ``marshak``). None (default) = the coupled
         # Brantley-Larsen Marshak condition wherever it is available (SP3 on
-        # Cartesian grids, also on active-mask vacuum faces) and the per-moment
+        # Cartesian grids, also on active-mask vacuum faces; on r-z grids only
+        # with marshak_vacuum=True, so the r-z default is unchanged) and the per-moment
         # alpha = 1/2 Robin term elsewhere (SDP1, hybrid); True = require the
         # coupled form; False = per-moment Robin everywhere (the pre-2026
         # behaviour). The coupled form is symmetric, so CG is unaffected.
@@ -1053,13 +1143,25 @@ class SP3EigenSolver(_PowerIterationSolver):
         if not self.symmetric_operator:
             raise ValueError("symmetric_operator=False is diffusion-only: the "
                              "SP3 block symmetrization assumes SPD moment operators")
-        self.ops = [SP3GroupOperator(self.xp, grid, diffusion[g], sigma_t[g],
+        D1, sig2, sig3 = self._sp3_moment_data(diffusion)
+        self.ops = [SP3GroupOperator(self.xp, grid, D1[g], sigma_t[g],
                                      removal[g], bc=bc, variant=self._sp_variant,
                                      active=self.active, mask_bc=self.mask_bc,
                                      hybrid_mask=self.hybrid_mask,
                                      hybrid_confine=self.hybrid_confine,
-                                     marshak=self._marshak)
+                                     marshak=self._marshak,
+                                     sigma2=sig2[g], sigma3=sig3[g])
                     for g in range(self.n_groups)]
+
+    def _sp3_moment_data(self, diffusion):
+        """(D1, Sigma_2, Sigma_3) per group: the isotropic data model
+        (diffusion, None, None) unless ``anisotropic_scattering``."""
+        G = self.n_groups
+        if not getattr(self, "_anisotropic", False):
+            return diffusion, [None] * G, [None] * G
+        f = self.fields
+        s1, s2, s3 = (f.sigma_moment(order) for order in (1, 2, 3))
+        return [1.0 / (3.0 * s1[g]) for g in range(G)], s2, s3
 
     def _initial_state(self):
         state = []
@@ -1146,7 +1248,19 @@ class SDPNEigenSolver(_PowerIterationSolver):
 
     def __init__(self, *args, linear_solver: str | None = None,
                  marshak_vacuum: bool | None = None, symmetrize: bool | None = None,
-                 spn_precondition: int | bool = 0, **kwargs):
+                 spn_precondition: int | bool = 0,
+                 anisotropic_scattering: bool = False, **kwargs):
+        # anisotropic_scattering: as for SP3EigenSolver -- True builds every
+        # moment slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l
+        # (D_0 = 1/(3 Sigma_1), D_i = 1/((4i+3) Sigma_{2i+1}), the reactions
+        # from Sigma_{2m}) instead of the isotropic model (material D,
+        # Sigma_l = Sigma_t for l >= 2). Valid for SPN and SDPN alike: the
+        # SymPy derivation keeps a separate Sigma_l per Legendre order and
+        # both families' tables come out free of them
+        # (test_sdpn_derivation.py::test_tables_hold_for_per_order_cross_sections).
+        # The SDP3 congruence (auto-CG) path assumes one Sigma_t field for
+        # every higher moment, so anisotropic SDP3 runs the plain form.
+        self._anisotropic = bool(anisotropic_scattering)
         # marshak_vacuum: vacuum-face treatment. None (default) applies the
         # exact moment-coupled Marshak condition -n.D grad U = (g (x) I) U, the
         # boundary of Carreno et al. (2024), wherever it is available and has a
@@ -1157,7 +1271,7 @@ class SDPNEigenSolver(_PowerIterationSolver):
         # Robin everywhere, the default before 2026-10-30, kept for comparison:
         # it is 52-73 pcm low on the leaky Brantley-Larsen core and depends on
         # the moment variables it is applied to
-        # (benchmark-results/carreno2024-sdpn-vv). True requires Marshak.
+        # (vv/validation/carreno2024-sdpn). True requires Marshak.
         # Marshak makes every SDPN block non-symmetric (GMRES), which costs
         # SDP2 its CG path (about 6x slower on Brantley-Larsen); the SPN
         # family's Marshak g is symmetric and keeps CG.
@@ -1220,10 +1334,14 @@ class SDPNEigenSolver(_PowerIterationSolver):
             elif hybrid:
                 symmetrize = False
             else:
-                symmetrize = (not self.marshak_vacuum and
-                              _congruence_available(self._order, grid, bc,
-                                                    active, mask_bc,
-                                                    coeffs=self._coeffs))
+                symmetrize = (not self.marshak_vacuum and not self._anisotropic
+                              and _congruence_available(self._order, grid, bc,
+                                                        active, mask_bc,
+                                                        coeffs=self._coeffs))
+        if symmetrize and r is None and self._anisotropic:
+            raise ValueError("the symmetrizing-congruence path assumes one "
+                             "Sigma_t for every higher moment; anisotropic "
+                             "scattering needs symmetrize=False")
         if hybrid and symmetrize and r is None:
             raise ValueError("hybrid_mask cannot use the symmetrizing-congruence "
                              "path (it mixes moments across the whole domain); "
@@ -1274,6 +1392,7 @@ class SDPNEigenSolver(_PowerIterationSolver):
                 coeffs=self._coeffs) for g in range(self.n_groups)]
             return
         bg = self._g_coeffs[self._order] if self.marshak_vacuum else None
+        diffusion, sig_m = self._spn_moment_data(diffusion)
         self.ops = [SDPNGroupOperator(self.xp, grid, diffusion[g], sigma_t[g],
                                       removal[g], order=self._order, bc=bc,
                                       active=self.active, mask_bc=self.mask_bc,
@@ -1281,7 +1400,8 @@ class SDPNEigenSolver(_PowerIterationSolver):
                                       coeffs=self._coeffs, boundary_g=bg,
                                       symmetrize=self._symmetrize,
                                       hybrid_mask=self.hybrid_mask,
-                                      hybrid_confine=self.hybrid_confine)
+                                      hybrid_confine=self.hybrid_confine,
+                                      sigma_moments=sig_m[g])
                     for g in range(self.n_groups)]
         if self._spn_precond:
             # Matched-order standard-SPN companion blocks (symmetric tables,
@@ -1293,8 +1413,22 @@ class SDPNEigenSolver(_PowerIterationSolver):
                 mask_bc=self.mask_bc, op_cls=self._moment_op_cls,
                 coeffs=_SPN_C, boundary_g=bg_spn,
                 hybrid_mask=self.hybrid_mask,
-                hybrid_confine=self.hybrid_confine)
+                hybrid_confine=self.hybrid_confine, sigma_moments=sig_m[g])
                 for g in range(self.n_groups)]
+
+    def _spn_moment_data(self, diffusion):
+        """(D_0 per group, {l: Sigma_l} per group) -- (diffusion, None) in the
+        isotropic data model, else D_0 = 1/(3 Sigma_1) and the P_l removals
+        l = 2 .. 2N+1 of :meth:`Fields.sigma_moment`."""
+        G = self.n_groups
+        if not self._anisotropic:
+            return diffusion, [None] * G
+        f = self.fields
+        orders = range(2, 2 * (self._order + 1))
+        tables = {l: f.sigma_moment(l) for l in orders}
+        s1 = f.sigma_moment(1)
+        return ([1.0 / (3.0 * s1[g]) for g in range(G)],
+                [{l: tables[l][g] for l in orders} for g in range(G)])
 
     # Spatial stencil for each moment (overridden by the triangular solver).
     _moment_op_cls = None

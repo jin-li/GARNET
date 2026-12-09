@@ -17,7 +17,7 @@ Usage: python examples/transient_rod_drop.py [cpu|gpu|auto]
 import sys
 
 import garnet
-from garnet import Material
+from garnet import Kinetics, Material
 
 device = sys.argv[1] if len(sys.argv) > 1 else "auto"
 
@@ -34,7 +34,7 @@ model = (
     .fill(fuel)
     .add_box(coolant, x=(60, 100), y=(60, 100))         # the rod channel
     .set_boundary("vacuum")
-    .set_kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08]))
 )
 
 drop_time = 0.5

@@ -1,6 +1,6 @@
 """Time-dependent S_N transport against exact point kinetics.
 
-The validation benchmark for :class:`garnet.TransientSNSolver`. A *uniform*
+The verification benchmark for :class:`garnet.TransientSNSolver`. A *uniform*
 perturbation of a bare slab leaves the flux shape untouched, so the space-angle
 transport equations collapse exactly onto the point-kinetics ODEs -- an
 independent reference for the whole transient stack (angular-flux time source,

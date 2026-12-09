@@ -1,0 +1,14 @@
+{\footnotesize
+\begin{tabular}{|l|l|r|r|r|r|r|}
+\hline
+run (cell-local, 3.75 cm) & code, norm & acc./rej. & inner & CPU (s) & $P_1$ (W/cm$^3$) & $t_1$ (s) \\
+\hline
+automatic BDF5, $10^{-3}$ & old code, concatenated (record) & 201/30 & 315381 & 27.5 & 5248.71 & 1.46459 \\
+ & current code, concatenated & 200/26 & 298619 & 29.5 & 5363.01 & 1.46819 \\
+ & current code, blockwise (default) & 236/16 & 307933 & 35.8 & 5417.86 & 1.46975 \\
+backward Euler, $10^{-4}$ & old code, concatenated (record) & 3180/19 & 1512769 & 140.5 & 5258.98 & 1.46573 \\
+ & current code, concatenated & 3179/17 & 1511356 & 152.7 & 5258.98 & 1.46573 \\
+ & current code, blockwise (default) & 4459/3 & 2052336 & 247.9 & 5368.87 & 1.46884 \\
+\hline
+\end{tabular}
+}

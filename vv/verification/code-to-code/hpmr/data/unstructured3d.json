@@ -1,0 +1,21 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:31:52",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "refine": 4,
+ "nz": 10,
+ "cells_unstructured": 52800,
+ "cells_structured": 52800,
+ "k_unstructured": 1.0212544003975945,
+ "k_structured": 1.021254329223124,
+ "seconds_unstructured": 2.873643300990807,
+ "seconds_structured": 4.3662358690053225
+}

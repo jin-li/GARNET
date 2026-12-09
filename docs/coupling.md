@@ -12,6 +12,66 @@ machinery rather than physics.
 
 ---
 
+## Model-level entry points
+
+`Model`, `CylindricalModel` and `TriReactor` (and so a built `HexLattice`)
+expose the internal coupling directly:
+
+- `configure_thermal(thermal_materials, *, total_power, feedback=None, ...)`
+  attaches the conduction and feedback data. It takes named
+  `{material_name: ThermalMaterial}` and `{material_name: FeedbackSpec}`
+  mappings and returns the model.
+- `coupled_steady(device="auto", context_kwargs=None, **solve_kwargs)` solves
+  the self-consistent steady state (section 4).
+- `coupled_transient(t_end, dt, ...)` runs the coupled transient, and
+  `coupled_transient(..., quasistatic=True, shape_dt=...)` its quasi-static
+  form (section 7); the former `quasistatic_transient()` was removed.
+- `coupling_context(**overrides)` returns the low-level `CouplingContext`
+  that these methods build.
+
+The [model API](model_api.md#thermal-coupling) shows the full calls, and
+`examples/diffusion_workflow.py` and `examples/custom_tri_reactor.py` run them.
+The rest of this document uses `CouplingContext` directly.
+
+For external coupling (section 8) the same models give the time-rollback
+pieces without hand-built solvers:
+
+- `stepper(t_end, dt, materials_at=..., method="diffusion" | "sp3" | ... | "sn",
+  time=TimeControl(...), **solve_options)` returns the checkpointable stepper
+  of `transient()` (`DiffusionTransientStepper`, `SDPNTransientStepper` or
+  `SNTransientStepper`), initialized at t = 0: `advance(width)`,
+  `save_state()` / `restore_state()`, `state_to_bytes()` /
+  `state_from_bytes()`, `result()`. Stepping it with fixed widths gives
+  `transient()`'s result bit for bit.
+- `precice_participant(participant, stepper, mesh=..., reads=..., writes=...)`
+  and `moose_app(stepper, fields_in=..., fields_out=...)` wrap the stepper in
+  `PreciceAdapter` / `MooseExternalApp` on the model's active cells
+  (`field_map()`, the vertex set of `coupling_vertices`).
+- `CouplingContext.warm_state()` / `restore_warm_state(snapshot)` keep or
+  reset the warm-start guess of a participant's steady solves
+  (`examples/precice/neutronics.py`).
+- `HexLattice.configure_thermal(...)` holds a thermal set-up that every
+  `build()` applies, so `HexLattice.critical_angle(coupled=True)` finds the
+  drum angle of the self-consistent critical state (the question
+  `criticality_search` answers with a hand-written `rebuild`).
+
+The two entry points do not share all their defaults:
+
+| Setting | `CouplingContext` | `configure_thermal` |
+|---|---|---|
+| `thermal_bc` | `"adiabatic"` | `"adiabatic"` |
+| `thermal_mask_bc` (core edge) | `1e-3` W/(cm² K) | `"adiabatic"` |
+| `ambient_temperature` | 400 K | 300 K |
+| `eigen_kwargs` | `tol_k=1e-10`, `tol_source=1e-9` | `tol_k=1e-9`, `tol_source=1e-8` |
+| `warm_start` | `True` | `True` |
+| `device` | `"cpu"` | `"auto"` (in `coupled_steady`/`coupled_transient`) |
+
+The same problem can therefore give different results through the two paths
+unless these settings are passed explicitly. Unifying them to one
+default set is planned.
+
+---
+
 ## 1. The thermal model
 
 ```
@@ -325,7 +385,7 @@ Run:
 ```bash
 pytest tests/verification/test_conduction.py tests/verification/test_feedback.py \
        tests/verification/test_power_density.py tests/verification/test_coupling.py
-conda run -n garnet-precice python -m pytest tests/validation/test_coupled_precice.py
+conda run -n garnet-precice python -m pytest tests/benchmarks/test_coupled_precice.py
 ```
 
 **Conduction against closed form.** The sinked equation has an exact hyperbolic
@@ -349,8 +409,23 @@ term; a zeroed feedback is **bit-identical** to no hook at all.
 | tier | what it tests | measured |
 |---|---|---|
 | mapping is the identity | data crossing preCICE is bit-exact | equal as strings, every iteration |
-| same fixed-point iteration | constant relaxation 0.5 both sides, lockstep | `max\|Δk\| = 5.0e-13` over all 33 iterations, identical iteration count |
-| same fixed point, different accelerator | IQN-ILS vs Anderson | same `k` to < 2e-8; **6 iterations vs 33** |
+| same fixed-point iteration | constant relaxation 0.5 both sides, lockstep | `max\|Δk\| < 1e-10` and peak-temperature agreement < 1e-6 K (asserted) at every one of 33 iterations, 2-D and 3-D; measured 4.9e-13 and 4.9e-10 K (the traces' print precision), recorded in `lockstep.csv` |
+| same fixed point, different accelerator | IQN-ILS vs Anderson | same `k` to < 2e-8; **6 iterations vs 33** for constant relaxation |
+
+Record: 6/6 passed on merlin7 CPU node cn014, 2026-12-04 (job 11858160,
+preCICE 3.5.0). The JUnit file and the participant traces are in
+`vv/verification/coupling/precice-coupling/data/hpmr-20261204/`. Both
+constant-relaxation runs (2-D and 3-D) take 33 coupling iterations and IQN-ILS
+takes 6, all converged to a relative residual of 1e-10. The internal driver is
+run with `max_iter` equal to the preCICE count, so the equal iteration count in
+the lockstep is a condition of the test, not a result. That record predates
+the stored internal history: since 2026-12-04 the lockstep tests write
+`lockstep.csv` next to the participants' traces (per iteration: `k` of both
+couplings, and the peak of the evaluated temperature and of its conduction
+response on both sides) and the worst differences as JUnit testsuite
+properties. A local run (WSL CPU, the same `envs/precice`, 6/6 in 377 s)
+measured `max|Δk|` 4.9e-13 (2-D) and 4.7e-13 (3-D) and peak temperatures
+within 4.9e-10 K. No GH200 run of this test exists yet.
 
 The lockstep tier is the sharp one. Two different iterations can share a fixed
 point, so agreeing only at convergence proves little; agreeing at *every* step
@@ -416,7 +491,7 @@ sub-problem, not of the coupled one, and the global error falls only linearly
 as `dt_thermal` is halved. Better neutron or source integration cannot by
 itself remove that splitting error; refine `dt_thermal` independently (and
 check convergence in it) when the feedback acts on the time scale of interest. The
-[prototype comparison](../benchmark-results/exponential-prototype/README.md)
+[prototype comparison](../vv/studies/exponential-prototype/README.md)
 includes slow/fast feedback and two exchange cadences. The separate LRA driver
 also supports FTM with fully implicit adiabatic heating, integrating heat
 increments rather than applying an exponential transform to absolute temperature.
@@ -501,7 +576,7 @@ back towards `shape_dt` after calm intervals, in which the disagreement is
 below one quarter of the tolerance. Before 2026-10-29 the guard only halved
 *subsequent* intervals and never replayed one. The HP-MR guard profile was
 re-checked under the new behaviour and kept
-([record](../benchmark-results/hpmr-iqs-gh200/README.md)). See the
+([record](../vv/studies/hpmr-iqs-gh200/README.md)). See the
 [quasi-static plan](quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix).
 `iqs_substeps>1` also makes a macro corrector traverse cached intermediate
 `problem_at` states, but is primarily a convergence control: the HP-MR CPU
@@ -522,3 +597,299 @@ amplitude-free residual of the transposed eigenproblem at every correction and
 refresh sooner only when that residual is exceeded. Full-diffusion fallback
 always refreshes the adjoint regardless of either setting. Results expose
 `.adjoint_residual_times`, `.adjoint_residual`, and corresponding counters.
+
+---
+
+## 8. Time rollback for external coupling (preCICE, MOOSE)
+
+Sections 5 and 7 couple GARNET's *diffusion* solvers. The first planned
+external coupling is the **S_N transient** with a CFD/LES code (NekRS, through
+Cardinal), and two hosts are kept open for it: preCICE, and MOOSE with GARNET
+as a MultiApp sub-application. Both need one thing that a monolithic
+`solve(t_end, dt)` cannot offer: **repeating time**. An implicit coupling
+iterates each window to a fixed point and returns to its start every
+iteration, and a MOOSE parent restores its sub-apps before every repeated
+fixed-point iteration and after a failed step it cuts back. The pieces:
+
+```
+                 garnet.rollback                  garnet.coupling_backends
+  solver  <-->  Checkpointable / Steppable  <-->  PreciceAdapter  (GARNET owns the loop)
+  (S_N)         RollbackController                MooseExternalApp (MOOSE owns the loop)
+                                                  CellFieldMap    (cell fields <-> vertices)
+```
+
+### The solver side: `SNTransientStepper`
+
+`garnet.sn_stepper.SNTransientStepper` is the time loop of
+`TransientSNSolver` turned inside out: `initialize()` (steady state at
+t = 0), `advance(dt)` (one step), `save_state()` / `restore_state(snap)`
+(in-memory checkpoints, deep copies on the solver's device) and
+`state_to_bytes()` / `state_from_bytes()` (host-serialized, for hosts that
+store backups themselves). `TransientSNSolver.solve` runs on the stepper,
+so there is one implementation of the march; the refactor reproduced the
+former loop bit for bit on twelve configurations (Cartesian and triangular
+engines, BE/BDF2/BDF3/Crank-Nicolson, CMFD, P2, in-place material updates,
+rebalance).
+
+A checkpoint holds the march state: time and step counters, scalar and
+angular fluxes, fission source, precursor history, the time scheme's
+carried-field history, the engine-held boundary/moment state, the external
+input fields and the output traces. It does **not** hold the transport
+engine (operators, sweep schedules, factorizations): those follow from the
+materials and the time-step shift, and the stepper compares the next step's
+needs with what the engine *actually holds*, not with the restored step's
+problem. After a rollback the engine still holds the discarded iteration's
+materials; comparing with the restored problem would skip the reload (the
+negative control misses by a factor 2 in power).
+
+Exactness: advancing, restoring and advancing again is **bit-identical** to
+never having taken the discarded steps, for in-memory and serialized
+checkpoints, on engines that are rebuilt on a material change. The 2-D levels
+engine updates its sweep tables in place, and a table refreshed in place
+differs from a freshly built one in round-off, so there the identity holds to
+~1e-13 when the discarded iteration changed the materials. Forcing a rebuild
+on every restore would buy the last bits with a sweep-schedule rebuild per
+coupling iteration.
+
+Coupled inputs: `set_problem(fn, with_inputs=True)` makes the provider
+`fn(t, inputs)`, with `inputs` the fields set by `set_input(name, values)`,
+e.g. a cell temperature from the CFD side mapped to cross sections. Return
+the same material objects while nothing changed, or the engine is updated
+every step. The default output is `fission_rate_density()` (the fission
+source per cell, P(0) = 1); absolute power normalization is a scale on the
+adapters (`write_scale`, `out_scale`).
+
+Step widths: a host may change dt (MOOSE cut-backs, preCICE window ends).
+Backward Euler accepts any width. BDF needs `variable_dt=True`
+(variable-coefficient BDF; second order measured on a non-uniform width
+pattern, error ratio 4.1 on halving). Off by default, because the fixed-width
+tables and the variable formula agree only to round-off and the default keeps
+`solve` bit-identical to its history. The theta-method has no variable-width
+form here and refuses a width change.
+
+### The generic layer: `RollbackController`
+
+Named checkpoints (`save` / `restore` / `discard`), serialized export and
+import (`export_bytes` / `import_bytes`), and a time-window state machine
+(`begin_window(dt)` -> `advance_window()` -> `retry_window()` ... ->
+`accept_window()`, or `abort_window()`), with sub-cycling by `max_step` into
+equal sub-steps. A new solver joins both couplings by implementing the
+`Steppable` protocol (`time`, `advance`, `save_state`, `restore_state`,
+`state_to_bytes`, `state_from_bytes`). A new host only has to drive the
+controller.
+
+### preCICE: `PreciceAdapter`
+
+The participant loop with implicit-coupling rollback:
+`requires_writing_checkpoint` -> `controller.save`,
+`requires_reading_checkpoint` -> `controller.restore`, window complete ->
+`discard`. The `precice.Participant` is constructed by the caller and passed
+in, so `garnet` itself never imports preCICE. Reads go through `set_input`,
+writes through output callables, on the vertex set of `CellFieldMap`. That is
+the same `coupling_vertices` order as section 5, so two participants built
+from one problem still map exactly. Sub-cycling: the solver takes steps of at
+most `max_step` inside a window (preCICE's `get_max_time_step_size` bounds
+them from above). The existing steady preCICE example keeps working
+unchanged; it has no state to roll back.
+
+### MOOSE: `MooseExternalApp`
+
+Under MOOSE the parent owns the time loop, so the adapter is the Python face
+of a future C++ `ExternalProblem` (planned name `GarnetSNProblem`):
+
+| MOOSE | `MooseExternalApp` |
+|---|---|
+| `initialSetup()` | `initial_setup()` |
+| `syncSolutions(TO_EXTERNAL_APP)` | `sync_to_app(name, values)` |
+| `externalSolve()` | `external_solve(dt)`, sub-stepped by `max_step`; `SolveFailed` on non-convergence |
+| `syncSolutions(FROM_EXTERNAL_APP)` | `sync_from_app(name)` |
+| backup (restartable data store) | `backup() -> bytes` |
+| restore (restartable data load) | `restore(bytes)` |
+
+The wrapper will store the bytes as restartable data (a `dataStore` /
+`dataLoad` pair around a `std::string`), so MOOSE's own backup/restore of a
+MultiApp, and its checkpoint files, carry GARNET's state with no special
+casing. A failed `external_solve` leaves the stepper's state undefined, and
+MOOSE restores before retrying, which is what the reference loop does.
+
+Until the wrapper exists, `moose_reference_loop` reproduces in Python what a
+MOOSE parent does to a sub-app: back up at the start of the step, restore
+before each repeated fixed-point iteration, transfer, solve, transfer back,
+and on failure restore, cut dt and finish the original step with the
+remainder. It is the executable specification the wrapper's own tests should
+replay.
+
+### Steady state: pseudo-time steppers (`garnet.steady_steppers`)
+
+A steady coupled state is run in *pseudo time*: each "step" is one solve of
+the steady problem with the partner's latest field. `SNEigenStepper` (the
+S_N k-eigenvalue solve, cross sections from `problem_at(inputs)`, W/cm^3
+output) and `ConductionStepper` (steady `ConductionSolver`) implement the
+same `Steppable` protocol as the transient, through the shared
+`rollback.StateCheckpointMixin`, so the same `PreciceAdapter` and
+`MooseExternalApp` drive them. Two ways to reach the coupled state:
+
+- **tight**: one `serial-implicit` window iterated to convergence; both
+  participants are rolled back to the window start before every repeated
+  iteration;
+- **loose**: many `serial-explicit` windows, one solve each, no rollback.
+
+Without acceleration they are the same Picard iteration, iterate by
+iterate. The checkpoint holds the clock, the inputs and the solution; the
+*starting guess* of the next solve (the latest flux / temperature) is
+deliberately carried across a restore, because a steady solution does not
+depend on it and restoring it would restart every iteration cold. So in a
+steady coupling the rollback only governs the window bookkeeping -- a
+broken restore leaves the fields unchanged and runs the clock on -- while in
+a transient the step solution depends on the rolled-back state.
+
+`TriSNTransportSolver.solve(phi0=...)` takes the warm-start flux (the flux
+only, k still starts at 1, as for the diffusion warm start above).
+
+Verified on `garnet.benchmarks.sn_thermal_toy` (2-D triangular S_N, P1, SCB,
+four fuel zones with temperature feedback, conduction with a volumetric
+sink; Picard contraction 0.30), in process
+(`tests/verification/test_steady_coupling_rollback.py`) and through real
+preCICE 3.5 (`examples/precice_sn/`,
+`tests/benchmarks/test_precice_sn_steady.py`): one implicit window of 22
+iterations is bit-identical, every temperature iterate and every k, to 22
+explicit windows; with constant relaxation 0.5 (a different iteration: 3 K
+apart at the second iterate) the implicit window reaches the explicit fixed
+point to 4e-9 K and 1e-12..1e-9 in k; the MOOSE loop with byte backups
+reaches it too.
+
+### Coupled transient: implicit vs explicit windows
+
+The same toy problem from its coupled steady state, with a +1.5 % nu Sigma_f
+step in one fuel zone: the S_N transient (`SNTransientStepper`, one
+backward-Euler step per window) and transient conduction
+(`ConductionTransientStepper`, heat capacity 1 J/(cm^3 K); its temperature
+is march state, so it is checkpointed and rolled back). Implicit windows are
+iterated to a fixed point (plain Picard, both solvers rolled back before each
+repeated iteration); explicit windows exchange once, so the neutronics sees
+the previous window's temperature. At equal window width the time
+discretization is the same, so the explicit-implicit gap is the coupling
+error alone (`tests/verification/test_transient_coupling_windows.py`, GH200
+and CPU; real preCICE: `tests/benchmarks/test_precice_sn_transient.py`):
+
+| window (s) | implicit iterations / window | max explicit-implicit gap in power | final gap in temperature |
+|---|---|---|---|
+| 0.04 | 22 | 0.41 | 0.26 K |
+| 0.02 | 11.4 | 0.21 | 0.13 K |
+| 0.01 | 7.7 | 0.12 | 0.064 K |
+| 0.005 | 5.7 | 0.065 | 0.032 K |
+
+The power jumps to 1.77 and the feedback pulls it back to 1.11 by 0.2 s. The
+explicit coupling drifts: the lagged feedback lets its power overshoot
+during the excursion, and it stays on a different trajectory afterwards. The
+gap is first order in the window (ratios 1.8-1.9 in power, 2.0 in
+temperature per halving), so short enough windows make the explicit
+coupling converge to the implicit one -- at the price of the window count,
+while the implicit windows pay in iterations.
+
+### Diffusion and SPN transients
+
+The same protocol for the other kinetics solvers, on a shared skeleton
+(`garnet.kinetics_stepper.KineticsStepper`: clock and anchoring, inputs,
+traces, checkpoint keys):
+
+- `SDPNTransientStepper` (`garnet/spn_stepper.py`): SPN / SDPN, including SP1
+  = P1 / diffusion kinetics; `TransientSDPNSolver.solve` delegates to it
+  (bit-identical on 20 configurations); any backward-Euler width.
+- `DiffusionTransientStepper` (`garnet/diffusion_stepper.py`): the full
+  diffusion `TransientSolver`. Its 1700-line `solve` runs its march as
+  closures over one shared state -- `step_once` (one pass of the former
+  loop body), `capture` / `restore` (the march state: flux restored in
+  place, precursor and time-scheme histories, controller state, traces),
+  `set_target` / `set_horizon` -- and `solve` itself loops over `step_once`,
+  so the stepper and `solve` are one code path (a 44-configuration snapshot
+  of every feature stayed bit-identical through the refactor).
+  - fixed steps: every time scheme (BE, BDF at any width, theta /
+    Crank-Nicolson at constant width, FTM / FTM2 / FTM-BDF2), both step
+    solvers (fixed point; monolithic with implicit feedback);
+  - adaptive BDF / adaptive FTM (with the coupled run's horizon `t_end`):
+    `advance(dt)` is a coupling window; the controller picks the steps
+    inside it (rejections included) and lands on the window end, which it
+    treats as one more stop. The controller state (proposed width,
+    rejection streak, order) is checkpointed, so an implicit iteration
+    restarts with the window's own step sequence.
+  - **Adaptive BDF restarts its history at each window start** (default
+    `restart_windows`): partner fields are held per window (preCICE
+    waveform degree 0), so the cross sections jump at window starts, and a
+    BDF error estimate across a jump fails at any width. It restarts as at a
+    discontinuity event (first steps of each window at low order, the
+    controller ramps back up). Adaptive FTM's step doubling needs no
+    restart. The better long-term remedy is time-continuous coupling data
+    (waveform interpolation of the partner field inside the window), which
+    needs time-dependent stepper inputs -- not done.
+- Steady: `EigenStepper` (S_N, diffusion, SPN eigen solvers alike).
+
+Coupling tests for all three methods (S_N on the triangular toy, diffusion
+and SP3 on a Cartesian variant with the fuel block off-centre): the steady
+implicit window equals the explicit windows iterate by iterate, and the
+coupled transient's explicit-implicit gap is first order in the window
+(`tests/verification/test_steady_coupling_rollback.py`,
+`test_transient_coupling_windows.py`, `test_spn_rollback.py`,
+`test_diffusion_rollback.py`, `test_diffusion_adaptive_stepper.py`).
+
+**Not yet:** the window-averaged power for the partner (the adapters send the
+end-of-window power density; heat deposition wants the window integral --
+the per-step source quadrature weights exist); time-continuous inputs.
+
+### Verification (`tests/verification/test_sn_rollback.py`)
+
+Exact rollback on three engines, with a negative control for each ingredient
+(engine re-sync, scheme history, engine-held moments). Implicit coupling
+inside every step -- each Picard iteration restored to the step's checkpoint
+and solved with new cross sections from the partner's temperature -- equal
+to a plain march fed the accepted iterations' inputs: bit-identical on the
+Cartesian and tri LU engines, 1.4e-13 on the levels engine (in-place
+material reload); negative controls for the precursor history, the time
+scheme's angular-flux history and the clock (6.6e-3 to 0.23 off). The
+fission source, scalar flux and P_L moments are only warm starts: not
+restoring them costs exactness, not accuracy (3e-10). Serialized restart of
+a fresh stepper (negative control: precursors dropped). Variable-width BDF2
+at second order (negative control: fixed-width coefficients -> first order).
+The preCICE adapter against an in-process fake serial-implicit participant,
+bit-identical to a hand-written implicit loop (negative control:
+read-checkpoint ignored). The MOOSE reference loop reaching the same coupled
+solution as the preCICE path (2e-11 apart; plain Picard needs 7-8 iterations
+per window against 26-29 with constant relaxation 0.5). A failed-and-cut step
+equal to a clean run with the cut widths (negative control: restore a
+no-op). The same identities on the GPU (device checkpoints,
+host-serialized bytes).
+
+### Not done yet (the groundwork stops here)
+
+- **The MOOSE wrapper** (C++ `ExternalProblem`, Python embedding, transfers
+  to MOOSE variables). Not possible without MOOSE/Cardinal at hand. The
+  Python contract above is what it will call.
+- **A real preCICE run of the transient.** The steady coupling runs through
+  real preCICE (above); the transient adapter is tested against a fake
+  participant that implements the serial-implicit protocol. The
+  conda-forge pyprecice environment of section 5 should run it unchanged,
+  with a transient configuration (several windows, `max-iterations`,
+  acceleration on Temperature).
+- **Feedback for NekRS.** The temperature -> cross-section provider is the
+  user's (`set_problem`). For the heat-pipe microreactor it should come
+  from the tabulated cross sections of section 3. Density feedback from the
+  fluid, and the CFD mesh -> transport mesh mapping (Cardinal's
+  transfers), are open.
+- **Absolute power.** Outputs are the relative fission source times a
+  scale. A `kappa * Sigma_f`-weighted, volume-normalized power density
+  (section 2) on the S_N cell layout is the next output to add.
+- **Other solvers.** The diffusion, SP_N/SDP_N and S_N transients are
+  `Steppable` (section "Diffusion and SPN transients"; from a model:
+  `stepper()`); the 2D/1D solver and the `sdp1` transient are not yet. The
+  protocol is solver-agnostic.
+- **Checkpoint cost.** The angular flux psi (groups x directions x cells
+  or SCB corners, 8 B each) dominates. Measured (arrays shared between the
+  iterate and the scheme history counted once,
+  results/sn-stepper/checkpoint_memory.py): backward Euler 1.15 psi, BDF2
+  3.2 psi, BDF3 4.2 psi -- BDF-q keeps q + 1 levels, the extra one for the
+  adaptive-step error estimate. For the 2-D HP-MR S_N recipe (11 groups,
+  4 x 16 quadrature, SCB, refine 16: 169,362 triangles) psi is 2.9 GB, so a
+  checkpoint is ~3.3 GB (BE) or ~9 GB (BDF2), on the device; a restore
+  briefly allocates one more copy (deep copy of the snapshot). Possible
+  savings, not done: restore by copying into the live arrays (no extra
+  copy), and not keeping the error-estimate level at a fixed step width.

@@ -1,0 +1,59 @@
+{
+ "method": "3d",
+ "tag": "3d_c2_n5_dz2.5_scb_p4a64_gpu",
+ "case": "2",
+ "n": "5",
+ "dz": "2.5",
+ "axial": "diffusion",
+ "scheme": "scb",
+ "npol": "4",
+ "naz": "64",
+ "device": "gpu",
+ "tol_k": "1e-7",
+ "tol_source": "1e-6",
+ "sweep": "fused",
+ "out": "/data/scratch/shared/poncet_m/garnet-stage-takeda/out",
+ "max_outer": "300",
+ "k": 0.9437842671527573,
+ "converged": true,
+ "dk_pcm": -1861.5732847242716,
+ "k_ref": 0.9624,
+ "outers": 7,
+ "region_flux": {
+  "core": [
+   0.004895308032605767,
+   0.0008676674038358114
+  ],
+  "channel": [
+   0.0012429423090576665,
+   0.00025633061994070986
+  ],
+  "reflector": [
+   0.0006030210571845141,
+   0.0007550111526314815
+  ]
+ },
+ "active_prisms": 86600,
+ "build_s": 0.35990440286695957,
+ "setup_s": 31.40959661686793,
+ "solve_s": 19.019421047065407,
+ "peak_mb": 33965.81494140625,
+ "t_groups": 14.082777624484152,
+ "t_cmfd": 4.927622872404754,
+ "cmfd_retries": 0,
+ "directions": 512,
+ "region_flux_error_pct": {
+  "core": [
+   -0.3499637128597022,
+   -0.17747105580798728
+  ],
+  "reflector": [
+   2.0184840184259922,
+   -14.102739270796317
+  ],
+  "channel": [
+   1.489532869900101,
+   4.182498756588293
+  ]
+ }
+}

@@ -16,7 +16,7 @@ from tools.assess_exponential_twigl import METHODS, ROOT, error_gate
 
 
 def main():
-    folder = ROOT / 'benchmark-results/exponential-second-order'
+    folder = ROOT / 'vv/studies/exponential-second-order'
     primary_path, widths_path = folder/'chunk7-twigl.json',folder/'chunk7-twigl-widths.json'
     primary, widths = json.loads(primary_path.read_text()),json.loads(widths_path.read_text())
     if set(primary['cases'])!=set(widths['cases']) or set(primary.get('spatial_comparisons',{}))!={'step','ramp'}:

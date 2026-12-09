@@ -6,6 +6,7 @@ import pytest
 from garnet import (CylindricalModel, Grid, HexLattice, Kinetics, Material,
                     Model, ReactorResult, ThermalMaterial, TransientModelResult,
                     power_density)
+from garnet import AdaptiveBDF, TimeControl
 
 
 FUEL = Material(name="fuel", diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035],
@@ -32,11 +33,11 @@ def triangular():
 def test_common_transient_result_and_accepted_step_observer(build):
     core = build()
     steps = []
-    result = core.transient(0.06, 0.02, device="cpu", time_scheme="bdf3",
+    result = core.transient(0.06, 0.02, device="cpu", time=TimeControl(scheme="bdf3"),
         on_step=lambda t, flux, p: steps.append((t, np.asarray(flux).copy(), float(p))))
     assert isinstance(result, TransientModelResult)
     assert isinstance(result.steady, ReactorResult)
-    assert result.model is result.reactor is core
+    assert result.model is core
     assert result.raw.time_orders == result.time_orders == [1, 2, 3]
     assert result.n_steps == len(steps) == 3
     np.testing.assert_allclose(result.step_widths, 0.02, atol=1e-16)
@@ -57,7 +58,7 @@ def test_common_transient_result_and_accepted_step_observer(build):
 def test_events_split_fixed_steps_and_restart_bdf(build):
     events = [0.045, 0.075]
     accepted = []
-    result = build().transient(0.10, 0.03, device="cpu", time_scheme="bdf3",
+    result = build().transient(0.10, 0.03, device="cpu", time=TimeControl(scheme="bdf3"),
         event_times=events, on_step=lambda t, _flux, _p: accepted.append(t))
     np.testing.assert_allclose(result.times, [0, 0.03, 0.045, 0.06, 0.075, 0.09, 0.1], atol=1e-16)
     np.testing.assert_allclose(accepted, result.times[1:])
@@ -73,9 +74,8 @@ def test_events_split_fixed_steps_and_restart_bdf(build):
 def test_adaptive_bdf_observer_omits_rejections_and_hits_events(build):
     perturbed = FUEL.replace(sigma_a=FUEL.sigma_a - 0.00005)
     accepted = []
-    result = build().transient(0.02, 0.008, device="cpu", time_scheme="bdf3",
+    result = build().transient(0.02, 0.008, device="cpu", time=TimeControl(scheme="bdf3", adaptive=AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01)),
         materials_at=lambda t: {} if t == 0 else {"fuel": perturbed},
-        adaptive_bdf={"rtol": 1e-3, "min_dt": 1e-7, "max_dt": 0.01},
         event_times=[0.013], on_step=lambda t, _flux, _p: accepted.append(t))
     assert result.step_method == "monolithic"
     assert result.rejected_steps > 0
@@ -181,7 +181,7 @@ def test_event_and_callback_option_conflicts_are_explicit():
     with pytest.raises(ValueError, match="not both"):
         core.transient(0.1, 0.01, event_times=[0.05], bdf_restart_times=[0.05])
     with pytest.raises(NotImplementedError, match="BDF"):
-        core.transient(0.1, 0.01, event_times=[0.05], time_scheme="crank-nicolson")
+        core.transient(0.1, 0.01, event_times=[0.05], time=TimeControl(scheme="crank-nicolson"))
     with pytest.raises(ValueError, match="only one"):
         core.transient(0.1, 0.01, materials_at=lambda _t: {}, state_at=lambda _t: core)
     with pytest.raises(TypeError, match="on_step must be callable"):
@@ -190,13 +190,13 @@ def test_event_and_callback_option_conflicts_are_explicit():
 
 def test_explicit_widths_can_be_split_at_events():
     result = cartesian().transient(0.1, [0.04, 0.06], device="cpu",
-                                   event_times=[0.025], time_scheme="bdf2")
+                                   event_times=[0.025], time=TimeControl(scheme="bdf2"))
     np.testing.assert_allclose(result.times, [0, 0.025, 0.04, 0.1], atol=1e-16)
 
 
 def test_adaptive_defaults_keep_backward_euler_and_choose_a_supported_step_solver():
     result = cartesian().transient(0.04, 0.01, device="cpu",
-        adaptive_bdf={"rtol": 1e-3, "max_dt": 0.02})
+        time=TimeControl(adaptive=AdaptiveBDF(rtol=1e-3, max_dt=0.02)))
     assert result.time_scheme == "backward-euler"
     assert result.step_method == "monolithic"
     assert set(result.time_orders) == {1}
@@ -213,8 +213,8 @@ def test_cylindrical_adaptive_coupling_and_quasistatics_preserve_hot_equilibrium
     assert np.any(np.isclose(result.times, 0.023))
     assert np.any(np.isclose(result.times, 0.046))
     np.testing.assert_allclose(result.power, 1.0, atol=1e-7)
-    qs = core.quasistatic_transient(0.04, 0.02, shape_dt=0.04, dt_thermal=0.04,
-                                    device="cpu", materials_at=lambda _t: {})
+    qs = core.coupled_transient(0.04, 0.02, quasistatic=True, shape_dt=0.04, dt_thermal=0.04,
+                                device="cpu", materials_at=lambda _t: {})
     np.testing.assert_allclose(qs.power, 1.0, atol=1e-7)
 
 

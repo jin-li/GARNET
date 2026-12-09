@@ -1,0 +1,143 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:14:29",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "identities": [
+  {
+   "name": "power edit: $\\int q''' dV$ = rated power (2 MW)",
+   "value": 2000000.0,
+   "ref": 2000000.0,
+   "diff": 0.0,
+   "tol": 1e-12,
+   "kind": "rel"
+  },
+  {
+   "name": "power edit independent of flux scale (max rel.)",
+   "value": 1.5643247288699463e-16,
+   "ref": 0.0,
+   "diff": 1.5643247288699463e-16,
+   "tol": 1e-13,
+   "kind": "abs"
+  },
+  {
+   "name": "mixed cell, sink-free partner: $T = T_{\\rm sink}$ (K)",
+   "value": 750.0,
+   "ref": 750.0,
+   "diff": 0.0,
+   "tol": 1e-12,
+   "kind": "rel"
+  },
+  {
+   "name": "two heat-pipe materials: $h$-weighted $T_{\\rm sink}$ (K)",
+   "value": 834.375,
+   "ref": 834.3749999999999,
+   "diff": 1.362538879060567e-16,
+   "tol": 1e-12,
+   "kind": "rel"
+  },
+  {
+   "name": "same, $q=3$: sink power = source power (W)",
+   "value": 3.0,
+   "ref": 3.0,
+   "diff": 0.0,
+   "tol": 1e-10,
+   "kind": "rel"
+  },
+  {
+   "name": "mixed sinks in a conducting row: balance residual",
+   "value": 1.796016845072174e-14,
+   "ref": 0.0,
+   "diff": 1.796016845072174e-14,
+   "tol": 1e-10,
+   "kind": "abs"
+  },
+  {
+   "name": "HP-MR fixed point: thermal source = rated power (W)",
+   "value": 12500.0,
+   "ref": 12500.0,
+   "diff": 0.0,
+   "tol": 1e-12,
+   "kind": "rel"
+  },
+  {
+   "name": "HP-MR fixed point: energy-balance residual",
+   "value": 2.6017005438916383e-13,
+   "ref": 0.0,
+   "diff": 2.6017005438916383e-13,
+   "tol": 1e-10,
+   "kind": "abs"
+  },
+  {
+   "name": "HP-MR: Picard / relaxed / Anderson, cold / warm: spread in $k$",
+   "value": 1.8171464333249787e-11,
+   "ref": 0.0,
+   "diff": 1.8171464333249787e-11,
+   "tol": 2e-08,
+   "kind": "abs"
+  },
+  {
+   "name": "HP-MR: zero feedback, coupled $k$ = isothermal $k$",
+   "value": 1.028364343431129,
+   "ref": 1.028364343431129,
+   "diff": 0.0,
+   "tol": 2e-08,
+   "kind": "abs"
+  },
+  {
+   "name": "HP-MR: zero power, energy-balance residual",
+   "value": 5.710525771669674e-12,
+   "ref": 0.0,
+   "diff": 5.710525771669674e-12,
+   "tol": 1e-10,
+   "kind": "abs"
+  },
+  {
+   "name": "HP-MR: zero power, $k$ = $k(T)$ uncoupled",
+   "value": 1.0294231604784394,
+   "ref": 1.0294231604784394,
+   "diff": 0.0,
+   "tol": 2e-08,
+   "kind": "abs"
+  },
+  {
+   "name": "$G(T)$ is a pure function of $T$ (two calls, K)",
+   "value": 0.0,
+   "ref": 0.0,
+   "diff": 0.0,
+   "tol": 0.0,
+   "kind": "abs"
+  },
+  {
+   "name": "$G$ = thermal $\\circ$ neutronics (K)",
+   "value": 0.0,
+   "ref": 0.0,
+   "diff": 0.0,
+   "tol": 0.0,
+   "kind": "abs"
+  },
+  {
+   "name": "Doppler at $T_{\\rm ref}$ ($c_D = 0.05$): $|\\Delta k|$",
+   "value": 0.0,
+   "ref": 0.0,
+   "diff": 0.0,
+   "tol": 2e-08,
+   "kind": "abs"
+  },
+  {
+   "name": "slab: power edit with expansion vs independent edit (rel.)",
+   "value": 3.25104616852353e-16,
+   "ref": 0.0,
+   "diff": 3.25104616852353e-16,
+   "tol": 1e-10,
+   "kind": "abs"
+  }
+ ]
+}

@@ -29,7 +29,7 @@ def main():
     parser.add_argument('--rtols', nargs='+', type=float, default=[1e-3, 1e-4, 1e-5, 1e-6, 1e-7])
     parser.add_argument('--output-rtol', type=float, default=1e-4)
     parser.add_argument('--output', type=Path, default=ROOT / (
-        'benchmark-results/exponential-second-order/chunk6-estimator.json'))
+        'vv/studies/exponential-second-order/chunk6-estimator.json'))
     args = parser.parse_args()
     if not np.isfinite(args.output_rtol) or args.output_rtol <= 0:
         parser.error('--output-rtol must be finite and positive')

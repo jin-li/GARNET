@@ -1,4 +1,4 @@
-"""Provisional Bernal et al. simple 3-D reactor; see docs/bernal_adf_benchmark.md.
+"""Bernal et al. (2016) simple 3-D reactor; see docs/bernal_adf_benchmark.md.
 
 Usage: python examples/bernal_adf_benchmark.py --refinements 1 2
 A replacement integer material map may be supplied with --map (NumPy .npy,
@@ -27,8 +27,37 @@ VALKIN = 1.040374
 PARCS = 1.041186
 
 
+def paper_map():
+    """The paper's map, read from its Figs. 5, 6 and 8 (checked 2026-12-07).
+
+    11 x 11 nodes of 20 cm per level without the four outer corners (117 per
+    level, 1170 in all); level 1 material 4, level 10 material 5. Levels 2-9,
+    with a = |x - 5|, b = |y - 5|: material 6 on the outer ring max(a, b) = 5
+    AND at the four inner corners (a, b) = (4, 4) (Fig. 5 top face; Fig. 8
+    shows the fuel region as 9 x 9 without its corners), material 2 on the
+    rest of max(a, b) = 4, material 3 inside, and material 1 columns at the
+    centre (levels 4-9), at (2, 2) (levels 4-9) and at (3, 0)/(0, 3)
+    (levels 6-9). Column heights: the centre is counted directly on the front
+    corner of Fig. 5 (two material-3 nodes under it, levels 2-3; the map used
+    until 2026-12-07 had 7 levels), the axis columns on Figs. 5 and 6 (4), and
+    (2, 2), hidden in Fig. 5, from the perspective view of Fig. 6 only (5.8 to
+    6.5 levels by pixel height, read as 6): the least certain entry, and the
+    one the published eigenvalues are most sensitive to (docs/bernal_adf_benchmark.md).
+    """
+    m = provisional_map()
+    for x in range(11):
+        for y in range(11):
+            if abs(x - 5) == abs(y - 5) == 4:
+                m[x, y, 1:9] = 6
+    m[5, 5, 2] = 3                  # centre column: levels 4-9, level 3 is material 3
+    return m
+
+
 def provisional_map():
-    """Figure-derived hypothesis; rod heights and hidden cells are uncertain."""
+    """The map used until 2026-12-07 (figure interpretation before the paper
+    was available). Differs from :func:`paper_map` only at (a, b) = (4, 4),
+    which it made fuel (material 2) instead of reflector (material 6); kept
+    for the record and for the old ladder in vv."""
     m = np.zeros((11, 11, 10), dtype=int)
     for x in range(11):
         for y in range(11):
@@ -142,8 +171,8 @@ def main():
     p.add_argument('--device', choices=['cpu', 'gpu', 'auto'], default='cpu')
     p.add_argument('--output', help='write JSON results to this file')
     args = p.parse_args()
-    base = np.load(args.map, allow_pickle=False) if args.map else provisional_map()
-    result = {'map': args.map or 'provisional figure interpretation',
+    base = np.load(args.map, allow_pickle=False) if args.map else paper_map()
+    result = {'map': args.map or 'paper map (Figs. 5, 6, 8; checked 2026-12-07)',
               'notes': 'zero flux on all exterior faces; chi=(1,0) as in paper Eq. 3; radial ADF only by default; production is not power',
               'device': args.device,
               'runs': [run(base, n, enabled, args.axial_factors, args.device) for n in args.refinements for enabled in (False, True)]}

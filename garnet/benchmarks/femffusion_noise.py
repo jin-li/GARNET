@@ -20,11 +20,64 @@ omega = 2*pi*f convention, and build the same effective fission spectrum
 chi_eff,g(w) = (1-beta) chi_p,g + sum_p chi_d,p,g beta_p lambda_p/(lambda_p+iw),
 so the two solutions differ only by discretization (finite volume vs finite
 element) -- a difference that converges away at second order under refinement.
+
+Refined diffusion references (:data:`REFINED_DIFFUSION_CELLS`,
+:func:`refined_diffusion_reference`): the same FEMFFUSION input with
+N_Refinements 1/2/3 (120/240/480 linear elements), stored in
+``data/femffusion_noise_refined.npz``. FEMFFUSION's printed diffusion flux
+noise on a refined mesh is NOT the 5 cm cell average: in
+``NoiseDiffusion::postprocess`` (src/noise/noise_diffusion.cc at the commit
+below) the per-cell integral is assigned (``=``) to the output cell while the
+volume is accumulated (``+=``), so each printed value is the integral over the
+LAST sub-element of the 5 cm cell divided by 5 cm, i.e. 2^-r times the mean
+over ``[5(i+1) - 5/2^r, 5(i+1)]``. The SPN and Full_SPN noise outputs and the
+diffusion static flux accumulate (``+=``) and are true 5 cm averages; the
+refined Full_SPN static flux is not (below). The printed values
+halve with each refinement (peak 0.0770/0.0387/0.0194/0.0097); multiplied by
+2^r and compared on those sub-element windows they agree with GARNET's
+co-located cell to 1.0e-3/2.5e-4/6.8e-5 (group 1, 120/240/480 cells): joint
+second-order convergence. Read the refined references only through
+:func:`refined_diffusion_reference`, which applies the factor.
+
+Refined SP3 references (:func:`refined_sp3_reference`, 60/120/240/480
+elements): FEMFFUSION's Full_SPN N = 3 input ``1D_noise_fsp3.prm`` (the one
+behind :data:`DPHI1_SP3_REF`; the 60-element run reproduces it digit for digit)
+at N_Refinements 0-3. Its flux noise and its "Neutron Power" block are true
+5 cm cell values (noise peak 7.8147e-2 -> 7.8136e-2, power mean 1 and
+symmetric at every refinement), but its refined STATIC flux printout is not:
+the printed sum halves per refinement (2147 -> 1074 -> 537 -> 268) and the end
+cells differ (1.78 vs 0.93 at 120 elements) -- the same assign-vs-accumulate
+defect as the diffusion noise output. So the refined SP3 references carry the
+power block instead of a static flux, and a comparison normalizes through the
+power (:func:`fission_power_scale`). GARNET's SP3 noise then converges jointly
+with FEMFFUSION at second order down to 240 cells (group-1 mesh-matched L2
+3.30e-3/8.41e-4/2.29e-4/9.66e-5 at 60/120/240/480) to a floor of ~8e-5 that
+is a uniform PHASE offset of 7.9e-5 rad in both groups (best complex factor
+1.000007 + 7.9e-5 i; residual after it 1.5e-5/2.4e-5 at 960 cells). Not
+diagnosed; one hypothesis is a different treatment of the i w/v term in the
+second-moment equation (GARNET applies it to the even-moment block as theta,
+like the transient's 1/(v dt)). k_eff agrees to 0.80/0.27/0.07/0.02 pcm.
+
+The earlier SPN (not Full_SPN) ladder ``1D_noise_sp3.prm`` (2026-12-04) is not
+used: its eigenvalue converges to GARNET's coupled-Marshak SP3 one (0.9827921
+at 480 elements, GARNET 0.9827921), but its flux noise is ~25% lower than both
+GARNET and FEMFFUSION's own Full_SPN result in the boundary cells, its static
+flux is left/right asymmetric (the two end cells differ by 10% at 60
+elements, halving with each refinement to 1.6% at 480), and its L2 distance to
+GARNET stays at 1.4e-2 at every refinement.
+
+Provenance of the refined data: FEMFFUSION commit
+1611f90fb14f0f1c0119f327234bfefba015e806 (deal.II 9.5.2, PETSc/SLEPc 3.19),
+merlin7, 2026-12-04, V&V requests 0049/0051
+(``tools/femffusion_reference_ladders.py noise``), EPS/KSP tolerance 1e-10.
+SP3: the same checkout, merlin7 job 11927775, 2026-12-07, V&V request 0053
+(``noise --variants fsp3``), vendored by tools/vendor_femffusion_noise_sp3.py.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -56,7 +109,9 @@ DPHI2_REF = np.array([-5.636859e-04+2.652009e-05j, -9.718581e-04+4.563955e-05j, 
 # FEMFFUSION SP3 reference (test/1D_noise_SPN, Full_SPN N_SPN=3, i.e. the
 # moment-COUPLED Marshak vacuum boundary), same case and 60 cell centres. Use
 # with NoiseSolver(angular="sp3", marshak_vacuum=True).
-K_EFF_SP3_REF = 0.982803
+# k as printed in 1D_noise_fsp3.out (9.827902e-01; this module said 0.982803,
+# matching no stored output, until 2026-12-04).
+K_EFF_SP3_REF = 0.9827902
 PHI1_SP3_REF = np.array([2.676219e+00, 5.833625e+00, 8.724785e+00, 1.155903e+01, 1.432273e+01, 1.704506e+01, 1.971193e+01, 2.232819e+01, 2.488204e+01, 2.737188e+01, 2.978812e+01, 3.212701e+01, 3.438058e+01, 3.654437e+01, 3.861160e+01, 4.057769e+01, 4.243682e+01, 4.418461e+01, 4.581608e+01, 4.732723e+01, 4.871386e+01, 4.997250e+01, 5.109972e+01, 5.209265e+01, 5.294860e+01, 5.366538e+01, 5.424106e+01, 5.467416e+01, 5.496352e+01, 5.510839e+01, 5.510839e+01, 5.496352e+01, 5.467416e+01, 5.424106e+01, 5.366538e+01, 5.294860e+01, 5.209265e+01, 5.109972e+01, 4.997250e+01, 4.871386e+01, 4.732723e+01, 4.581608e+01, 4.418461e+01, 4.243682e+01, 4.057769e+01, 3.861160e+01, 3.654437e+01, 3.438058e+01, 3.212701e+01, 2.978812e+01, 2.737188e+01, 2.488204e+01, 2.232819e+01, 1.971193e+01, 1.704506e+01, 1.432273e+01, 1.155903e+01, 8.724785e+00, 5.833625e+00, 2.676219e+00])
 DPHI1_SP3_REF = np.array([-2.888227e-03+1.354342e-04j, -6.281930e-03+2.951948e-04j, -9.439482e-03+4.413844e-04j, -1.253825e-02+5.848416e-04j, -1.563282e-02+7.247471e-04j, -1.870584e-02+8.627718e-04j, -2.181144e-02+9.980431e-04j, -2.490528e-02+1.130984e-03j, -2.804431e-02+1.260804e-03j, -3.117610e-02+1.387586e-03j, -3.436070e-02+1.510609e-03j, -3.754178e-02+1.629833e-03j, -4.078225e-02+1.744566e-03j, -4.402289e-02+1.854718e-03j, -4.732954e-02+1.959596e-03j, -5.064048e-02+2.059084e-03j, -5.402467e-02+2.152468e-03j, -5.741962e-02+2.239627e-03j, -6.089758e-02+2.319803e-03j, -6.440252e-02+2.392883e-03j, -6.801119e-02+2.458053e-03j, -7.167914e-02+2.515203e-03j, -7.543950e-02+2.563412e-03j, -7.810353e-02+2.602587e-03j, -7.636763e-02+2.631993e-03j, -7.351625e-02+2.652265e-03j, -7.077180e-02+2.663456e-03j, -6.807554e-02+2.666332e-03j, -6.549911e-02+2.661015e-03j, -6.294007e-02+2.648110e-03j, -6.048143e-02+2.627796e-03j, -5.802549e-02+2.600563e-03j, -5.566153e-02+2.566653e-03j, -5.329530e-02+2.526451e-03j, -5.101529e-02+2.480254e-03j, -4.873027e-02+2.428354e-03j, -4.652656e-02+2.371096e-03j, -4.431543e-02+2.308685e-03j, -4.218121e-02+2.241513e-03j, -4.003704e-02+2.169705e-03j, -3.796581e-02+2.093694e-03j, -3.588195e-02+2.013531e-03j, -3.386739e-02+1.929693e-03j, -3.183742e-02+1.842160e-03j, -2.987334e-02+1.751447e-03j, -2.789102e-02+1.657471e-03j, -2.597139e-02+1.560787e-03j, -2.403060e-02+1.461247e-03j, -2.214950e-02+1.359450e-03j, -2.024422e-02+1.255180e-03j, -1.839581e-02+1.149089e-03j, -1.651993e-02+1.040875e-03j, -1.469825e-02+9.312610e-04j, -1.284503e-02+8.198104e-04j, -1.104297e-02+7.073378e-04j, -9.202199e-03+5.931040e-04j, -7.406606e-03+4.780172e-04j, -5.550775e-03+3.603025e-04j, -3.718032e-03+2.408426e-04j, -1.688381e-03+1.103828e-04j])
 DPHI2_SP3_REF = np.array([-5.368569e-04+2.524507e-05j, -9.709723e-04+4.569842e-05j, -1.431195e-03+6.702418e-05j, -1.887100e-03+8.815068e-05j, -2.350082e-03+1.091104e-04j, -2.809359e-03+1.297626e-04j, -3.275552e-03+1.501005e-04j, -3.739491e-03+1.700621e-04j, -4.210872e-03+1.895904e-04j, -4.680913e-03+2.086466e-04j, -5.159116e-03+2.271536e-04j, -5.636654e-03+2.450814e-04j, -6.123260e-03+2.623428e-04j, -6.609647e-03+2.789113e-04j, -7.106348e-03+2.946924e-04j, -7.602804e-03+3.096614e-04j, -8.111634e-03+3.237168e-04j, -8.619018e-03+3.368355e-04j, -9.143026e-03+3.489078e-04j, -9.661742e-03+3.599139e-04j, -1.020932e-02+3.697337e-04j, -1.075397e-02+3.783569e-04j, -1.143840e-02+3.856205e-04j, -1.198430e-02+3.915099e-04j, -1.157862e-02+3.959266e-04j, -1.102965e-02+3.989544e-04j, -1.062392e-02+4.006011e-04j, -1.021315e-02+4.010074e-04j, -9.833946e-03+4.001844e-04j, -9.447864e-03+3.982221e-04j, -9.081078e-03+3.951484e-04j, -8.711626e-03+3.910353e-04j, -8.357332e-03+3.859207e-04j, -8.001864e-03+3.798611e-04j, -7.659658e-03+3.729024e-04j, -7.316568e-03+3.650873e-04j, -6.985677e-03+3.564684e-04j, -6.653728e-03+3.470760e-04j, -6.333244e-03+3.369692e-04j, -6.011353e-03+3.261664e-04j, -5.700328e-03+3.147330e-04j, -5.387487e-03+3.026768e-04j, -5.084977e-03+2.900685e-04j, -4.780220e-03+2.769063e-04j, -4.485296e-03+2.632661e-04j, -4.187691e-03+2.491374e-04j, -3.899439e-03+2.346006e-04j, -3.608077e-03+2.196377e-04j, -3.325601e-03+2.043328e-04j, -3.039595e-03+1.886619e-04j, -2.762009e-03+1.727112e-04j, -2.480491e-03+1.564533e-04j, -2.206906e-03+1.399729e-04j, -1.929022e-03+1.232448e-04j, -1.658489e-03+1.061486e-04j, -1.383376e-03+8.925526e-05j, -1.114735e-03+7.202044e-05j, -8.416239e-04+5.468889e-05j, -5.746105e-04+3.726766e-05j, -3.143519e-04+2.056383e-05j])
@@ -94,9 +149,10 @@ def build_femffusion_1d_noise(cells: int = 60,
         Full_SPN N=3 reference, i.e. the moment-coupled Marshak vacuum -- solve
         with NoiseSolver(angular="sp3", marshak_vacuum=True)).
 
-    The reference field is FEMFFUSION's 60-cell output, so pass cells=60 for a
-    like-for-like comparison; finer meshes converge to the same continuum
-    solution (the FV/FE difference falls at second order)."""
+    The reference field attached here is FEMFFUSION's 60-cell output (compare
+    it with cells=60); for finer meshes compare against
+    :func:`refined_diffusion_reference` with :func:`window_average` -- both
+    codes then converge to the same field at second order."""
     if angular not in _REF:
         raise ValueError(f"angular must be one of {sorted(_REF)}, got {angular!r}")
     marshak, k_ref, phi1_ref, d1_ref, d2_ref = _REF[angular]
@@ -122,3 +178,109 @@ def build_femffusion_1d_noise(cells: int = 60,
         d_sigma_a=d_sigma_a, frequency_hz=FREQUENCY_HZ, angular=angular,
         marshak_vacuum=marshak, k_eff_ref=k_ref, static_flux_ref=phi1_ref,
         d_flux_ref=[d1_ref, d2_ref])
+
+
+# --- Refined FEMFFUSION diffusion references (120/240/480 elements) ---------
+REFINED_DIFFUSION_CELLS = (120, 240, 480)
+_REFINED_NPZ = Path(__file__).resolve().parent / "data" / "femffusion_noise_refined.npz"
+
+# FEMFFUSION diffusion eigenvalues, 60/120/240/480 elements (k as printed).
+K_EFF_DIFFUSION_LADDER = {60: 0.9827655, 120: 0.9827674, 240: 0.9827679, 480: 0.9827680}
+# FEMFFUSION *SPN* (Transport_Appr = SPN, N=3; not the Full_SPN of the SP3
+# reference above) eigenvalues: same continuum eigenvalue as GARNET's
+# coupled-Marshak SP3; the flux noise of this variant is not usable (module
+# docstring).
+K_EFF_SPN3_LADDER = {60: 0.9828161, 120: 0.98279557, 240: 0.98279268, 480: 0.9827921}
+
+
+@dataclass
+class RefinedNoiseReference:
+    elements: int            # FEMFFUSION linear elements (60 * 2**r)
+    k_eff: float
+    static_flux: list        # [g1, g2] static flux, 5 cm cell averages (60 values)
+    d_flux: list             # [g1, g2] complex flux noise, mean over window_lo..window_hi
+    window_lo: np.ndarray    # (60,) cm, = 5(i+1) - 300/elements
+    window_hi: np.ndarray    # (60,) cm, = 5(i+1)
+    power: np.ndarray | None = None   # (60,) "Neutron Power" block, mean 1 (SP3 only)
+
+
+def refined_diffusion_reference(elements: int) -> RefinedNoiseReference:
+    """FEMFFUSION diffusion reference on ``elements`` = 120, 240 or 480 linear
+    elements, with the printed flux noise corrected for FEMFFUSION's output
+    (multiplied by 2^r and attributed to the last sub-element of each 5 cm cell;
+    see the module docstring). Same normalization as :data:`PHI1_REF`."""
+    if elements not in REFINED_DIFFUSION_CELLS:
+        raise ValueError(f"elements must be one of {REFINED_DIFFUSION_CELLS}, got {elements}")
+    with np.load(_REFINED_NPZ) as z:
+        sub = elements // 60
+        hi = (np.arange(60) + 1.0) * 5.0
+        return RefinedNoiseReference(
+            elements=elements, k_eff=float(z[f"k_{elements}"]),
+            static_flux=[z[f"phi1_{elements}"].copy(), z[f"phi2_{elements}"].copy()],
+            d_flux=[sub * z[f"dphi1_printed_{elements}"], sub * z[f"dphi2_printed_{elements}"]],
+            window_lo=hi - 5.0 / sub, window_hi=hi)
+
+
+# FEMFFUSION Full_SPN (SP3) eigenvalues, 60/120/240/480 elements (k as printed).
+REFINED_SP3_CELLS = (60, 120, 240, 480)
+K_EFF_SP3_LADDER = {60: 0.9827902, 120: 0.9827915, 240: 0.9827919, 480: 0.9827919}
+
+
+def refined_sp3_reference(elements: int) -> RefinedNoiseReference:
+    """FEMFFUSION Full_SPN N = 3 reference on ``elements`` = 60, 120, 240 or 480
+    linear elements: k, the complex flux noise as 5 cm cell averages (window =
+    the 60 cells) and the "Neutron Power" block. ``static_flux`` is the
+    60-element static flux for every refinement -- the refined static printout
+    is defective (module docstring) -- so normalize through ``power`` with
+    :func:`fission_power_scale`, not through the static flux."""
+    if elements not in REFINED_SP3_CELLS:
+        raise ValueError(f"elements must be one of {REFINED_SP3_CELLS}, got {elements}")
+    with np.load(_REFINED_NPZ) as z:
+        lo = np.arange(60) * 5.0
+        return RefinedNoiseReference(
+            elements=elements, k_eff=float(z[f"k_sp3_{elements}"]),
+            static_flux=[z["phi1_sp3_60"].copy(), z["phi2_sp3_60"].copy()],
+            d_flux=[z[f"dphi1_sp3_{elements}"].copy(), z[f"dphi2_sp3_{elements}"].copy()],
+            window_lo=lo, window_hi=lo + 5.0, power=z[f"power_sp3_{elements}"].copy())
+
+
+def fission_power_scale(static_flux, reference: RefinedNoiseReference) -> float:
+    """Factor that puts a GARNET solution in FEMFFUSION's normalization through
+    the power block: FEMFFUSION's printed power is c * nu_Sigma_f . phi cell by
+    cell (homogeneous slab; c fixed from its 60-element flux and power, where
+    both printouts are valid: spread 2e-7 over the cells), so the factor is
+    the least-squares fit of c * nu_Sigma_f . phi_GARNET (5 cm averages,
+    ``static_flux`` = [g1, g2]) to ``reference.power``. Multiply GARNET's flux
+    noise by it."""
+    nsf = np.asarray(_XS["nu_sigma_f"], dtype=float)
+    ref60 = refined_sp3_reference(60)
+    c = float(np.mean(ref60.power / (nsf[0] * ref60.static_flux[0]
+                                     + nsf[1] * ref60.static_flux[1])))
+    p = c * (nsf[0] * np.asarray(static_flux[0]) + nsf[1] * np.asarray(static_flux[1]))
+    return float(np.dot(reference.power, p) / np.dot(p, p))
+
+
+def window_average(values, lo, hi, length: float = 300.0):
+    """Exact mean over [lo_i, hi_i] of the conservative piecewise-linear
+    reconstruction of cell-centred ``values`` on a uniform 1D mesh of
+    ``length``: in cell j, v_j + s_j (x - x_j) with central-difference slopes
+    (one-sided in the two end cells), which keeps every cell average equal to
+    v_j. A window that is one mesh cell therefore returns that cell's value;
+    sub-cell or straddling windows are second-order accurate, like the scheme."""
+    v = np.asarray(values).ravel()
+    n = v.size
+    h = length / n
+    s = np.empty_like(v)
+    s[1:-1] = (v[2:] - v[:-2]) / (2.0 * h)
+    s[0], s[-1] = (v[1] - v[0]) / h, (v[-1] - v[-2]) / h
+    faces = np.concatenate(([0.0], np.cumsum(v * h)))      # integral up to face j
+
+    def integral(x):
+        x = np.clip(np.asarray(x, dtype=float), 0.0, length)
+        j = np.minimum((x / h).astype(int), n - 1)
+        xl = j * h
+        xc = xl + 0.5 * h
+        return faces[j] + v[j] * (x - xl) + 0.5 * s[j] * ((x - xc) ** 2 - (0.5 * h) ** 2)
+
+    lo, hi = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+    return (integral(hi) - integral(lo)) / (hi - lo)

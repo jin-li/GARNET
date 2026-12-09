@@ -123,6 +123,27 @@ class Material:
         """Sigma_t,g, falling back to 1/(3 D_g) when not provided."""
         return self.total if self.total is not None else 1.0 / (3.0 * self.diffusion)
 
+    def sigma_moment(self, order: int) -> np.ndarray:
+        """Sigma_l,g = Sigma_t,g - Sigma_s,l[g -> g], the P_l removal of the
+        PN/SPN moment equations (Legendre order ``order`` >= 1), shape (G,).
+
+        Needs the true ``total``; moments beyond ``scattering_order`` count as
+        zero (Sigma_l = Sigma_t). Only the WITHIN-group moment enters: in one
+        group this is exact; with several groups the order-l out- and
+        in-scatter couplings are dropped (the "diagonal" approximation of
+        :func:`transport_corrected` carried to every order). Used by the
+        SP3/SPN/SDPN solvers with ``anisotropic_scattering=True``.
+        """
+        order = int(order)
+        if order < 1:
+            raise ValueError("order must be >= 1 (order 0 is the removal)")
+        if self.total is None:
+            raise ValueError(f"material {self.name!r}: anisotropic moment cross "
+                             "sections need the true total cross section")
+        if order > self.scattering_order:
+            return self.total.copy()
+        return self.total - np.diagonal(self.sigma_s_moments[order]).copy()
+
     @property
     def n_groups(self) -> int:
         return len(self.diffusion)
