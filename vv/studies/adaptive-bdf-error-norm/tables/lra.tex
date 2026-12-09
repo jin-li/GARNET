@@ -1,0 +1,20 @@
+{\footnotesize
+\begin{tabular}{|l|r|l|r|r|r|r|r|r|r|}
+\hline
+scheme & rtol & norm & peak $P$ err. & $t_{\rm peak}$ err. (s) & $P$(3 s) err. & $T$(3 s) err. & steps & rej. & CPU (s) \\
+\hline
+BDF2 & $1\times10^{-3}$ & concatenated & $-1.23\times10^{-2}$ & $-1.9\times10^{-3}$ & $-2.90\times10^{-4}$ & $1.0\times10^{-4}$ & 453 & 16 & 14.8 \\
+BDF2 & $1\times10^{-3}$ & blockwise & $-5.65\times10^{-3}$ & $-8.7\times10^{-4}$ & $-3.03\times10^{-4}$ & $1.0\times10^{-4}$ & 539 & 11 & 16.7 \\
+BDF2 & $1\times10^{-4}$ & concatenated & $-2.46\times10^{-3}$ & $-4.4\times10^{-4}$ & $-7.13\times10^{-5}$ & $2.5\times10^{-5}$ & 960 & 16 & 21.1 \\
+BDF2 & $1\times10^{-4}$ & blockwise & $-1.09\times10^{-3}$ & $-1.2\times10^{-4}$ & $-7.12\times10^{-5}$ & $2.4\times10^{-5}$ & 1158 & 11 & 24.9 \\
+BDF2 & $1\times10^{-5}$ & concatenated & $-5.13\times10^{-4}$ & $-1.0\times10^{-4}$ & $-1.63\times10^{-5}$ & $5.8\times10^{-6}$ & 2054 & 15 & 30.0 \\
+BDF2 & $1\times10^{-5}$ & blockwise & $-2.30\times10^{-4}$ & $-1.4\times10^{-4}$ & $-1.65\times10^{-5}$ & $5.7\times10^{-6}$ & 2488 & 8 & 36.4 \\
+BDF5 auto & $1\times10^{-3}$ & concatenated & $-4.63\times10^{-3}$ & $-9.9\times10^{-4}$ & $9.25\times10^{-6}$ & $-2.5\times10^{-7}$ & 223 & 27 & 9.0 \\
+BDF5 auto & $1\times10^{-3}$ & blockwise & $-9.46\times10^{-4}$ & $-7.5\times10^{-4}$ & $8.59\times10^{-6}$ & $-3.0\times10^{-6}$ & 246 & 19 & 9.4 \\
+BDF5 auto & $1\times10^{-4}$ & concatenated & $-1.52\times10^{-3}$ & $-8.2\times10^{-4}$ & $-6.29\times10^{-7}$ & $-6.5\times10^{-8}$ & 315 & 18 & 9.2 \\
+BDF5 auto & $1\times10^{-4}$ & blockwise & $-1.21\times10^{-4}$ & $1.4\times10^{-4}$ & $-8.78\times10^{-7}$ & $5.9\times10^{-7}$ & 368 & 20 & 10.6 \\
+BDF5 auto & $1\times10^{-5}$ & concatenated & $-1.37\times10^{-4}$ & $8.6\times10^{-5}$ & $-2.04\times10^{-7}$ & $3.0\times10^{-8}$ & 467 & 22 & 11.3 \\
+BDF5 auto & $1\times10^{-5}$ & blockwise & $-1.56\times10^{-4}$ & $-3.4\times10^{-4}$ & $1.44\times10^{-7}$ & $-1.4\times10^{-7}$ & 547 & 18 & 12.8 \\
+\hline
+\end{tabular}
+}

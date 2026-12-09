@@ -1,0 +1,41 @@
+staged: 2026-12-07T14:28:11+01:00 by poncet_m on login002
+source: /data/user/poncet_m/GARNET
+stage: /data/scratch/shared/poncet_m/garnet-stage-langenbuch-fine-fuel/repo
+HEAD: ff5fce6df1878f5eefff5a642bdd84177e83b133
+commit: ff5fce6df1878f5eefff5a642bdd84177e83b133 2026-12-07 14:26:56 +0100 Langenbuch fine-mesh jobs: measured GH200 times; refine 8 on gh-hourly
+
+# git status --short
+ M vv/verification/code-to-code/adf-equivalence/README.md
+ M vv/verification/code-to-code/adf-equivalence/run_bernal_ladder.py
+ M vv/verification/code-to-code/adf-equivalence/run_cases.py
+ M docs/bernal_adf_benchmark.md
+ M examples/bernal_adf_benchmark.py
+ M garnet/materials.py
+ M garnet/solver.py
+ M garnet/sp3.py
+ M garnet/spn.py
+ M garnet/tri.py
+ M tests/verification/test_cartesian_adf.py
+ M tools/assess_adf_gpu.py
+?? vv/validation/takeda-2d1d-mpact/
+?? claude-memory/
+?? envs/
+?? garnet/benchmarks/sp3_semianalytic.py
+?? scratch-tmp-misc/
+?? slurm/run_bernal_job.sh
+?? slurm/stage_and_submit_bernal_ladder.sh
+
+# git diff --stat HEAD
+ vv/verification/code-to-code/adf-equivalence/README.md     |  34 ++++-
+ .../vv-adf-equivalence/run_bernal_ladder.py        |  11 +-
+ vv/verification/code-to-code/adf-equivalence/run_cases.py  |   2 +-
+ docs/bernal_adf_benchmark.md                       | 141 ++++++++++++++++-----
+ examples/bernal_adf_benchmark.py                   |  37 +++++-
+ garnet/materials.py                                |  21 +++
+ garnet/solver.py                                   |  86 +++++++++++--
+ garnet/sp3.py                                      |  23 +++-
+ garnet/spn.py                                      |  19 ++-
+ garnet/tri.py                                      |   6 +-
+ tests/verification/test_cartesian_adf.py           |  47 ++++++-
+ tools/assess_adf_gpu.py                            |  10 +-
+ 12 files changed, 361 insertions(+), 76 deletions(-)

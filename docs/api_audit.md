@@ -78,7 +78,7 @@ check the resulting behavior through actual solves:
   Gmsh file exercises the empty-adjacency fix.
 
 The latest full CPU result and machine-readable evidence are recorded in the
-[V&V report](verification_validation.md#diffusion-api-check).
+[V&V report](qa/check_log_2026-10.md#diffusion-api-check).
 CUDA execution requires a GPU and was not repeated for this API change.
 
 ## Transient and cylindrical follow-up
@@ -95,7 +95,7 @@ problem. The original modules are preserved byte-for-byte under `tests/legacy`
 and are collected only with `--run-legacy`. All 58 test functions and 149
 assertions in those modules remain; specialized solver-internal cases continue
 to use the low-level interfaces. See the
-[recorded V&V results](verification_validation.md#transient-api-and-cylindrical-check).
+[recorded V&V results](qa/check_log_2026-10.md#transient-api-and-cylindrical-check).
 
 ## Compatibility and remaining work
 

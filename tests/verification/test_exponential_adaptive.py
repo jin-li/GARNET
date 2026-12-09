@@ -10,6 +10,7 @@ from garnet import Kinetics, Material, Model, ThermalMaterial
 from garnet.timescheme import physical_state_errors
 from tools.assess_exponential_damping import BETA, DECAY, GENERATION, CASES, problem
 from tests.verification.test_exponential_damping import core
+from garnet import FTM, AdaptiveBDF, AdaptiveFTM, TimeControl
 
 
 FUEL = Material(name='fuel', diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035])
@@ -20,11 +21,12 @@ def point_core(beta=(BETA,), decay=(DECAY,)):
             .set_kinetics(Kinetics([2.2e5], beta, decay)))
 
 
-def run_case(name, scheme, rtol, *, estimator='step-doubling', **options):
+def run_case(name, scheme, rtol, *, estimator='step-doubling', ftm=None, **options):
     rho, duration, event = CASES[name]
     changed = FUEL.replace(sigma_a=[0.03 * (1 - rho)])
-    return point_core().transient(duration, 0.01, device='cpu', time_scheme=scheme,
-        adaptive_ftm={'rtol': rtol, 'estimator': estimator, 'min_dt': 1e-11, 'max_dt': 0.02},
+    return point_core().transient(duration, 0.01, device='cpu', time=TimeControl(
+            scheme=scheme, ftm=ftm,
+            adaptive=AdaptiveFTM(rtol=rtol, estimator=estimator, min_dt=1e-11, max_dt=0.02)),
         event_times=[event] if event else None,
         materials_at=lambda t: {'fuel': changed} if t > event else {},
         tol_step=1e-11, multigroup_kwargs={'rtol': 1e-12}, **options)
@@ -81,11 +83,12 @@ def test_rejections_restore_all_histories_and_callbacks_see_only_commits(geometr
     model = core(geometry)
     changed = FUEL.replace(sigma_a=[0.03 * (1 - 0.002)])
     observed = []
-    options = dict(device='cpu', time_scheme=scheme, tol_step=1e-11,
+    options = dict(device='cpu', tol_step=1e-11,
         step_solver='monolithic', multigroup_kwargs={'rtol': 1e-12},
         materials_at=lambda t: {'fuel': changed} if t > 0.02 else {})
-    adaptive = model.transient(0.06, 0.01, adaptive_ftm={
-        'rtol': 1e-5, 'min_dt': 1e-11, 'max_dt': 0.02}, event_times=[0.02],
+    adaptive = model.transient(0.06, 0.01, time=TimeControl(
+            scheme=scheme, adaptive=AdaptiveFTM(rtol=1e-5, min_dt=1e-11, max_dt=0.02)),
+        event_times=[0.02],
         on_step=lambda t, phi, power: observed.append((t, power)), **options)
     assert adaptive.rejected_steps > 0
     event_index = np.flatnonzero(adaptive.times == 0.02)[0]
@@ -96,7 +99,8 @@ def test_rejections_restore_all_histories_and_callbacks_see_only_commits(geometr
     # Replay ONLY the accepted half steps: leaked coarse/rejected histories
     # would change the recurrence, frequency estimates or precursor state.
     half_widths = np.repeat(np.diff(adaptive.times) / 2, 2)
-    replay = model.transient(0.06, half_widths, event_times=[0.02], **options)
+    replay = model.transient(0.06, half_widths, event_times=[0.02],
+                             time=TimeControl(scheme=scheme), **options)
     np.testing.assert_allclose(adaptive.power, replay.power[::2], rtol=2e-9)
     np.testing.assert_allclose(adaptive.flux_numpy, replay.flux_numpy, rtol=2e-9)
     np.testing.assert_allclose(adaptive.precursors_numpy, replay.precursors_numpy, rtol=2e-9)
@@ -122,9 +126,7 @@ def test_nonequilibrium_six_family_precursors_against_radau(scheme, output_rtol,
     reference = solve_ivp(rhs, (0, 0.05), initial, method='Radau',
                            rtol=2e-12, atol=1e-13, dense_output=True)
     assert reference.success
-    result = point_core(beta, decay).transient(0.05, 0.01, device='cpu', time_scheme=scheme,
-        adaptive_ftm={'rtol': 1e-6, 'estimator': estimator, 'output_rtol': output_rtol,
-                      'min_dt': 1e-11}, tol_step=1e-12,
+    result = point_core(beta, decay).transient(0.05, 0.01, device='cpu', time=TimeControl(scheme=scheme, adaptive=AdaptiveFTM(rtol=1e-6, estimator=estimator, output_rtol=output_rtol, min_dt=1e-11)), tol_step=1e-12,
         multigroup_kwargs={'rtol': 1e-13},
         initial_precursors=(initial[1:] * GENERATION).reshape(6, 1, 1, 1),
         materials_at=lambda t: {'fuel': FUEL.replace(sigma_a=[0.03 * (1 - 0.001 * t / 0.05)])})
@@ -186,9 +188,8 @@ def test_localized_two_group_shape_change_against_independent_matrix_exponential
             matrix[row, 4 * group:4 * (group + 1)] = beta[family] * fission[group] / steady.k_eff * np.eye(4)
     changed = left.replace(sigma_a=absorption * [0.8, 0.95])
     snapshots = [initial_flux.ravel()]
-    result = model.transient(0.1, 0.02, device='cpu', time_scheme=scheme,
-        initial_steady=steady, adaptive_ftm={'rtol': 1e-6, 'output_rtol': output_rtol,
-                                            'estimator': estimator, 'min_dt': 1e-10},
+    result = model.transient(0.1, 0.02, device='cpu', time=TimeControl(scheme=scheme, adaptive=AdaptiveFTM(rtol=1e-6, output_rtol=output_rtol, estimator=estimator, min_dt=1e-10)),
+        initial_steady=steady,
         materials_at=lambda t: {'left': changed} if t > 0 else {},
         on_step=lambda t, phi, power: snapshots.append(np.asarray(phi).ravel().copy()),
         tol_step=1e-12, multigroup_kwargs={'rtol': 1e-13})
@@ -210,7 +211,7 @@ def test_localized_two_group_shape_change_against_independent_matrix_exponential
 @pytest.mark.parametrize('scheme', ['ftm2', 'ftm-bdf2'])
 def test_frequency_correctors_charge_every_trial_solve(scheme):
     result = run_case('prompt-rise', scheme, 1e-3,
-        ftm_kwargs={'frequency_iterations': 2, 'frequency_tolerance': 1e-10})
+        ftm=FTM(frequency_iterations=2, frequency_tolerance=1e-10))
     trials = result.ftm_trial_diagnostics + result.rejected_ftm_trial_diagnostics
     extra = sum(trial['frequency_refinements'] for attempt in trials for trial in attempt)
     assert extra > 0
@@ -219,36 +220,43 @@ def test_frequency_correctors_charge_every_trial_solve(scheme):
 
 
 def test_alignment_times_do_not_restart_and_zero_duration_has_no_trials():
-    result = point_core().transient(0.04, 0.01, device='cpu', adaptive_ftm={},
+    result = point_core().transient(0.04, 0.01, device='cpu', time=TimeControl(adaptive=AdaptiveFTM()),
                                    step_alignment_times=[0.013])
     assert 0.013 in result.times
     np.testing.assert_allclose(result.power, 1.0, atol=1e-10)
-    result = point_core().transient(0.0, 0.01, device='cpu', adaptive_ftm={})
+    result = point_core().transient(0.0, 0.01, device='cpu', time=TimeControl(adaptive=AdaptiveFTM()))
     assert result.n_steps == 0
     assert not result.ftm_trial_diagnostics
 
 
-@pytest.mark.parametrize('options,match', [
-    ({'adaptive_bdf': {}}, 'not both'),
-    ({'time_scheme': 'bdf2'}, 'requires ftm2'),
-    ({'time_scheme': 'ftm'}, 'requires ftm2'),
-    ({'step_solver': 'fixed-point'}, 'monolithic'),
-    ({'dt': [0.01]}, 'scalar'),
-    ({'adaptive_ftm': {'rtol': 0}}, 'rtol'),
-    ({'adaptive_ftm': {'automatic_order': True}}, 'unknown'),
-    ({'adaptive_ftm': {'max_rejections': 0}}, 'max_rejections'),
+@pytest.mark.parametrize('time,options,match', [
+    (TimeControl(scheme='bdf2', adaptive=AdaptiveFTM()), {}, 'requires ftm2'),
+    (TimeControl(scheme='ftm', adaptive=AdaptiveFTM()), {}, 'requires ftm2'),
+    (TimeControl(adaptive=AdaptiveFTM()), {'step_solver': 'fixed-point'}, 'monolithic'),
+    (TimeControl(adaptive=AdaptiveFTM()), {'dt': [0.01]}, 'scalar'),
+    (TimeControl(adaptive=AdaptiveFTM(rtol=0)), {}, 'rtol'),
+    (TimeControl(adaptive=AdaptiveFTM(max_rejections=0)), {}, 'max_rejections'),
 ])
-def test_invalid_adaptive_combinations_fail_clearly(options, match):
-    controls = dict(t_end=0.01, dt=0.01, device='cpu', adaptive_ftm={})
+def test_invalid_adaptive_combinations_fail_clearly(time, options, match):
+    controls = dict(t_end=0.01, dt=0.01, device='cpu', time=time)
     controls.update(options)
     with pytest.raises(ValueError, match=match):
         point_core().transient(**controls)
 
 
+def test_typed_controls_rule_out_mixed_and_unknown_settings():
+    # Formerly refused at solve time: an adaptive_bdf next to adaptive_ftm
+    # ('not both') and an FTM controller given automatic_order ('unknown').
+    # TimeControl has one adaptive field, and AdaptiveFTM no such field.
+    with pytest.raises(TypeError, match='automatic_order'):
+        AdaptiveFTM(automatic_order=True)
+    with pytest.raises(TypeError, match='AdaptiveBDF or AdaptiveFTM'):
+        TimeControl(adaptive=(AdaptiveBDF(), AdaptiveFTM()))
+
+
 def test_error_at_minimum_width_fails_clearly():
     with pytest.raises(RuntimeError, match='min_dt'):
-        point_core().transient(0.01, 0.01, device='cpu', adaptive_ftm={
-            'rtol': 1e-12, 'min_dt': 0.01}, materials_at=lambda t: {
+        point_core().transient(0.01, 0.01, device='cpu', time=TimeControl(adaptive=AdaptiveFTM(rtol=1e-12, min_dt=0.01)), materials_at=lambda t: {
                 'fuel': FUEL.replace(sigma_a=[0.029])} if t > 0 else {})
 
 

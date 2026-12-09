@@ -59,6 +59,20 @@ class TriMeshProblem:
     parent: np.ndarray = None
     drums: list = field(default_factory=list)
 
+    def to_model(self):
+        """This mesh as a :class:`~garnet.MeshModel`: the base materials, the
+        drum volume mix and the outer Robin law ``alpha_boundary``."""
+        from ._model_support import checked_materials
+        from .model import MeshModel, _checked_mix
+        out = MeshModel(self.mesh)
+        out._materials = checked_materials(list(self.materials))
+        out._cellmat = np.array(self.cell_material, dtype=np.int64, copy=True).reshape(-1)
+        out._mix_material, out._mix_weight = _checked_mix(
+            None if self.mix_material is None else np.reshape(self.mix_material, -1),
+            None if self.mix_weight is None else np.reshape(self.mix_weight, -1),
+            (self.mesh.n_cells,), len(out._materials))
+        return out.set_boundary(float(self.alpha_boundary))
+
     def solver_materials(self, materials=None, cell_material=None, mix_material=None):
         """(materials, cell_material) for UnstructuredDiffusionSolver; pass zone
         materials and zone maps to solve a homogenized model on this mesh.

@@ -20,7 +20,7 @@ import platform
 import numpy as np
 import scipy
 
-from garnet import Kinetics, Material, Model
+from garnet import FTM, AdaptiveBDF, Kinetics, Material, Model, TimeControl
 from garnet._exponential import (ExponentialBDF2Step, ExponentialSDIRK2Step,
                                  population_frequency)
 
@@ -218,27 +218,24 @@ def case(name):
                    "krylov_iterations": None, "fgmres_iterations": None,
                    "operator_rebuilds": None}
         else:
-            options = {}
+            options, ftm, adaptive = {}, None, None
             if method.startswith("ftm2"):
-                options['ftm_kwargs'] = {"startup_be_steps": 2}
-                if method.endswith("zero"):
-                    options['ftm_kwargs']['frequency'] = 0.0
+                ftm = FTM(startup_be_steps=2, frequency=0.0 if method.endswith("zero") else None)
                 scheme, dt = "ftm2", widths
             elif method.startswith('transformed-bdf2'):
                 scheme, dt = 'ftm-bdf2', widths
-                options['ftm_kwargs'] = {'frequency': 0.0} if method.endswith('zero') else {}
+                ftm = FTM(frequency=0.0) if method.endswith('zero') else FTM()
             elif method == "adaptive-bdf":
                 scheme, dt = f"bdf{config['order']}", config['dt']
-                options['adaptive_bdf'] = {"rtol": config['rtol'], "max_dt": 0.02,
-                    "min_dt": 1e-11, "max_rejections": 40,
-                    "automatic_order": config['order'] > 1}
+                adaptive = AdaptiveBDF(rtol=config['rtol'], max_dt=0.02, min_dt=1e-11,
+                                       max_rejections=40, automatic_order=config['order'] > 1)
             else:
                 scheme, dt = method, widths
             if event:
                 options['bdf_restart_times'] = [event]
             result = core.transient(duration, dt, device="cpu", initial_steady=steady,
                 materials_at=lambda t: {"fuel": changed} if t > event else {},
-                time_scheme=scheme, step_solver="monolithic", tol_step=1e-10,
+                time=TimeControl(scheme=scheme, adaptive=adaptive, ftm=ftm), step_solver="monolithic", tol_step=1e-10,
                 multigroup_kwargs={"rtol": 1e-11}, **options)
             times, power = result.times, result.power
             precursor = result.precursors_numpy.ravel() / GENERATION
@@ -286,7 +283,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
     parser.add_argument('--output', type=Path, default=ROOT / (
-        'benchmark-results/exponential-second-order/chunk3-damping.json'))
+        'vv/studies/exponential-second-order/chunk3-damping.json'))
     args = parser.parse_args()
     sources = ['garnet/_exponential.py', 'garnet/timescheme.py', 'garnet/transient.py',
                'garnet/model.py', 'tools/assess_exponential_damping.py']

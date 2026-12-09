@@ -1,5 +1,7 @@
 {
  "k_ref": 1.025258,
+ "xs": "femffusion",
+ "xs_note": "Computed before 2026-12-04 with build_biblis' then-default data, which is FEMFFUSION's biblis.xsec (material-1 Sigma_a2 = 0.0750058), now build_biblis(xs='femffusion'). The current default (published specification, 0.0750580) gives k 15.3 pcm lower; its reference is K_PUBLISHED = 1.02511. Annotated 2026-12-04, not rerun.",
  "rows": [
   {
    "cells": 257,

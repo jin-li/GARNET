@@ -1,0 +1,68 @@
+[10:10:39] device cpu (numpy); provenance 409c1e338079646d13a7e13d66deafaa8403b521
+[10:10:39] cold n=  16 jacobi       its=    24 applies=     24 diff=0.0e+00 res=7.8e-11 t=  0.0040s
+[10:10:39] cold n=  16 neumann-d0   its=    24 applies=     24 diff=0.0e+00 res=7.8e-11 t=  0.0042s
+[10:10:39] cold n=  16 neumann-d1   its=    14 applies=     28 diff=1.1e-10 res=1.3e-11 t=  0.0086s
+[10:10:39] cold n=  16 neumann-d2   its=    12 applies=     36 diff=9.0e-11 res=2.3e-11 t=  0.0122s
+[10:10:39] cold n=  16 neumann-d3   its=    10 applies=     40 diff=9.7e-11 res=5.1e-12 t=  0.0133s
+[10:10:40] iaea3d-r1: built 5491 cells in 1.1s
+[10:10:40] iaea3d-r1: jacobi-tight k=1.032296684 converged=True outers=64 inners=302 (0.4s)
+[10:10:41] iaea3d-r1 rep 1/2 d0: k=1.032296669 outers=59 inners=277 t=0.346s
+[10:10:41] iaea3d-r1 rep 1/2 d1: k=1.032296671 outers=49 inners=147 t=0.380s
+[10:10:41] iaea3d-r1 rep 1/2 d2: k=1.032296693 outers=54 inners=154 t=0.363s
+[10:10:42] iaea3d-r1 rep 1/2 d3: k=1.032296693 outers=54 inners=128 t=0.432s
+[10:10:42] iaea3d-r1 rep 2/2 d0: k=1.032296669 outers=59 inners=277 t=0.335s
+[10:10:42] iaea3d-r1 rep 2/2 d1: k=1.032296671 outers=49 inners=147 t=0.259s
+[10:10:43] iaea3d-r1 rep 2/2 d2: k=1.032296693 outers=54 inners=154 t=0.511s
+[10:10:44] iaea3d-r1 rep 2/2 d3: k=1.032296693 outers=54 inners=128 t=0.566s
+[10:10:44] iaea3d-r1 tight d0: k=1.032296684 outers=64 inners=302 t=0.535s
+[10:10:44] iaea3d-r1 tight d1: k=1.032296681 outers=57 inners=171 t=0.385s
+[10:10:45] iaea3d-r1 tight d2: k=1.032296682 outers=64 inners=183 t=0.510s
+[10:10:46] iaea3d-r1 tight d3: k=1.032296683 outers=62 inners=148 t=0.618s
+[10:10:46] hpmr3d-r1z10: built 8820 cells in 0.7s
+[10:11:08] hpmr3d-r1z10: jacobi-tight k=1.115643341 converged=True outers=366 inners=13254 (21.4s)
+[10:11:21] hpmr3d-r1z10 rep 1/2 d0: k=1.115643333 outers=334 inners=12373 t=11.515s
+[10:11:33] hpmr3d-r1z10 rep 1/2 d1: k=1.115643330 outers=327 inners=8570 t=12.812s
+[10:11:47] hpmr3d-r1z10 rep 1/2 d2: k=1.115643333 outers=333 inners=6262 t=13.340s
+[10:11:57] hpmr3d-r1z10 rep 1/2 d3: k=1.115643101 outers=264 inners=3566 t=10.150s
+[10:12:09] hpmr3d-r1z10 rep 2/2 d0: k=1.115643333 outers=334 inners=12373 t=11.713s
+[10:12:21] hpmr3d-r1z10 rep 2/2 d1: k=1.115643330 outers=327 inners=8570 t=12.263s
+[10:12:34] hpmr3d-r1z10 rep 2/2 d2: k=1.115643333 outers=333 inners=6262 t=13.291s
+[10:12:44] hpmr3d-r1z10 rep 2/2 d3: k=1.115643101 outers=264 inners=3566 t=10.040s
+[10:12:56] hpmr3d-r1z10 tight d0: k=1.115643341 outers=366 inners=13254 t=11.773s
+[10:13:10] hpmr3d-r1z10 tight d1: k=1.115643342 outers=369 inners=9275 t=13.812s
+[10:13:24] hpmr3d-r1z10 tight d2: k=1.115643341 outers=367 inners=6748 t=13.728s
+[10:13:40] hpmr3d-r1z10 tight d3: k=1.115643341 outers=373 inners=5365 t=16.601s
+
+# device: cpu (numpy)   tolerances: {'eigen': {'tol_k': 1e-08, 'tol_source': 1e-07}, 'eigen_reference': {'tol_k': 1e-09, 'tol_source': 1e-08}, 'cold_rtol': 1e-10, 'k_agree': 2e-08}
+
+## cold
+
+cube-n16 (cells=4096); speed-up = t(jacobi) / t
+  jacobi         | diff=0.0e+00 res=7.8e-11 | its=    24 applies=     24 | t=   0.0040s  x 1.00  *fastest
+  neumann-d0     | diff=0.0e+00 res=7.8e-11 | its=    24 applies=     24 | t=   0.0042s  x 0.95
+  neumann-d1     | diff=1.1e-10 res=1.3e-11 | its=    14 applies=     28 | t=   0.0086s  x 0.46
+  neumann-d2     | diff=9.0e-11 res=2.3e-11 | its=    12 applies=     36 | t=   0.0122s  x 0.33
+  neumann-d3     | diff=9.7e-11 res=5.1e-12 | its=    10 applies=     40 | t=   0.0133s  x 0.30
+
+## eigen
+
+iaea3d-r1 (cells=5491); speed-up = t(neumann-d0) / t
+  neumann-d0     | k=1.0322967 dk= -0.0015 pcm vs jacobi-tight ( +326.7 pcm vs published) | outers=  59 inners=   277 applies=    277 | t=   0.3353s  x 1.00
+    @ref tol     | dk= +0.0000 pcm | outers=  64 inners=   302 applies=    302 | t=   0.5351s  x 1.00 (single run)
+  neumann-d1     | k=1.0322967 dk= -0.0012 pcm vs jacobi-tight ( +326.7 pcm vs published) | outers=  49 inners=   147 applies=    294 | t=   0.2592s  x 1.29  *fastest
+    @ref tol     | dk= -0.0002 pcm | outers=  57 inners=   171 applies=    342 | t=   0.3853s  x 1.39 (single run)
+  neumann-d2     | k=1.0322967 dk= +0.0009 pcm vs jacobi-tight ( +326.7 pcm vs published) | outers=  54 inners=   154 applies=    462 | t=   0.3625s  x 0.92
+    @ref tol     | dk= -0.0001 pcm | outers=  64 inners=   183 applies=    549 | t=   0.5103s  x 1.05 (single run)
+  neumann-d3     | k=1.0322967 dk= +0.0009 pcm vs jacobi-tight ( +326.7 pcm vs published) | outers=  54 inners=   128 applies=    512 | t=   0.4317s  x 0.78
+    @ref tol     | dk= -0.0000 pcm | outers=  62 inners=   148 applies=    592 | t=   0.6176s  x 0.87 (single run)
+
+hpmr3d-r1z10 (cells=8820); speed-up = t(neumann-d0) / t
+  neumann-d0     | k=1.1156433 dk= -0.0008 pcm vs jacobi-tight | outers= 334 inners= 12373 applies=  12373 | t=  11.5154s  x 1.00
+    @ref tol     | dk= +0.0000 pcm | outers= 366 inners= 13254 applies=  13254 | t=  11.7734s  x 1.00 (single run)
+  neumann-d1     | k=1.1156433 dk= -0.0011 pcm vs jacobi-tight | outers= 327 inners=  8570 applies=  17140 | t=  12.2626s  x 0.94
+    @ref tol     | dk= +0.0001 pcm | outers= 369 inners=  9275 applies=  18550 | t=  13.8121s  x 0.85 (single run)
+  neumann-d2     | k=1.1156433 dk= -0.0008 pcm vs jacobi-tight | outers= 333 inners=  6262 applies=  18786 | t=  13.2911s  x 0.87
+    @ref tol     | dk= +0.0000 pcm | outers= 367 inners=  6748 applies=  20244 | t=  13.7278s  x 0.86 (single run)
+  neumann-d3     | k=1.1156431 dk= -0.0240 pcm vs jacobi-tight  <-- k MOVED | outers= 264 inners=  3566 applies=  14264 | t=  10.0396s  x 1.15  *fastest
+    @ref tol     | dk= +0.0000 pcm | outers= 373 inners=  5365 applies=  21460 | t=  16.6009s  x 0.71 (single run)
+[10:13:40] done in 181.9s; k moved in: ['hpmr3d-r1z10 neumann-d3']

@@ -1,0 +1,128 @@
+{
+ "source": "results/femffusion-refs/out/vver440/*.json (tools/femffusion_reference_ladders.py vver440; V&V requests 0049/0051, merlin7)",
+ "femffusion_commit": "1611f90fb14f0f1c0119f327234bfefba015e806",
+ "femffusion_commit_line": "commit 1611f90fb14f0f1c0119f327234bfefba015e806 2025-07-28 11:27:32 +0200 Rendering all fomulas with github latex rendering",
+ "prm": "examples/2D_VVER440/2D_VVER440_FE3.prm",
+ "rows": [
+  {
+   "tag": "vver440-asis",
+   "fe_degree": 3,
+   "refinements": 0,
+   "eps_tolerance": "5e-4",
+   "cells": 1263,
+   "dofs": 23186,
+   "k": 1.003495,
+   "wall_s": 14.24,
+   "host": "cn011",
+   "date": "2026-12-04T15:39:30+0100"
+  },
+  {
+   "tag": "vver440-fe3-r0",
+   "fe_degree": 3,
+   "refinements": 0,
+   "eps_tolerance": "1e-8",
+   "cells": 1263,
+   "dofs": 23186,
+   "k": 1.003492,
+   "wall_s": 9.96,
+   "host": "cn011",
+   "date": "2026-12-04T15:39:40+0100"
+  },
+  {
+   "tag": "vver440-fe3-r1",
+   "fe_degree": 3,
+   "refinements": 1,
+   "eps_tolerance": "1e-8",
+   "cells": 5052,
+   "dofs": 91838,
+   "k": 1.003443,
+   "wall_s": 20.93,
+   "host": "cn011",
+   "date": "2026-12-04T15:40:01+0100"
+  },
+  {
+   "tag": "vver440-fe3-r2",
+   "fe_degree": 3,
+   "refinements": 2,
+   "eps_tolerance": "1e-8",
+   "cells": 20208,
+   "dofs": 365546,
+   "k": 1.003441,
+   "wall_s": 137.91,
+   "host": "cn011",
+   "date": "2026-12-04T15:42:19+0100"
+  },
+  {
+   "tag": "vver440-fe3-r3",
+   "fe_degree": 3,
+   "refinements": 3,
+   "eps_tolerance": "1e-8",
+   "cells": 80832,
+   "dofs": 1458578,
+   "k": 1.003441,
+   "wall_s": 1072.17,
+   "host": "cn011",
+   "date": "2026-12-04T16:00:13+0100"
+  },
+  {
+   "tag": "vver440-fe4-r0",
+   "fe_degree": 4,
+   "refinements": 0,
+   "eps_tolerance": "1e-8",
+   "cells": 1263,
+   "dofs": 41018,
+   "k": 1.003444,
+   "wall_s": 22.08,
+   "host": "cn011",
+   "date": "2026-12-04T16:00:36+0100"
+  },
+  {
+   "tag": "vver440-fe4-r1",
+   "fe_degree": 4,
+   "refinements": 1,
+   "eps_tolerance": "1e-8",
+   "cells": 5052,
+   "dofs": 162866,
+   "k": 1.003441,
+   "wall_s": 69.71000000000001,
+   "host": "cn011",
+   "date": "2026-12-04T16:01:46+0100"
+  },
+  {
+   "tag": "vver440-fe4-r2",
+   "fe_degree": 4,
+   "refinements": 2,
+   "eps_tolerance": "1e-8",
+   "cells": 20208,
+   "dofs": 649058,
+   "k": 1.003441,
+   "wall_s": 578.91,
+   "host": "cn011",
+   "date": "2026-12-04T16:11:25+0100"
+  },
+  {
+   "tag": "vver440-fe5-r0",
+   "fe_degree": 5,
+   "refinements": 0,
+   "eps_tolerance": "1e-8",
+   "cells": 1263,
+   "dofs": 63902,
+   "k": 1.003441,
+   "wall_s": 53.95,
+   "host": "cn011",
+   "date": "2026-12-04T16:12:21+0100"
+  },
+  {
+   "tag": "vver440-fe5-r1",
+   "fe_degree": 5,
+   "refinements": 1,
+   "eps_tolerance": "1e-8",
+   "cells": 5052,
+   "dofs": 254102,
+   "k": 1.003441,
+   "wall_s": 183.81,
+   "host": "cn011",
+   "date": "2026-12-04T16:15:25+0100"
+  }
+ ]
+}

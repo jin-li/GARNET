@@ -1,0 +1,32 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:32:00",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "eigen": [
+  {
+   "solver": "cg (SPD weighted)",
+   "k": 0.8678005237584832
+  },
+  {
+   "solver": "bicgstab (divergence form)",
+   "k": 0.8678005240335914
+  },
+  {
+   "solver": "gmres (divergence form)",
+   "k": 0.867800523980709
+  }
+ ],
+ "max_rel_power_diff": 1.720201848254277e-05,
+ "seconds": {
+  "cg": 11.309299216984073,
+  "bicgstab": 8.79971251200186
+ }
+}

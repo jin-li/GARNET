@@ -98,6 +98,11 @@ class ReflectedSlabProblem:
     core_half_width: float
     reflector_width: float
 
+    def to_model(self):
+        """This slab as a :class:`~garnet.Model`."""
+        from ..model import Model
+        return Model.from_grid(self.grid, self.materials, self.material_map, bc=self.bc)
+
 
 def build_reflected_slab(cells: int = 90, core: Material = CORE,
                          reflector: Material = REFLECTOR,

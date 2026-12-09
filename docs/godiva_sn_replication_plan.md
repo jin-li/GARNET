@@ -9,7 +9,7 @@ Item 5 done 2026-11-22 to 11-26; all items of this plan are complete (`tools/god
 
 ## 3D results (2026-11-26)
 
-Report: [benchmark-results/godiva-genfoam/godiva-genfoam.pdf](../benchmark-results/godiva-genfoam/godiva-genfoam.pdf) (source, data and `make_figures.py` in the same directory).
+Report: [vv/validation/godiva-genfoam/godiva-genfoam.pdf](../vv/validation/godiva-genfoam/godiva-genfoam.pdf) (source, data and `make_figures.py` in the same directory).
 
 Same data (P2, 23 groups) on prisms: 6-corner SCB, blend surface, product set 8 × 16 (128 directions), power iteration with Anderson mixing, tolerances k 1e-7 and source 1e-6.
 

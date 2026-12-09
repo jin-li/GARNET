@@ -42,7 +42,7 @@ c5="--tol-k 1e-9 --tol-source 1e-8 --no-lines"
 mkdir -p "$stage_root" "$work_root/results" "$work_root/plans"
 rsync -a --delete --exclude '.git' --exclude '.agents' --exclude '.codex' \
     --exclude '__pycache__' --exclude '.pytest_cache' --exclude 'results' \
-    --exclude 'benchmark-results' "$src_root/" "$stage_root/repo/"
+    --exclude '/vv' "$src_root/" "$stage_root/repo/"
 {
     printf 'staged: %s by %s on %s\n' "$(date -Is)" "$(id -un)" "$(hostname)"
     printf 'source: %s\n' "$src_root"

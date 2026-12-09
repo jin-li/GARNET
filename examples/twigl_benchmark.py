@@ -17,7 +17,7 @@ import sys
 import numpy as np
 
 import garnet
-from garnet import Material
+from garnet import Kinetics, Material
 
 r = int(sys.argv[1]) if len(sys.argv) > 1 else 4
 kind = sys.argv[2] if len(sys.argv) > 2 else "ramp"
@@ -42,11 +42,11 @@ model = (
     .add_box(seed, x=(0, 24), y=(24, 56)).add_box(seed, x=(24, 56), y=(0, 24))   # L-shaped seed
     .add_box(seed_c, x=(24, 56), y=(24, 56))                                     # central seed
     .set_boundary(x=("reflective", "zero-flux"), y=("reflective", "zero-flux"))
-    .set_kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08])
+    .set_kinetics(Kinetics(velocities=[1.0e7, 2.0e5], beta=[0.0075], decay=[0.08]))
 )
 
 # --- static eigenvalue -------------------------------------------------------
-k = model.run(device=device, tol_k=1e-8, tol_source=1e-7).k_eff
+k = model.steady(device=device, tol_k=1e-8, tol_source=1e-7).k_eff
 print(f"TWIGL static k_eff : {k:.5f}   (published 0.91321, {(k - 0.91321) * 1e5:+.0f} pcm)\n")
 
 # --- transient ---------------------------------------------------------------

@@ -37,5 +37,6 @@
    "inners": 6172,
    "seconds": 27.786829392891377
   }
- ]
+ ],
+ "k_ref_note": "1.00349 is FEMFFUSION 2D_VVER440_FE3.prm at 0 refinements (garnet.benchmarks.vver440.K_FE3_R0), 4.9 pcm above the converged FEMFFUSION ladder value 1.003441 that became K_REFERENCE on 2026-12-04. Rerunning study_vver picks up the new K_REFERENCE."
 }

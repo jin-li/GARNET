@@ -372,14 +372,113 @@ def _placeholder_pin_materials():
     ]
 
 
+def assembly_cell_vertices(problem):
+    """(n_cells, 3, 2) vertices of the rhombic cell's triangles, in the frame
+    of :func:`build_hpmr_assembly2d` (cells in ``material_map.reshape(-1)``
+    order; rows along a2, columns along a1)."""
+    n = problem.grid.shape[0]
+    side = problem.grid.side
+    a1 = np.array([side, 0.0])
+    a2 = np.array([side * 0.5, side * (_SQRT3 / 2.0)])
+    ii, jj = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    base = ii[..., None] * a2 + jj[..., None] * a1
+    V = np.empty((n, n, 2, 3, 2))
+    V[:, :, 0] = base[:, :, None, :] + np.array([np.zeros(2), a1, a2])
+    V[:, :, 1] = base[:, :, None, :] + np.array([a1, a2, a1 + a2])
+    return V.reshape(-1, 3, 2)
+
+
+def compact_footprints(problem, radius=R_FUEL):
+    """Exact area of every fuel compact in every cell of the periodic cell, as
+    a sparse (n_fuel_pins, n_cells) matrix (:func:`garnet.pin_power.
+    cell_footprints`), fuel pins in ``problem.pin_kind`` order.
+
+    A compact near a rhombus edge also covers cells on the far side through
+    the periodic wrap, so the 9 images of each centre are summed: every row
+    sums to pi radius^2. This is the edit of the pin-resolved core reference
+    (:func:`garnet.pin_power.pin_footprints` over each compact), so a lattice
+    form function built on it is edited like the reference it is compared
+    with.
+    """
+    from ..pin_power import cell_footprints
+
+    n = problem.grid.shape[0]
+    side = problem.grid.side
+    A1 = n * np.array([side, 0.0])
+    A2 = n * np.array([side * 0.5, side * (_SQRT3 / 2.0)])
+    fuel = np.array([k == "fuel" for k in problem.pin_kind])
+    xy = np.asarray(problem.pin_centres)[fuel]
+    V = assembly_cell_vertices(problem)
+    return sum(cell_footprints(V, xy + di * A1 + dj * A2, radius)
+               for di in (-1, 0, 1) for dj in (-1, 0, 1))
+
+
+def lattice_form_functions(problem, flux, homogenized):
+    """Per-pin, per-group form functions of the infinite lattice (Kumar et al.
+    2026, Eq. 4, with the lattice as the reference and the flat-flux
+    homogenized assembly as the coarse solve).
+
+    problem     : the :func:`build_hpmr_assembly2d` lattice.
+    flux        : (G, *grid.shape) heterogeneous lattice flux.
+    homogenized : the flux-weighted homogenized assembly material
+                  (``flux_weighted_homogenize`` over one region).
+
+    In the infinite lattice the homogenized solve's flux is flat at the
+    assembly-average flux phi_g, so the coarse flux over a compact footprint
+    is phi_g pi R^2 and
+
+        f_{p,g} = kappa Sigma_f,compact,g (W phi)_{p,g}
+                  / (kappa~Sigma_f,g phi_g pi R^2)
+
+    with W the exact compact footprints (:func:`compact_footprints`). Returns
+    (n_fuel_pins, G), fuel pins in ``problem.pin_kind`` order. Apply it to a
+    core with :func:`garnet.pin_power.reconstruct_group_form_functions`, the
+    core flux integrated over the same footprints (``pin_footprints`` on the
+    core raster, ``footprint_flux``) and the homogenized kappa Sigma_f.
+    """
+    from ..pin_power import footprint_flux, group_form_functions
+    from ..power import fission_energy_xs
+
+    flux = np.asarray(asnumpy(flux), dtype=float)
+    G = flux.shape[0]
+    W = compact_footprints(problem)
+    table, key = fission_energy_xs(problem.materials)
+    rate = table[FUEL][None, :] * footprint_flux(W, flux)
+    phi = flux.reshape(G, -1).mean(axis=1)       # the cells have equal areas
+    hm_table, hm_key = fission_energy_xs([homogenized])
+    if hm_key != key:
+        raise ValueError(f"fission-energy data differ: lattice {key}, homogenized {hm_key}")
+    area = np.asarray(W.sum(axis=1)).ravel()
+    coarse = phi[None, :] * area[:, None]
+    return group_form_functions(rate, np.zeros(len(area), dtype=np.int64), hm_table, coarse)
+
+
 def pin_powers(problem, flux, materials=None):
-    """Pin-wise fission power from a heterogeneous flux -- the form function.
+    """Pin-wise fission power from a heterogeneous flux -- DEPRECATED.
+
+    Deprecated (2026-12-04): it sums the power of the whole cells a pin
+    "owns" (the pin covering most of a cell) with the cell's base material
+    only, so the result follows the cell raster rather than the pins: the
+    form function spreads 0.63-1.20 at lattice refine 2 (exact footprints:
+    0.925-1.074), and on the 2-D HP-MR against the pin-resolved S_N reference
+    it makes the drums-out pin RMS 14.4 %, worse than no form function at all
+    (4.85 %). Use exact footprints instead: :func:`compact_footprints` /
+    :func:`garnet.pin_power.pin_footprints` with
+    :func:`garnet.pin_power.footprint_flux`, and the per-group form functions
+    :func:`lattice_form_functions` or :func:`garnet.pin_power.
+    group_form_functions` with :func:`garnet.pin_power.
+    reconstruct_group_form_functions` (Kumar et al. 2026, Eqs. 4-5).
 
     Returns (power, normalized): the per-pin power sum over groups of
-    nu_Sigma_f * phi * V, and the same normalized to mean 1 over FUEL pins,
-    which is the intra-assembly form function pin-power reconstruction applies
-    to a homogenized full-core solution.
+    kappa*Sigma_f * phi * V over the owned cells, and the same normalized to
+    mean 1 over FUEL pins.
     """
+    import warnings
+    warnings.warn("hpmr_assembly.pin_powers counts whole cells per pin with the base "
+                  "material only (mesh-noise dominated); use compact_footprints / "
+                  "garnet.pin_power.pin_footprints + footprint_flux and "
+                  "lattice_form_functions / group_form_functions + "
+                  "reconstruct_group_form_functions", DeprecationWarning, stacklevel=2)
     mats = problem.materials if materials is None else materials
     # POWER is kappa*Sigma_f * phi, not nu*Sigma_f * phi -- see
     # garnet.power.fission_energy_xs. Summing over groups before the scatter is

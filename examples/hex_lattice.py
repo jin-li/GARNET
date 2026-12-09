@@ -29,10 +29,10 @@ for rc in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]:
     lattice.set_site(rc, reflector)
 
 print(f"7-assembly hex cluster, refine={refine}, on {device}\n")
-diffusion = lattice.run(method="diffusion", device=device)
+diffusion = lattice.steady(method="diffusion", device=device)
 print(diffusion)
 
-sp3 = lattice.run(method="sp3", device=device)
+sp3 = lattice.steady(method="sp3", device=device)
 print(f"\n  SP3 transport k_eff : {sp3.k_eff:.6f}")
 print(f"  transport correction: {(sp3.k_eff - diffusion.k_eff) * 1e5:+.0f} pcm "
       f"(SP3 - diffusion)")

@@ -1,0 +1,48 @@
+{
+ "provenance": {
+  "date": "2026-12-07T14:49:06",
+  "commit": "592e5b6",
+  "branch": "staged",
+  "host": "cn078",
+  "cpu": "x86_64",
+  "python": "3.12.16",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "map": "paper_map (Figs. 5, 6, 8 of the paper; checked 2026-12-07)",
+ "valkin": 1.040374,
+ "parcs": 1.041186,
+ "runs": [
+  {
+   "refinement": 7,
+   "adf": false,
+   "k_eff": 1.0398733920908203,
+   "converged": true,
+   "outer_iterations": 39,
+   "inner_iterations": 1081,
+   "solve_seconds": 22.93610762991011,
+   "wall_seconds": 23.536576497834176,
+   "tol": {
+    "tol_k": 1e-10,
+    "tol_source": 1e-09,
+    "inner_rtol_floor": 1e-12
+   }
+  },
+  {
+   "refinement": 7,
+   "adf": true,
+   "k_eff": 1.0379233303498505,
+   "converged": true,
+   "outer_iterations": 41,
+   "inner_iterations": 971,
+   "solve_seconds": 32.89194704592228,
+   "wall_seconds": 33.618995970115066,
+   "tol": {
+    "tol_k": 1e-10,
+    "tol_source": 1e-09,
+    "inner_rtol_floor": 1e-12
+   }
+  }
+ ]
+}

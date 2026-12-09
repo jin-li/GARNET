@@ -1,0 +1,16 @@
+{\small
+\begin{tabular}{|l|r|r|r|c|r|}
+\hline
+model & \$ & max rel. deviation & steps not moving &  & CPU (s) \\
+\hline
+diffusion, Anderson & 0.002 & $1.2\times10^{-11}$ & 0 / 200 & \pass & 0.7 \\
+diffusion, rebalanced Picard & 0.002 & 0 & 0 / 200 & \pass & 0.4 \\
+diffusion, Anderson & 0.02 & $1.4\times10^{-11}$ & 0 / 200 & \pass & 0.8 \\
+diffusion, rebalanced Picard & 0.02 & 0 & 0 / 200 & \pass & 1.0 \\
+SDP1 & 0.002 & $1.3\times10^{-11}$ & 0 / 40 & \pass & 0.6 \\
+SDP3 & 0.002 & $9.7\times10^{-12}$ & 0 / 40 & \pass & 1.5 \\
+SN & 0.002 & $1.1\times10^{-6}$ & 0 / 40 & \pass & 8.5 \\
+SP3 & 0.002 & $1.4\times10^{-11}$ & 0 / 40 & \pass & 0.2 \\
+\hline
+\end{tabular}
+}

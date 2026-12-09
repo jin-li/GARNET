@@ -245,14 +245,28 @@ def test_convection_dominated_needs_nonsymmetric_solver():
 
 
 def test_gmres_restart_cycles():
-    A, b = _nonsymmetric_system()
+    """GMRES(5) must carry its iterate and residual across many restart
+    cycles. On the random diagonally dominant system full GMRES and GMRES(5)
+    both took 11 applies, so it barely restarted. The upwinded 1-D
+    convection-diffusion operator at cell Peclet 2 (n = 64) needs the whole
+    space: full GMRES takes 64 applies (finite termination at n), GMRES(5)
+    141, i.e. 29 restart cycles (2026-12-04). Negative controls (patched
+    copies of gmres): ignoring ``restart`` gives 64 = it_full and fails the
+    ratio; dropping the previous cycles' iterate (x = x0 + M V y) or keeping
+    the first cycle's residual (no r = b - A x after a cycle) never reaches
+    the tolerance (RuntimeError at maxiter)."""
+    A, b = _convection_dominated_system(v=2.0)
     inv_diag = 1.0 / np.diag(A)
     x_full, it_full = gmres(lambda v: A @ v, b, np.zeros_like(b), inv_diag, np,
-                            rtol=1e-12)
+                            rtol=1e-12, restart=len(b))
     x5, it5 = gmres(lambda v: A @ v, b, np.zeros_like(b), inv_diag, np,
-                    rtol=1e-12, restart=5)
+                    rtol=1e-12, restart=5, maxiter=2000)
+    assert it_full <= len(b)
+    assert np.linalg.norm(A @ x_full - b) <= 1e-11 * np.linalg.norm(b)
     assert np.linalg.norm(A @ x5 - b) <= 1e-11 * np.linalg.norm(b)
-    assert it5 >= it_full   # discarding the Krylov space costs iterations
+    assert np.linalg.norm(x5 - x_full) <= 1e-9 * np.linalg.norm(x_full)
+    assert it5 > 10 * 5                 # many restart cycles (measured 29)
+    assert it5 >= 1.5 * it_full         # restarting costs applies (141 vs 64)
 
 
 def test_fgmres_accepts_a_variable_right_preconditioner():

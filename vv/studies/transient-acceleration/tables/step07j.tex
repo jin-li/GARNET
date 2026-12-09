@@ -1,0 +1,17 @@
+{\footnotesize
+\begin{tabular}{|p{0.2\textwidth}|l|r|r|r|r|r|l|}
+\hline
+case & method & acc./rej. & inner its. & CPU (s) & max $P$ err. & max $\bar T$ err. (K) & order 1--5 \\
+\hline
+11 groups, uncoupled, slow symmetric & fine BE (64 steps) & 64/0 & 113363 & 23.4 & -- & -- &  \\
+ & adaptive BE, rtol $10^{-3}$ & 29/8 & 69155 & 14.7 & $2.8\times10^{-4}$ & -- &  \\
+ & automatic BDF5, rtol $10^{-3}$ & 29/9 & 71143 & 14.6 & $2.1\times10^{-4}$ & -- & 23 / 6 / 0 / 0 / 0 \\
+ & fixed maximum BDF5, rtol $10^{-3}$ & 42/7 & 87723 & 17.4 & $1.3\times10^{-4}$ & -- & 4 / 4 / 4 / 4 / 26 \\
+2 groups, coupled, thermal mass $\times0.005$ & adaptive BE & 17/4 & 5625 & 1.0 & $1.4\times10^{-4}$ & 1.2e-02 &  \\
+ & automatic BDF5 & 18/4 & 5800 & 1.1 & $1.8\times10^{-4}$ & 1.3e-02 & 17 / 1 / 0 / 0 / 0 \\
+11 groups, coupled, physical thermal mass & fine BE & 64/0 & -- & 21.6 & -- & -- &  \\
+ & adaptive BE & 29/8 & 69171 & 13.6 & $2.8\times10^{-4}$ & 1.3e-04 &  \\
+ & automatic BDF5 & 29/9 & 70951 & 14.3 & $2.1\times10^{-4}$ & 1.3e-04 & 23 / 6 / 0 / 0 / 0 \\
+\hline
+\end{tabular}
+}

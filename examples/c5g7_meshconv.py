@@ -16,15 +16,8 @@ import time
 
 import numpy as np
 
-from garnet import (DiffusionEigenSolver, SP1EigenSolver, SP3EigenSolver,
-                   SP5EigenSolver, SP7EigenSolver, SDP1EigenSolver,
-                   SDP2EigenSolver, SDP3EigenSolver)
 from garnet.benchmarks import K_REFERENCE_2D, build_c5g7_2d
 
-SOLVERS = {"diffusion": DiffusionEigenSolver, "sp1": SP1EigenSolver,
-           "sp3": SP3EigenSolver, "sp5": SP5EigenSolver, "sp7": SP7EigenSolver,
-           "sdp1": SDP1EigenSolver, "sdp2": SDP2EigenSolver,
-           "sdp3": SDP3EigenSolver}
 PAPER = {"sp1": 1.18336, "sp3": 1.18271, "sp5": 1.18221, "sp7": 1.18231,
          "sdp1": 1.18242, "sdp2": 1.18219, "sdp3": 1.18286}
 
@@ -44,7 +37,6 @@ def richardson(ss, ks):
 def main():
     method = sys.argv[1] if len(sys.argv) > 1 else "diffusion"
     sizes = [int(x) for x in sys.argv[2:]] or [8, 12, 16, 20, 24, 28]
-    cls = SOLVERS[method]
     pk = PAPER.get(method)
     ptxt = f"  paper k={pk:.5f}" if pk else ""
     print(f"C5G7 pin-resolved, method={method}, ref k={K_REFERENCE_2D:.5f}{ptxt}\n")
@@ -55,9 +47,7 @@ def main():
     for s in sizes:
         prob = build_c5g7_2d(cells_per_pin=s, pin_resolved=True)
         t0 = time.perf_counter()
-        res = cls(prob.grid, prob.materials, prob.material_map, bc=prob.bc,
-                  device="cpu", mix_material=prob.mix_material,
-                  mix_weight=prob.mix_weight).solve(tol_k=1e-7, tol_source=1e-6)
+        res = prob.to_model().steady(method, device="cpu", tol_k=1e-7, tol_source=1e-6)
         dt = time.perf_counter() - t0
         ss.append(s); ks.append(res.k_eff)
         rich = richardson(ss, ks)

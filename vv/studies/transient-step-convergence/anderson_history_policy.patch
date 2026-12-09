@@ -1,0 +1,185 @@
+--- a/garnet/transient.py
++++ b/garnet/transient.py
+@@ -70,6 +70,25 @@
+ # oscillations run).
+ _ANDERSON_RESTART_GROWTH = 1.5
+ 
++# STUDY SWITCH (2026-12-05, temporary): what a step loop does with its
++# Anderson history when it starts a confirmation sweep. None = per-solver
++# default (class attribute _confirm_history_policy). "reset" | "keep" |
++# "drop1" (keep minus the newest pair) | "resetN" (keep, reset from the N-th
++# confirmation of the same step).
++_CONFIRM_HISTORY_POLICY = None
++
++
++def _confirm_history(owner, hist: list, n_confirm: int) -> list:
++    policy = _CONFIRM_HISTORY_POLICY or owner._confirm_history_policy
++    owner._confirm_count = getattr(owner, "_confirm_count", 0) + 1
++    if policy == "keep":
++        return hist
++    if policy == "drop1":
++        return hist[:-1]
++    if policy.startswith("reset") and policy != "reset":
++        return [] if n_confirm >= int(policy[5:]) else hist
++    return []
++
+ # Extra group sweeps settle the spectral distribution before amplitude
+ # rebalance. Six is the measured default for upscattering libraries; historical
+ # comparisons are retained in docs/numerical_implementation_notes.md.
+@@ -683,6 +702,8 @@
+                          "(materials, material_map, mix_material, mix_weight, bcf), "
+                          f"got {len(spec)} elements")
+ 
++    _confirm_history_policy = "reset"   # study switch, see _confirm_history
++
+     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
+               max_sweeps: int = 200, anderson_depth: int = 5,
+               scatter_subsweeps: int | None = None,
+@@ -747,8 +768,7 @@
+             On a stiff, stateful group sweep its iterate change can be smaller
+             than the true fixed-point residual. Before accepting convergence,
+             the solver therefore performs one unaccelerated confirmation sweep;
+-            after a failed confirmation the Anderson history is kept (the
+-            confirmation pair is appended to it) rather than restarted.
++            a failed confirmation restarts the Anderson history.
+ 
+         rebalance : enforce whole-core neutron balance on each iterate by
+             rescaling the fission source (see the derivation at the call site).
+@@ -2182,6 +2202,7 @@
+             amplitude = np.inf
+             change_prev = np.inf
+             confirming = False
++            n_confirm = 0
+             anderson_used = False
+             hist: list = []  # (S_j, G(S_j)) pairs, oldest first
+             for sweep in range(1, max_sweeps + 1):
+@@ -2285,18 +2306,15 @@
+                     if anderson_used and not confirming:
+                         # Anderson can make the change between mixed iterates
+                         # look converged while the stateful Gauss-Seidel map is
+-                        # not. Confirm using a clean Picard sweep. If it fails,
+-                        # the Anderson history is KEPT and the confirmation pair
+-                        # joins it on the normal path below: the pair is a
+-                        # genuine map evaluation, and restarting from Picard
+-                        # instead cost up to 16 % more applies (SDP3) and 2.2x
+-                        # the sweeps (S_N, tol_step 1e-10), never saving more
+-                        # than 1.1 % (benchmark-results/transient-step-
+-                        # convergence, 2026-12-05). The restart-on-growth
+-                        # safeguard below still applies to that sweep.
++                        # not. Confirm using a clean Picard sweep; if it fails,
++                        # the normal path below restarts from an empty history.
+                         confirming = True
++                        n_confirm += 1
++                        hist = _confirm_history(self, hist, n_confirm)
+                         fission_source = G_S
+                         continue
++                    if confirming:
++                        self._confirm_ok = getattr(self, "_confirm_ok", 0) + 1
+                     fission_source = G_S
+                     break
+                 confirming = False
+@@ -2453,6 +2471,8 @@
+                                            self.precond_degree) for op in ops]
+         return ops, preconds
+ 
++    _confirm_history_policy = "reset"   # study switch, see _confirm_history
++
+     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
+               max_sweeps: int = 200, anderson_depth: int = 5,
+               steady_kwargs: dict | None = None,
+@@ -2564,6 +2584,7 @@
+             change = 1.0
+             amplitude = np.inf
+             confirming = False
++            n_confirm = 0
+             anderson_used = False
+             hist: list = []
+             for sweep in range(1, max_sweeps + 1):
+@@ -2602,11 +2623,13 @@
+                         # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
+                         # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
+                         # next sweep; power error 2.7e-7 instead of 2.6e-8).
+-                        # A failed confirmation keeps the Anderson history,
+-                        # as in TransientSolver.solve (study 2026-12-05).
+                         confirming = True
++                        n_confirm += 1
++                        hist = _confirm_history(self, hist, n_confirm)
+                         S = G_S
+                         continue
++                    if confirming:
++                        self._confirm_ok = getattr(self, "_confirm_ok", 0) + 1
+                     S = G_S
+                     break
+                 confirming = False
+@@ -2753,6 +2776,8 @@
+                                            self.precond_degree) for op in ops]
+         return ops, preconds
+ 
++    _confirm_history_policy = "reset"   # study switch, see _confirm_history
++
+     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
+               max_sweeps: int = 200, anderson_depth: int = 5,
+               steady_kwargs: dict | None = None,
+@@ -2894,6 +2919,7 @@
+             change = 1.0
+             amplitude = np.inf
+             confirming = False
++            n_confirm = 0
+             anderson_used = False
+             hist: list = []
+             for sweep in range(1, max_sweeps + 1):
+@@ -2936,11 +2962,13 @@
+                         # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
+                         # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
+                         # next sweep; power error 2.7e-7 instead of 2.6e-8).
+-                        # A failed confirmation keeps the Anderson history,
+-                        # as in TransientSolver.solve (study 2026-12-05).
+                         confirming = True
++                        n_confirm += 1
++                        hist = _confirm_history(self, hist, n_confirm)
+                         S = G_S
+                         continue
++                    if confirming:
++                        self._confirm_ok = getattr(self, "_confirm_ok", 0) + 1
+                     S = G_S
+                     break
+                 confirming = False
+@@ -3263,6 +3291,8 @@
+         # 5e-5 -> 0.12 after each coarse step)
+         return S_out, X
+ 
++    _confirm_history_policy = "keep"   # study switch, see _confirm_history
++
+     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
+               max_sweeps: int = 200, anderson_depth: int = 5,
+               steady_kwargs: dict | None = None,
+@@ -3549,6 +3579,7 @@
+             amplitude = np.inf
+             change_prev = np.inf
+             confirming = False
++            n_confirm = 0
+             anderson_used = False
+             hist: list = []
+             for sweep in range(1, max_sweeps + 1):
+@@ -3594,14 +3625,18 @@
+                         # 10 ms, tol_step 1e-8: W(delta)/Fx -1.2e-7 then
+                         # -3.7e-9 against a target of 5e-9, -1.1e-8 on the
+                         # next clean sweep; power error 3.7 x tol_step).
+-                        # A failed confirmation keeps the Anderson history,
+-                        # as in all the step loops (study 2026-12-05):
+-                        # restarting from Picard after each failed
++                        # Unlike those loops the history is kept: the
++                        # confirmation pair is a genuine map evaluation, and
++                        # restarting Anderson from Picard after each failed
+                         # confirmation cycled for 300+ sweeps at tol_step
+                         # 1e-10 on the same core.
+                         confirming = True
++                        n_confirm += 1
++                        hist = _confirm_history(self, hist, n_confirm)
+                         S = G_S
+                         continue
++                    if confirming:
++                        self._confirm_ok = getattr(self, "_confirm_ok", 0) + 1
+                     S = G_S
+                     break
+                 confirming = False

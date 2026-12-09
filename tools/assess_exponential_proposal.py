@@ -117,7 +117,7 @@ def ramp_work_comparison():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path,
-                        default=ROOT / "benchmark-results/exponential-prototype")
+                        default=ROOT / "vv/studies/exponential-prototype")
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     source_paths = ["garnet/_exponential.py", "garnet/timescheme.py", "garnet/transient.py",
