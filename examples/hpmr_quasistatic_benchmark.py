@@ -336,7 +336,7 @@ def main():
     parser.add_argument("--groups", choices=("2", "11"), default="2")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--output-dir", type=Path,
-                        default=Path("benchmark-results/hpmr-quasistatic-cpu"))
+                        default=Path("vv/studies/hpmr-quasistatic-cpu"))
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
 

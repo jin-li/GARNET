@@ -40,9 +40,10 @@ class SP3GroupOperator:
                            - 2/5*Sig0 * Phi1                        = -2/5 q0
 
     with D1 = 1/(3*Sig1), D2 = 9/(35*Sig3), Sig0 the group removal cross
-    section and Sig_l = Sigma_t - Sigma_s,l (here Sig1 uses the
-    transport-corrected total via the material's D, and Sig2 = Sig3 = Sigma_t
-    since l >= 2 scattering moments are not part of the data model).
+    section and Sig_l = Sigma_t - Sigma_s,l. By default Sig1 enters through
+    the material's D (transport-corrected data) and Sig2 = Sig3 = Sigma_t
+    (isotropic data model); ``sigma2``/``sigma3`` pass the P2/P3 removals of
+    anisotropic scattering (the solvers' ``anisotropic_scattering=True``).
 
     Multiplying the second equation by 5 makes the 2x2 block system symmetric
     (off-diagonal blocks both -2*Sig0) and positive definite
@@ -81,15 +82,20 @@ class SP3GroupOperator:
     def __init__(self, xp, grid, D1, sigma_t, removal, bc=BC_ZERO_FLUX,
                  active=None, mask_bc=BC_VACUUM, op_cls=None, variant="sp3",
                  theta=None, hybrid_mask=None, hybrid_mask_bc=BC_REFLECTIVE,
-                 hybrid_confine=False, marshak=None):
+                 hybrid_confine=False, marshak=None, sigma2=None, sigma3=None):
         self.xp = xp
-        cartesian = (op_cls in (None, GroupOperator) and getattr(
-            grid, "cylindrical_metrics", lambda: None)() is None)
-        marshak_ok = variant == "sp3" and cartesian and hybrid_mask is None
+        structured = op_cls in (None, GroupOperator)
+        cylindrical = getattr(grid, "cylindrical_metrics", lambda: None)() is not None
+        # r-z grids: the coupled term is available on request (marshak=True)
+        # -- the default there stays the per-moment Robin term, so existing
+        # r-z results are unchanged.
+        marshak_ok = (variant == "sp3" and hybrid_mask is None and structured
+                      and (not cylindrical or marshak is True))
         if marshak and not marshak_ok:
             raise ValueError("the coupled Marshak vacuum is available only for "
-                             "the 'sp3' variant on a Cartesian GroupOperator "
-                             "grid without hybrid_mask")
+                             "the 'sp3' variant on a structured GroupOperator "
+                             "grid (Cartesian, or r-z on request) without "
+                             "hybrid_mask")
         self.marshak_vacuum = False
         if marshak_ok and marshak is not False:
             bc_n = normalize_bc(bc)
@@ -174,13 +180,21 @@ class SP3GroupOperator:
         # more accurate across strongly heterogeneous media (steep flux
         # gradients at water gaps / strong absorbers) -- see the paper's 1D BWR
         # results, where SDP1 beats SP3 for equal degrees of freedom.
+        # Anisotropic scattering (sigma2/sigma3, the P2 and P3 removals
+        # Sigma_t - Sigma_s2 and Sigma_t - Sigma_s3): Sigma_3 enters only D2 and
+        # Sigma_2 only the phi2 reaction -- the slots of Brantley & Larsen's
+        # Eq. (2.12) and of the SDP1 derivation alike (tests/verification/
+        # test_sdpn_derivation.py derives them with a separate Sigma_l per
+        # Legendre order). None keeps the isotropic data model (Sigma_t).
+        sig3 = sigma_t if sigma3 is None else sigma3
+        sig2 = sigma_t if sigma2 is None else sigma2
         if variant == "sp3":
-            D2 = 9.0 / (35.0 * sigma_t)
+            D2 = 9.0 / (35.0 * sig3)
         elif variant == "sdp1":
-            D2 = 1.0 / (5.0 * sigma_t)
+            D2 = 1.0 / (5.0 * sig3)
         else:
             raise ValueError(f"variant must be 'sp3' or 'sdp1', got {variant!r}")
-        m2_reaction = sigma_t + 0.8 * removal
+        m2_reaction = sig2 + 0.8 * removal
         if theta is not None:
             # 5x-scaled row 1 carries 9*theta*phi2 -> 9/5 on the unscaled row.
             m2_reaction = m2_reaction + 1.8 * theta

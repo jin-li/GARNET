@@ -15,6 +15,7 @@ venv/
 
 # Local reference copies of papers (not redistributable) + Windows ADS junk
 docs/*.pdf
+dev-refs/*.pdf
 *Zone.Identifier
 results/
 
@@ -28,3 +29,5 @@ precice-profiling/
 precice-*-iterations.log
 precice-*-convergence.log
 
+envs/
+vv/**/build_log.txt

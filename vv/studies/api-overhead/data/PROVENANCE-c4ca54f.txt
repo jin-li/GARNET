@@ -1,0 +1,11 @@
+staged: 2026-12-08T09:02:42+01:00 by poncet_m on login002
+source: /data/user/poncet_m/GARNET
+stage: /data/scratch/shared/poncet_m/garnet-stage-api-checks/repo
+HEAD: c4ca54fb9a9e299eaf7fc13bc27f14263ec3f165
+commit: c4ca54fb9a9e299eaf7fc13bc27f14263ec3f165 2026-12-08 09:01:22 +0100 Model API P4: transient methods, TimeControl, neutron-only quasi-static
+
+# git status --short
+?? claude-memory/
+?? scratch-tmp-misc/
+
+# git diff --stat HEAD

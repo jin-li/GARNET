@@ -1,0 +1,197 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:12:53",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1",
+  "numba": "0.68.1"
+ },
+ "eigen": [
+  {
+   "scheme": "step",
+   "order": 0,
+   "k_forward": 0.18406844261431685,
+   "k_adjoint": 0.18406844261430969,
+   "flux_shape_diff": 0.772002450577718,
+   "outers_forward": 13,
+   "outers_adjoint": 13,
+   "seconds_forward": 0.24117000101250596,
+   "seconds_adjoint": 0.3806357049907092
+  },
+  {
+   "scheme": "step",
+   "order": 2,
+   "k_forward": 0.16047711882885077,
+   "k_adjoint": 0.16047711882888147,
+   "flux_shape_diff": 0.7902633706818125,
+   "outers_forward": 11,
+   "outers_adjoint": 11,
+   "seconds_forward": 0.3310351739928592,
+   "seconds_adjoint": 0.2683944199816324
+  },
+  {
+   "scheme": "scb",
+   "order": 0,
+   "k_forward": 0.1930833069511433,
+   "k_adjoint": 0.19308330695113451,
+   "flux_shape_diff": 0.7636770677891495,
+   "outers_forward": 12,
+   "outers_adjoint": 12,
+   "seconds_forward": 0.5072628470079508,
+   "seconds_adjoint": 0.5019607869908214
+  },
+  {
+   "scheme": "scb",
+   "order": 2,
+   "k_forward": 0.16450126900095538,
+   "k_adjoint": 0.1645012690009276,
+   "flux_shape_diff": 0.7848782941870822,
+   "outers_forward": 11,
+   "outers_adjoint": 10,
+   "seconds_forward": 0.6312059769988991,
+   "seconds_adjoint": 0.6440903049951885
+  }
+ ],
+ "self_adjoint": [
+  {
+   "scheme": "step",
+   "engine": "lu",
+   "order": 0,
+   "dk": 0.0,
+   "flux_rel": 1.5543122344752192e-15
+  },
+  {
+   "scheme": "step",
+   "engine": "levels",
+   "order": 2,
+   "dk": 0.0,
+   "flux_rel": 1.5543122344752192e-15
+  },
+  {
+   "scheme": "scb",
+   "engine": "lu",
+   "order": 2,
+   "dk": 1.1102230246251565e-16,
+   "flux_rel": 1.2212453270876722e-15
+  },
+  {
+   "scheme": "scb",
+   "engine": "levels",
+   "order": 0,
+   "dk": 1.1102230246251565e-16,
+   "flux_rel": 1.5543122344752192e-15
+  }
+ ],
+ "perturbation": [
+  {
+   "case": "down-transfer",
+   "eps": 0.01,
+   "predicted": -0.6150186608524504,
+   "direct": -0.560135129480309,
+   "rel_err": 0.09798266254620046
+  },
+  {
+   "case": "down-transfer",
+   "eps": 0.001,
+   "predicted": -0.06150186608524497,
+   "direct": -0.06090549477351903,
+   "rel_err": 0.009791748904488614
+  },
+  {
+   "case": "down-transfer",
+   "eps": 0.0001,
+   "predicted": -0.006150186608524465,
+   "direct": -0.006144170831369422,
+   "rel_err": 0.0009791031727713988
+  },
+  {
+   "case": "upscatter",
+   "eps": 0.01,
+   "predicted": -0.0706093089322465,
+   "direct": -0.0706966443351984,
+   "rel_err": 0.0012353542911854927
+  },
+  {
+   "case": "upscatter",
+   "eps": 0.001,
+   "predicted": -0.007060930893224659,
+   "direct": -0.007061803297509606,
+   "rel_err": 0.0001235384572739625
+  },
+  {
+   "case": "upscatter",
+   "eps": 0.0001,
+   "predicted": -0.0007060930893224609,
+   "direct": -0.0007061018124243645,
+   "rel_err": 1.2353886861904075e-05
+  },
+  {
+   "case": "within-group",
+   "eps": 0.01,
+   "predicted": -0.15894691572827477,
+   "direct": -0.16071966617820888,
+   "rel_err": 0.01103007797420665
+  },
+  {
+   "case": "within-group",
+   "eps": 0.001,
+   "predicted": -0.015894691572827475,
+   "direct": -0.01591223922606222,
+   "rel_err": 0.001102777112978729
+  },
+  {
+   "case": "within-group",
+   "eps": 0.0001,
+   "predicted": -0.0015894691572825711,
+   "direct": -0.0015896444560112855,
+   "rel_err": 0.00011027543174918084
+  },
+  {
+   "case": "nu-fission",
+   "eps": 0.01,
+   "predicted": -0.6083448386561287,
+   "direct": -0.5543061144228218,
+   "rel_err": 0.09748895570018255
+  },
+  {
+   "case": "nu-fission",
+   "eps": 0.001,
+   "predicted": -0.06083448386561294,
+   "direct": -0.06024720482118617,
+   "rel_err": 0.009747822262788943
+  },
+  {
+   "case": "nu-fission",
+   "eps": 0.0001,
+   "predicted": -0.00608344838656125,
+   "direct": -0.006077524194907369,
+   "rel_err": 0.0009747705585187655
+  }
+ ],
+ "broken": [
+  {
+   "kind": "no transposition",
+   "dk_pcm": -10986.072440813241
+  },
+  {
+   "kind": "P0 transposed only",
+   "dk_pcm": 276.55880770427467
+  },
+  {
+   "kind": "fission not swapped",
+   "dk_pcm": -10986.072440813796
+  }
+ ],
+ "kinetics": {
+  "beta_eff": 0.008657239467070636,
+  "beta": 0.006500000000000001,
+  "Lambda_P2": 1.0493741381652503e-05,
+  "Lambda_P0": 1.0919147107803894e-05,
+  "Lambda_direct": 1.0492505118946572e-05
+ }
+}

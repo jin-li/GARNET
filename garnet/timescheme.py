@@ -40,7 +40,10 @@ of a BDF forces ``sum_j a_j = 0``, hence ``H = a0 C`` at equilibrium, hence
 ``C^{n+1} = C`` exactly: the unperturbed t=0 state stays an exact equilibrium
 for *any* a0, which is what keeps power evolution driven purely by the applied
 perturbation. The theta-method is not of this form (it carries F^n, not past
-states), so it has no matching precursor treatment and is prompt-only.
+states); it has its own theta-form precursor treatment
+(:class:`ThetaMethod`), which keeps the equilibrium exact too (verified with
+delayed neutrons in tests/verification/test_theta_method.py). The S_N
+transient still refuses it with delayed neutrons (see sn_stepper.py).
 
 Reactor-transient reference: Cherezov, Vasiliev and Ferroukhi, "Application of
 Backward Differential Formula and Anderson's method for multigroup diffusion

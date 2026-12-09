@@ -1,0 +1,2 @@
+GENERATED angle 22.5: converged True (98 solves, residual 8.1e-08), dk -0.00 pcm, fuel thermal mu 0.854-1.174, drum thermal mu 0.769 (drum(0, -3):s4)-2.06 (drum(4, -2):s7), gamma 1.82-4.19, form-function construction 4.4e-16 [539 s]
+GENERATED angle 45: converged True (97 solves, residual 8.8e-08), dk -0.00 pcm, fuel thermal mu 0.919-1.175, drum thermal mu 0.954 (drum(-3, 0):s3)-2.21 (drum(3, 0):s5), gamma 1.48-3.84, form-function construction 4.4e-16 [541 s]

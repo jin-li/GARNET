@@ -49,7 +49,7 @@ Details that matter for correctness:
   to k_ref. The example uses sub = 256 (`COVERAGE_SAMPLES`), which keeps the
   area error below 5e-5 at every s. Since 30 October 2026 `build_c5g7_2d`
   uses exact areas by default (`exact_area=False` restores sub = 16; see
-  benchmark-results/carreno2024-sdpn-vv). `_pin_coverage` became the public
+  vv/validation/carreno2024-sdpn). `_pin_coverage` became the public
   `pin_coverage` so the example can import it.
 - The default (pin-cell homogenized) path is unchanged: s = 2 reproduces the
   stored baseline to 1e-13.
@@ -104,7 +104,7 @@ GARNET_ADF_ARGS="--pin-resolved --cells-per-pin 8 16 32 --nodes 1 2 17 --device 
 only if `verify` passes. If s = 32 does not fit the limit, rerun it alone with
 `--cells-per-pin 32`. Results go to
 `/data/scratch/shared/poncet_m/garnet-adf/results/<job>-colorset/colorset.json`.
-Copy them into `benchmark-results/adf-gh200/` as
+Copy them into `vv/studies/adf-gh200/` as
 `colorset-pin-resolved-gpu-s8-s32.json`. Also run s = 8 with `--device cpu`,
 either as a CPU batch job or as a 2-D check, to compare devices on the
 pin-resolved geometry.

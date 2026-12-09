@@ -335,5 +335,5 @@ powers and currents in two of three layouts, but bias k by 5–20 pcm. Reference
 XS plus DF reproduce the reference exactly.
 
 The GH200 runs are prepared but not yet executed; see
-[the campaign README](../benchmark-results/adf-gh200/README.md). Stage 3
+[the campaign README](../vv/studies/adf-gh200/README.md). Stage 3
 remains open until those runs pass.

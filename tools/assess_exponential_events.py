@@ -129,7 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", nargs="+", choices=list(CASES), default=list(CASES))
     parser.add_argument("--cells", type=int, default=4)
-    parser.add_argument("--output", type=Path, default=ROOT/"benchmark-results/exponential-second-order/chunk2-events.json")
+    parser.add_argument("--output", type=Path, default=ROOT/"vv/studies/exponential-second-order/chunk2-events.json")
     args = parser.parse_args()
     sources = ["garnet/_exponential.py", "garnet/timescheme.py", "garnet/transient.py",
                "tools/assess_exponential_events.py"]

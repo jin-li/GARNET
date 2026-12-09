@@ -9,7 +9,7 @@ accepted change at a time. Every change gets:
 1. a CPU correctness regression;
 2. an A/B benchmark against the immediately preceding implementation;
 3. work counters as well as wall time;
-4. an intermediate report in `benchmark-results/transient-acceleration`;
+4. an intermediate report in `vv/studies/transient-acceleration`;
 5. a GPU benchmark before a GPU-specific optimization is accepted.
 
 An optimization is retained only when its result is physically equivalent at
@@ -22,7 +22,7 @@ Two additional method assessments and separate development plans are available:
 [numerical scaling](numerical_scaling_plan.md). They recommend an opt-in FTM
 prototype and field-aware error-control diagnostics first; each proposed
 speedup needs a matched-error comparison against the existing methods.
-The [first exponential prototype study](../benchmark-results/exponential-prototype/README.md)
+The [first exponential prototype study](../vv/studies/exponential-prototype/README.md)
 now compares fixed/adaptive BE and adaptive BDF, with explicit thermal-source
 quadrature and feedback-cadence checks. It remains experimental.
 
@@ -39,7 +39,7 @@ duplicated neutron work or permits fewer neutron solves.
   two-group ramp, but increased work on the slow ramp and by at least 23% on
   the stiff 11-group insertion (some damping choices were roughly 3x worse).
   The production edits were removed. See the
-  [intermediate report](../benchmark-results/transient-acceleration/step-01-chronological-initial-guess.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-01-chronological-initial-guess.md).
   Any later history reuse should predict an amplitude-free shape or recycle a
   subspace inside the actual linear solve.
 - **Step 02, guard-aware adjoint reuse: accepted on CPU (2026-08-11).** The
@@ -49,7 +49,7 @@ duplicated neutron work or permits fewer neutron solves.
   calibrated guard reduced adjoint solves from 9/10/11 to 6/7/9 on the
   slow/fast/asymmetric cases and brought the asymmetric run from 0.83x to 0.96x
   of full-diffusion speed while remaining below 2% maximum power error. See the
-  [intermediate report](../benchmark-results/transient-acceleration/step-02-adjoint-residual-reuse.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-02-adjoint-residual-reuse.md).
 - **Step 03a, persistent PCG workspaces: accepted on a large GPU case
   (2026-08-11/12).** The diffusion transient now retains one five-vector
   PCG workspace per group, and the stencil plus native polynomial
@@ -57,7 +57,7 @@ duplicated neutron work or permits fewer neutron solves.
   retained exactly 17,786 inner iterations, 23 sweeps/step, and the same power;
   an allocation probe reduced traced peak allocation by 70%; Colab later
   measured a 1.035x gain at 1.16M unknowns. See the
-  [intermediate report](../benchmark-results/transient-acceleration/step-03a-persistent-pcg-workspaces.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-03a-persistent-pcg-workspaces.md).
 - **Step 04a, FP32 polynomial preconditioning: CPU accuracy accepted; initial
   GPU form rejected (2026-08-11/12).** A shadow FP32 operator evaluates only the
   Jacobi/Neumann correction inside FP64 PCG. True-residual replacement and
@@ -65,7 +65,7 @@ duplicated neutron work or permits fewer neutron solves.
   exactly 10,455 inner iterations and agreed in final power to `4.4e-13`; its
   expected 14.8% CPU slowdown was followed by a 4.7% loss against equivalent
   degree-1 FP64 on GPU after the fused-cast retest. See the
-  [intermediate report](../benchmark-results/transient-acceleration/step-04a-mixed-precision-preconditioning.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-04a-mixed-precision-preconditioning.md).
 - **Step 03 GPU measurements received (2026-08-12).** The CPU/GPU crossover is
   between 58k and 131k unknowns; the GPU is 1.45x faster at 131k. Persistent
   workspaces improve the 1.16M-unknown case by 1.035x, `check_every=3` by
@@ -80,7 +80,7 @@ duplicated neutron work or permits fewer neutron solves.
   and scalar recurrence state, with convergence checks unchanged between graph
   launches. CPU fallback preserved a real 11-group insertion exactly. The
   Colab notebook tests blocks 1 and 3 on the launch-bound 33k-unknown case. See
-  the [intermediate report](../benchmark-results/transient-acceleration/step-03b-cuda-graph-pcg.md).
+  the [intermediate report](../vv/studies/transient-acceleration/step-03b-cuda-graph-pcg.md).
 - **Step 05a, monolithic multigroup Krylov: accepted as an opt-in CPU
   prototype (2026-08-12).** A real flexible GMRES and matrix-free
   precursor-eliminated block operator now use three inexact group sweeps as a
@@ -88,7 +88,7 @@ duplicated neutron work or permits fewer neutron solves.
   1/2/3 reduced CPU time by 3.34x/2.56x/2.46x and PCG work by roughly 2.2--3.0x,
   with power and flux differences following the reference fixed-point stopping
   error. The default remains fixed point until GPU memory/throughput gates pass.
-  See the [intermediate report](../benchmark-results/transient-acceleration/step-05a-monolithic-multigroup.md).
+  See the [intermediate report](../vv/studies/transient-acceleration/step-05a-monolithic-multigroup.md).
 - **Step 08a, adaptive/monolithic GPU readiness: T4 quick gate complete;
   production gate pending (2026-08-18).** The audit found 34 host
   synchronizations per 17-field BDF error norm, allocationful predictor
@@ -108,7 +108,7 @@ duplicated neutron work or permits fewer neutron solves.
   24/7, and the rejected BDF attempts consume 772 outer applications versus
   486 for BE. Reference doubling and the 580k/1.16M-unknown production cases
   remain. See the
-  [intermediate report](../benchmark-results/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-08a-adaptive-bdf-gpu-readiness.md).
 - **Step 09a, conservative spatial CMFD: algebra accepted, HP-MR path
   rejected (2026-08-18).** Exact full-energy `P.T A P` aggregation reduces
   FGMRES iterations from 136 to 37 on a 128-cell two-group line problem, so the
@@ -118,7 +118,7 @@ duplicated neutron work or permits fewer neutron solves.
   nearly doubles fine block applies, and is slower. The prototype remains as a
   diagnostic/test path but will not be GPU-ported or exposed in production.
   Phase 6 pivots to energy/source-expansion or recycled-subspace corrections.
-  See the [intermediate report](../benchmark-results/transient-acceleration/step-09a-galerkin-cmfd-prototype.md).
+  See the [intermediate report](../vv/studies/transient-acceleration/step-09a-galerkin-cmfd-prototype.md).
 - **Step 10a, dynamic energy-mode acceleration: backend-specific paths
   selected (2026-08-19).** Static adjoint rank-one, group-amplitude, and
   regional source spaces save at most four outer iterations and lose their
@@ -139,7 +139,7 @@ duplicated neutron work or permits fewer neutron solves.
   2.098 s median, 1.101x faster than plain PCG and 1.249x faster than Anderson.
   The complete adaptive run passes all accuracy and implementation gates. See
   the
-  [intermediate report](../benchmark-results/transient-acceleration/step-10a-energy-sweep-anderson.md).
+  [intermediate report](../vv/studies/transient-acceleration/step-10a-energy-sweep-anderson.md).
 
 ## Benchmark protocol
 
@@ -304,7 +304,7 @@ steps now share BDF1--6 flux/precursor history, constant or explicit nonuniform
 widths, startup order ramping, and event-aligned history restart. CPU algebra,
 equilibrium, coupled forwarding, and slow/fast/asymmetric 11-group HP-MR gates
 are recorded in
-[`step-07a-bdf-foundation.md`](../benchmark-results/transient-acceleration/step-07a-bdf-foundation.md).
+[`step-07a-bdf-foundation.md`](../vv/studies/transient-acceleration/step-07a-bdf-foundation.md).
 No instability appeared, but high order was not consistently more accurate on
 fast/local motion and cannot help when frequent piecewise-constant control
 events repeatedly discard history. Backward Euler remains the default. The
@@ -331,7 +331,7 @@ The numerical LRA values recorded in 07b/07c were later invalidated by the
 reflector-data correction in 07f. The predictor and endpoint-coupling
 conclusions remain useful, but their old peak and endpoint values must not be
 used as benchmark results. See
-[`lra2d-bdf-cpu/README.md`](../benchmark-results/lra2d-bdf-cpu/README.md).
+[`lra2d-bdf-cpu/README.md`](../vv/studies/lra2d-bdf-cpu/README.md).
 The paper's normalized predictor/corrector defect and bounded Eq.-45 width
 controller are now implemented and unit-tested. Constituent feedback uses a
 provisional endpoint and commits through `on_step`, so a future rejected step
@@ -357,7 +357,7 @@ bounded controller and align to events/final time. The 3.75 cm LRA case uses
 fixed-grid history closely. At the nominal FEMCORE `1e-5`, the 15 cm case uses
 569/26 versus Cherezov's roughly 399--403/5--7, but the norms are not yet
 equivalent. Full details and the default-readiness gate are in
-[`step-07d-adaptive-bdf-cpu.md`](../benchmark-results/transient-acceleration/step-07d-adaptive-bdf-cpu.md).
+[`step-07d-adaptive-bdf-cpu.md`](../vv/studies/transient-acceleration/step-07d-adaptive-bdf-cpu.md).
 Those LRA timings and histories predate 07f; they exercise the controller but
 are not current reference values.
 
@@ -371,7 +371,7 @@ cell-centred FV. On the 15 cm mesh it takes 521 accepted/24 rejected steps;
 the paper reports 403/5 for first-order FEM and 399/7 for fourth-order FEM.
 Its comparison contract remains current, but its numerical LRA rows also
 predate the reflector correction and are superseded. See
-[`step-07e-lra-full-state-benchmark.md`](../benchmark-results/transient-acceleration/step-07e-lra-full-state-benchmark.md).
+[`step-07e-lra-full-state-benchmark.md`](../vv/studies/transient-acceleration/step-07e-lra-full-state-benchmark.md).
 
 Status (2026-08-18): **07f rods/control discrepancy resolved.** Cherezov Table
 4 prints both reflector absorptions a factor of ten above the original
@@ -382,7 +382,7 @@ the 1 cm garnet rods-in result is `0.99632537` versus archived DIF3D
 `0.996325`. At 3.75 cm, raw endpoint errors are -10/-64 pcm and the corrected
 transient's power/temperature metrics are within 3.5% of the original
 reference. See
-[`step-07f-lra-control-discrepancy.md`](../benchmark-results/transient-acceleration/step-07f-lra-control-discrepancy.md).
+[`step-07f-lra-control-discrepancy.md`](../vv/studies/transient-acceleration/step-07f-lra-control-discrepancy.md).
 
 Status (2026-08-18): **07g automatic order and matched-error baseline
 complete on CPU.** Candidate full-state `q-1/q/q+1` defects now select the
@@ -391,7 +391,7 @@ automatic order reduces accepted LRA steps from 461 to 414 while preserving
 the corrected history. Against a `1e-6` temporal reference, BDF5 at `1e-3`
 and backward Euler at `1e-4` have comparable first-peak errors (-3.42% and
 -2.92%); BDF is 5.18x faster with 5.02x fewer inner iterations. See
-[`step-07g-automatic-order-matched-be.md`](../benchmark-results/transient-acceleration/step-07g-automatic-order-matched-be.md).
+[`step-07g-automatic-order-matched-be.md`](../vv/studies/transient-acceleration/step-07g-automatic-order-matched-be.md).
 
 Status (2026-08-18): **07h rejection-overhead checkpoint complete.** Rejected
 attempt time/width/order telemetry is now available. An error-scaled retry
@@ -400,7 +400,7 @@ tolerance and reduces FGMRES/inner work by 5.6%; its three-sample median CPU
 gain is 5.1%. A factor-0.8 retry was rejected after producing a BDF1
 reject/accept oscillation. The optimized policy remains opt-in and the
 paper-faithful preset retains factor-two rejection. See
-[`step-07h-rejection-overhead.md`](../benchmark-results/transient-acceleration/step-07h-rejection-overhead.md).
+[`step-07h-rejection-overhead.md`](../vv/studies/transient-acceleration/step-07h-rejection-overhead.md).
 
 FV spatial refinement remains useful for LRA convergence measurement, but
 there is no evidence requiring a bespoke control/interface correction.
@@ -414,7 +414,7 @@ maneuvers, adaptive BDF stays at orders one and two, holds maximum power error
 below 0.055% and final flux error below 0.012%, and runs 1.49--2.00x faster
 than the 64-step BE reference. Error-scaled rejection also reduces slow-case
 inner work by 7.7% relative to factor-two retries. See
-[`step-07i-hpmr-adaptive-bdf.md`](../benchmark-results/transient-acceleration/step-07i-hpmr-adaptive-bdf.md).
+[`step-07i-hpmr-adaptive-bdf.md`](../vv/studies/transient-acceleration/step-07i-hpmr-adaptive-bdf.md).
 
 The next gate adds coupled thermal feedback to the moving 2-D cases, then
 progresses to 3-D motion and GPU measurement.
@@ -429,7 +429,7 @@ does not benefit from high order as LRA's prompt peaks do. The generic thermal
 coupler now aligns adaptive steps to thermal exchanges and uses time-weighted
 power accumulation. Two-group feedback-stress and physical-mass 11-group
 coupled gates pass, but BDF is 5--6% slower than matched adaptive BE. See
-[`step-07j-hpmr-speedup-and-coupling.md`](../benchmark-results/transient-acceleration/step-07j-hpmr-speedup-and-coupling.md).
+[`step-07j-hpmr-speedup-and-coupling.md`](../vv/studies/transient-acceleration/step-07j-hpmr-speedup-and-coupling.md).
 
 The next CPU experiment should increase maneuver worth/duration enough to
 exercise nonlinear thermal feedback. Production-scale work then proceeds to

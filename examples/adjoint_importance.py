@@ -25,8 +25,8 @@ device = sys.argv[2] if len(sys.argv) > 2 else "auto"
 core = lambda: (garnet.Model(size=(80, 80, 80), cells=(n, n, n))
                 .fill(PWR_TWO_GROUP).set_boundary("vacuum"))
 
-forward = core().run(device=device)
-adjoint = core().run(adjoint=True, device=device)
+forward = core().steady(device=device)
+adjoint = core().steady(adjoint=True, device=device)
 
 print(adjoint)
 print(f"\n  forward k_eff : {forward.k_eff:.6f}")

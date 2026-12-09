@@ -145,8 +145,11 @@ def test_coupled_transient_holds_the_steady_state():
     ctx = _ctx(p)
     r = coupled_transient(ctx, t_end=2.0, dt=0.05, dt_thermal=0.25)
     # The rebalanced fixed-source solve is stopped at a relative source
-    # tolerance, not iterated to machine epsilon; this is its measured
-    # stationary round-off envelope on the HP-MR mesh.
+    # tolerance, not iterated to machine epsilon. The 2e-9 envelope dates
+    # from the GPU coupled transients (ed211f1, 2026-08-11) and is meant for
+    # the GPU (CuPy) path; it was not re-measured there. On CPU (NumPy) the
+    # power stays exactly 1.0 and both temperature spreads are exactly 0
+    # (2026-12-04, all 40 steps).
     np.testing.assert_allclose(r.power, 1.0, rtol=0, atol=2e-9)
     assert np.ptp(r.peak_temperature) < 1e-6
     assert np.ptp(r.mean_temperature) < 1e-6

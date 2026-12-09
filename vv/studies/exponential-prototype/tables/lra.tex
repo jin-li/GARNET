@@ -1,0 +1,12 @@
+{\small
+\begin{tabular}{|l|r|r|r|r|r|r|r|}
+\hline
+method & acc./rej. & FGMRES applies & feedback solves & march (s) & 1st peak (s) & 1st peak (W/cm$^3$) & vs BDF $10^{-6}$ (\%) \\
+\hline
+FTM, h=0.01 s & 300/0 & 21{,}815 & 598 & 18.67 & 1.240 & 3183.71 & \ensuremath{-}46.7046 \\
+BE, h=0.01 s & 300/0 & 21{,}864 & 600 & 18.69 & 1.230 & 2797.36 & \ensuremath{-}53.1721 \\
+Adaptive BDF, rtol 1e-5 & 469/25 & 14{,}773 & 516 & 12.80 & 1.302 & 5972.86 & \ensuremath{-}0.0140 \\
+Adaptive BDF, rtol 1e-6 & 692/32 & 19{,}248 & 742 & 16.74 & 1.302 & 5973.70 & \ensuremath{+}0.0000 \\
+\hline
+\end{tabular}
+}

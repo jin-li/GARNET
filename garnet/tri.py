@@ -725,12 +725,14 @@ class TriSP3EigenSolver(SP3EigenSolver):
     phi0 = Phi1 - 2 phi2 (moment state carried internally)."""
 
     def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
-        self.ops = [SP3GroupOperator(self.xp, grid, diffusion[g], sigma_t[g],
+        D1, sig2, sig3 = self._sp3_moment_data(diffusion)
+        self.ops = [SP3GroupOperator(self.xp, grid, D1[g], sigma_t[g],
                                      removal[g], bc=bc, active=self.active,
                                      variant=self._sp_variant,
                                      mask_bc=self.mask_bc, op_cls=TriGroupOperator,
                                      hybrid_mask=self.hybrid_mask,
-                                     hybrid_confine=self.hybrid_confine)
+                                     hybrid_confine=self.hybrid_confine,
+                                     sigma2=sig2[g], sigma3=sig3[g])
                     for g in range(self.n_groups)]
 
 

@@ -9,7 +9,7 @@ demonstration cross sections, not a validated reactor design.
 
 import argparse
 
-from garnet import CylindricalModel, Kinetics, Material, PWR_TWO_GROUP
+from garnet import AdaptiveBDF, CylindricalModel, Kinetics, Material, PWR_TWO_GROUP, TimeControl
 
 
 def main():
@@ -30,14 +30,14 @@ def main():
     print(f"Full-core power: {(q * steady.cell_volumes).sum():.6f} W")
 
     poisoned = fuel.replace(sigma_a=fuel.sigma_a * [1.0, 1.003])
-    options = ({"adaptive_bdf": {"rtol": 1e-3, "min_dt": 1e-7, "max_dt": 0.01}}
-               if args.adaptive else {})
+    adaptive = AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01) if args.adaptive else None
     accepted = []
     run = core.transient(
-        t_end=0.1, dt=0.01, device=args.device, time_scheme="bdf2",
+        t_end=0.1, dt=0.01, device=args.device,
+        time=TimeControl(scheme="bdf2", adaptive=adaptive),
         initial_steady=steady, event_times=[0.035, 0.08],
         materials_at=lambda t: {"fuel": poisoned} if 0.035 < t <= 0.08 else {},
-        on_step=lambda t, _flux, _power: accepted.append(t), **options)
+        on_step=lambda t, _flux, _power: accepted.append(t))
     print(run)
     print("P/P0 at 0.02, 0.06, 0.10 s:", run.power_at([0.02, 0.06, 0.1]))
     print(f"Accepted steps: {len(accepted)}; rejected attempts: {run.rejected_steps}")

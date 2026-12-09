@@ -1,0 +1,530 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:25:04",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1"
+ },
+ "polyn": [
+  {
+   "degree": 0,
+   "iterations": 50,
+   "seconds": 0.05433288699714467,
+   "dx": 0.0
+  },
+  {
+   "degree": 1,
+   "iterations": 27,
+   "seconds": 0.070918243000051,
+   "dx": 2.7178612063239053e-11
+  },
+  {
+   "degree": 2,
+   "iterations": 26,
+   "seconds": 0.09825842699501663,
+   "dx": 3.611302557312514e-11
+  },
+  {
+   "degree": 3,
+   "iterations": 19,
+   "seconds": 0.10788170900195837,
+   "dx": 4.8386763823254425e-11
+  },
+  {
+   "degree": 4,
+   "iterations": 18,
+   "seconds": 0.12464424700010568,
+   "dx": 5.434526009353529e-11
+  }
+ ],
+ "polyn_eigen": [
+  {
+   "degree": 0,
+   "k": 1.1824779213216747,
+   "outers": 21,
+   "inners": 258,
+   "seconds": 0.530538078979589
+  },
+  {
+   "degree": 1,
+   "k": 1.1824779202524287,
+   "outers": 22,
+   "inners": 146,
+   "seconds": 0.6241442720056511
+  },
+  {
+   "degree": 2,
+   "k": 1.1824779204481224,
+   "outers": 24,
+   "inners": 160,
+   "seconds": 0.5927643330069259
+  },
+  {
+   "degree": 3,
+   "k": 1.1824779205212483,
+   "outers": 21,
+   "inners": 113,
+   "seconds": 0.6391239849908743
+  }
+ ],
+ "krylov": [
+  {
+   "system": "SPD stencil $12^3$",
+   "solver": "CG",
+   "iterations": 36,
+   "err": 0.0
+  },
+  {
+   "system": "SPD stencil $12^3$",
+   "solver": "GMRES",
+   "iterations": 36,
+   "err": 7.08551026957757e-11
+  },
+  {
+   "system": "SPD stencil $12^3$",
+   "solver": "GMRES + Neumann 2",
+   "iterations": 19,
+   "err": 5.7385107615152936e-11
+  },
+  {
+   "system": "SPD stencil $12^3$",
+   "solver": "BiCGStab",
+   "iterations": 51,
+   "err": 9.806830764371188e-11
+  },
+  {
+   "system": "SPD stencil $12^3$",
+   "solver": "BiCGStab + Neumann 2",
+   "iterations": 25,
+   "err": 5.033049331603024e-11
+  },
+  {
+   "system": "random non-symmetric, $n=200$",
+   "solver": "GMRES",
+   "iterations": 11,
+   "err": 9.161562761327114e-13
+  },
+  {
+   "system": "random non-symmetric, $n=200$",
+   "solver": "GMRES restart 5",
+   "iterations": 11,
+   "err": 9.517613594464023e-13
+  },
+  {
+   "system": "random non-symmetric, $n=200$",
+   "solver": "BiCGStab",
+   "iterations": 12,
+   "err": 1.3230729160452762e-13
+  },
+  {
+   "system": "convection, P\u00e9clet 40, $n=64$",
+   "solver": "CG",
+   "iterations": null,
+   "err": null,
+   "note": "diverges"
+  },
+  {
+   "system": "convection, P\u00e9clet 40, $n=64$",
+   "solver": "BiCGStab",
+   "iterations": 117,
+   "err": 3.2930126945548444e-11
+  },
+  {
+   "system": "convection, P\u00e9clet 40, $n=64$",
+   "solver": "GMRES full memory",
+   "iterations": 64,
+   "err": 3.1188786683876376e-14
+  }
+ ],
+ "tol_sweep": [
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 0.01,
+   "iterations": 9
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 0.0001,
+   "iterations": 15
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 1e-06,
+   "iterations": 22
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 1e-08,
+   "iterations": 29
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 1e-10,
+   "iterations": 36
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "CG",
+   "rtol": 1e-12,
+   "iterations": 42
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 0.01,
+   "iterations": 9
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 0.0001,
+   "iterations": 15
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 1e-06,
+   "iterations": 22
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 1e-08,
+   "iterations": 29
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 1e-10,
+   "iterations": 36
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "GMRES",
+   "rtol": 1e-12,
+   "iterations": 44
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 0.01,
+   "iterations": 11
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 0.0001,
+   "iterations": 20
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 1e-06,
+   "iterations": 29
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 1e-08,
+   "iterations": 41
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 1e-10,
+   "iterations": 51
+  },
+  {
+   "system": "SPD stencil",
+   "solver": "BiCGStab",
+   "rtol": 1e-12,
+   "iterations": 61
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 0.01,
+   "iterations": 2
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 0.0001,
+   "iterations": 4
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 1e-06,
+   "iterations": 6
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 1e-08,
+   "iterations": 8
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 1e-10,
+   "iterations": 10
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "GMRES",
+   "rtol": 1e-12,
+   "iterations": 11
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 0.01,
+   "iterations": 2
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 0.0001,
+   "iterations": 4
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 1e-06,
+   "iterations": 6
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 1e-08,
+   "iterations": 8
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 1e-10,
+   "iterations": 10
+  },
+  {
+   "system": "random non-symmetric",
+   "solver": "BiCGStab",
+   "rtol": 1e-12,
+   "iterations": 12
+  }
+ ],
+ "sp7": [
+  {
+   "label": "Jacobi",
+   "iterations": 26
+  },
+  {
+   "label": "Neumann 1, damping none",
+   "iterations": 345
+  },
+  {
+   "label": "Neumann 1, damping auto",
+   "iterations": 14
+  },
+  {
+   "label": "Neumann 2, damping none",
+   "iterations": 18
+  },
+  {
+   "label": "Neumann 2, damping auto",
+   "iterations": 15
+  },
+  {
+   "label": "Neumann 3, damping none",
+   "iterations": 253
+  },
+  {
+   "label": "Neumann 3, damping auto",
+   "iterations": 10
+  }
+ ],
+ "eigen_cyl": [
+  {
+   "solver": "cg",
+   "k": 1.0934809356038313,
+   "outers": 19,
+   "inners": 109,
+   "seconds": 0.02206406500772573
+  },
+  {
+   "solver": "gmres",
+   "k": 1.0934809352781136,
+   "outers": 18,
+   "inners": 101,
+   "seconds": 0.04338157700840384
+  },
+  {
+   "solver": "bicgstab",
+   "k": 1.0934809359827025,
+   "outers": 22,
+   "inners": 184,
+   "seconds": 0.04546670999843627
+  }
+ ],
+ "transient": {
+  "cg": {
+   "seconds": 0.724247127014678,
+   "power": [
+    1.0,
+    1.351853698653549,
+    1.5845569372483106,
+    1.7416729098505317,
+    1.8479827541041747,
+    1.9200141602442302,
+    1.968910105642152,
+    2.002195520086043,
+    2.024946684729657,
+    2.0405848969083067,
+    2.051425878846605,
+    2.059028430617063,
+    2.0644444413894445,
+    2.068386894466649,
+    2.0713342567729027,
+    2.0736103805801585,
+    2.0754329673409857,
+    2.0769498553217933,
+    2.07825941724096,
+    2.0794298840328342,
+    2.0805070471707445
+   ],
+   "times": [
+    0.0,
+    0.005,
+    0.01,
+    0.015,
+    0.02,
+    0.025,
+    0.03,
+    0.035,
+    0.04,
+    0.045,
+    0.05,
+    0.055,
+    0.06,
+    0.065,
+    0.07,
+    0.075,
+    0.08,
+    0.085,
+    0.09,
+    0.095,
+    0.1
+   ]
+  },
+  "gmres": {
+   "seconds": 1.0649719799985178,
+   "power": [
+    1.0,
+    1.3518548868710758,
+    1.584558896962755,
+    1.7416746348315801,
+    1.8479842124951325,
+    1.9200146454087652,
+    1.9689114838432236,
+    2.0021974172003336,
+    2.0249463195245214,
+    2.0405858435907565,
+    2.0514268723778106,
+    2.0590295254451,
+    2.0644457965940486,
+    2.068388289057284,
+    2.0713362648367095,
+    2.0736109971746575,
+    2.075433870263197,
+    2.0769500668482443,
+    2.078260201973416,
+    2.0794316104017296,
+    2.0805088728633927
+   ],
+   "times": [
+    0.0,
+    0.005,
+    0.01,
+    0.015,
+    0.02,
+    0.025,
+    0.03,
+    0.035,
+    0.04,
+    0.045,
+    0.05,
+    0.055,
+    0.06,
+    0.065,
+    0.07,
+    0.075,
+    0.08,
+    0.085,
+    0.09,
+    0.095,
+    0.1
+   ],
+   "max_rel_diff": 1.2367586159633959e-06
+  },
+  "bicgstab": {
+   "seconds": 0.7926403490127996,
+   "power": [
+    1.0,
+    1.3518545415802963,
+    1.5845585519396803,
+    1.74167388089028,
+    1.8479833573757523,
+    1.9200141758281988,
+    1.9689124609360258,
+    2.0021989972870755,
+    2.0249477100449393,
+    2.040587153602226,
+    2.051428057210965,
+    2.0590311122454823,
+    2.064448688402037,
+    2.0683901470506028,
+    2.0713376349306296,
+    2.073611627265994,
+    2.075433928660319,
+    2.076950573425083,
+    2.0782603213347195,
+    2.0794309114719636,
+    2.080508224946532
+   ],
+   "times": [
+    0.0,
+    0.005,
+    0.01,
+    0.015,
+    0.02,
+    0.025,
+    0.03,
+    0.035,
+    0.04,
+    0.045,
+    0.05,
+    0.055,
+    0.06,
+    0.065,
+    0.07,
+    0.075,
+    0.08,
+    0.085,
+    0.09,
+    0.095,
+    0.1
+   ],
+   "max_rel_diff": 2.0572181589351146e-06
+  }
+ }
+}

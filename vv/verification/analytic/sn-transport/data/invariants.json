@@ -1,0 +1,177 @@
+{
+ "provenance": {
+  "date": "2026-12-04T09:12:53",
+  "commit": "eedab93",
+  "branch": "main",
+  "host": "PC15901",
+  "cpu": "x86_64",
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "threads": "1",
+  "numba": "0.68.1"
+ },
+ "invariants": [
+  {
+   "name": "product quadrature: $\\sum w = 1$",
+   "value": 1.0,
+   "ref": 1.0,
+   "diff": 0.0,
+   "tol": 1e-12
+  },
+  {
+   "name": "product quadrature: $\\langle\\mu^2\\rangle = 1/3$",
+   "value": 0.33333333333333326,
+   "ref": 0.3333333333333333,
+   "diff": 5.551115123125783e-17,
+   "tol": 1e-12
+  },
+  {
+   "name": "product quadrature: $\\langle\\mu\\eta\\rangle = 0$",
+   "value": -2.5695591487906455e-17,
+   "ref": 0.0,
+   "diff": 2.5695591487906455e-17,
+   "tol": 1e-12
+  },
+  {
+   "name": "Cartesian S$_N$ reflective, 1 group: $k=k_\\infty$",
+   "value": 1.2500000000646219,
+   "ref": 1.25,
+   "diff": 6.462186341593679e-11,
+   "tol": 2e-05
+  },
+  {
+   "name": "Cartesian S$_N$ reflective, 2 groups: $k=k_\\infty$",
+   "value": 1.0857142857048707,
+   "ref": 1.0857142857142856,
+   "diff": 9.414913293426252e-12,
+   "tol": 2e-05
+  },
+  {
+   "name": "Cartesian S$_N$ reflective + DSA: $k=k_\\infty$",
+   "value": 1.0857142857048707,
+   "ref": 1.0857142857142856,
+   "diff": 9.414913293426252e-12,
+   "tol": 2e-05
+  },
+  {
+   "name": "Cartesian S$_N$ reflective + CMFD: $k=k_\\infty$",
+   "value": 1.0857142857048707,
+   "ref": 1.0857142857142856,
+   "diff": 9.414913293426252e-12,
+   "tol": 2e-05
+  },
+  {
+   "name": "tri S$_N$ periodic 2D, step, 1 group: $k=k_\\infty$",
+   "value": 1.2499999999999958,
+   "ref": 1.25,
+   "diff": 4.218847493575595e-15,
+   "tol": 2e-06
+  },
+  {
+   "name": "tri S$_N$ periodic 2D, step, 2 groups: $k=k_\\infty$",
+   "value": 1.0857142857142852,
+   "ref": 1.0857142857142856,
+   "diff": 4.440892098500626e-16,
+   "tol": 2e-06
+  },
+  {
+   "name": "tri S$_N$ periodic 3D prisms, step: $k=k_\\infty$",
+   "value": 1.249999999999993,
+   "ref": 1.25,
+   "diff": 7.105427357601002e-15,
+   "tol": 2e-06
+  },
+  {
+   "name": "tri S$_N$ periodic 2D, scb, 1 group: $k=k_\\infty$",
+   "value": 1.2499999999999978,
+   "ref": 1.25,
+   "diff": 2.220446049250313e-15,
+   "tol": 2e-06
+  },
+  {
+   "name": "tri S$_N$ periodic 2D, scb, 2 groups: $k=k_\\infty$",
+   "value": 1.0857142857142847,
+   "ref": 1.0857142857142856,
+   "diff": 8.881784197001252e-16,
+   "tol": 2e-06
+  },
+  {
+   "name": "tri S$_N$ periodic 3D prisms, scb: $k=k_\\infty$",
+   "value": 1.2499999999999925,
+   "ref": 1.25,
+   "diff": 7.549516567451064e-15,
+   "tol": 2e-06
+  },
+  {
+   "name": "prism SCB flat in $z$: 3 corners = 6 corners",
+   "value": 0.5104994044146736,
+   "ref": 0.5104994044146731,
+   "diff": 4.440892098500626e-16,
+   "tol": 1e-13
+  },
+  {
+   "name": "Cartesian wavefront sweep = row sweep (max $|\\Delta\\phi|$)",
+   "value": 4.440892098500626e-16,
+   "ref": 0.0,
+   "diff": 4.440892098500626e-16,
+   "tol": 1e-12
+  },
+  {
+   "name": "tri S$_N$ 2D levels engine = LU engine, step",
+   "value": 0.10559820966744891,
+   "ref": 0.10559820966744896,
+   "diff": 4.163336342344337e-17,
+   "tol": 1e-10
+  },
+  {
+   "name": "tri S$_N$ 3D levels engine = LU engine, step",
+   "value": 0.20417041060388066,
+   "ref": 0.2041704106038807,
+   "diff": 2.7755575615628914e-17,
+   "tol": 1e-10
+  },
+  {
+   "name": "tri S$_N$ 2D levels engine = LU engine, scb",
+   "value": 0.10163440460251914,
+   "ref": 0.10163440460251913,
+   "diff": 1.3877787807814457e-17,
+   "tol": 1e-10
+  },
+  {
+   "name": "tri S$_N$ 3D levels engine = LU engine, scb",
+   "value": 0.2118730736554849,
+   "ref": 0.2118730736554849,
+   "diff": 0.0,
+   "tol": 1e-10
+  },
+  {
+   "name": "Cartesian hybrid, empty S$_N$ mask = diffusion",
+   "value": 1.2286192394568758,
+   "ref": 1.2286192493276742,
+   "diff": 9.870798400868352e-09,
+   "tol": 1e-06
+  },
+  {
+   "name": "Cartesian hybrid, full S$_N$ mask = S$_N$",
+   "value": 1.251938761873494,
+   "ref": 1.25193876989414,
+   "diff": 8.020645925199688e-09,
+   "tol": 1e-06
+  },
+  {
+   "name": "tri hybrid, empty mask = tri diffusion",
+   "value": 0.3190597194265488,
+   "ref": 0.31905972428196255,
+   "diff": 4.855413737736569e-09,
+   "tol": 1e-06
+  },
+  {
+   "name": "tri hybrid, full mask = tri S$_N$ (SCB)",
+   "value": 0.3517395313732889,
+   "ref": 0.35173953299153154,
+   "diff": 1.6182426509914194e-09,
+   "tol": 1e-06
+  }
+ ]
+}

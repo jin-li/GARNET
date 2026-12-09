@@ -1,0 +1,22 @@
+{\small
+\begin{tabular}{|p{0.42\textwidth}|r|r|}
+\hline
+ & merlin7 CPU & GH200 \\
+\hline
+record & data/hpmr-20261204 (job 11858160) & data/hpmr-gh200-20261207 (job 639457) \\
+node & cn014 (merlin7 CPU) & gpu003 (GH200) \\
+tests passed / pytest time (s) & 6/6 / 138 & 6/6 / 68 \\
+2-D, constant relaxation 0.5: iterations & 33 & 33 \\
+2-D, constant relaxation 0.5: final $k$, $|k_{\rm GH200}-k_{\rm CPU}|$ & 1.028352675739 & 1.028352675739 (0) \\
+2-D, constant relaxation 0.5: neutronics step (s, median) & 0.060 & 0.040 \\
+2-D, IQN-ILS: iterations & 6 & 6 \\
+2-D, IQN-ILS: final $k$, $|k_{\rm GH200}-k_{\rm CPU}|$ & 1.028352675739 & 1.028352675739 (0) \\
+2-D, IQN-ILS: neutronics step (s, median) & 0.064 & 0.040 \\
+3-D ($n_z=10$), constant relaxation 0.5: iterations & 33 & 33 \\
+3-D ($n_z=10$), constant relaxation 0.5: final $k$, $|k_{\rm GH200}-k_{\rm CPU}|$ & 1.017153662452 & 1.017153662456 ($4.0\times10^{-12}$) \\
+3-D ($n_z=10$), constant relaxation 0.5: neutronics step (s, median) & 0.506 & 0.286 \\
+lockstep 2-D / 3-D: max $|\Delta k|$ preCICE vs internal & $<10^{-10}$ (asserted) & 4.852e-13 / 4.969e-13 \\
+lockstep 2-D / 3-D: max $|\Delta T_{\max}|$ (K, in) & -- & 4.499e-10 / 4.915e-10 \\
+\hline
+\end{tabular}
+}

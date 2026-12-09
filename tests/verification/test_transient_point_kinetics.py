@@ -23,6 +23,7 @@ import pytest
 
 from garnet import (DiffusionEigenSolver, Grid, Kinetics, Material, Model,
                    TransientSolver, TransientSDP1Solver)
+from garnet import TimeControl
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
@@ -70,7 +71,7 @@ def test_diffusion_bdf_orders_preserve_equilibrium_and_report_startup_order():
     for order in range(1, 7):
         result = _core().transient(
             at=lambda _t: ([BASE], None), device='cpu', t_end=0.06, dt=0.01,
-            initial_steady=_tight_steady(), time_scheme=f'bdf{order}',
+            initial_steady=_tight_steady(), time=TimeControl(scheme=f'bdf{order}'),
             tol_step=1e-10)
         assert result.time_scheme == ("backward-euler" if order == 1
                                       else f"bdf{order}")
@@ -85,7 +86,7 @@ def test_bdf3_monolithic_and_groupwise_diffusion_solve_same_equations():
     steady = _core().steady(
         device='cpu', tol_k=1e-09, tol_source=1e-08)
     common = dict(t_end=0.008, dt=0.002, initial_steady=steady,
-                  time_scheme="bdf3", tol_step=1e-9)
+                  time=TimeControl(scheme="bdf3"), tol_step=1e-9)
     fixed = _core().transient(
         at=prob, device='cpu', **common)
     monolithic = _core().transient(
@@ -135,7 +136,7 @@ def test_nonuniform_bdf_schedule_preserves_diffusion_equilibrium():
     widths = [0.007, 0.011, 0.004, 0.013, 0.009, 0.016]
     result = _core().transient(
         at=lambda _t: ([BASE], None), device='cpu', t_end=sum(widths), dt=widths,
-        initial_steady=_tight_steady(), time_scheme='bdf5', tol_step=1e-10)
+        initial_steady=_tight_steady(), time=TimeControl(scheme='bdf5'), tol_step=1e-10)
     np.testing.assert_allclose(result.times,
                                np.r_[0.0, np.cumsum(widths)], atol=2e-16)
     assert result.time_orders == [1, 2, 3, 4, 5, 5]
@@ -157,7 +158,7 @@ def test_explicit_step_schedule_validation_is_strict():
 def test_bdf_history_restart_reduces_order_without_disturbing_equilibrium():
     result = _core().transient(
         at=lambda _t: ([BASE], None), device='cpu', t_end=0.08, dt=0.01,
-        initial_steady=_tight_steady(), time_scheme='bdf5',
+        initial_steady=_tight_steady(), time=TimeControl(scheme='bdf5'),
         bdf_restart_times=[0.04], tol_step=1e-10)
     # The step ending at 0.04 keeps its history; the step leaving it restarts.
     assert result.time_orders == [1, 2, 3, 4, 1, 2, 3, 4]
@@ -507,6 +508,49 @@ def test_matches_point_kinetics_for_uniform_perturbation():
     i_plateau = np.searchsorted(res.times, 0.2)
     assert res.power[i_plateau] == pytest.approx(plateau, abs=0.05), res.power[i_plateau]
     assert res.power[-1] > plateau  # delayed supercritical rise continues
+
+
+def test_default_step_tolerance_error_falls_when_dt_is_halved():
+    """V&V review 2026-12, item 1: at the default tol_step the error must fall
+    with dt, not rise.
+
+    An accepted step keeps an amplitude error e on the warm-start side, and
+    the next step inherits it as a missing source e * Fx (Fx = delayed + time
+    history). Below prompt critical the power error settles near
+    e * Fx / D * beta / (beta - rho); Fx / D ~ Lambda / (beta dt) is ~400 at
+    dt = 50 us here. With the amplitude test at |f - 1| < tol_step, steps
+    whose change fell under tol_step stopped after two Picard sweeps with
+    e ~ 3e-7, and the 0.5 s power error rose from 6e-7 (dt 0.1 ms) to 2.7e-4
+    (50 us). The test is now taken in units of the delayed source
+    (``_amplitude_tolerance``): the maximum error halves with dt as backward
+    Euler should (2.86e-4 -> 1.43e-4) and the end error stays at the default
+    steady state's floor (6.6e-7) at 1.6x the sweeps of the old acceptance.
+
+    Broken on purpose (``_amplitude_tolerance`` returning tol_step, i.e. the
+    old test): error ratio 1.07 instead of 2.0, end error 2.7e-4 against the
+    2e-6 bound.
+    """
+    from scipy.integrate import solve_ivp
+
+    k0 = _core().transient(
+        at=lambda t: ([BASE], None), device='cpu', t_end=0.001, dt=0.001).k0
+    a = NU_SIGMA_F / k0
+    d_sigma_a = 0.5 * BETA * a   # +0.5 $, as in the point-kinetics test above
+    rhs = lambda t, y: [V * ((d_sigma_a - BETA * a) * y[0] + LAM * y[1]),
+                        BETA * a * y[0] - LAM * y[1]]
+    t_end = 0.5
+    err_max, err_end = {}, {}
+    for dt in (1e-4, 5e-5):
+        res = _core().transient(
+            at=absorption_step_problem(d_sigma_a), device='cpu', t_end=t_end,
+            dt=dt, time=TimeControl(scheme='backward-euler'))
+        ref = solve_ivp(rhs, (0, t_end), [1.0, BETA * a / LAM], method="Radau",
+                        t_eval=res.times, rtol=1e-11, atol=1e-13).y[0]
+        err = np.abs(np.asarray(res.power) - ref) / ref
+        err_max[dt], err_end[dt] = err.max(), err[-1]
+    ratio = err_max[1e-4] / err_max[5e-5]
+    assert 1.8 < ratio < 2.2, (ratio, err_max)
+    assert err_end[5e-5] < 2e-6, err_end
 
 
 # --- transient SDP1 (simplified double-P1 kinetics) ----------------------------
