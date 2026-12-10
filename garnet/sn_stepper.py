@@ -71,20 +71,24 @@ class SNTransientStepper(KineticsStepper):
     """
 
     _MARCH_KEYS = ("_phi", "_psi", "_S", "_S_prev", "_C_hist", "_state", "_sch_psi",
-                   "_sch_phi", "_restart_pending", "_rate_end")
+                   "_sch_phi", "_restart_pending", "_rate_end", "_rate_end_psi")
     _WIDTH_HINT = "only backward Euler, or any scheme with variable_dt=True, accepts variable widths"
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
                  time_scheme: str = "backward-euler", time_weight: float | None = None,
                  verbose: int = 0, rebalance: bool = False,
-                 update_in_place: bool = True, variable_dt: bool = False):
+                 update_in_place: bool = True, variable_dt: bool = False,
+                 initial_steady=None):
         from .timescheme import BDF, FrequencyTransform, make_time_scheme
         super().__init__(solver)
         self.tol_step = tol_step
         self.max_sweeps = max_sweeps
         self.anderson_depth = anderson_depth
         self.steady_kwargs = steady_kwargs
+        # a converged steady result of the same discretization (``solver``,
+        # ``raw``; see SDPNTransientStepper): no eigen solve of its own
+        self.initial_steady = initial_steady
         self.verbose = verbose
         self.rebalance = rebalance
         self.update_in_place = update_in_place
@@ -115,14 +119,13 @@ class SNTransientStepper(KineticsStepper):
     def restart(self) -> None:
         """A discontinuity before the next step (an event: the materials jump
         there). BDF discards its history (next step at order one); the
-        theta-method takes the next step as one backward-Euler step and
-        resumes seeded with its increment (see
-        :meth:`~garnet.spn_stepper.SDPNTransientStepper.restart`)."""
+        theta-method re-seeds its explicit half at the event's right side, as
+        the diffusion transient (:meth:`_reseed_theta`)."""
         if not self._initialized:
             raise RuntimeError("call initialize() first")
         self._C_hist = self._C_hist[:1]
         if isinstance(self.scheme, ThetaMethod):
-            self._restart_pending = True       # the next step is backward Euler
+            self._restart_pending = True       # re-seed F^n on the next step
         else:
             self._sch_psi.start(self._psi)
             self._sch_phi.start([p.copy() for p in self._phi])
@@ -133,11 +136,52 @@ class SNTransientStepper(KineticsStepper):
         transient: the scalar flux per group, then the precursors per family."""
         return list(self._phi) + list(self._C_hist[0])
 
+    @staticmethod
+    def _adopt_steady(eng, initial):
+        """The steady engine and result of ``initial`` in place of ``eng``'s
+        own solve, after checking they are the same discretization: the same
+        engine class and device, quadrature, spatial scheme and cross-section
+        fields (the engine-held flux moments of a P_L solve come with it)."""
+        given, raw = getattr(initial, "solver", None), getattr(initial, "raw", None)
+        if given is None or raw is None:
+            raise TypeError("initial_steady must be a steady result with its eigen solver "
+                            "(``solver``) and result (``raw``): a model's "
+                            "steady(method, keep_solver=True)")
+        if not getattr(raw, "converged", False):
+            raise ValueError("initial_steady must be a converged steady result")
+        if type(given) is not type(eng) or getattr(given, "xp", None) is not eng.xp:
+            raise ValueError("initial_steady was solved by another S_N engine or device")
+        same = (getattr(given, "scheme", None) == getattr(eng, "scheme", None)
+                and getattr(given, "_aniso", False) == getattr(eng, "_aniso", False))
+        for name in ("mu", "eta", "xi", "w"):
+            a, b = getattr(given, name, None), getattr(eng, name, None)
+            same = same and ((a is None and b is None)
+                             or (a is not None and b is not None
+                                 and np.array_equal(np.asarray(asnumpy(a)),
+                                                    np.asarray(asnumpy(b)))))
+        for name in ("st", "ss_self", "nsf", "chi"):
+            same = same and all(
+                np.array_equal(np.asarray(asnumpy(x)), np.asarray(asnumpy(y)))
+                for x, y in zip(getattr(given, name), getattr(eng, name)))
+        if not same:
+            raise ValueError("initial_steady is another discretization or problem: its "
+                             "quadrature, scheme or cross sections differ from the "
+                             "transient's at t = 0")
+        return given, raw
+
     def _local_rates(self, eng, phi, C):
         """The local part of (1/v) dphi_g/dt with an engine's materials:
         -sigma_t phi + self-scatter + in-scatter + prompt fission + delayed
         emission, and the fission source. Streaming (-div J) is not in it:
         it does not depend on the materials."""
+        iso, st, source = self._local_terms(eng, phi, C)
+        return [iso[g] - st[g] * phi[g] for g in range(self.G)], source
+
+    def _local_terms(self, eng, phi, C):
+        """(isotropic source, Sigma_t, fission source) of an engine's
+        materials at the flux ``phi`` and precursors ``C``: the isotropic part
+        is self-scatter + in-scatter + prompt fission + delayed emission, the
+        same on every ordinate; Sigma_t without the engine's time shift."""
         xp, G, kin = self.xp, self.G, self.solver.kinetics
         st = [xp.asarray(eng.st[g]) for g in range(G)]
         shift = getattr(eng, "sigma_t_shift", None)
@@ -156,13 +200,44 @@ class SNTransientStepper(KineticsStepper):
                 emission = (chi[g] - cd * beta_total) * source + cd * delayed
             else:
                 emission = chi[g] * ((1.0 - beta_total) * source + delayed)
-            r = emission + (ss[g] - st[g]) * phi[g]
+            r = emission + ss[g] * phi[g]
             for gf in range(G):
                 sc = eng.scatter[gf][g]
                 if gf != g and sc is not None:
                     r = r + xp.asarray(sc) * phi[gf]
+            extra = getattr(eng, "t_local_source", None)
+            if extra is not None:         # e.g. the 2D/1D axial leakage -L_z phi
+                r = r + extra(g, phi[g])
             rates.append(r)
-        return rates, source
+        return rates, st, source
+
+    def _reseed_theta(self, eng, before, dt):
+        """Re-seed the theta-method at an event, as the diffusion transient:
+        F^n at the event's right side, from this step's (end-of-step)
+        materials -- an O(h) approximation of problem_at(t_e+), so the step
+        stays second order. With no streaming apply: at fixed psi only the
+        local terms jump, so per ordinate
+        (1/v) dpsi_m/dt(t_e+) = (1/v) dpsi_m/dt(t_e-) + d(q_iso) - d(Sigma_t) psi_m,
+        the left limit from the last step's identity a0 theta (psi - Psi)
+        (0 at the steady state), and the scalar flux likewise; the increment
+        over the step is v dt times that. ``before``: the local terms of the
+        pre-event engine."""
+        G, kin = self.G, self.solver.kinetics
+        phi, psi = self._phi, self._psi
+        iso_a, st_a, source = self._local_terms(eng, phi, self._C_hist[0])
+        iso_b, st_b, _ = before
+        inc_phi, inc_psi = [], []
+        for g in range(G):
+            d_iso, d_st = iso_a[g] - iso_b[g], st_a[g] - st_b[g]
+            vdt = float(kin.velocities[g]) * dt
+            inc_phi.append(vdt * (self._rate_end[g] + d_iso - d_st * phi[g]))
+            rate = eng.t_cell_to_psi(d_iso) - eng.t_cell_to_psi(d_st) * psi[g]
+            if self._rate_end_psi is not None:
+                rate = rate + self._rate_end_psi[g]
+            inc_psi.append(vdt * rate)
+        self._sch_psi.start(list(psi), increment=inc_psi)
+        self._sch_phi.start([p.copy() for p in phi], increment=inc_phi)
+        self._S_prev = source
 
     def startup_rates(self, h):
         """``(rates, source)`` for the explicit-Euler prediction of a step of
@@ -250,7 +325,14 @@ class SNTransientStepper(KineticsStepper):
                 "currents in its transient sweep (the Cartesian wavefront sweep; "
                 "transient CMFD on the tri/prism mesh is Phase 3b)")
         self.accel = accel
-        steady = eng.solve(**(self.steady_kwargs or dict(tol_k=1e-8, tol_source=1e-7)))
+        if self.initial_steady is not None:
+            adopt = getattr(eng, "t_adopt_steady", None)
+            if adopt is not None:                       # the 2D/1D engine
+                steady = adopt(self.initial_steady)
+            else:
+                eng, steady = self._adopt_steady(eng, self.initial_steady)
+        else:
+            steady = eng.solve(**(self.steady_kwargs or dict(tol_k=1e-8, tol_source=1e-7)))
         if not steady.converged:
             raise RuntimeError(f"initial steady state did not converge: {steady}")
         self.steady = steady
@@ -308,6 +390,7 @@ class SNTransientStepper(KineticsStepper):
         # steady state; after a step, the step's own identity a0 theta (phi -
         # Phi_carried) (see startup_prediction)
         self._rate_end = [0.0] * G
+        self._rate_end_psi = None                      # 0: the steady state
         self._times, self._power, self._step_its = [0.0], [1.0], []
 
     # ---- engine bookkeeping -----------------------------------------------------
@@ -396,15 +479,13 @@ class SNTransientStepper(KineticsStepper):
         s, xp, G = self.solver, self.xp, self.G
         s._cmfd_events = []
         # A restart (event) discards the multistep history; the theta-method
-        # instead takes this one step as backward Euler (see restart()).
-        be_step, self._restart_pending = self._restart_pending, False
-        if be_step:
-            sch_psi, sch_phi = TimeScheme(), TimeScheme()
-            psi_start, phi_start = list(self._psi), [p.copy() for p in self._phi]
-            sch_psi.start(psi_start)
-            sch_phi.start(phi_start)
-        else:
-            sch_psi, sch_phi = self._sch_psi, self._sch_phi
+        # re-seeds its explicit half at the event's right side (restart()):
+        # the pre-event local terms come from the engine as it stands, before
+        # it is brought to this step's materials (possibly in place).
+        reseed, self._restart_pending = self._restart_pending, False
+        before = (self._local_terms(self._eng, self._phi, self._C_hist[0])
+                  if reseed else None)
+        sch_psi, sch_phi = self._sch_psi, self._sch_phi
         scheme = sch_psi                          # precursors use the psi scheme
         if self.variable_dt:
             sch_psi.prepare_step(n, dt)
@@ -414,6 +495,8 @@ class SNTransientStepper(KineticsStepper):
         prob = self._problem_spec(t)
         self._sync_engine(prob, theta)
         eng = self._eng
+        if reseed:
+            self._reseed_theta(eng, before, dt)
         ss, nsf, scatter = self._ss, self._nsf, self._scatter
         kin = s.kinetics
         if kin.chi_delayed is not None:
@@ -584,15 +667,11 @@ class SNTransientStepper(KineticsStepper):
         self._S_prev = S
         self._S = S
         self._rate_end = [theta[g] * (self._phi[g] - phi_old[g]) for g in range(G)]
-        if be_step:
-            # theta resumes: Psi = u + (1 - w) v dt F, v dt F = u - u_old
-            self._sch_psi.start(self._psi, width=dt, increment=[
-                p - o for p, o in zip(self._psi, psi_start)])
-            self._sch_phi.start([p.copy() for p in self._phi], width=dt, increment=[
-                p - o for p, o in zip(self._phi, phi_start)])
-        else:
-            self._sch_psi.push(self._psi)
-            self._sch_phi.push(self._phi)
+        # per ordinate too, for a theta re-seed at a later event
+        self._rate_end_psi = ([theta[g] * (self._psi[g] - psi_old[g]) for g in range(G)]
+                              if isinstance(self.scheme, ThetaMethod) else None)
+        self._sch_psi.push(self._psi)
+        self._sch_phi.push(self._phi)
         return float(xp.sum(S)), sweep
 
     def _after_step(self, t, P, sweep, step_t0):

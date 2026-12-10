@@ -73,6 +73,36 @@ def test_spn_transient_is_the_hand_built_solver(method):
     assert result.k0 == pytest.approx(k, abs=1e-9)      # same steady state as steady()
 
 
+@pytest.mark.parametrize("method", ["sdp1", "sp3"])
+def test_spn_schemes_widths_and_on_step(method):
+    """Since 2026-12-09 sdp1 marches on the shared SDP_N stepper and the
+    SP_N/SDP_N transients take on_step: BDF2 on a width list
+    through the model equals the hand-built solver, and on_step sees t = 0
+    and every accepted step with the result's power."""
+    from garnet import TimeControl
+    model = _model()
+    seen = []
+    widths = [0.005, 0.005, 0.01, 0.01]
+    result = model.transient(0.03, widths, method=method, materials_at=_hot,
+                             device="cpu", time=TimeControl(scheme="bdf2"),
+                             steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11),
+                             on_step=lambda t, flux, p: seen.append((t, p, len(flux))))
+    assert result.times[-1] == pytest.approx(0.03)
+    cls, kw = SPN[method]
+    hot = model.with_materials({"fuel": HOT})
+
+    def problem(t):
+        return ((hot if t > 0 else model).materials, model._map)
+
+    raw = cls(model.grid, problem, KIN, bc=model.boundary_conditions, device="cpu",
+              **kw).solve(0.03, widths, time_scheme="bdf2",
+                          steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
+    np.testing.assert_array_equal(result.power, raw.power)
+    np.testing.assert_array_equal([p for _, p, _ in seen], result.power)
+    np.testing.assert_allclose([t for t, _, _ in seen], result.times)
+    assert all(n == 2 for _, _, n in seen)
+
+
 def test_the_method_mapping_matters():
     # Broken on purpose: the SP3 transient run where SDP3 was asked for.
     model = _model()
@@ -128,12 +158,9 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
 
 @pytest.mark.parametrize("make,kw,error,match", [
     (lambda: _model(), dict(method="sp3", precond_degree=1), ValueError, "diffusion settings"),
-    (lambda: _model(), dict(method="sdp1", event_times=[0.015]), ValueError, "sdp1"),
-    (lambda: _model(), dict(method="sp3", on_step=lambda *a: None), ValueError, "on_step"),
-    (lambda: _model(), dict(method="sdp1", dt=[0.01, 0.01]), ValueError, "sdp1"),
     (lambda: _model(), dict(method="sp3", transport=SN()), TypeError, "transport"),
     (lambda: _model(), dict(transport=SN()), TypeError, "transport"),
-    (lambda: _model(), dict(method="sn", initial_steady=object()), NotImplementedError,
+    (lambda: _model(), dict(method="sn", initial_steady=object()), TypeError,
      "initial_steady"),
     (lambda: _model(), dict(method="sp3", tol_stpe=1e-6), TypeError, "tol_stpe"),
     (lambda: _model(), dict(method="sp4"), ValueError, "transient method"),
@@ -151,3 +178,63 @@ def test_methods_without_a_triangular_operator_raise(lattice_core):
     edged = lattice_core.with_materials({}).set_boundary("reflective")
     with pytest.raises(ValueError, match="vacuum core edge"):
         edged.transient(0.02, 0.01, method="sn", device="cpu")
+
+
+TIGHT = dict(tol_k=1e-12, tol_source=1e-11)
+SN_TIGHT = dict(tol_k=1e-10, tol_source=1e-9)    # the Cartesian S_N stalls below
+
+
+@pytest.mark.parametrize("method,kw", [("sp3", {}), ("sdp1", {}),
+                                       ("sn", dict(transport=SN(n_polar=2, n_azi=4)))])
+def test_transport_initial_steady(method, kw):
+    """initial_steady for the transport methods (2026-12-09): the march
+    starts from the given steady solve -- no eigen solve of its own -- and
+    equals the transient that solves the same steady state itself. The
+    steady "sp3" is the dedicated SP3 block, mapped into the transient's
+    U-form (k0 agrees to 2e-11: two equal discretizations, each converged)."""
+    model = _model()
+    device = DEVICE if method == "sn" else "cpu"
+    tight = SN_TIGHT if method == "sn" else TIGHT
+    steady = model.steady(method, device=device, keep_solver=True, **kw, **tight)
+    run = dict(**STEP, method=method, materials_at=_hot, device=device, **kw)
+    own = model.transient(**run, steady_kwargs=tight)
+    given = model.transient(**run, initial_steady=steady)
+    assert given.k0 == pytest.approx(own.k0, rel=1e-10)
+    np.testing.assert_allclose(given.power, own.power, rtol=1e-8)
+    assert given.power[-1] > 1.0
+
+
+def test_transport_initial_steady_must_be_the_same_discretization():
+    """A steady result of another discretization is refused, not used: the
+    SP3 eigenpair for an SDP3 transient (the operators differ at t = 0), an
+    S_N solve with another quadrature, another method or problem (model
+    check)."""
+    from garnet.transient import TransientSDPNSolver
+    model = _model()
+    sp3 = model.steady("sp3", device="cpu", keep_solver=True, **TIGHT)
+
+    def problem(t):
+        return model.materials, model._map
+
+    with pytest.raises(ValueError, match="operator differs"):
+        TransientSDPNSolver(model.grid, problem, KIN, order=3, bc=model.boundary_conditions,
+                            device="cpu").solve(**STEP, initial_steady=sp3)
+    coarse = model.steady("sn", transport=SN(n_polar=2, n_azi=4), device=DEVICE,
+                          keep_solver=True, **SN_TIGHT)
+    with pytest.raises(ValueError, match="quadrature, scheme or cross sections"):
+        model.transient(**STEP, method="sn", transport=SN(n_polar=2, n_azi=8),
+                        materials_at=_hot, device=DEVICE, initial_steady=coarse)
+    with pytest.raises(ValueError, match="converged forward sdp3"):
+        model.transient(**STEP, method="sdp3", materials_at=_hot, device="cpu",
+                        initial_steady=sp3)
+    hot = model.with_materials({"fuel": HOT}).steady("sp3", device="cpu", keep_solver=True,
+                                                     **TIGHT)
+    with pytest.raises(ValueError, match="operator differs"):     # the SP3 mapping path
+        TransientSPNSolver(model.grid, problem, KIN, order=1, bc=model.boundary_conditions,
+                           device="cpu").solve(**STEP, initial_steady=hot)
+    with pytest.raises(ValueError, match="keep_solver=True"):
+        model.transient(**STEP, method="sp3", materials_at=_hot, device="cpu",
+                        initial_steady=model.steady("sp3", device="cpu", **TIGHT))
+    with pytest.raises(ValueError, match="time-zero materials"):
+        model.transient(**STEP, method="sp3", materials_at=_hot, device="cpu",
+                        initial_steady=hot)

@@ -48,7 +48,7 @@ class StepInfo:
 
 class KineticsStepper(StateCheckpointMixin):
     _BASE_KEYS = ("_t", "_n", "_t_anchor", "_n_anchor", "_dt_anchor", "inputs",
-                  "_times", "_power", "_step_its")
+                  "_times", "_power", "_step_its", "_step_orders")
     _MARCH_KEYS: tuple = ()
     _WIDTH_HINT = "this stepper accepts no width change"
 
@@ -58,6 +58,7 @@ class KineticsStepper(StateCheckpointMixin):
 
     def __init__(self, solver):
         self.solver = solver
+        self._step_orders = []        # the time order of every accepted step
         self.xp = solver.xp
         self.problem_at = solver.problem_at
         self._with_inputs = False
@@ -139,7 +140,19 @@ class KineticsStepper(StateCheckpointMixin):
             t, reanchor = float(to), True
         n = self._n + 1
         step_t0 = time.perf_counter()
+        if len(self._times) <= 1:                    # a fresh march
+            self._step_orders = []
+        # the order the step uses: the scheme's for step n, read BEFORE the
+        # step (a BDF order follows the history the step then extends), unless
+        # the stepper records its own (a theta restart step is backward Euler)
+        scheme = getattr(self, "scheme", None)
+        self._order_used = None
+        order = (None if scheme is None
+                 else int(getattr(scheme, "order_at", lambda _n: scheme.order)(n)))
         P, sweeps = self._step(t, n, dt)
+        if self._order_used is not None:
+            order = self._order_used
+        self._step_orders.append(order)
         if reanchor:
             self._t_anchor, self._n_anchor, self._dt_anchor = self._t, self._n, dt
         self._t, self._n = t, n

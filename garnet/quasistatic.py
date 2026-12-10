@@ -653,8 +653,13 @@ def _coupled_quasistatic(
         residual_tol=None, fallback_residual=None, iqs_kwargs=None,
         iqs_precond_degree=1, iqs_substeps=1,
         iqs_predictor_tol=None, iqs_iteration_tol=1e-4,
-        iqs_max_iterations=4):
+        iqs_max_iterations=4, shapes=None):
     """Shared fixed-shape, adiabatic, and IQS coupled implementation.
+
+    ``shapes``: the shape family of a transport method
+    (:class:`garnet._qs_shapes.SDPNShapeFamily`: SP_N/SDP_N shapes, their
+    adjoint-weighted projection and an SP_N/SDP_N IQS corrector); ``None`` is
+    diffusion, through the code below unchanged.
 
     Without thermal physics (``ctx.thermal_materials``, ``ctx.feedback`` and
     ``ctx.total_power`` all None) it is a standalone neutron transient: the
@@ -769,7 +774,16 @@ def _coupled_quasistatic(
         raise ValueError("iqs_iteration_tol must be finite and positive")
     if iqs_max_iterations < 1:
         raise ValueError("iqs_max_iterations must be positive")
-    if (isinstance(ctx.solver_cls, type)
+    if shapes is not None:
+        if has_thermal:
+            raise NotImplementedError("transport quasi-static shapes are neutron-only so far")
+        if initial_coupled is not None:
+            raise NotImplementedError("transport quasi-static shapes solve their own "
+                                      "initial state")
+        if (residual_tol is not None or fallback_residual is not None
+                or adjoint_residual_tol is not None):
+            raise NotImplementedError("the projected-residual triggers are diffusion only")
+    elif (isinstance(ctx.solver_cls, type)
             and not issubclass(ctx.solver_cls, DiffusionEigenSolver)):
         raise TypeError("quasi-static transients support diffusion-family "
                         f"solvers only; ctx.solver_cls is "
@@ -807,10 +821,11 @@ def _coupled_quasistatic(
             with profiler.region("initial_eigen_solve"):
                 spec_init = (ctx.materials, ctx.material_map, ctx.mix_material,
                              ctx.mix_weight)
-                init_solver = ctx.solver_cls(
+                init_solver = (shapes.build(ctx, spec_init, None) if shapes is not None
+                               else ctx.solver_cls(
                     ctx.grid, spec_init[0], spec_init[1], bc=ctx.bc, active=ctx.active,
                     mask_bc=ctx.mask_bc, mix_material=spec_init[2],
-                    mix_weight=spec_init[3], device=ctx.device, dtype=ctx.dtype)
+                    mix_weight=spec_init[3], device=ctx.device, dtype=ctx.dtype))
                 options = dict(ctx.eigen_kwargs)
                 options.update(steady_kwargs or {})
                 steady = init_solver.solve(**options)
@@ -842,6 +857,8 @@ def _coupled_quasistatic(
         temperature = feedback_hook = None
 
     def build_solver(spec, hook):
+        if shapes is not None:
+            return shapes.build(ctx, spec, hook)
         mats, mmap, mix_m, mix_w = spec
         return ctx.solver_cls(
             ctx.grid, mats, mmap, bc=ctx.bc, active=ctx.active,
@@ -851,8 +868,9 @@ def _coupled_quasistatic(
     with profiler.region("operator_rebuild"):
         anchor_solver = build_solver(spec0, feedback_hook)
     counters["operator_rebuilds"] += 1
-    _require_scalar_flux(anchor_solver, "ctx.solver_cls",
-                         "quasi-static transients")
+    if shapes is None:
+        _require_scalar_flux(anchor_solver, "ctx.solver_cls",
+                             "quasi-static transients")
     adjoint_options = dict(ctx.eigen_kwargs)
     adjoint_options.update(adjoint_kwargs or {})
     reserved = {"adjoint", "state0"} & adjoint_options.keys()
@@ -865,11 +883,34 @@ def _coupled_quasistatic(
     if not adjoint.converged:
         raise RuntimeError(f"initial adjoint solve did not converge: {adjoint}")
 
-    forward_flux = neutron_steady.flux
+    if shapes is not None:
+        # the transport shapes: moment states (the driver carries them where it
+        # carried scalar fluxes); the adjoint result holds its moment state too
+        adjoint.flux = shapes.adjoint_shape(anchor_solver, adjoint)
+        forward_flux = shapes.forward_shape(init_solver, neutron_steady)
+    else:
+        forward_flux = neutron_steady.flux
+
+    def qs_project(solver, forward, adjoint_shape):
+        if shapes is None:
+            return project_effective_kinetics(solver, forward, adjoint_shape, ctx.kinetics,
+                                              k0=steady.k_eff)
+        return shapes.project(solver, forward, adjoint_shape, ctx.kinetics, steady.k_eff)
+
+    def qs_time_importance(solver, forward, adjoint_shape):
+        if shapes is None:
+            return _shape_time_importance(solver, forward, adjoint_shape, ctx.kinetics)
+        return shapes.time_importance(solver, forward, adjoint_shape, ctx.kinetics)
+
+    def qs_scalar(solver, shape):
+        """The scalar flux of a shape (diffusion: the shape itself)."""
+        return shape if shapes is None else shapes.scalar(solver, shape)
+
+    def qs_iso(solver, adjoint_shape):
+        """The adjoint seen by an isotropic source (diffusion: the adjoint)."""
+        return adjoint_shape if shapes is None else shapes.source_importance(solver, adjoint_shape)
     with profiler.region("reactivity_projection"):
-        anchor_raw = project_effective_kinetics(
-            anchor_solver, forward_flux, adjoint.flux, ctx.kinetics,
-            k0=steady.k_eff)
+        anchor_raw = qs_project(anchor_solver, forward_flux, adjoint.flux)
     counters["reactivity_projections"] += 1
     # The final fixed-point temperature and the neutron result retained by the
     # coupled steady solver differ only by its convergence tolerance. Remove
@@ -885,8 +926,10 @@ def _coupled_quasistatic(
                      else xp.asarray(metric[0], dtype=ctx.dtype))
 
     def normalized_neutron_shape(solver, flux):
-        phi = xp.asarray(flux, dtype=ctx.dtype)
-        source = solver.fields.fission_source([phi[g]
+        # a transport family may carry a shape object (garnet._qs_shapes.SNShape)
+        phi = flux if not hasattr(flux, "shape") else xp.asarray(flux, dtype=ctx.dtype)
+        scalar = qs_scalar(solver, phi)
+        source = solver.fields.fission_source([scalar[g]
                                                for g in range(solver.n_groups)])
         source = source / steady.k_eff
         total = xp.sum(source if volume_weight is None
@@ -918,9 +961,10 @@ def _coupled_quasistatic(
         substeps = int(substeps)
         if substeps < 1:
             raise ValueError("corrector substeps must be positive")
-        start_result = copy.copy(neutron_steady)
-        start_result.k_eff = steady.k_eff
-        start_result.flux = xp.asarray(start_flux, dtype=ctx.dtype)
+        if shapes is None:              # the diffusion corrector's start state
+            start_result = copy.copy(neutron_steady)
+            start_result.k_eff = steady.k_eff
+            start_result.flux = xp.asarray(start_flux, dtype=ctx.dtype)
 
         def local_problem(t):
             if t <= 0.0:
@@ -933,6 +977,15 @@ def _coupled_quasistatic(
 
         def local_feedback(t):
             return start_hook if t <= 0.0 else end_hook
+
+        if shapes is not None:
+            scheme = {k: v for k, v in (iqs_kwargs or {}).items()
+                      if k in ("time_scheme", "time_weight", "tol_step", "max_sweeps",
+                               "anderson_depth")}
+            return shapes.corrector(ctx, local_problem, width, substeps,
+                                    start_flux if not hasattr(start_flux, "shape")
+                                    else xp.asarray(start_flux), start_precursors,
+                                    steady.k_eff, neutron_steady, **scheme)
 
         corrector = TransientSolver(
             ctx.grid, local_problem, ctx.kinetics, bc=ctx.bc,
@@ -1101,9 +1154,7 @@ def _coupled_quasistatic(
         stay exactly those of the predictor march.
         """
         with profiler.region("reactivity_projection"):
-            raw_end = project_effective_kinetics(
-                solver, shape["flux"], adjoint.flux, ctx.kinetics,
-                k0=steady.k_eff)
+            raw_end = qs_project(solver, shape["flux"], adjoint.flux)
         counters["reactivity_projections"] += 1
         delta = (raw_end.rho - rho_reference - start.rho,
                  raw_end.generation_time - start.generation_time,
@@ -1165,9 +1216,7 @@ def _coupled_quasistatic(
                     current_solver = build_solver(spec, feedback_hook)
                 counters["operator_rebuilds"] += 1
                 with profiler.region("reactivity_projection"):
-                    raw = project_effective_kinetics(
-                        current_solver, forward_flux, adjoint.flux,
-                        ctx.kinetics, k0=steady.k_eff)
+                    raw = qs_project(current_solver, forward_flux, adjoint.flux)
                 counters["reactivity_projections"] += 1
                 start_parameters = replace(raw, rho=raw.rho - rho_reference)
                 # A re-march ends at the interval already chosen; its safety
@@ -1266,8 +1315,9 @@ def _coupled_quasistatic(
                 # Maintain an actual spatial precursor field between IQS
                 # corrections. The macro corrector replaces this approximation
                 # with its implicit spatial history at the next shape event.
+                scalar_shape = qs_scalar(current_solver, forward_flux)
                 source_shape = current_solver.fields.fission_source(
-                    [forward_flux[g] for g in range(current_solver.n_groups)])
+                    [scalar_shape[g] for g in range(current_solver.n_groups)])
                 source_shape = source_shape / steady.k_eff
                 _, beta_fields = _mapped_kinetics(current_solver, ctx.kinetics)
                 for i in range(ctx.kinetics.n_families):
@@ -1358,9 +1408,7 @@ def _coupled_quasistatic(
                 # Measure both sides of the shape replacement with the same
                 # adjoint.  If the adjoint itself is refreshed below it is
                 # rescaled so this old-shape functional remains continuous.
-                old_time_importance = _shape_time_importance(
-                    shape_solver, old_forward_flux, adjoint.flux,
-                    ctx.kinetics)
+                old_time_importance = qs_time_importance(shape_solver, old_forward_flux, adjoint.flux)
                 predictor_disagreement = None
                 precursors_follow_flux = True
                 accepted_power = None
@@ -1387,9 +1435,7 @@ def _coupled_quasistatic(
                     if end_shape is None:
                         end_shape = iqs_end_shape(
                             shape_solver, spec, shape_hook, width)
-                    anchor_importance = _shape_time_importance(
-                        current_solver, anchor_flux, adjoint.flux,
-                        ctx.kinetics)
+                    anchor_importance = qs_time_importance(current_solver, anchor_flux, adjoint.flux)
                     correction = iqs_correction(
                         current_solver, end_shape, start_parameters,
                         anchor_importance)
@@ -1494,7 +1540,8 @@ def _coupled_quasistatic(
                     precursors_follow_flux = False
                     previous_spatial_precursors = spatial_precursors
                     spatial_precursors, _ = _match_spatial_precursor_importance(
-                        shape_solver, adjoint.flux, end_shape["precursors"],
+                        shape_solver, qs_iso(shape_solver, adjoint.flux),
+                        end_shape["precursors"],
                         precursors, ctx.kinetics,
                         anchor_power_shape_factor * old_time_importance)
                     delta_c = spatial_precursors - previous_spatial_precursors
@@ -1528,7 +1575,8 @@ def _coupled_quasistatic(
                         raise RuntimeError(
                             f"quasi-static forward shape did not converge: {forward}")
                     shape_state = shape_solver.state
-                    forward_flux = forward.flux
+                    forward_flux = (forward.flux if shapes is None
+                                    else shapes.forward_shape(shape_solver, forward))
                     reason = ("residual" if due_residual else
                               "maximum_interval" if due_interval else
                               "final_state")
@@ -1572,20 +1620,18 @@ def _coupled_quasistatic(
                         raise RuntimeError(
                             f"quasi-static adjoint shape did not converge: {adjoint}")
                     adjoint_state = shape_solver.state
+                    if shapes is not None:          # the moment state, as the initial one
+                        adjoint.flux = shapes.adjoint_shape(shape_solver, adjoint)
                     # Eigenvectors have arbitrary scale. Preserve the previous
                     # amplitude coordinate by matching the old shape's time
                     # importance before using the refreshed adjoint.
-                    refreshed_old_importance = _shape_time_importance(
-                        shape_solver, old_forward_flux, adjoint.flux,
-                        ctx.kinetics)
+                    refreshed_old_importance = qs_time_importance(shape_solver, old_forward_flux, adjoint.flux)
                     adjoint.flux = (adjoint.flux
                                     * (old_time_importance
                                        / refreshed_old_importance))
 
                 with profiler.region("reactivity_projection"):
-                    raw = project_effective_kinetics(
-                        shape_solver, forward_flux, adjoint.flux,
-                        ctx.kinetics, k0=steady.k_eff)
+                    raw = qs_project(shape_solver, forward_flux, adjoint.flux)
                 counters["reactivity_projections"] += 1
                 parameters = replace(raw, rho=raw.rho - rho_reference)
                 start_parameters = parameters
@@ -1615,7 +1661,7 @@ def _coupled_quasistatic(
                     counters["max_shape_derivative_correction_ppm"],
                     int(round(1e6 * abs(correction - 1.0))))
                 precursors = _project_spatial_precursors(
-                    shape_solver, adjoint.flux, spatial_precursors,
+                    shape_solver, qs_iso(shape_solver, adjoint.flux), spatial_precursors,
                     ctx.kinetics,
                     power_shape_factor * raw.time_importance)
                 if new_unit_power_shape is None:
@@ -1746,7 +1792,8 @@ def _coupled_quasistatic(
         times=times, power=np.asarray(powers), rho=np.asarray(rhos),
         peak_temperature=np.asarray(peaks),
         mean_temperature=np.asarray(means), temperature=final_temperature,
-        flux=forward_flux, adjoint_flux=adjoint.flux, k0=steady.k_eff,
+        flux=qs_scalar(current_solver, forward_flux),
+        adjoint_flux=qs_iso(current_solver, adjoint.flux), k0=steady.k_eff,
         steady=steady, seconds=seconds,
         initialization_seconds=initialization_seconds,
         device=ctx.device, steps=steps,

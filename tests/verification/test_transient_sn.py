@@ -114,6 +114,78 @@ def test_reflective_transient_stays_steady_and_is_kinf():
     assert np.allclose(res.power, 1.0, atol=1e-5), res.power
 
 
+#: a quarter core: reflective on the symmetry faces x = 0 and y = 0
+MIXED_BC = (("reflective", "vacuum"), ("reflective", "vacuum"))
+
+
+@pytest.fixture
+def sweep_counter(monkeypatch):
+    """Counts the engine's transient sweeps (every solve variant goes through it)."""
+    count = {"sweeps": 0}
+    sweep = SNTransportSolver._sweep_transient
+
+    def counted(self, *a, **k):
+        count["sweeps"] += 1
+        return sweep(self, *a, **k)
+
+    monkeypatch.setattr(SNTransportSolver, "_sweep_transient", counted)
+    return count
+
+
+def test_reflective_krylov_group_solve_equals_the_nested_fixed_point(monkeypatch):
+    """Under reflection the within-group solve is GMRES on (scalar flux,
+    incoming boundary fluxes) (2026-12-10); the former solve -- the scattering
+    fixed point nested in the boundary fixed point, kept as
+    T_REFLECTIVE_SOLVE = "nested" -- is the reference: the same power trace
+    to the step tolerance on a quarter core where both are cheap."""
+    eps = 0.5 * BETA / (1.0 - 0.5 * BETA)
+    grid = Grid(shape=(8, 8, 1), size=(30.0, 30.0, 1.0))
+    # the switch selects the steady solve too: both initial states converged
+    # tightly (at the default tol_source 1e-7 the traces part by 3.4e-7)
+    kw = dict(t_end=0.06, dt=0.02, tol_step=1e-9,
+              steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
+    runs = {}
+    for mode in ("nested", "krylov"):
+        monkeypatch.setattr(SNTransportSolver, "T_REFLECTIVE_SOLVE", mode)
+        # BASE: scattering ratio 0.88 (total 1/(3D)); a production step at t > 0
+        runs[mode] = TransientSNSolver(grid, nsf_step(eps), KIN, bc=MIXED_BC,
+                                       **QUAD).solve(**kw)
+    assert runs["krylov"].power[-1] > 1.01                # the step does something
+    np.testing.assert_allclose(runs["krylov"].power, runs["nested"].power, rtol=1e-7)
+
+
+# test_model_transient_methods' core: 10 cm cells, scattering ratio 0.88-0.98,
+# where the source iteration's DSA is unstable (it switched itself off in 96 %
+# of the solves; kept on, it diverged): the nested solve took 70,311 sweeps for
+# one step, the Krylov solve 881-922 (results/time-unify/experiment_sn_*.py).
+THICK_FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
+                      nu_sigma_f=[0.007, 0.135], sigma_s=[[0.0, 0.02], [0.0, 0.0]],
+                      total=[0.24, 0.83])
+THICK_REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
+                      nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]],
+                      total=[0.26, 1.11])
+THICK_KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+
+
+def test_reflective_solve_on_thick_scattering_cells_takes_few_sweeps(sweep_counter):
+    """One step on that core stays within 3,000 transient sweeps (the Krylov
+    solve: ~900; the nested solve it replaced: 70,311), and the power moves
+    as the hand-checked run did (P(dt) 1.97085062 at tol_step 1e-8)."""
+    grid = Grid(shape=(6, 6, 1), size=(60.0, 60.0, 1.0))
+    mmap = np.ones((6, 6), int)
+    mmap[:4, :4] = 0
+    hot = THICK_FUEL.replace(sigma_a=[0.010, 0.0795])
+
+    def problem(t):
+        return ([hot if t > 0 else THICK_FUEL, THICK_REFL], mmap)
+
+    res = TransientSNSolver(grid, problem, THICK_KIN, bc=MIXED_BC, n_polar=2,
+                            n_azi=4).solve(t_end=0.01, dt=0.01, tol_step=1e-8,
+                                           steady_kwargs=dict(tol_k=1e-10, tol_source=1e-9))
+    assert sweep_counter["sweeps"] < 3000, sweep_counter["sweeps"]
+    assert res.power[-1] == pytest.approx(1.97085062, rel=1e-7)
+
+
 def test_cmfd_step_acceleration_matches_plain_iteration():
     """Phase 2: the drift-corrected coarse solve accelerates the within-step
     fission fixed point without moving it -- the CMFD and plain power traces must

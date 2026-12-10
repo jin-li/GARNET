@@ -155,7 +155,7 @@ def test_tri_reactor_quasistatic_matches_its_full_transient():
 
 @pytest.mark.parametrize("kw,error,match", [
     (dict(shape_dt=DT), TypeError, "quasistatic=True"),
-    (dict(quasistatic=True, shape_dt=DT, method="sp3"), NotImplementedError, "diffusion only"),
+    (dict(quasistatic=True, shape_dt=DT, method="sdp1"), NotImplementedError, "not 'sdp1' yet"),
     (dict(quasistatic=True, shape_dt=DT, event_times=[0.001]), ValueError, "full-transient"),
     (dict(quasistatic=True, shape_dt=DT, dt_thermal=DT), TypeError, "dt_thermal"),
     (dict(quasistatic=True, shape_dt=DT, shape_method="explicit"), ValueError, "shape_method"),

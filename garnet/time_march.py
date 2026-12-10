@@ -26,8 +26,10 @@ from __future__ import annotations
 import numpy as np
 
 
-def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="uniform"):
-    """The widths and the restart step indices of a fixed-step march.
+def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="uniform",
+                   with_targets=False):
+    """The widths and the restart step indices of a fixed-step march (and,
+    ``with_targets``, the step end times of the schedule).
 
     Returns ``(widths, restart_before)``: ``widths`` a float array summing to
     ``t_end``; ``restart_before`` the set of zero-based step indices whose
@@ -65,6 +67,8 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
             raise ValueError(f"restart time {event:g} must coincide with a step end")
         if matches[0] + 1 < widths.size:
             restart_before.add(int(matches[0]) + 1)
+    if with_targets:
+        return np.asarray(widths, dtype=float), restart_before, np.asarray(targets, float)
     return np.asarray(widths, dtype=float), restart_before
 
 
@@ -78,11 +82,26 @@ def march(stepper, t_end, dt, *, restart_times=None, startup="uniform"):
         # the widths vary (a uniform march stays bit for bit as it was)
         stepper.variable_dt = True
     stepper.initialize(float(widths[0]) if widths.size else float(np.ravel(dt)[0]))
+    # a stepper that asks for them gets the schedule's exact step ends (the
+    # diffusion loop's own targets, not sums of widths)
+    targets = (fixed_schedule(t_end, dt, scheme=stepper.scheme, restart_times=restart_times,
+                              startup=startup, with_targets=True)[2]
+               if getattr(stepper, "exact_targets", False) else None)
     for i, width in enumerate(widths):
         if i in restart_before:
             stepper.restart()
-        stepper.advance(float(width))
-    return stepper.result()
+        if targets is None:
+            stepper.advance(float(width))
+        else:
+            stepper.advance(float(width), to=float(targets[i]))
+    result = stepper.result()
+    # the per-step record of the diffusion loop's fixed march: the widths and
+    # the order each step used (the adaptive march fills its own)
+    if not len(getattr(result, "step_widths", []) or []):
+        result.step_widths = [float(w) for w in widths]
+    if not len(getattr(result, "time_orders", []) or []) and hasattr(stepper, "_step_orders"):
+        result.time_orders = list(stepper._step_orders)
+    return result
 
 
 _ADAPTIVE_BDF_CONTROLS = {
@@ -107,8 +126,6 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
     are those of :meth:`garnet.transient.TransientSolver.solve`, so SP1 on
     this march and diffusion on its own loop take the same steps.
     """
-    import dataclasses
-
     from .timescheme import BDF, BDFStepController
 
     adaptive = dict(adaptive)
@@ -163,16 +180,44 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
         stepper.variable_dt = True
     if automatic:
         stepper.enable_order_selection()
+
+    width = min(initial_dt, max_dt, t_end if t_end > 0.0 else initial_dt)
+    stepper.initialize(width)
+    # on_step is the accepted-step commit hook (as in the diffusion loop): a
+    # trial the controller rejects is restored and must never reach it. Each
+    # trial's call is held and passed on only once the step is accepted.
+    solver = stepper.solver
+    observer = getattr(solver, "on_step", None)
+    held = []
+    if observer is not None:
+        solver.on_step = lambda t, flux, power: held.append((t, flux, power))
+    try:
+        return _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis,
+                              restarts, next_stop, min_dt, max_dt, max_rejections,
+                              rtol, atol, norm, width, observer, held)
+    finally:
+        if observer is not None:
+            solver.on_step = observer
+
+
+def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, restarts,
+                   next_stop, min_dt, max_dt, max_rejections, rtol, atol, norm, width,
+                   observer, held):
+    """The step loop of :func:`adaptive_march` (``held``: the on_step calls
+    of the current trial, passed to ``observer`` on acceptance)."""
+    import dataclasses
+
+    from .timescheme import BDF
+
     beta = [float(b) for b in stepper.beta]
     lam = [float(x) for x in stepper.lam]
     velocities = [float(v) for v in stepper.solver.kinetics.velocities]
     keep = scheme.max_order + 1          # the degree-q predictor needs q+1 states
+    own_startup = getattr(stepper, "startup_prediction", None)
 
     def copies(fields):
         return [f.copy() for f in fields]
 
-    width = min(initial_dt, max_dt, t_end if t_end > 0.0 else initial_dt)
-    stepper.initialize(width)
     G = stepper.G
     state = copies(stepper.error_state())
     flux_hist, prec_hist = [state[:G]], [state[G:]]
@@ -201,7 +246,10 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
         q = int(scheme.order_at(n))
         # The predictions use the accepted history only, so they are formed
         # before the step (which pushes the new state into the scheme).
-        if len(flux_hist) == 1:
+        if len(flux_hist) == 1 and own_startup is not None:
+            # the stepper's own arithmetic (diffusion: its loop's, bit for bit)
+            predicted = own_startup(h)
+        elif len(flux_hist) == 1:
             if startup is None or startup[0] != t_start:
                 startup = (t_start, stepper.startup_rates(h))
             rates, source = startup[1]
@@ -243,6 +291,7 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
                 raise RuntimeError(f"adaptive BDF error {error:.3e} exceeds one at "
                                    f"min_dt={min_dt:g} s")
             stepper.restore_state(snapshot)
+            held.clear()                  # the rejected trial never reaches on_step
             next_width = max(min_dt, controller.propose(h, error, q, accepted=False))
             continue
         next_q = q
@@ -276,6 +325,9 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
         diag["time_orders"].append(q)
         next_width = min(max_dt, max(min_dt, proposed))
         streak = 0
+        for call in held:                 # the accepted step's on_step
+            observer(*call)
+        held.clear()
         state = copies(corrected)
         flux_hist.insert(0, state[:G])
         prec_hist.insert(0, state[G:])

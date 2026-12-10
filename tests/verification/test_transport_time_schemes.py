@@ -24,9 +24,12 @@ Measured (CPU, 2026-12-09; results/time-unify/t1_*.py):
   -0.43), BDF2 drops to 1.76;
 * BDF2 restart at an interior event: 3.74e-5, 8.63e-6, 2.07e-6 (2.06),
   diffusion's own numbers; broken, no restart: order 0.98;
-* CN across a step event (one backward-Euler step at the restart): order
-  1.98; broken, no restart: 1.00. Diffusion re-seeds F^n instead (3.31e-5
-  against 4.90e-5 at T/80, both second order);
+* CN across a step event: the restart re-seeds the explicit half from the
+  post-event operator, as diffusion (since 2026-12-09; before, one
+  backward-Euler step): SP1 equals the diffusion loop's restarted CN to
+  1.7e-13; broken, no restart: order 1.00. Heterogeneous SP3, an absorption
+  jump at T/2: 3.75e-4 ... 7.29e-6, order 2.09; broken, Psi = U (no
+  increment): order 1.01;
 * CN on a repeated non-uniform width pattern: order 2.00; broken, the
   carried half not rescaled to the new width: order 1.00;
 * adaptive BDF (T3): SP1 on garnet.time_march takes the diffusion loop's
@@ -36,6 +39,8 @@ Measured (CPU, 2026-12-09; results/time-unify/t1_*.py):
   the H12 fast-neutron step fails at min_dt as before the audit fix.
 """
 
+import os
+
 import numpy as np
 import pytest
 from scipy.linalg import expm
@@ -44,18 +49,28 @@ import test_kinetics_reference as R
 from garnet import (Grid, Kinetics, Material, Model, SN, TimeControl, TransientSNSolver,
                     TransientSPNSolver, TransientSDPNSolver)
 from garnet.spn_stepper import SDPNTransientStepper
+from garnet.transient import TransientSDP1Solver
 from garnet.timescheme import ThetaMethod
+
+#: the SP_N/SDP_N and S_N runs use GARNET_TEST_DEVICE ("gpu" in a GH200 job); the
+#: diffusion references stay on the CPU
+DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
+#: a run against a second run of the same code: exact on the CPU, round-off on a GPU
+SAME = dict(rtol=0, atol=0) if DEVICE == "cpu" else dict(rtol=1e-9, atol=0)
+#: a transport run against the CPU diffusion loop
+LOOP_ATOL = 1e-10 if DEVICE == "cpu" else 1e-8
 
 T = R.T_END
 STEADY = dict(tol_k=1e-13, tol_source=1e-12)
-SOLVERS = {"sp1": (TransientSPNSolver, dict(order=0)),
+SOLVERS = {"sdp1": (TransientSDP1Solver, {}),
+           "sp1": (TransientSPNSolver, dict(order=0)),
            "sp3": (TransientSPNSolver, dict(order=1)),
            "sdp3": (TransientSDPNSolver, dict(order=3))}
 
 
 def _spn(name, problem_at, kinetics=R.KIN, grid=R.GRID, bc="reflective"):
     cls, kw = SOLVERS[name]
-    return cls(grid, problem_at, kinetics, bc=bc, device="cpu", **kw)
+    return cls(grid, problem_at, kinetics, bc=bc, device=DEVICE, **kw)
 
 
 def _solve(name, problem_at, dt, scheme, **kw):
@@ -68,7 +83,7 @@ def _order(errors):
 
 
 # ------------------------------------------------- exact infinite-medium kinetics
-@pytest.mark.parametrize("name", ["sp1", "sp3", "sdp3"])
+@pytest.mark.parametrize("name", ["sdp1", "sp1", "sp3", "sdp3"])
 @pytest.mark.parametrize("scheme,errors", [
     ("bdf2", (1.203e-4, 3.069e-5, 7.753e-6)),
     ("crank-nicolson", (2.576e-5, 6.441e-6, 1.610e-6))])
@@ -83,7 +98,7 @@ def test_ramp_errors_are_the_diffusion_transients(name, scheme, errors):
 def test_sp1_equals_the_diffusion_loop(scheme):
     diffusion = R._solve(R._ramp_problem(), dt=T / 80, time_scheme=scheme)
     sp1 = _solve("sp1", R._ramp_problem(), T / 80, scheme)
-    np.testing.assert_allclose(sp1.power, diffusion.power, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(sp1.power, diffusion.power, rtol=0, atol=LOOP_ATOL)
 
 
 def test_two_group_bdf2_with_per_family_delayed_spectra():
@@ -188,13 +203,49 @@ def test_restart_keeps_second_order_across_an_event(scheme, first):
     assert _order(errors[False]) < 1.1, errors          # broken: no restart
     if scheme == "bdf2":                                # = the diffusion transient's
         np.testing.assert_allclose(errors[True], (3.74e-5, 8.63e-6, 2.07e-6), rtol=5e-3)
+    # both restart conventions are the diffusion transient's (theta: F^n
+    # re-seeded from the post-event operator)
+    diffusion = R._solve(problem, dt=T / 80, time_scheme=scheme, bdf_restart_times=[0.5 * T])
+    np.testing.assert_allclose(_march(problem, [T / 80] * 80, scheme, 40),
+                               diffusion.power[-1], rtol=0, atol=LOOP_ATOL)
+
+
+def _het_event_power(n, scheme, reseed=None, monkeypatch=None):
+    """SP3 on the heterogeneous core, the fuel's thermal absorption jumping at
+    T/2 (an event: restart there)."""
+    grid, _ = _het_ramp()
+    mmap = np.ones(grid.shape, dtype=np.int32)
+    mmap[0:4, :, 0:4] = 0
+    cold = Material(name="fuel", sigma_a=[0.010, 0.08], **_HET_KW)
+    hot = Material(name="hot", sigma_a=[0.010, 0.0795], **_HET_KW)
+
+    def at(t):
+        return [cold if t <= 0.5 * _HET_T + 1e-12 else hot, _HET_REFL], mmap
+    return _spn("sp3", at, _HET_KIN, grid,
+                [("reflective", "vacuum"), "reflective", ("reflective", "vacuum")]).solve(
+        t_end=_HET_T, dt=_HET_T / n, tol_step=1e-12, time_scheme=scheme,
+        steady_kwargs=STEADY, bdf_restart_times=[0.5 * _HET_T]).power[-1]
+
+
+def test_theta_reseed_on_the_moment_state(monkeypatch):
+    """The re-seed on a heterogeneous SP3 core (reference BDF2 at T/640):
+    CN 3.10e-5, 7.29e-6 at T/80, T/160 (order 2.09). Broken, Psi = U (no
+    increment): order 1.01."""
+    reference = _het_event_power(640, "bdf2")
+    errors = [abs(_het_event_power(n, "crank-nicolson") / reference - 1.0) for n in (80, 160)]
+    assert np.log2(errors[0] / errors[1]) > 1.9, errors
+    monkeypatch.setattr(SDPNTransientStepper, "_reseed_theta",
+                        lambda self, dt: self._scheme.start([u.copy() for u in self._U]))
+    broken = [abs(_het_event_power(n, "crank-nicolson") / reference - 1.0) for n in (80, 160)]
+    assert np.log2(broken[0] / broken[1]) < 1.2, broken
 
 
 def test_restart_through_bdf_restart_times_equals_the_stepper():
     base = R._one_group()
     problem = R._event_problem(base, R._one_group(R.STEP), R._one_group(-0.0002), 0.5 * T)
     solved = _solve("sp1", problem, T / 80, "bdf2", bdf_restart_times=[0.5 * T])
-    assert solved.power[-1] == _march(problem, [T / 80] * 80, "bdf2", 40)
+    np.testing.assert_allclose(solved.power[-1], _march(problem, [T / 80] * 80, "bdf2", 40),
+                               **SAME)
 
 
 def test_theta_rescales_its_carried_half_to_a_new_width(monkeypatch):
@@ -233,7 +284,7 @@ def test_model_transient_takes_schemes_events_and_widths():
     fuel = R._one_group()
     model = Model.from_grid(R.GRID, fuel, bc="reflective", kinetics=R.KIN)
     hot = R._one_group(R.STEP)
-    kw = dict(materials_at=lambda t: {"1g": hot} if t > 0.05 else {}, device="cpu",
+    kw = dict(materials_at=lambda t: {"1g": hot} if t > 0.05 else {}, device=DEVICE,
               tol_step=1e-12, steady_kwargs=STEADY)
     result = model.transient(0.1, 0.01, method="sp3", event_times=[0.05],
                              time=TimeControl(scheme="crank-nicolson"), **kw)
@@ -241,8 +292,16 @@ def test_model_transient_takes_schemes_events_and_widths():
         t_end=0.1, dt=0.01, tol_step=1e-12, time_scheme="crank-nicolson",
         steady_kwargs=STEADY, bdf_restart_times=[0.05])
     # the event splits the schedule into a list of widths (np.diff of the step ends):
-    # the same steps up to the last bit of the step times
-    np.testing.assert_allclose(result.power, raw.power, rtol=1e-12, atol=0)
+    # the same steps up to the last bit of the step times. That bit moves P(T)
+    # by 1.84e-12 on some x86 nodes (cn002, cn010; 0 on cn020, the old tree
+    # alike: 2026-12-10), so 1e-12 held on one node type only.
+    rtol = 1e-11 if DEVICE == "cpu" else 1e-9
+    np.testing.assert_allclose(result.power, raw.power, rtol=rtol, atol=0)
+    # broken on purpose: without the event (no restart, so Crank-Nicolson
+    # carries F^n across the cross-section jump) the run misses by far more
+    no_event = model.transient(0.1, 0.01, method="sp3",
+                               time=TimeControl(scheme="crank-nicolson"), **kw)
+    assert np.max(np.abs(np.asarray(no_event.power) / np.asarray(raw.power) - 1)) > 100 * rtol
     widths = model.transient(0.1, [0.02, 0.03, 0.05], method="sp3",
                              time=TimeControl(scheme="bdf2"), **kw)
     np.testing.assert_allclose(widths.raw.times, [0.0, 0.02, 0.05, 0.1])
@@ -259,6 +318,7 @@ def _sn(n, scheme, widths=None, restart=None, problem=None):
     1e-7: the S_N inner solves stall near 6e-10 here, and the time errors
     measured are 5e-6 and larger."""
     solver = TransientSNSolver(SLAB, problem or R._ramp_problem(), SN_KIN, n_polar=2, n_azi=4,
+                               device=DEVICE,
                                acceleration="dsa")
     return solver.solve(t_end=T_SN, dt=widths if widths is not None else T_SN / n,
                         time_scheme=scheme, tol_step=1e-7,
@@ -278,6 +338,60 @@ def test_sn_variable_widths_keep_second_order(scheme):
     errors = [abs(_sn(None, scheme, widths=np.tile(pattern / pattern.sum() * T_SN / k, k))
                   / reference - 1.0) for k in (4, 8, 16)]
     assert _order(errors) > 1.8, errors
+
+
+def _tri_reseed_power(n, scheme):
+    """The leaky tri SCB core of test_transient_tri_sn_levels (2 groups): fuel
+    nu Sigma_f ramping up from t = 0 (continuous: CN stays second order
+    before the event; the flux rises at it), at T/2 the absorber's Sigma_t up
+    30 % (an event: restart there)."""
+    import test_transient_tri_sn_levels as TS
+    from garnet.tri_sn import TriSNTransportSolver
+    t_end, t_event = 0.02, 0.01
+    hot = TS._mat("abs2", [0.78, 3.9], [[0.45, 0.05], [0.0, 1.5]],
+                  [[0.10, 0.01], [0.0, 0.2]], [0.0, 0.0], chi=(0.0, 0.0))
+    cache = {}
+
+    def problem(t):
+        key = round(max(float(t), 0.0), 14)
+        if key not in cache:
+            fuel = TS._mat(f"fuel{key}", [0.5, 1.2], TS.FUEL_S0, TS.FUEL_S1,
+                           [0.008, 0.20 * (1.0 + 0.004 * key / t_end)])
+            cache[key] = ([fuel, TS.REFL, TS.ABS if key <= t_event + 1e-12 else hot],
+                          TS.MMAP)
+        return cache[key]
+    return TransientSNSolver(TS.GRID, problem, TS.KIN, bc="vacuum",
+                             engine_cls=TriSNTransportSolver, n_polar=2, n_azi=8,
+                             scheme="scb", engine="levels", device=DEVICE).solve(
+        t_end, t_end / n, tol_step=1e-11, steady_kwargs=TS.STEADY, time_scheme=scheme,
+        bdf_restart_times=[t_event]).power[-1]
+
+
+def test_sn_theta_reseed_across_an_event(monkeypatch):
+    """S_N CN re-seeded at an event from per-ordinate rates (the last step's
+    identity plus the local-term jump; no streaming apply): 2.23e-3, 4.69e-4,
+    1.07e-4 at T/10, T/20, T/40 (orders 2.25, 2.13; reference BDF2 at T/320).
+    Broken: Psi = psi (no increment) order 1.05; the left-limit rate dropped
+    (angular and scalar) the error no longer converges (-0.46, 0.70). The
+    exact d(Sigma_t) psi_m against d(Sigma_t) phi is below the time error
+    here (identical to 3 digits)."""
+    from garnet.sn_stepper import SNTransientStepper
+    reference = _tri_reseed_power(160, "bdf2")
+    errors = [abs(_tri_reseed_power(n, "crank-nicolson") / reference - 1.0) for n in (10, 20, 40)]
+    assert _order(errors) > 1.9, errors
+    real = SNTransientStepper._reseed_theta
+
+    def no_left_limit(self, eng, before, dt):
+        saved = self._rate_end_psi, self._rate_end
+        self._rate_end_psi, self._rate_end = None, [0.0] * self.G
+        try:
+            real(self, eng, before, dt)
+        finally:
+            self._rate_end_psi, self._rate_end = saved
+
+    monkeypatch.setattr(SNTransientStepper, "_reseed_theta", no_left_limit)
+    broken = [abs(_tri_reseed_power(n, "crank-nicolson") / reference - 1.0) for n in (10, 20, 40)]
+    assert _order(broken) < 1.2, broken
 
 
 # ------------------------------------------------------------- adaptive BDF (T3)
@@ -305,7 +419,7 @@ def test_sp1_adaptive_takes_the_diffusion_loops_steps(scheme, adaptive):
     # absolute: the last step is cut to end on T and absorbs the 8e-10 the
     # step times have drifted
     np.testing.assert_allclose(sp1.step_widths, diffusion.step_widths, rtol=0, atol=2e-9)
-    assert sp1.power[-1] == pytest.approx(diffusion.power[-1], abs=1e-10)
+    assert sp1.power[-1] == pytest.approx(diffusion.power[-1], abs=LOOP_ATOL)
 
 
 def test_adaptive_sp3_sdp3_match_exact_kinetics():
@@ -327,7 +441,7 @@ def test_adaptive_restart_at_an_event_equals_the_diffusion_loop():
                          bdf_restart_times=[0.5 * T], **_ADAPTIVE_DIFFUSION)
     sp1 = _adaptive_spn("sp1", event, "bdf2", {"rtol": 1e-4}, bdf_restart_times=[0.5 * T])
     assert list(sp1.time_orders) == list(diffusion.time_orders)
-    assert sp1.power[-1] == pytest.approx(diffusion.power[-1], abs=1e-10)
+    assert sp1.power[-1] == pytest.approx(diffusion.power[-1], abs=LOOP_ATOL)
     assert np.any(sp1.times == 0.5 * T)
 
 
@@ -346,8 +460,8 @@ def _first_local_error(name, width):
               adaptive_bdf={"rtol": 1.0, "max_dt": width})
     step = R._step_problem(R._one_group(), R._one_group(R.STEP))
     if name == "sn":
-        return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4,
-                                 acceleration="dsa").solve(tol_step=1e-7, **kw).local_errors[0]
+        return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
+                                 device=DEVICE).solve(tol_step=1e-7, **kw).local_errors[0]
     return _spn(name, step).solve(tol_step=1e-12, steady_kwargs=STEADY, **kw).local_errors[0]
 
 
@@ -388,7 +502,8 @@ def test_sn_adaptive_bdf_follows_its_tolerance():
     step = R._step_problem(R._one_group(), R._one_group(R.STEP))
 
     def solve(**kw):
-        return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa").solve(
+        return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
+                                 device=DEVICE).solve(
             t_end=T_SN, time_scheme="bdf2", tol_step=1e-7, **kw)
 
     reference = solve(dt=T_SN / 400).power[-1]
@@ -398,3 +513,40 @@ def test_sn_adaptive_bdf_follows_its_tolerance():
     assert errors[1] < 3e-4 and errors[0] > 2 * errors[1], errors
     assert len(tight.step_widths) > len(loose.step_widths)
     assert tight.times[-1] == T_SN
+
+
+@pytest.mark.parametrize("name", ["diffusion", "sp3", "sn"])
+def test_adaptive_on_step_sees_only_accepted_steps(name):
+    """on_step is the accepted-step commit hook: on garnet.time_march's
+    adaptive march it sees every accepted step once, in order, with its
+    power, and never a trial the controller rejects (the diffusion loop's
+    contract). Found by test_exponential_twigl after diffusion moved onto
+    the driver (2026-12-10): 540 calls for the adaptive-BE run's accepted
+    steps plus its rejected trials. The transport methods call it at t = 0
+    too (diffusion does not), so only t > 0 is compared."""
+    from garnet.transient import TransientSolver
+    step = R._step_problem(R._one_group(), R._one_group(R.STEP))
+    seen = []
+
+    def on_step(t, flux, power):
+        seen.append((float(t), float(power)))
+
+    if name == "diffusion":
+        result = TransientSolver(R.GRID, step, R.KIN, bc="reflective", device=DEVICE,
+                                 on_step=on_step).solve(
+            t_end=T, tol_step=1e-12, time_scheme="bdf2", adaptive_bdf={"rtol": 1e-4},
+            **_ADAPTIVE_DIFFUSION)
+    elif name == "sp3":
+        result = TransientSPNSolver(R.GRID, step, R.KIN, order=1, bc="reflective",
+                                    device=DEVICE, on_step=on_step).solve(
+            t_end=T, dt=1e-3, tol_step=1e-12, time_scheme="bdf2",
+            adaptive_bdf={"rtol": 1e-4}, steady_kwargs=STEADY)
+    else:
+        result = TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
+                                   device=DEVICE, on_step=on_step).solve(
+            t_end=T_SN, dt=1e-3, time_scheme="bdf2", tol_step=1e-7,
+            adaptive_bdf={"rtol": 1e-4})
+    assert result.rejected_steps > 0          # the case exercises rejection
+    accepted = [(t, p) for t, p in seen if t > 0.0]
+    assert [t for t, _ in accepted] == [float(t) for t in result.times[1:]]
+    assert [p for _, p in accepted] == [float(p) for p in result.power[1:]]

@@ -684,7 +684,8 @@ with every method; the quasi-static driver should take the same schemes.
 
 **Decisions (maintainer, 2026-12-09).** One method-independent driver on the
 stepper protocol (`advance(dt)`, `save_state`/`restore_state`); SP_N/SDP_N
-and S_N move onto it. Diffusion keeps its own loop for now and serves as the
+and S_N move onto it. (Superseded 2026-12-09: diffusion moved too, see the
+round plan.) Diffusion keeps its own loop for now and serves as the
 independent reference the driver must reproduce (SP1 through the moment
 machinery is diffusion kinetics, so SP1 on the driver against diffusion on
 its loop compares the two drivers on the same physics). Moving diffusion onto
@@ -758,6 +759,127 @@ in this round.
     Projections stay exact (no scalar-flux approximation of the angular
     weighting), so the shape_dt == dt identities hold.
 
+- **Round plan (maintainer, 2026-12-09, after ddf4523).** The goal is that
+  diffusion, SP_N/SDP_N and S_N share one time-integration driver instead
+  of each implementing its own. Before the next commit and push, in order:
+  1. GPU verification of T1-T3 (the new scheme paths ran on CPU only).
+     DONE: GH200 job 718477, test_transport_time_schemes.py 29/29 with
+     GARNET_TEST_DEVICE=gpu; the SDP_N and S_N snapshots of the code before
+     T1 (3895202) and after are bit-identical on the device (100/100 and
+     77/77 arrays; the tri LU engine is CPU-only);
+  2. T5b (IQS with SP_N/SDP_N and S_N shapes). DONE on CPU
+     (garnet/_qs_shapes.py, tests/verification/test_qs_shapes.py):
+     `transient(method=..., quasistatic=True)` for the SP_N/SDP_N methods
+     (sdp1 excepted) and sn. With shape_dt == dt IQS reproduces the method's
+     own full transient (SP3 2.7e-9, SDP3 1.2e-8, S_N tri 5.7e-11, Cartesian
+     4.7e-10, moving blend 9.5e-11). The S_N weight is the scalar adjoint
+     (exact first order for isotropic perturbations: ratio 3.94/3.97); the
+     transport shapes have no thermal feedback yet. GPU run pending;
+  3. T6 extended: GPU, the nodal axial solvers, Cartesian and triangular
+     grids, checked against a proper reference. DONE on CPU
+     (garnet/sn2d1d_stepper.py, tests/verification/test_sn2d1d_transient.py,
+     `transient(method="sn-2d1d")`): implicit axial coupling by FGMRES with
+     3-D DSA on the array backend; FD and nodal closures (nodal drift refit
+     per step); tri and Cartesian planes. Reference: the 3-D prism S_N
+     transient on the same mesh, max |dP/P| 3.7e-4 (FD, 60 layers). Open: a
+     transient 3-D CMFD (the step iteration is slow near criticality),
+     anisotropic scattering, a 3-D Cartesian reference. GPU run pending;
+  4. the smaller per-method differences (sdp1 schemes, the theta restart
+     convention, on_step / initial_steady for the transport methods, the
+     fixed-march result fields). Decided 2026-12-09: the theta restart is
+     unified on diffusion's re-seed for every method (SP_N/SDP_N from the
+     operator applied to the moment state, S_N from per-ordinate rates);
+     initial_steady added for the transport methods this round. DONE so far:
+     sdp1 on the shared SDP_N stepper (every scheme; agrees with its former
+     loop to the step tolerance), on_step for every method, time_orders /
+     step_widths on fixed marches;
+  5. diffusion moved onto the shared driver (decided for this round,
+     replacing the earlier "later, separate step").
+     FTM requests (the FTM schemes, adaptive FTM) are then routed to the
+     frozen loop, unchanged and without a warning (decided 2026-12-09).
+     DONE (results/time-unify/STEP5_NOTES.md): fixed steps and adaptive BDF
+     of TransientSolver run on garnet.time_march over the loop's step body,
+     bit-identical to the frozen loop on 20 fixed and 3 adaptive cases; FTM
+     runs the frozen loop; step_alignment_times and adaptive runs with
+     per-material kinetics still use the loop's own controller.
+     The old loop is kept, frozen, as `garnet/reference/diffusion_loop.py`
+     (transient.py at ddf4523; it holds the FTM family, which the shared
+     driver does not): the reference the move is checked against.
+     tests/verification/test_reference_diffusion_loop.py keeps it runnable.
+  6. Self-contained cross-instance checkpoints (added 2026-12-10, from an
+     external MOOSE-GARNET coupling testing disk restart of a diffusion
+     transient). Found by reading the code, not reproduced yet: a checkpoint
+     restores correctly only onto a stepper initialized with the ORIGINAL t = 0
+     inputs. `k0` (the t = 0 eigenvalue every step divides the fission
+     source by) is computed in `initialize()` and is not in the march state:
+     not in the diffusion `capture()` (transient.py), nor in `_MARCH_KEYS`
+     of `SNTransientStepper` / `SDPNTransientStepper`, nor `_k0` of the 2D/1D
+     stepper. A replacement initialized with other feedback inputs gets k0'
+     and continues with a spurious reactivity of about (k0 - k0')/k0^2.
+     Other values that come from `initialize()`: the monolithic coarse-correction
+     adjoint (convergence only), the adaptive controller's default
+     `min_dt` / `max_dt` (from the dt given to `initialize`), and `last_upd`
+     (a function object in the checkpoint: it pickles only if module-level).
+     Work:
+     - put k0 (and the coarse adjoint where used) in the checkpoint of every
+       stepper with checkpoints (diffusion, SP_N/SDP_N, S_N, 2D/1D); restore
+       sets it; checkpoint the resolved `min_dt` / `max_dt`;
+     - a header on `state_to_bytes`: format version plus a fingerprint
+       (method, grid shape, groups, precursor families, scheme, the step
+       options); `state_from_bytes` refuses a mismatch with a message naming
+       the field. Same code version, mesh, materials, kinetics data, options
+       and backend stay required. Cross-backend restore (GPU checkpoint on
+       CPU or the reverse) is tested or refused;
+     - regression for every stepper: checkpoint mid-transient with feedback,
+       serialize, build a fresh solver, initialize it with DIFFERENT feedback
+       inputs (and a different dt for adaptive), restore and continue; the
+       continuation must equal the uninterrupted run (bit-identical on the
+       same backend). Broken on purpose first: without k0 in the state the
+       test must fail;
+     - docs (transient_api.md / coupling.md): what a checkpoint promises.
+     Done after the step-5 regression (results/time-unify-reg2) is green, as
+     its own commit.
+  **Status at the round's commit (2026-12-10).**
+  - GPU: T5b and T6 pass on the GH200 (array job 751664: 155 tests); T6
+    benchmark done (request 0095, results/time-unify/T6_NOTES.md; the 3-D
+    prism reference with rebalance confirmed).
+  - Regression 0096 (the tree before the fixes below) found, now fixed:
+    on_step was called for rejected trials on the adaptive driver (every
+    method; held until acceptance now); adaptive diffusion with the coupled
+    hooks (adaptive_error_state, ...) lost them on the driver (routed to
+    the loop's controller again); the driver's startup prediction rounded
+    differently from the loop's (now the stepper's own: bit for bit);
+    adaptive BDF without step_solver="monolithic" was no longer refused.
+    Test fixes: test_examples_current (submodule imports),
+    test_quickstart (docs/quickstart.md), the SP3 event test's tolerance
+    (1e-12 held on one node type only).
+  - Reflective Cartesian S_N, steady and transient: the within-group
+    solve is GMRES on (scalar flux, incoming boundary fluxes), DSA as its
+    preconditioner (garnet/sn.py; T_REFLECTIVE_SOLVE = "nested" keeps the
+    former solve as the reference). On thick, strongly scattering cells
+    the source iteration's DSA is unstable and switched itself off, and the
+    boundary fixed point multiplied the cost: 70,311 -> ~900 sweeps per
+    step; test_model_transient_methods 55 min (timed out) -> 3.9 min on
+    the GH200. Tests and broken-on-purpose checks in test_transient_sn.py
+    and test_sn_dsa.py. Open: triangular S_N on such cells (its DSA has
+    the same switch-off, without the boundary loop) is not measured.
+  - stepper(method="sn-2d1d") built an SP_N stepper; it is now the 2D/1D
+    transient's own (SN2D1DTransientStepper), its fields in the grid
+    layout the coupling maps index.
+  - **Open: the MOOSE / preCICE coupling tests.** Two outliers, both on
+    node cn020: test_precice_sn_transient ran out of its 40 min (job
+    12041793, no output) and
+    test_sn_rollback::test_moose_loop_reaches_the_precice_solution took
+    932 s (job 12048106) against 86-101 s elsewhere -- the same work (41,874
+    transient sweeps), so not a hang and not the S_N solve (no GMRES call in
+    that module; the former solve is as fast). Instrumented reruns, both
+    solves, pass the module in 9.6 min (results/time-unify-check19). To
+    find: why the coupling tests slow down 11x on that node (contention on
+    a shared node, threads, the partner processes or sockets of the
+    adapters), and whether test_precice_sn_transient finishes elsewhere.
+  - Not yet run: a full regression of the committed tree (x86 + GH200).
+  T7 (the API reshape) comes after that commit.
+
 - **T7. Reshape the API to the unified time integration (requested by the
   maintainer, 2026-12-09; after T1-T6).** Once every method marches on the
   same schemes and driver, the public surface should say so rather than
@@ -791,6 +913,49 @@ Verification for every method/scheme pair:
 - SP1 on the driver against diffusion on its loop;
 - broken-on-purpose variants (wrong history weight, missing precursor term,
   no restart at an event).
+
+#### Future: moving precursors for liquid-fuelled reactors (added 2026-12-10)
+
+Requested by the maintainer; outside the time-unification work (start after
+T7). Delayed-neutron precursors carried by a fixed velocity field:
+dC_i/dt + u . grad C_i = beta_i S - lambda_i C_i, with an external loop.
+Design reasoned from the step structure in transient.py, not prototyped.
+
+- **Keep the group operator SPD.** Today the precursors are eliminated per
+  cell (C^{n+1} = (C^n + dt beta S^{n+1}) / (1 + lambda dt) for BE) and enter
+  through the fission emission (`removed_delayed_fractions`), never the
+  diffusion matrix. With advection that elimination becomes
+  (I + dt (U + lambda))^-1: non-local and non-symmetric. Plan: solve the
+  precursors inside the outer (fission-source) iteration and put
+  lambda chi_d C into the right-hand side, keeping the local lambda part
+  implicit as now and lagging only the transport along the flow. The group
+  solves keep CG, the batched GPU kernels and the preconditioners. The
+  monolithic FGMRES step can instead carry flux and precursors in one
+  non-symmetric system, with the diffusion blocks as preconditioner.
+- **Precursor solve.** Upwind finite volumes on face flows (an M-matrix).
+  With a fixed field, a flow-graph ordering computed once makes each family
+  one sweep (the structure of a one-direction S_N sweep); recirculation and
+  the loop make cycles and need iteration or a block solve. External loop:
+  a delay line (outlet decayed by exp(-lambda tau_loop) returned at the inlet),
+  with its own checkpointed state. Characteristics along streamlines as the
+  low-diffusion alternative. Face flows on the Cartesian, triangular and
+  unstructured meshes; a discretely divergence-free field.
+- **Steady state.** The local equilibrium C = beta S / lambda at t = 0 is
+  wrong with flow: the eigenproblem takes the delayed emission
+  chi_d lambda (U + lambda)^-1 beta nuSigma_f phi (reactivity loss from drift,
+  about 200 pcm in the MSRE). Power iteration with an SPD left-hand side.
+- **Everything that assumes a local precursor ODE:** `precursor_bcoef` and the
+  precursor recursions of BDF, theta and FTM (FTM's analytic precursor
+  integration does not carry over); `chi_d` kept separate wherever it is
+  folded into chi; the SP_N/SDP_N and S_N steppers (coupled only through the
+  scalar fission source); the adjoint (precursor flow reversed, -u . grad),
+  beta_eff and the IQS projections; per-material kinetics.
+- **Verification.** 1-D uniform flow with a delay-line loop: the analytic
+  steady drift k-loss and the precursor profile; zero velocity reproduces
+  today's results bit for bit; the observed order of each scheme with flow;
+  the MSRE pump start / coast-down as a validation case. Broken on purpose:
+  the flow direction reversed, the loop decay dropped, the drift left out of
+  the initial steady state.
 
 ### Backwards compatibility
 
@@ -853,7 +1018,44 @@ P1 landed on 2026-12-07 (`tests/verification/test_model_bridges.py`):
 - Not bridged: problems that leave a boundary law to the caller (HP-MR
   assembly, Takeda) and Cartesian problems with inactive cells (Biblis,
   IAEA; `Model` has no `active`). Transient-only problems (TWIGL, LRA,
-  Langenbuch, ANL, C5G7-TD) wait for P4's `materials_at`.
+  Langenbuch, ANL, C5G7-TD) wait for P4's `materials_at`. (Out of date,
+  checked 2026-12-10: they need no `materials_at`; see the follow-up below.)
+
+**P1 follow-up (added 2026-12-10, after a check of the bridges).**
+State: the transient-only problems carry `problem_at(t)` and no materials
+list, and `transient(at=...)` (model.py `_transient_problem`) passes such a
+callback through unchanged, so
+`Model.from_grid(p.grid, *p.problem_at(0.0), bc=p.bc, kinetics=p.kinetics)`
+then `transient(..., at=p.problem_at)` already works: ANL 8-A1
+(examples/api/anl7416_8a1.py, test_anl7416_8a1.py) and Langenbuch
+(test_twigl_langenbuch.py) run that way. TWIGL's API example rebuilds the
+core by hand with `materials_at`; C5G7-TD is not exercised; LRA's Doppler
+feedback is a cross-section hook on a temperature state (lra.py
+`LRAAdiabaticState.hook`), outside `problem_at`. Work:
+1. **`to_model()` on the transient problems** (TWIGL, LRA, Langenbuch, ANL
+   8-A1, C5G7-TD): the two lines above in one call, the returned model
+   remembering `problem_at` so that `transient()` uses it without `at=`.
+   Test per problem: equal to the hand-built `TransientSolver` (power trace
+   to 1e-12); broken on purpose: a model that keeps the t = 0 materials
+   (no `problem_at`) must miss.
+2. **`active` on `Model.from_grid`**, threaded like the mix arrays (steady,
+   report, `with_materials`, `state_at`, transient, `initial_steady`
+   check). Bridges Biblis and IAEA (`to_model()`) and Langenbuch with
+   `excise_corners=True`. Test: k and flux equal to the hand-built solver
+   with `active`; broken on purpose: dropping `active` must shift k by a
+   recorded margin.
+3. **`to_model(bc=...)` with a required boundary law** on Takeda (prism
+   and Cartesian) and the HP-MR assembly, the law the caller would
+   otherwise pass to the solver; no default, so a study cannot pick one
+   silently. Unblocks the Takeda `sn-2d1d` API example (PE). Test: equal to
+   the hand-built solver for each law; a wrong law misses by the recorded
+   margin.
+4. **LRA feedback through the model.** Check whether the model route
+   reaches the Doppler hook (`xs_update_at` through `solver_kwargs` or a
+   typed option); if not, add it. Then an LRA API example against the
+   benchmark record, broken on purpose without feedback.
+Independent of the time-integration round (model API only): after T7 or
+alongside it.
 
 P2 landed on 2026-12-07 (`tests/verification/test_model_transport_api.py`):
 - `steady(method="sn" | "hybrid-sn", transport=SN(...), transport_region=...)`

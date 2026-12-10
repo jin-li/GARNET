@@ -919,9 +919,19 @@ default stays diffusion:
 | `method` | Models | Time stepping | Not available (raises) |
 |---|---|---|---|
 | `"diffusion"` | all, `MeshModel` included | every scheme, adaptive, events | |
-| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp2"`, `"sdp3"` | `Model`, `CylindricalModel` | backward Euler, BDF1-6 (graded start), theta/CN; step-width lists; events; adaptive BDF | adaptive FTM, the FTM schemes; volume mix, `initial_steady`, `on_step`, per-material kinetics |
-| `"sdp1"` | `Model`, `CylindricalModel` | backward Euler, fixed `dt` | as above, plus other schemes, width lists and events |
-| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | as for SP_N | adaptive FTM, the FTM schemes; as for the steady S_N, plus `initial_steady` |
+| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp1"`, `"sdp2"`, `"sdp3"` | `Model`, `CylindricalModel` | backward Euler, BDF1-6 (graded start), theta/CN; step-width lists; events; adaptive BDF | adaptive FTM, the FTM schemes; volume mix, per-material kinetics |
+| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | as for SP_N | adaptive FTM, the FTM schemes; as for the steady S_N |
+| `"sn-2d1d"` (`transport=SN2D1D(...)`) | extruded `TriReactor`, 3-D `Model` | as for SP_N | adaptive FTM, the FTM schemes; anisotropic scattering; as for the steady 2D/1D |
+
+`on_step(t, flux, power)` is available for every method (the scalar flux per
+group, in the grid layout), and so is `initial_steady`: for a transport method
+a `steady(method, keep_solver=True)` result of the same discretization, whose
+eigen solver the transient takes over instead of solving its own (SP_N/SDP_N:
+the operators must agree on the given state, the steady SP3 block mapped to
+the transient's moment form and checked against its eigen equation; S_N and
+2D/1D: the same engine, quadrature, cross sections, axial operator). With `quasistatic=True` the flux shape may also
+come from `"sp1"`-`"sp7"`, `"sdp2"`, `"sdp3"` or `"sn"` (neutron-only; with
+`shape_dt == dt` IQS reproduces that method's full transient).
 
 ```python
 result = core.transient(0.5, 0.01, method="sn", transport=SN(n_polar=2, n_azi=8),
@@ -933,18 +943,38 @@ The transient of each method starts from that method's eigenstate (`k0`
 equals `steady(method).k_eff`) and equals its low-level solver run by hand
 (`tests/verification/test_model_transient_methods.py`).
 
-The SP_N/SDP_N and S_N transients share the time schemes of the diffusion
-transient (`garnet.timescheme`) and one schedule driver (`garnet.time_march`):
+Every method -- diffusion, SP_N/SDP_N, S_N and 2D/1D -- marches on one set
+of time schemes (`garnet.timescheme`) and one driver (`garnet.time_march`:
+the schedule, events, graded start and the adaptive BDF controller); each
+method supplies only its step. Diffusion moved onto it on 2026-12-09,
+bit-identical to its former loop, which is kept frozen as
+`garnet.reference.diffusion_loop` and still runs the FTM family (the FTM
+schemes and adaptive FTM). Three diffusion cases also stay on the loop's
+own schedule and controller: `step_alignment_times`, adaptive BDF with
+per-material kinetics, and adaptive BDF with a coupled driver's error-state
+or order hooks (`adaptive_error_state`, `adaptive_order_error_state`,
+`adaptive_order_callback`). On every method's adaptive march `on_step` sees
+each accepted step once and never a rejected trial. So:
 `time=TimeControl(scheme=..., weight=..., startup=...)`, `event_times` and a
 list of step widths mean the same for every method. At an event BDF restarts
-at order one, as for diffusion. Crank-Nicolson and theta take the step
-leaving the event as one backward-Euler step and then resume, seeded with
-that step's increment: still second order. Diffusion re-seeds the explicit
-half from the post-event operator instead, which needs the operator applied
-to the state and is not available to the S_N sweeps. On the exact
+at order one, and Crank-Nicolson and theta re-seed their explicit half F^n
+at the event's right side, for every method as for diffusion: SP_N/SDP_N
+from the post-event operator applied to the moment state, S_N (2D/1D
+included) without a streaming apply, per ordinate from the last step's rate
+plus the jump of the local terms (the 2D/1D axial leakage among them). SP1
+equals the diffusion loop's restarted CN to 1.7e-13; S_N and 2D/1D stay
+second order across the event. On the exact
 infinite-medium references SP1/SP3/SDP3 reproduce the diffusion transient's
 errors and observed orders; SP1 equals the diffusion loop to 1e-12
-(`tests/verification/test_transport_time_schemes.py`).
+(`tests/verification/test_transport_time_schemes.py`). SDP1 marches on the
+same SDP_N stepper (its own two-moment block).
+
+`method="sn-2d1d"` is the 2D/1D transient (`garnet.sn2d1d_stepper`): the time
+term in the planar S_N equation, the axial leakage (FD diffusion/SP3 or the
+nodal closures, whose drift is refitted each step) implicit in every group
+solve (FGMRES with 3-D diffusion preconditioning, on the GPU too), triangular
+or Cartesian planes. Against the 3-D prism S_N transient on the same mesh the
+power differs by 3.7e-4 (`tests/verification/test_sn2d1d_transient.py`).
 
 `TimeControl(adaptive=AdaptiveBDF(...))` runs the diffusion transient's
 adaptive BDF controller on the same driver: the predictor-corrector defect of
@@ -963,7 +993,15 @@ the predictor-corrector improved quasi-static method, or `"adiabatic"`).
 With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
 two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
 adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
-shapes are diffusion only.
+shapes may also be SP_N/SDP_N (`method="sp3"`, ...; sdp1 excepted) or S_N
+(`method="sn"`): the method's own eigen solves, an adjoint-weighted
+projection consistent with its operator, and an IQS corrector that is that
+method's transient march started from the shape. With `shape_dt == dt` IQS
+then reproduces the method's full transient (SP3 2.7e-9, SDP3 1.2e-8, S_N
+5.7e-11 tri, 4.7e-10 Cartesian). The S_N weight is the scalar adjoint (the
+first-order weight for isotropic perturbations: projection errors fall 3.94x
+per halving of the perturbation); `tests/verification/test_qs_shapes.py`.
+Transport shapes are neutron-only for now.
 
 `time=TimeControl(scheme="bdf2")` (any BDF; `startup` too) sets the IQS
 corrector march and the amplitude/precursor march, both restarted at each

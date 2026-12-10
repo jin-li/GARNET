@@ -218,6 +218,19 @@ def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
     Model. Radial boundaries are vacuum (the stacked plane layout relies on
     it); the axial faces take the model's z law. Laws or settings the solver
     cannot represent raise."""
+    if adjoint:
+        raise NotImplementedError("the 2D/1D solvers have no adjoint")
+    from .tri import TriGrid
+    cls, options = sn2d1d_options(model, device, transport, solver_kwargs)
+    if isinstance(model.grid, TriGrid):
+        return cls(model.grid, model.materials, model.material_map, **options)
+    return cls(model.grid, list(model._materials), model._map, **options)
+
+
+def sn2d1d_options(model, device, transport, solver_kwargs):
+    """(solver class, constructor options) of the model's 2D/1D solver, the
+    materials and map left out (sn2d1d_solver; the 2D/1D transient takes them
+    from problem_at)."""
     from .options import SN2D1D
     from .tri import TriGrid
     from ._model_support import solver_options
@@ -226,8 +239,6 @@ def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
     if not isinstance(sn, SN2D1D):
         raise TypeError("method='sn-2d1d' takes transport=garnet.SN2D1D(...), "
                         f"got {type(sn).__name__}")
-    if adjoint:
-        raise NotImplementedError("the 2D/1D solvers have no adjoint")
     kw = dict(sn.solver_options(), device=device)
     _no_overlap(kw, solver_kwargs)
     if isinstance(model.grid, TriGrid):
@@ -243,7 +254,7 @@ def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
         options = solver_options(dict(kw, active=model.active, axial_bc=axial,
                                       mix_material=model.mix_material,
                                       mix_weight=model.mix_weight), solver_kwargs)
-        return TriSN2D1DSolver(model.grid, model.materials, model.material_map, **options)
+        return TriSN2D1DSolver, options
     from .cart_2d1d import CartSN2D1DSolver
     if getattr(model.grid, "geometry", "cartesian") != "cartesian" or model.ndim != 3:
         raise ValueError("method='sn-2d1d' needs a 3-D Cartesian Model or an extruded "
@@ -263,7 +274,7 @@ def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
     mix = ({} if model._mix_material is None else
            dict(mix_material=model._mix_material, mix_weight=model._mix_weight))
     options = solver_options(dict(kw, axial_bc=tuple(faces[2]), **mix), solver_kwargs)
-    return CartSN2D1DSolver(model.grid, list(model._materials), model._map, **options)
+    return CartSN2D1DSolver, options
 
 
 # ------------------------------------------------------------ transients (P4)
@@ -272,7 +283,7 @@ SPN_TRANSIENTS = {"sdp1": ("TransientSDP1Solver", None), "sdp2": ("TransientSDPN
                   "sdp3": ("TransientSDPNSolver", 3), "sp1": ("TransientSPNSolver", 0),
                   "sp3": ("TransientSPNSolver", 1), "sp5": ("TransientSPNSolver", 2),
                   "sp7": ("TransientSPNSolver", 3)}
-TRANSIENT_METHODS = ("diffusion", *SPN_TRANSIENTS, "sn")
+TRANSIENT_METHODS = ("diffusion", *SPN_TRANSIENTS, "sn", SN2D1D_METHOD)
 
 
 def transient_solver(model, method, problem_at, kinetics, device, transport, solver_kwargs):
@@ -316,5 +327,15 @@ def transient_solver(model, method, problem_at, kinetics, device, transport, sol
         _no_overlap(kw, solver_kwargs)
         return tr.TransientSNSolver(model.grid, problem_at, kinetics,
                                     **solver_options(kw, solver_kwargs))
+    if method == SN2D1D_METHOD:
+        # garnet.sn2d1d_stepper: the steady 2D/1D solver's options; materials,
+        # map and volume blend come from problem_at at every step
+        from .sn2d1d_stepper import TransientSN2D1DSolver
+        options = dict(solver_kwargs or {})
+        on_step = options.pop("on_step", None)
+        _, kw = sn2d1d_options(model, device, transport, options)
+        kw.pop("mix_material", None)
+        kw.pop("mix_weight", None)
+        return TransientSN2D1DSolver(model.grid, problem_at, kinetics, on_step=on_step, **kw)
     raise ValueError(f"transient method must be one of {list(TRANSIENT_METHODS)}, "
                      f"got {method!r}")

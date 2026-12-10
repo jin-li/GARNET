@@ -371,3 +371,33 @@ def test_sn2d1d_options_are_validated():
         SN2D1D(n_polar=0)
     assert SN2D1D(axial="sdp1", axial_discretization="nodal").solver_options() == dict(
         n_polar=3, n_azi=12, axial_solver="sdp1", axial_discretization="nodal")
+
+
+@pytest.mark.parametrize("make", [_extruded, _cartesian3d], ids=["tri", "cartesian"])
+def test_2d1d_stepper_is_the_transient_in_the_grid_layout(make):
+    """stepper(method="sn-2d1d") is the 2D/1D transient's own stepper
+    (2026-12-10; it used to be built as an SP_N stepper). Stepping equals
+    transient(), and its flux, fission rate density and result are in the
+    grid layout the coupling map indexes: the density has the grid's shape,
+    sums to the power and is gathered by field_map(). Broken on purpose: the
+    march's own stacked-plane source is not that field (triangles: another
+    size, the gap rows; Cartesian: another cell order)."""
+    model = make().set_kinetics(KIN)
+    kw = dict(method="sn-2d1d", transport=QUAD, tol_step=1e-8)
+    whole = model.transient(3 * DT, DT, materials_at=_hot, device=DEVICE, **kw)
+    stepper = model.stepper(3 * DT, DT, materials_at=_hot, device=DEVICE, **kw)
+    for _ in range(3):
+        stepper.advance(DT)
+    result = stepper.result()
+    _same(result.times, whole.times)
+    _same(result.power, whole.power)
+    _same(result.flux, whole.raw.flux)
+    assert whole.power[-1] > 1.01                        # the step does something
+    shape = tuple(model.grid.shape)
+    density = np.asarray(asnumpy(stepper.fission_rate_density()))
+    assert density.shape == shape and stepper.flux[0].shape == shape
+    assert density.sum() == pytest.approx(stepper.power, rel=1e-12)
+    values = model.field_map().gather(density)
+    assert values.size == model.field_map().n and values.max() > 0
+    stacked = np.asarray(asnumpy(stepper._S)).reshape(-1)
+    assert stacked.size != density.size or not np.array_equal(stacked, density.reshape(-1))
