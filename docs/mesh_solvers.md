@@ -124,7 +124,11 @@ grids keep a cell-mean of 1).
 ## Rectilinear meshes without vertices
 
 `garnet.nodal_mesh.build_rectilinear_mesh_3d(x_edges, y_edges, z_edges, active_mask=, tags=)`
-returns a `Mesh` and a topology dictionary for a masked Cartesian grid. The
+returns a `Mesh` and a topology dictionary for a masked Cartesian grid.
+`active_mask` and `tags` are `(nx, ny, nz)` arrays, and the face sides are
+numbered x−, x+, y−, y+, z−, z+ (`topology["side_names"]`), the conventions of
+`garnet.adf` and `Grid`. The contributed version used `(nz, ny, nx)` and
+x−, y−, x+, y+; arrays built for that order swap x+ with y−. The
 mesh carries cell volumes, exact half-width `face_distances` and no vertices,
 so it drives the finite-volume operators but not vertex-based export. Boundary
 faces lie on the outer box or next to inactive cells
@@ -138,10 +142,10 @@ from garnet.nodal_mesh import build_rectilinear_mesh_3d
 
 # materials: [fuel, water] as garnet.Material
 edges = np.array([0., 10., 20., 25.])                # cm, unequal widths
-mask = np.ones((2, 3, 3), dtype=bool)                # (nz, ny, nx)
-mask[:, 2, 2] = False                                # an inactive corner column
+mask = np.ones((3, 3, 2), dtype=bool)                # (nx, ny, nz), as Grid.shape
+mask[2, 2, :] = False                                # an inactive corner column
 tags = np.zeros(mask.shape, dtype=int)
-tags[:, :, 2] = 1                                    # outer x column is water
+tags[2, :, :] = 1                                    # outer x column is water
 mesh, topology = build_rectilinear_mesh_3d(edges, edges, [0., 30., 60.],
                                            active_mask=mask, tags=tags)
 specs = ["vacuum" if outer else "reflective"

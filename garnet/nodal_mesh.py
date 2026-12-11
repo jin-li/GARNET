@@ -10,10 +10,17 @@ import numpy as np
 from .mesh import Mesh
 
 
-SIDE_NAMES = ('x_minus', 'y_minus', 'x_plus', 'y_plus', 'z_minus', 'z_plus')
-SIDE_NORMALS = np.array([[-1, 0, 0], [0, -1, 0], [1, 0, 0], [0, 1, 0],
+# CONVENTION (2026-12-11, aligned with garnet.adf): sides are numbered
+# x-, x+, y-, y+, z-, z+ -- the order of assembly_face_factors /
+# expand_region_side_factors (side 2*axis + 0/1) -- and grid arrays are
+# indexed (ix, iy, iz), as Grid.shape (nx, ny, nz). The contributed version
+# used x-, y-, x+, y+ and (nz, ny, nx): side arrays or masks built for that
+# order silently swap x+ with y- (and transpose the grid) here. Index sides
+# through SIDE_NAMES / topology["side_names"], never by a remembered number.
+SIDE_NAMES = ('x_minus', 'x_plus', 'y_minus', 'y_plus', 'z_minus', 'z_plus')
+SIDE_NORMALS = np.array([[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0],
                          [0, 0, -1], [0, 0, 1]], dtype=np.int64)
-_SIDE_PAIRS = ((0, 2), (1, 3), (4, 5))
+_SIDE_PAIRS = ((0, 1), (2, 3), (4, 5))
 
 
 def _edges(values, name):
@@ -32,17 +39,19 @@ def _edges(values, name):
 def build_rectilinear_mesh_3d(x_edges, y_edges, z_edges, *, active_mask, tags):
     """Return ``(Mesh, topology)`` for a conforming Cartesian cell grid.
 
-    ``active_mask`` and ``tags`` have shape ``(nz, ny, nx)``. The mask must
+    ``active_mask`` and ``tags`` have shape ``(nx, ny, nz)``, as ``Grid.shape``
+    and :mod:`garnet.adf`. The mask must
     have boolean dtype, tags integer dtype; only active tags enter the mesh.
     Tags are labels and need not be contiguous or nonnegative. At least one
     cell must be active. Cell IDs follow active cells in deterministic C order
-    (z, then y, then x); ``grid_indices`` contains their ``(iz, iy, ix)`` rows
+    (x, then y, then z); ``grid_indices`` contains their ``(ix, iy, iz)`` rows
     and ``grid_to_cell`` stores IDs or -1 for inactive cells.
 
     ``widths`` and ``centroids`` are cell arrays in x/y/z order. ``face_owners``
     and ``face_sides`` have shape (F,2), aligned with ``mesh.faces``. Owners
     are oriented from the lower to higher coordinate. ``boundary_owners`` and
-    ``boundary_sides`` align with ``mesh.bfaces``. Side IDs follow SIDE_NAMES;
+    ``boundary_sides`` align with ``mesh.bfaces``. Side IDs follow SIDE_NAMES
+    (x-, x+, y-, y+, z-, z+, as garnet.adf: see the CONVENTION note above);
     ``side_normals`` are outward unit normals. ``boundary_outer_box`` marks
     faces outside the coordinate box; ``boundary_masked`` marks faces next to
     an inactive cell inside it. Neither category chooses a boundary condition.
@@ -56,22 +65,22 @@ def build_rectilinear_mesh_3d(x_edges, y_edges, z_edges, *, active_mask, tags):
     x, dx = _edges(x_edges, 'x_edges')
     y, dy = _edges(y_edges, 'y_edges')
     z, dz = _edges(z_edges, 'z_edges')
-    shape = (len(dz), len(dy), len(dx))
+    shape = (len(dx), len(dy), len(dz))
     mask = np.asarray(active_mask)
     labels = np.asarray(tags)
     if mask.dtype.kind != 'b' or mask.shape != shape:
-        raise ValueError('active_mask must have boolean dtype and shape (nz, ny, nx)')
+        raise ValueError('active_mask must have boolean dtype and shape (nx, ny, nz)')
     if labels.dtype.kind not in 'iu' or labels.shape != shape:
-        raise ValueError('tags must have integer dtype and shape (nz, ny, nx)')
+        raise ValueError('tags must have integer dtype and shape (nx, ny, nz)')
     where = np.argwhere(mask)
     if not len(where):
         raise ValueError('active_mask must contain at least one active cell')
     ids = np.full(shape, -1, dtype=np.int64)
     ids[mask] = np.arange(len(where), dtype=np.int64)
-    widths = np.column_stack((dx[where[:, 2]], dy[where[:, 1]], dz[where[:, 0]]))
-    centroids = np.column_stack((x[where[:, 2]]+widths[:, 0]/2,
+    widths = np.column_stack((dx[where[:, 0]], dy[where[:, 1]], dz[where[:, 2]]))
+    centroids = np.column_stack((x[where[:, 0]]+widths[:, 0]/2,
                                  y[where[:, 1]]+widths[:, 1]/2,
-                                 z[where[:, 0]]+widths[:, 2]/2))
+                                 z[where[:, 2]]+widths[:, 2]/2))
     with np.errstate(over='ignore', under='ignore', invalid='ignore'):
         volumes = widths.prod(axis=1)
     if not np.all(np.isfinite(centroids)) or not np.all(np.isfinite(volumes)) or np.any(volumes <= 0):
@@ -80,7 +89,7 @@ def build_rectilinear_mesh_3d(x_edges, y_edges, z_edges, *, active_mask, tags):
     faces, distances, sides = [], [], []
     boundaries, bsides, outer = [], [], []
     for axis, pair in enumerate(_SIDE_PAIRS):
-        grid_axis = 2-axis
+        grid_axis = axis                    # grid arrays are (nx, ny, nz)
         with np.errstate(over='ignore', under='ignore', invalid='ignore'):
             areas = widths[:, (axis+1)%3]*widths[:, (axis+2)%3]
         if not np.all(np.isfinite(areas)) or np.any(areas <= 0):
