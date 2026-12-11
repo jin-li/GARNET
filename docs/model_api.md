@@ -502,7 +502,8 @@ selecting no cells raise `ValueError`. Paths may be strings or `pathlib.Path`.
 `materials`, `material_map`, `with_materials`, `steady`, `solver_kwargs`,
 and the result power/material edits follow the Cartesian API. `MeshModel` is
 steady diffusion-only; it has no mesh transient, adjoint or thermal-coupling
-front end.
+front end. Face discontinuity factors and the mesh SPN/SDPN eigenvalue solvers
+are solver-level APIs on `MeshGrid`; see [mesh_solvers.md](mesh_solvers.md).
 
 The face flux uses normal distances from the cell centres to each face. A
 lagged non-orthogonal correction, built from least-squares cell gradients,

@@ -514,6 +514,54 @@ The tabulated SPH-DF model is `garnet.equivalence.SphDfTable`:
 - **Speeds.** `kinetics(base, angle)` gives the SPH speeds v/μ frozen at one angle, because the transient's kinetics are fixed in time.
 - **HP-MR check** (`local:4:1` tables): the state reproduces the table k at 90° (0.00 pcm against the reference), and the evaluation tool's interpolated k at 97.5° and 108.75° (+12.29 and −36.62 pcm).
 
+### Discontinuity factors and SPN/SDPN on unstructured meshes (2026-12)
+
+`MeshGrid` now serves the mesh SPN/SDPN solvers as well as diffusion, and its
+two-point flux accepts scalar trace (discontinuity) factors. User-facing
+shapes and limits are in [mesh_solvers.md](mesh_solvers.md).
+
+- **Boundary classes per face.** `MeshGrid(mesh, boundary_conditions)` takes
+  one class per boundary face (`"vacuum"`, `"reflective"`, `"zero-flux"` or a
+  Robin coefficient). A scalar is the former scalar-Robin form, so
+  `MeshGrid(mesh, alpha)` is unchanged. The Robin coefficient of a face is
+  `alpha * boundary_df * bcf[owner]`; the zero-flux limit is handled per face
+  in the TPFA terms and in the gradient closure of the non-orthogonal correction.
+- **Face factors.** Eliminating continuous corrected traces
+  `f_i phi_i,s = f_j phi_j,s` gives the resistance `f_i d_i/D_i + f_j d_j/D_j`
+  and the current `S (f_i phi_i - f_j phi_j)` over it. Row `i` couples to `j`
+  with `w f_j` and row `j` to `i` with `w f_i`, so one current leaves one cell
+  and enters the other: the matrix is conservative and, for `f_i != f_j`,
+  nonsymmetric. `MeshGroupTerms.w_ell_transpose` holds the transposed slot
+  weights, and `apply_transpose` stays exact; the adjoint eigenvalue equals the
+  forward one. Unit factors take the TPFA arithmetic unchanged.
+- **Correction refused with factors.** The least-squares gradients of the
+  non-orthogonal correction reconstruct a continuous flux, not a corrected
+  trace with jumps. Rather than apply an inconsistent correction, the operator
+  and `UnstructuredDiffusionSolver` refuse non-unit `face_df`/`boundary_df` on a
+  mesh whose correction is active; `nonorthogonal_correction=False` selects the
+  conservative TPFA approximation explicitly. `bcf` keeps working with the
+  correction, as before.
+- **Moments.** `SDPNGroupOperator` takes the per-face classes from the grid
+  (`moment_boundary_conditions`) and, with the coupled Marshak boundary,
+  `MeshGrid.boundary_blocks`: for each vacuum face
+  `K = S G solve(diag(D/d) + G, diag(D/d))`, the same normal distance for every
+  moment, summed on the host per owner cell so that the device update never
+  scatters to repeated indices. The symmetrizing congruence (SDP3 CG path) has
+  no volume-weighted form on a mesh and is refused; the mesh moment solvers also
+  refuse an active correction, because the moment equations have no verified
+  corrected gradient. A block with a nonsymmetric spatial moment operator has
+  no implemented transpose and refuses `apply_transpose`.
+- **Volume-weighted power iteration.** A grid that exposes
+  `integration_weights` (cell volumes on `MeshGrid`) has its fission source
+  integrated with them in the `k` update, the source change, the normalization
+  and the Anderson inner products. The eigenvalue is unchanged; the structured
+  grids, which expose no weights, run exactly as before. The mesh diffusion
+  adjoint uses the exact transpose, and the moment solvers refuse
+  `adjoint=True`.
+- **Import order.** `MeshDiffusionEigenSolver` moved to `garnet.solver` with
+  the moment solvers that share its setup; `garnet.mesh` re-exports it lazily
+  and no longer imports `garnet.solver`.
+
 ### Exact pin-resolved assembly fractions
 
 `benchmarks.hpmr_assembly.build_hpmr_assembly2d` gives every triangle within

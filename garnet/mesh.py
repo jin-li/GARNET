@@ -37,8 +37,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
-from .linalg import get_linear_solver, neumann_preconditioner
-from .solver import DiffusionEigenSolver
+from .linalg import get_linear_solver, neumann_preconditioner, pcg
+from .stencil import _face_valid, face_alpha
 
 
 _VACUUM_ALPHA = 0.5
@@ -57,6 +57,12 @@ class Mesh:
     them to split the face distance per side and to correct for
     non-orthogonality; a hand-built Mesh without them falls back to the plain
     centroid-distance two-point flux.
+
+    ``face_distances`` (optional, (n_faces, 2)) stores each side's positive
+    normal distance in the i/j order of ``faces``. When given it overrides the
+    distances derived from the face geometry; vertex-free meshes such as
+    :func:`garnet.nodal_mesh.build_rectilinear_mesh_3d` supply it in place of
+    normals and centres. The assemblers leave it None.
     """
 
     coords: np.ndarray              # (n_nodes, 2) or (n_nodes, 3)
@@ -70,6 +76,7 @@ class Mesh:
     face_center: np.ndarray = None  # (n_faces, dim) face (or face-overlap) centre
     bface_normal: np.ndarray = None  # (n_bfaces, dim) outward unit normal
     bface_center: np.ndarray = None  # (n_bfaces, dim) boundary face centre
+    face_distances: np.ndarray | None = None  # (n_faces, 2) explicit side distances i, j
 
     @property
     def n_cells(self) -> int:
@@ -642,9 +649,9 @@ class _MeshGroupOperator:
     pure *gather*: for every cell read its neighbours' flux and combine with the
     per-slot weights, ``A phi = diag*phi - sum_s w[s]*phi[nbr[s]]``. No scatter,
     so no GPU atomics and the write is coalesced. The assembled operator --
-    volume-integrated harmonic-mean two-point-flux leakage, plus removal and the
-    Robin boundary term on the diagonal -- is symmetric and diagonally dominant,
-    hence SPD, so CG converges.
+    volume-integrated resistance-weighted two-point-flux leakage, plus removal and the
+    Robin boundary term on the diagonal -- is symmetric for equal face-side
+    factors. Unequal scalar factors produce a conservative nonsymmetric matrix.
     """
 
     def __init__(self, xp, nbr, w_ell, diag):
@@ -665,52 +672,98 @@ class _MeshGroupOperator:
 
 @dataclass
 class MeshGroupTerms:
-    """Host arrays of one group's assembled operator on a :class:`MeshGrid`."""
+    """Host arrays of one group's assembled operator on a :class:`MeshGrid`.
+
+    ``w_ell[s, c]`` couples row ``c`` to its neighbour ``nbr[s, c]``. With
+    unequal face-side discontinuity factors the matrix is nonsymmetric and
+    ``w_ell_transpose`` holds the slot weights of its transpose; it is None
+    for a symmetric matrix."""
     w_ell: np.ndarray              # (K, n) coupling weight per ELLPACK slot
     diag: np.ndarray               # (n,) diagonal: removal, leakage, Robin
-    boundary_alpha: np.ndarray     # (n_bfaces,) Robin coefficient (alpha * bcf)
+    boundary_alpha: np.ndarray     # (n_bfaces,) effective Robin coefficient
     boundary_weight: np.ndarray    # (n_bfaces,) Robin face term a D A / (d a + D)
+    w_ell_transpose: np.ndarray | None = None
+
+
+def _mesh_df(value, shape, name):
+    """Validate scalar diffusion factors on host, including empty face lists."""
+    factors = np.ones(shape) if value is None else np.asarray(asnumpy(value), dtype=float)
+    if factors.shape != shape or not np.all(np.isfinite(factors)) or np.any(factors <= 0):
+        raise ValueError(f"{name} must be finite positive factors with shape {shape}")
+    return factors
 
 
 class MeshGrid:
-    """An unstructured :class:`Mesh` as a geometry for the structured-solver
-    framework (:class:`MeshDiffusionEigenSolver`, and
-    :class:`garnet.transient.TransientSolver` with
-    ``group_operator=MeshGroupOperator, eig_solver=MeshDiffusionEigenSolver``).
+    """An unstructured :class:`Mesh` as a geometry of the structured-solver
+    framework: :class:`garnet.solver.MeshDiffusionEigenSolver`, the mesh
+    SPN/SDPN solvers, and :class:`garnet.transient.TransientSolver` with
+    ``group_operator=MeshGroupOperator, eig_solver=MeshDiffusionEigenSolver``.
 
     ``shape`` is ``(n_cells,)``: material maps, blends (``mix_material``,
     ``mix_weight``), kinetics fields and fluxes are per-cell vectors. Cells have
-    different areas, so the operators are volume-integrated and carry
-    ``rhs_weight`` = cell area, and :meth:`cell_weights` gives the power
-    integral its volume weights. The boundary is every boundary face, with the
-    Robin coefficient ``alpha_boundary`` (0.5 vacuum) times the optional
-    per-cell ``bcf``; the solvers' ``bc``/``mask_bc`` arguments are ignored.
+    different volumes, so the operators are volume-integrated and carry
+    ``rhs_weight`` = cell volume, and :meth:`cell_weights` gives the power
+    integral its volume weights.
 
-    It also holds the geometry the assembly shares between groups and solves:
+    ``boundary_conditions`` gives exactly one boundary class per physical
+    boundary face: a scalar applies to every face, a sequence follows
+    ``mesh.bfaces`` order. A class is ``"vacuum"`` (Robin 1/2), ``"reflective"``,
+    ``"zero-flux"`` or a non-negative Robin coefficient (``inf`` = zero flux).
+    Vacuum faces may represent outer or explicitly exposed void surfaces. No
+    active mask or discontinuity-factor interface is inferred from this grid;
+    per-cell boundary coefficients (``bcf``) and per-face trace factors are
+    operator arguments. The solvers' ``bc``/``mask_bc`` arguments default to
+    this classification.
+
+    It also holds the geometry that assembly shares between groups and solves:
     face arrays, per-side normal distances, the ELLPACK adjacency and the
-    least-squares gradient data of the non-orthogonal correction.
+    least-squares gradient data of the non-orthogonal correction. The side
+    distances come from ``mesh.face_distances`` when given, else from the face
+    normals and centres the assemblers record; a hand-built mesh with neither
+    splits the centroid distance equally and has no correction.
+    ``alpha_boundary`` is accepted as a keyword alias of a scalar
+    ``boundary_conditions``. ``nonorthogonal_correction`` (default True) enables the implicit
+    correction in :class:`MeshGroupOperator` and the lagged one in
+    :class:`UnstructuredDiffusionSolver`; it is active only when the mesh
+    carries normal geometry and is non-orthogonal (``nonorthogonal``).
     """
 
     geometry = "mesh"
 
-    def __init__(self, mesh: Mesh, alpha_boundary=_VACUUM_ALPHA,
-                 nonorthogonal_correction=True):
+    def __init__(self, mesh: Mesh, boundary_conditions="vacuum",
+                 nonorthogonal_correction=True, *, alpha_boundary=None):
+        if alpha_boundary is not None:
+            # Keyword of the scalar-Robin API: the same coefficient on every face.
+            boundary_conditions = alpha_boundary
         self.mesh = mesh
-        self.alpha = float(alpha_boundary)
-        if not self.alpha >= 0.0:
-            raise ValueError(f"alpha_boundary must be >= 0 (inf = zero flux), got {alpha_boundary!r}")
         self.n_cells = n = mesh.n_cells
         self.shape = (n,)
-        self.cell_volume = np.asarray(mesh.area, dtype=float)
-        self.face_owner = np.array([f[0] for f in mesh.faces], dtype=np.int64)
-        self.face_neighbor = np.array([f[1] for f in mesh.faces], dtype=np.int64)
-        self.face_measure = np.array([f[2] for f in mesh.faces], dtype=float)
-        center_distance = np.array([f[3] for f in mesh.faces], dtype=float)
-        self.boundary_owner = np.array([b[0] for b in mesh.bfaces], dtype=np.int64)
-        self.boundary_measure = np.array([b[1] for b in mesh.bfaces], dtype=float)
-        self.boundary_distance = np.array([b[2] for b in mesh.bfaces], dtype=float)
-        # Per-side normal distances: from the face geometry when the assembler
-        # recorded it, else (a hand-built Mesh) half the centroid distance each.
+        self.cell_volume = np.asarray(mesh.area, dtype=float).reshape(-1)
+        if (n < 1 or self.cell_volume.size != n or not np.all(np.isfinite(self.cell_volume))
+                or np.any(self.cell_volume <= 0)):
+            raise ValueError("mesh cell volumes must be finite and positive")
+        # Volume weights of right-hand sides and integrals, in field shape.
+        self.integration_weights = self.cell_volume
+        faces = np.array(mesh.faces, dtype=float).reshape(-1, 4)
+        bfaces = np.array(mesh.bfaces, dtype=float).reshape(-1, 3)
+        for owners in (faces[:, :2], bfaces[:, :1]):
+            if np.any(owners != np.floor(owners)) or np.any(owners < 0) or np.any(owners >= n):
+                raise ValueError("mesh face has an invalid cell owner")
+        if np.any(faces[:, 0] == faces[:, 1]):
+            raise ValueError("interior face must join different cells")
+        for geometry in (faces[:, 2:], bfaces[:, 1:]):
+            if not np.all(np.isfinite(geometry)) or np.any(geometry <= 0):
+                raise ValueError("mesh face measures and distances must be finite and positive")
+        self.face_owner = faces[:, 0].astype(np.int64)
+        self.face_neighbor = faces[:, 1].astype(np.int64)
+        self.face_measure = faces[:, 2].copy()
+        center_distance = faces[:, 3].copy()
+        self.boundary_owner = bfaces[:, 0].astype(np.int64)
+        self.boundary_measure = bfaces[:, 1].copy()
+        self.boundary_distance = bfaces[:, 2].copy()
+        # Per-side normal distances: explicit ones when the mesh supplies them,
+        # else from the face geometry when the assembler recorded it, else (a
+        # hand-built Mesh) half the centroid distance each.
         self.has_geometry = geom = (mesh.face_normal is not None
                                     and mesh.bface_normal is not None)
         self.centroid = cen = np.asarray(mesh.centroid, dtype=float)
@@ -718,6 +771,13 @@ class MeshGrid:
             dim = cen.shape[1]
             self.face_normal = np.asarray(mesh.face_normal, dtype=float).reshape(len(mesh.faces), dim)
             self.face_center = np.asarray(mesh.face_center, dtype=float).reshape(len(mesh.faces), dim)
+        if mesh.face_distances is not None:
+            distances = np.asarray(mesh.face_distances, dtype=float)
+            if (distances.shape != (len(mesh.faces), 2) or not np.all(np.isfinite(distances))
+                    or np.any(distances <= 0)):
+                raise ValueError("face_distances must be positive with shape (n_faces, 2)")
+            self.dist_owner, self.dist_neighbor = distances[:, 0].copy(), distances[:, 1].copy()
+        elif geom:
             self.dist_owner = np.einsum("fd,fd->f", self.face_normal,
                                         self.face_center - cen[self.face_owner])
             self.dist_neighbor = np.einsum("fd,fd->f", self.face_normal,
@@ -727,47 +787,146 @@ class MeshGrid:
         # ELLPACK adjacency (geometry, shared across groups).
         self.nbr, self.fmap = _build_ell(self.face_owner, self.face_neighbor, n)
         self.fpad = np.where(self.fmap >= 0, self.fmap, 0)    # safe index for padding
+        # Whether row c of a slot is the owner side of the slot's face.
+        self._owner_row = (self.face_owner[self.fpad] == np.arange(n)[None, :]
+                           if self.face_owner.size else np.zeros(self.fmap.shape, dtype=bool))
+        self.boundary_conditions = self.classify_boundary(boundary_conditions)
+        self.boundary_alpha = np.array([face_alpha(s) for s in self.boundary_conditions],
+                                       dtype=float).reshape(-1)
+        self.nonorthogonal_correction = bool(nonorthogonal_correction)
         self._lsq = None
         self.nonorthogonal = bool(nonorthogonal_correction and geom and self.face_owner.size
                                   and self._gradient_geometry() is not None)
+
+    def classify_boundary(self, bc=None):
+        """Resolve exactly one boundary class for each physical boundary face."""
+        if bc is None:
+            return self.boundary_conditions
+        if isinstance(bc, (str, int, float, np.number)):
+            if not isinstance(bc, str) and np.isinf(bc) and bc > 0:
+                bc = "zero-flux"
+            specs = [bc] * len(self.mesh.bfaces)
+        else:
+            specs = list(bc)
+            if len(specs) != len(self.mesh.bfaces):
+                raise ValueError("mesh boundary_conditions must have one entry per boundary face")
+        result = tuple(_face_valid(s) for s in specs)
+        if any(np.isnan(face_alpha(s)) for s in result):
+            raise ValueError("mesh boundary coefficients must not be NaN")
+        return result
+
+    def _alpha_for(self, bc):
+        """Per-face Robin coefficients of a boundary specification."""
+        if bc is None or bc is self.boundary_conditions:
+            return self.boundary_alpha
+        specs = self.classify_boundary(bc)
+        if specs == self.boundary_conditions:
+            return self.boundary_alpha
+        return np.array([face_alpha(s) for s in specs], dtype=float).reshape(-1)
+
+    def moment_boundary_conditions(self, bc=None, strip_vacuum=False):
+        specs = self.classify_boundary(bc)
+        return tuple("reflective" if strip_vacuum and s == "vacuum" else s for s in specs)
+
+    def boundary_blocks(self, xp, bc, D_list, g):
+        """Integrated Marshak loss, summed on host by unique cell owner.
+
+        Trace elimination uses the same geometric normal distance for every
+        moment: ``K = S G solve(diag(D/d) + G, diag(D/d))``. Aggregating before
+        device indexing avoids repeated-index scatter loss on GPU backends.
+        """
+        specs = self.classify_boundary(bc)
+        M = len(D_list)
+        D = [asnumpy(d).reshape(-1) for d in D_list]
+        gm = np.asarray(g, dtype=D[0].dtype)
+        blocks = {}
+        for (owner, measure, distance), spec in zip(self.mesh.bfaces, specs):
+            owner = int(owner)  # validated integer-like mesh identifiers
+            if spec != "vacuum":
+                continue
+            A = np.diag([d[owner] / distance for d in D])
+            K = measure * gm @ np.linalg.solve(A + gm, A)
+            blocks[owner] = blocks.get(owner, np.zeros((M, M), dtype=gm.dtype)) + K
+        if not blocks:
+            return []
+        owners = np.asarray(sorted(blocks), dtype=np.int32)
+        sl = (xp.asarray(owners),)
+        return [(sl, xp.asarray(np.stack([blocks[c] for c in owners]))) ]
 
     def cell_weights(self):
         """Cell areas (volumes): the weights of the power integral."""
         return self.cell_volume
 
-    def group_terms(self, D, removal, bcf=None, dtype=np.float64) -> MeshGroupTerms:
+    def group_terms(self, D, removal, bcf=None, dtype=np.float64, *, bc=None,
+                    face_df=None, boundary_df=None) -> MeshGroupTerms:
         """Assemble one group: TPFA face weights, diagonal and Robin terms.
 
-        ``D``, ``removal`` per cell (n,); ``bcf`` per cell (n,) or None."""
+        ``D``, ``removal`` per cell (n,); ``bcf`` per cell (n,) or None, a
+        multiplier of the Robin coefficient of every boundary face it owns.
+        ``bc`` overrides the grid's boundary classes. ``face_df`` (n_faces, 2)
+        are scalar trace factors f in face i/j order (continuity of f*phi);
+        ``boundary_df`` (n_bfaces,) multiplies each face's Robin coefficient.
+        On orthogonal faces the resistance is ``f_i d_i/D_i + f_j d_j/D_j``; the
+        same face current enters the two rows with opposite signs. Zero-flux
+        faces give ``S D/d`` whatever the factors.
+        Arithmetic is float64; the returned arrays are cast to ``dtype``."""
         n = self.n_cells
-        D = np.asarray(D, dtype=dtype)
-        removal = np.asarray(removal, dtype=dtype)
+        D = np.asarray(asnumpy(D), dtype=float).reshape(-1)
+        removal = np.asarray(asnumpy(removal), dtype=float).reshape(-1)
         fo, fn = self.face_owner, self.face_neighbor
-        # Series resistance of the two half-cells: the harmonic mean of D
-        # weighted by each side's normal distance (equal halves on a
-        # uniform orthogonal mesh give the familiar 2 D_i D_j/(D_i+D_j) A/d).
-        face_w = self.face_measure.astype(dtype) / (self.dist_owner / D[fo]
-                                                    + self.dist_neighbor / D[fn])
-        # per-slot weights (0 where padded); diag from the same face weights.
-        w_ell = (np.where(self.fmap >= 0, face_w[self.fpad], 0.0).astype(dtype)
-                 if face_w.size else np.zeros(self.fmap.shape, dtype=dtype))
-        diag = removal * self.cell_volume.astype(dtype)
-        diag = diag + np.bincount(fo, weights=face_w, minlength=n)
-        diag = diag + np.bincount(fn, weights=face_w, minlength=n)
+        measure = self.face_measure
+        factors = None if face_df is None else _mesh_df(face_df, (fo.size, 2), "face_df")
+        if factors is None:
+            # Series resistance of the two half-cells: the harmonic mean of
+            # D weighted by each side's normal distance (equal halves on a
+            # uniform orthogonal mesh give the familiar 2 D_i D_j/(D_i+D_j) A/d).
+            left = right = measure / (self.dist_owner / D[fo]
+                                      + self.dist_neighbor / D[fn])
+        elif np.all(factors == 1):
+            left = right = measure / (factors[:, 0] * self.dist_owner / D[fo]
+                                      + factors[:, 1] * self.dist_neighbor / D[fn])
+        else:
+            w = measure / (factors[:, 0] * self.dist_owner / D[fo]
+                           + factors[:, 1] * self.dist_neighbor / D[fn])
+            left, right = w * factors[:, 0], w * factors[:, 1]
+        symmetric = left is right or np.array_equal(left, right)
+        valid = self.fmap >= 0
+        if fo.size:
+            # Row c couples to nbr[s, c] with the far side's coefficient.
+            w_ell = np.where(valid, np.where(self._owner_row, right[self.fpad],
+                                             left[self.fpad]), 0.0)
+            w_t = (None if symmetric else
+                   np.where(valid, np.where(self._owner_row, left[self.fpad],
+                                            right[self.fpad]), 0.0))
+        else:
+            w_ell, w_t = np.zeros(self.fmap.shape), None
+        diag = removal * self.cell_volume
+        diag = diag + np.bincount(fo, weights=left, minlength=n)
+        diag = diag + np.bincount(fn, weights=right, minlength=n)
         bo = self.boundary_owner
-        alpha = (np.full(bo.shape, self.alpha) if bcf is None
-                 else self.alpha * np.asarray(bcf, dtype=float)[bo])
-        boundary_weight = np.zeros(bo.shape)
-        if self.alpha != 0.0:
-            Db = D[bo]
-            if np.isinf(self.alpha):                 # zero-flux (Dirichlet) limit
-                boundary_weight = Db * self.boundary_measure / self.boundary_distance
-            else:
-                boundary_weight = (alpha * Db * self.boundary_measure
-                                   / (self.boundary_distance * alpha + Db))
-            diag = diag + np.bincount(bo, weights=boundary_weight, minlength=n)
-        return MeshGroupTerms(w_ell=w_ell, diag=diag, boundary_alpha=alpha,
-                              boundary_weight=np.asarray(boundary_weight, dtype=float))
+        base = self._alpha_for(bc)
+        zero_flux = np.isinf(base)
+        alpha = base
+        if boundary_df is not None:
+            alpha = alpha * _mesh_df(boundary_df, (bo.size,), "boundary_df")
+        if bcf is not None:
+            bcf = np.asarray(asnumpy(bcf), dtype=float).reshape(-1)
+            if bcf.size != n:
+                raise ValueError(f"bcf must have one value per cell ({n}), got {bcf.size}")
+            alpha = alpha * bcf[bo]
+        Db = D[bo]
+        finite = np.where(zero_flux, 0.0, alpha)
+        boundary_weight = finite * Db * self.boundary_measure / (self.boundary_distance * finite + Db)
+        if np.any(zero_flux):                            # zero-flux (Dirichlet) limit
+            alpha = np.where(zero_flux, np.inf, alpha)
+            boundary_weight = np.where(zero_flux, Db * self.boundary_measure
+                                       / self.boundary_distance, boundary_weight)
+        diag = diag + np.bincount(bo, weights=boundary_weight, minlength=n)
+        cast = (lambda a: a.astype(dtype))
+        return MeshGroupTerms(w_ell=cast(w_ell), diag=cast(diag),
+                              boundary_alpha=np.asarray(alpha, dtype=float),
+                              boundary_weight=np.asarray(boundary_weight, dtype=float),
+                              w_ell_transpose=None if w_t is None else cast(w_t))
 
     def _gradient_geometry(self):
         """Group-independent data of the non-orthogonal correction, or None
@@ -791,7 +950,7 @@ class MeshGrid:
             self._lsq = {}
             return None
         # Owner-side fraction t of the normal centroid distance for each slot.
-        own_side = self.face_owner[fpad] == np.arange(n)[None, :]
+        own_side = self._owner_row
         d_self = np.where(own_side, self.dist_owner[fpad], self.dist_neighbor[fpad])
         t = np.where(valid, d_self / np.where(valid, self.dist_owner[fpad]
                                               + self.dist_neighbor[fpad], 1.0), 0.0)
@@ -818,27 +977,30 @@ class MeshGrid:
         1/|dx|) plus, for each boundary face, the Robin law applied to the
         linear reconstruction, alpha (phi_c + g.dx_b) + D g.n = 0 (exact for
         a linear flux satisfying the boundary condition, and enough to pin the
-        gradient of a corner cell with a single neighbour).
+        gradient of a corner cell with a single neighbour); a zero-flux face
+        imposes phi_c + g.dx_b = 0.
         Correction: the explicit part of the outward face flux,
         w (t g_c + (1 - t) g_nbr) . d_tan per slot, with d_tan the component of
         the centroid line tangential to the face and t the owner's fraction of
         the normal distance. The ELLPACK layout keeps both a pure gather.
+        ``w_ell`` must be symmetric (unit or equal-sided face factors).
         """
         if not self.nonorthogonal:
             return None
         L = self._gradient_geometry()
         n, dim = self.n_cells, self.centroid.shape[1]
         bo = self.boundary_owner
-        Db = np.asarray(D, dtype=float)[bo]
+        Db = np.asarray(asnumpy(D), dtype=float).reshape(-1)[bo]
         alpha = np.asarray(boundary_alpha, dtype=float)
         bdx, blen, bnorm = L["bdx"], L["blen"], L["bnorm"]
-        if np.isinf(self.alpha):
-            a_row = bdx / blen[:, None]
-            beta = -1.0 / blen
-        else:
-            s = alpha * blen + Db
-            a_row = (alpha[:, None] * bdx + Db[:, None] * bnorm) / s[:, None]
-            beta = -alpha / s
+        zero_flux = np.isinf(alpha)
+        a = np.where(zero_flux, 0.0, alpha)
+        s = a * blen + Db
+        a_row = (a[:, None] * bdx + Db[:, None] * bnorm) / s[:, None]
+        beta = -a / s
+        if np.any(zero_flux):
+            a_row[zero_flux] = bdx[zero_flux] / blen[zero_flux, None]
+            beta[zero_flux] = -1.0 / blen[zero_flux]
         M = L["M_int"].copy()
         np.add.at(M, bo, np.einsum("bi,bj->bij", a_row, a_row))
         bvec = np.zeros((n, dim))
@@ -879,107 +1041,120 @@ def _mesh_correction_transpose(terms, nbr, y, xp):
 
 
 class MeshGroupOperator:
-    """Within-group diffusion operator on a :class:`MeshGrid`, with the
-    non-orthogonal correction applied implicitly.
+    """Within-group integrated diffusion operator on a :class:`MeshGrid`.
 
     Same constructor as the structured group operators,
     ``(xp, grid, D, removal, bc=, active=, mask_bc=, bcf=)``, so it plugs into
-    :class:`garnet.transient.TransientSolver` and :class:`MeshDiffusionEigenSolver`.
-    ``apply`` is the volume-integrated TPFA operator plus the non-orthogonal
-    correction, ``inv_diag`` the TPFA Jacobi diagonal, and ``rhs_weight`` the
-    cell areas (sources are per unit volume). The correction is linear in the
-    flux, so the operator is exact, but it is not symmetric on a non-orthogonal
-    mesh (``symmetric`` False): use ``linear_solver="gmres"`` there.
-    ``symmetric_part`` is the TPFA operator alone (symmetric positive
-    definite): the monolithic step's energy-group preconditioner runs its
-    inner CG on it while the outer FGMRES applies the full operator.
+    :class:`garnet.transient.TransientSolver`, the mesh eigenvalue solvers and
+    the shared moment drivers. Reactions and the RHS carry the cell volume
+    exactly once (``rhs_weight``). ``bc=None`` uses the grid's boundary
+    classes; ``mask_bc`` is ignored and ``active`` must be None (a mesh has no
+    inactive cells).
+
+    Two-point flux: on orthogonal faces the resistance is ``d_i/D_i + d_j/D_j``;
+    legacy geometry without side distances splits the centroid separation
+    equally, retaining harmonic-centroid TPFA for unit factors. Scalar face
+    factors ``face_df`` (n_faces, 2) enforce continuity of the corrected trace
+    f*phi; the same face current enters the two rows with opposite signs, so
+    unequal sides give a conservative nonsymmetric matrix. At a boundary the
+    corrected trace is f_B*phi_surface; eliminating it gives
+    ``S a D/(D + a d)`` with ``a = alpha * boundary_df * bcf[owner]``.
+    Reflective leakage is zero and the zero-flux limit is S*D/d.
+
+    On a non-orthogonal grid (``grid.nonorthogonal``) the non-orthogonal
+    correction is applied implicitly, so the operator is exact for linear
+    fluxes but not symmetric: use ``linear_solver="gmres"`` there.
+    ``nonorthogonal_correction=False`` builds the plain TPFA operator on any
+    grid. The correction with non-unit face or boundary trace factors is not
+    implemented and is refused (per-cell ``bcf`` is supported).
+    ``symmetric_part`` is the TPFA operator alone (present when it is
+    symmetric): the monolithic transient step's energy-group preconditioner
+    runs its inner CG on it while the outer FGMRES applies the full operator.
     :class:`UnstructuredDiffusionSolver` lags the same correction into the
     source instead; both converge to the same discrete solution.
-
-    ``bc``, ``mask_bc`` are ignored (the boundary is the grid's Robin
-    coefficient) and ``active`` must be None (a mesh has no inactive cells).
+    ``apply_transpose`` is the exact algebraic transpose (unequal factors and
+    the correction included). ``apply`` and ``apply_transpose`` preserve the
+    shape of their argument.
     """
 
     def __init__(self, xp, grid: MeshGrid, D, removal, bc=None, active=None,
-                 mask_bc=None, bcf=None, symmetric=None):
+                 mask_bc=None, bcf=None, symmetric=None, face_df=None,
+                 boundary_df=None, nonorthogonal_correction=None):
         if active is not None:
-            raise ValueError("MeshGroupOperator: a mesh has no inactive cells (active=None)")
+            raise ValueError("mesh active masks are unsupported (a mesh has no inactive cells, "
+                             "active=None); expose boundary faces explicitly")
+        if symmetric is not None and not symmetric:
+            raise ValueError("mesh operators use the integrated symmetric form")
         self.xp = xp
+        self.grid = grid
+        n = grid.n_cells
         dtype = np.asarray(asnumpy(D)).dtype
         D_host = np.asarray(asnumpy(D), dtype=float).reshape(-1)
         r_host = np.asarray(asnumpy(removal), dtype=float).reshape(-1)
-        bcf_host = None if bcf is None else np.asarray(asnumpy(bcf), dtype=float).reshape(-1)
-        t = grid.group_terms(D_host, r_host, bcf_host, dtype)
+        if (D_host.size != n or r_host.size != n or not np.all(np.isfinite(D_host))
+                or np.any(D_host <= 0)):
+            raise ValueError("mesh diffusion must have one finite positive value per cell")
+        factors = None if face_df is None else _mesh_df(face_df, (len(grid.mesh.faces), 2), "face_df")
+        correct = grid.nonorthogonal and (nonorthogonal_correction is None
+                                          or bool(nonorthogonal_correction))
+        if correct and ((factors is not None and np.any(factors != 1)) or
+                        (boundary_df is not None and np.any(np.asarray(asnumpy(boundary_df)) != 1))):
+            raise ValueError("nonorthogonal correction with non-unit discontinuity factors "
+                             "is unsupported; use MeshGrid(..., nonorthogonal_correction=False) "
+                             "for the conservative TPFA approximation")
+        t = grid.group_terms(D_host, r_host, bcf, dtype, bc=bc, face_df=factors,
+                             boundary_df=boundary_df)
+        self.boundary_alpha = t.boundary_alpha
         self.boundary_weight = t.boundary_weight
         self._nbr = xp.asarray(grid.nbr.astype(np.int32))
         self._tpfa = _MeshGroupOperator(xp, self._nbr, xp.asarray(t.w_ell), xp.asarray(t.diag))
-        self.inv_diag = self._tpfa.inv_diag
-        self.rhs_weight = xp.asarray(grid.cell_volume.astype(dtype))
-        noc = grid.correction_terms(D_host, t.boundary_alpha, t.w_ell)
+        self.tpfa_symmetric = t.w_ell_transpose is None
+        self._tpfa.symmetric = self.tpfa_symmetric
+        self._tpfa_transpose = (self._tpfa if self.tpfa_symmetric else _MeshGroupOperator(
+            xp, self._nbr, xp.asarray(t.w_ell_transpose), self._tpfa.diag))
+        noc = grid.correction_terms(D_host, t.boundary_alpha, t.w_ell) if correct else None
         self._noc = (None if noc is None
                      else tuple(xp.asarray(a.astype(dtype)) for a in noc))
-        self.symmetric = self._noc is None
-        self.symmetric_part = self._tpfa
+        self.symmetric = self.tpfa_symmetric and self._noc is None
+        if self.tpfa_symmetric:
+            self.symmetric_part = self._tpfa
         self.shape = tuple(grid.shape)
+        self.diag = self._tpfa.diag.reshape(self.shape)
+        self.inv_diag = self._tpfa.inv_diag.reshape(self.shape)
+        self.rhs_weight = xp.asarray(grid.cell_volume.astype(dtype)).reshape(self.shape)
+
+    def _finish(self, phi, result, out):
+        result = result.reshape(phi.shape)
+        if out is None:
+            return result
+        out[...] = result
+        return out
 
     def apply(self, phi, out=None):
-        result = self._tpfa.apply(phi)
+        flat = phi.reshape(-1)
+        result = self._tpfa.apply(flat)
         if self._noc is not None:
-            result = result + _mesh_correction(self._noc, self._nbr, phi)
-        if out is None:
-            return result
-        out[...] = result
-        return out
+            result = result + _mesh_correction(self._noc, self._nbr, flat)
+        return self._finish(phi, result, out)
 
     def apply_transpose(self, phi, out=None):
-        """A^T phi: the TPFA part is symmetric, the correction transposed
+        """A^T phi: the transposed TPFA slot weights, the correction transposed
         exactly (:func:`_mesh_correction_transpose`). The adjoint eigen solve
         and the monolithic step's adjoint coarse correction use it."""
-        result = self._tpfa.apply(phi)
+        flat = phi.reshape(-1)
+        result = self._tpfa_transpose.apply(flat)
         if self._noc is not None:
-            result = result + _mesh_correction_transpose(self._noc, self._nbr, phi, self.xp)
-        if out is None:
-            return result
-        out[...] = result
-        return out
+            result = result + _mesh_correction_transpose(self._noc, self._nbr, flat, self.xp)
+        return self._finish(phi, result, out)
 
 
-class MeshDiffusionEigenSolver(DiffusionEigenSolver):
-    """Multigroup diffusion k-eigenvalue solver on a :class:`MeshGrid`, in the
-    structured-solver framework: material maps, per-cell blends
-    (``mix_material``, ``mix_weight``: linear cross sections, harmonic D),
-    ``xs_update``, ``bcf`` (G, n_cells) boundary coefficients, and the initial
-    state of :class:`garnet.transient.TransientSolver`. On a non-orthogonal
-    mesh pass ``linear_solver="gmres"``; the adjoint solves with the exact
-    transpose of the operator, correction included.
-    For steady solves :class:`UnstructuredDiffusionSolver` is the faster path
-    (lagged correction, CG); this class exists so the mesh can run transients.
-    """
-
-    def __init__(self, grid, *args, bcf=None, **kwargs):
-        if not isinstance(grid, MeshGrid):
-            raise TypeError("MeshDiffusionEigenSolver needs a MeshGrid")
-        self.bcf = bcf
-        super().__init__(grid, *args, **kwargs)
-        if not self.ops[0].symmetric and self._linsolve is get_linear_solver("cg"):
-            raise ValueError("the mesh is non-orthogonal, so the operator with its "
-                             "correction is not symmetric: use linear_solver='gmres'")
-
-    def _linear_components(self, g, adjoint):
-        op = self.ops[g]
-        if adjoint and not op.symmetric:
-            if not hasattr(self, "_transpose_preconds"):
-                self._transpose_preconds = [neumann_preconditioner(
-                    o.apply_transpose, o.inv_diag, self._precond_degree) for o in self.ops]
-            return op.apply_transpose, self._transpose_preconds[g]
-        return super()._linear_components(g, adjoint)
-
-    def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
-        bcf = self.bcf
-        self.ops = [MeshGroupOperator(self.xp, grid, diffusion[g], removal[g],
-                                      active=self.active,
-                                      bcf=None if bcf is None else bcf[g])
-                    for g in range(self.n_groups)]
+def __getattr__(name):
+    # The mesh diffusion eigenvalue solver shares the mesh moment solvers' setup
+    # in garnet.solver; keep the ``garnet.mesh.MeshDiffusionEigenSolver`` path.
+    if name == "MeshDiffusionEigenSolver":
+        from .solver import MeshDiffusionEigenSolver
+        return MeshDiffusionEigenSolver
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class UnstructuredDiffusionSolver:
@@ -988,15 +1163,18 @@ class UnstructuredDiffusionSolver:
     materials      : list of Material (all same group count, up- or down-scatter).
     cell_material  : (n_cells,) index into `materials` for each cell.
     alpha_boundary : Robin coefficient on every boundary face (0.5 = vacuum,
-                     0 = reflective, or a custom albedo).
+                     0 = reflective, inf = zero flux, or a custom albedo).
     device         : "auto" (GPU if present) | "gpu" | "cpu".
     precond_degree : Neumann-polynomial preconditioner degree for the inner CG
                      (0 = plain Jacobi, the default), as on the structured
                      solvers.
-    linear_solver  : "cg" (default), "gmres", or "bicgstab", as on the
-                     structured solvers.
+    linear_solver  : None (CG for equal factors, BiCGSTAB for unequal factors),
+                     "cg", "gmres", or "bicgstab".
     nonorthogonal_correction : apply the deferred non-orthogonal correction
-                     (default True; only active when the mesh is non-orthogonal).
+                     (default True; only active with normal geometry on a
+                     non-orthogonal mesh). Non-unit discontinuity factors on
+                     such meshes require False: corrected gradients for those
+                     factors are not implemented (``bcf`` is supported).
     bcf            : optional (G, n_cells) boundary coefficients: the Robin
                      coefficient of every boundary face is ``alpha_boundary``
                      times the value of its owner cell, per group (as the
@@ -1004,8 +1182,11 @@ class UnstructuredDiffusionSolver:
                      discontinuity factors of :func:`garnet.sph.sph_bcf_correct`;
                      the face term ``a D A / (d a + D)`` is homogeneous of degree
                      one in (D, a), so a per-group rescaling of SPH factors and
-                     boundary coefficients together is a gauge.
+                     boundary coefficients together is a gauge. ``bcf`` and
+                     ``boundary_df`` multiply.
                      :meth:`boundary_leakage` tallies the leakage per region.
+    face_df        : optional (G,n_interior_faces,2) corrected trace factors.
+    boundary_df    : optional (G,n_boundary_faces) corrected trace factors.
 
     Face flux. For a face with unit normal n and centre x_f between cells i and
     j, let d_i = n.(x_f - x_i), d_j = n.(x_j - x_f) be the normal distances and
@@ -1032,12 +1213,12 @@ class UnstructuredDiffusionSolver:
 
     def __init__(self, mesh: Mesh, materials, cell_material,
                  alpha_boundary=_VACUUM_ALPHA, device="auto",
-                 precond_degree=0, dtype=np.float64, linear_solver="cg",
-                 nonorthogonal_correction=True, bcf=None):
+                 precond_degree=0, dtype=np.float64, linear_solver=None,
+                 nonorthogonal_correction=True, bcf=None, face_df=None,
+                 boundary_df=None):
         self.xp = xp = get_backend(device)
         self.device = device_name(xp)
         self.dtype = dtype
-        self._linsolve = get_linear_solver(linear_solver)
         self.mesh = mesh
         self.mats = list(materials)
         self.cm = cm = np.asarray(cell_material)
@@ -1046,10 +1227,12 @@ class UnstructuredDiffusionSolver:
             raise ValueError(f"alpha_boundary must be >= 0 (inf = zero flux), got {alpha_boundary!r}")
         self.G = G = self.mats[0].n_groups
         n = mesh.n_cells
-
-        cell_measure = np.asarray(mesh.area, dtype=dtype)
-        D = [np.array([self.mats[m].diffusion[g] for m in cm], dtype=dtype) for g in range(G)]
-        removal = [np.array([self.mats[m].removal[g] for m in cm], dtype=dtype) for g in range(G)]
+        self.face_df = _mesh_df(face_df, (G, len(mesh.faces), 2), "face_df")
+        self.boundary_df = _mesh_df(boundary_df, (G, len(mesh.bfaces)), "boundary_df")
+        nonsymmetric = np.any(self.face_df[..., 0] != self.face_df[..., 1])
+        self._linsolve = get_linear_solver(linear_solver or ("bicgstab" if nonsymmetric else "cg"))
+        if nonsymmetric and self._linsolve is pcg:
+            raise ValueError("CG cannot solve a nonsymmetric mesh diffusion DF operator; use bicgstab or gmres")
         if bcf is not None:
             bcf = np.asarray(bcf, dtype=float)
             if bcf.shape != (G, n):
@@ -1057,20 +1240,32 @@ class UnstructuredDiffusionSolver:
             if np.any(bcf < 0) or not np.all(np.isfinite(bcf)):
                 raise ValueError("bcf must be finite and non-negative")
 
-        # Geometry (faces, normal distances, ELLPACK adjacency, the least-squares
+        cell_measure = np.asarray(mesh.area, dtype=dtype)
+        D = [np.array([self.mats[m].diffusion[g] for m in cm], dtype=dtype) for g in range(G)]
+        removal = [np.array([self.mats[m].removal[g] for m in cm], dtype=dtype) for g in range(G)]
+
+        # Geometry (faces, side distances, ELLPACK adjacency, the least-squares
         # gradient data) is shared with the transient operators: MeshGrid.
-        self.grid = grid = MeshGrid(mesh, self.alpha, nonorthogonal_correction)
+        self.grid = grid = MeshGrid(mesh, "zero-flux" if np.isinf(self.alpha) else self.alpha,
+                                    nonorthogonal_correction)
+        if grid.nonorthogonal and (np.any(self.face_df != 1) or np.any(self.boundary_df != 1)):
+            raise ValueError("nonorthogonal correction with non-unit discontinuity factors "
+                             "is unsupported; use nonorthogonal_correction=False for "
+                             "the conservative TPFA approximation")
         self._b_owner = grid.boundary_owner
         self._b_alpha, self._b_weight = [], []
         nbr_dev = xp.asarray(grid.nbr.astype(np.int32))
         self.ops = []
         noc = []
         for g in range(G):
-            t = grid.group_terms(D[g], removal[g], None if bcf is None else bcf[g], dtype)
+            t = grid.group_terms(D[g], removal[g], None if bcf is None else bcf[g], dtype,
+                                 face_df=self.face_df[g] if face_df is not None else None,
+                                 boundary_df=self.boundary_df[g] if boundary_df is not None else None)
             self._b_alpha.append(t.boundary_alpha)
             self._b_weight.append(t.boundary_weight)
-            self.ops.append(_MeshGroupOperator(
-                xp, nbr_dev, xp.asarray(t.w_ell), xp.asarray(t.diag)))
+            op = _MeshGroupOperator(xp, nbr_dev, xp.asarray(t.w_ell), xp.asarray(t.diag))
+            op.symmetric = t.w_ell_transpose is None
+            self.ops.append(op)
             noc.append(grid.correction_terms(D[g], t.boundary_alpha, t.w_ell))
         self.preconds = [neumann_preconditioner(op.apply, op.inv_diag,
                                                  int(precond_degree))

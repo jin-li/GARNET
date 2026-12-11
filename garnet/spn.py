@@ -46,6 +46,8 @@ class CongruentSDPNOperator:
     def __init__(self, xp, grid, D1, sigma_t, removal, order, bc=BC_ZERO_FLUX,
                  active=None, mask_bc=BC_VACUUM, op_cls=None, coeffs=None,
                  theta=None):
+        if getattr(grid, "geometry", None) == "mesh":
+            raise ValueError("mesh symmetrizing congruence lacks integrated reaction/source weighting")
         transform = _congruence_transform(order, coeffs)
         if transform is None:
             raise ValueError(f"order-{order} tables admit no symmetrizing "
@@ -446,7 +448,7 @@ def _congruence_available(order, grid, bc, active, mask_bc, coeffs=None):
     The solvers use this to auto-select the CG path per problem."""
     if _congruence_transform(order, coeffs) is None:
         return False
-    if grid is None or getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
+    if grid is None or getattr(grid, "geometry", None) == "mesh" or getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
         return False
     try:
         faces = [f for axis in normalize_bc(bc) for f in axis]
@@ -582,6 +584,8 @@ class SDPNGroupOperator:
                  boundary_g=None, theta=None, symmetrize=False,
                  hybrid_mask=None, hybrid_mask_bc=BC_REFLECTIVE,
                  hybrid_confine=False, sigma_moments=None):
+        if getattr(grid, "geometry", None) == "mesh" and (active is not None or hybrid_mask is not None or hybrid_confine):
+            raise ValueError("mesh active/hybrid masks are unsupported; classify exposed faces explicitly")
         coeffs = coeffs if coeffs is not None else _SDPN_C
         if order not in coeffs:
             raise ValueError(f"order must be one of {sorted(coeffs)}, got {order!r}")
@@ -664,10 +668,12 @@ class SDPNGroupOperator:
         # same coupled term, so the moment operators see them as reflective too.
         D_list = [D1 if i == 0 else 1.0 / ((4 * (i + 1) - 1) * sig_l(2 * i + 1))
                   for i in range(M)]
-        bc_mom = normalize_bc(bc)
+        mesh_boundary = getattr(grid, "moment_boundary_conditions", None)
+        bc_mom = (normalize_bc(bc) if mesh_boundary is None else
+                  mesh_boundary(bc, strip_vacuum=boundary_g is not None))
         mask_bc_mom = mask_bc
         self.marshak = None
-        if boundary_g is not None:
+        if boundary_g is not None and mesh_boundary is None:
             bc_mom = _strip_vacuum(bc_mom)
             if active is not None and _face_valid(mask_bc) == BC_VACUUM:
                 mask_bc_mom = BC_REFLECTIVE
@@ -704,6 +710,8 @@ class SDPNGroupOperator:
                    active=(active if i == 0 or not confined else hi_active),
                    mask_bc=(mask_bc_mom if i == 0 or not confined else hybrid_mask_bc))
             for i in range(M)]
+        self.symmetric = self.symmetric and all(getattr(m, "symmetric", True)
+                                                for m in self.moments)
         # Excised cells are decoupled from the domain (unit diagonal in every
         # moment operator); zeroing their inter-moment coupling too keeps that
         # block the identity, so a zero source leaves them exactly zero.
@@ -727,9 +735,11 @@ class SDPNGroupOperator:
         self.rhs_weight = w
         diag = xp.stack([m.diag for m in self.moments])   # (M, *grid)
         if boundary_g is not None:
-            self.marshak = _marshak_faces(xp, grid, normalize_bc(bc), D_list,
-                                          boundary_g, active=active,
-                                          mask_bc=mask_bc)
+            boundary_blocks = getattr(grid, "boundary_blocks", None)
+            self.marshak = (_marshak_faces(xp, grid, normalize_bc(bc), D_list, boundary_g,
+                                            active=active, mask_bc=mask_bc)
+                            if boundary_blocks is None else
+                            boundary_blocks(xp, bc, D_list, boundary_g))
             # Fold the coupled boundary's diagonal (i,i) into the Jacobi diagonal.
             for index, K in self.marshak:
                 for i in range(M):
@@ -772,12 +782,17 @@ class SDPNGroupOperator:
     def apply_transpose(self, u):
         """Return the algebraic transpose of the block applied to u.
 
-        The per-moment spatial stencils are symmetric (no ADF/DF on the moment
-        operators; cylindrical ones are volume-weighted), so the block
-        transpose is the same stencil with the cell coupling A_ij -> A_ji and
+        With symmetric per-moment spatial stencils (including volume-weighted
+        cylindrical ones), the block transpose uses the same stencil with the
+        cell coupling A_ij -> A_ji and
         each boundary cell's Marshak matrix K -> K^T. The Jacobi diagonal is
         unchanged, so ``inv_diag`` serves both. Used by the adjoint eigen-solve.
+        Nonsymmetric spatial moment operators (a mesh operator with the
+        non-orthogonal correction) have no implemented block transpose and are
+        rejected explicitly.
         """
+        if any(not getattr(moment, "symmetric", True) for moment in self.moments):
+            raise ValueError("transpose with nonsymmetric spatial moment operators is not supported")
         return self._apply(u, transpose=True)
 
     def _apply(self, u, transpose):
