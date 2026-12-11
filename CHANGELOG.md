@@ -93,5 +93,11 @@ The work plan and its rationale are in
   after a restore: its checkpoint now holds the closure's drift, source
   moments and flux copy. A rollback over discarded steps, or a restore onto
   a fresh stepper, used to refit the drift from the other march's closure
-  (power off by up to 9e-3 on the following steps). The checkpoint format is
-  2; regenerate stored checkpoints.
+  (power off by up to 9e-3 on the following steps).
+- An adaptive-BDF diffusion stepper no longer restarts its history on the
+  wrong step after a rollback: the steps marked for a restart (window
+  starts, events) are part of the checkpoint. A mark left by a discarded
+  iteration made BDF2 and higher raise "insufficient accepted step-width
+  history" when a host sub-cycled an iterated coupling window.
+- Both change the checkpoint content: the format is 2; regenerate stored
+  checkpoints.

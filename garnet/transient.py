@@ -2414,7 +2414,12 @@ class TransientSolver:
                 frequency_refinements=frequency_refinements,
                 frequency_log_defects=frequency_log_defects,
                 ftm_fallback_reasons=ftm_fallback_reasons,
-                precursor_productions=precursor_productions))
+                precursor_productions=precursor_productions,
+                # the steps marked to restart the multistep history
+                # (restart_next, bdf_restart_times): step indices repeat
+                # after a restore, so a mark set by a discarded branch
+                # would fire on another step of the re-march
+                restart_steps=restart_steps))
 
         def restore(snapshot):
             """Return to a captured march state (the snapshot is not consumed).
@@ -2453,6 +2458,8 @@ class TransientSolver:
             startup_cache.clear()
             startup_cache.update(snap.get('startup_cache', {}))
             restarted_events = snap['restarted_events']
+            restart_steps.clear()               # in place: the closures hold the set
+            restart_steps.update(snap['restart_steps'])
             ftm_history = snap['ftm_history']
             ftm_attempt = snap['ftm_attempt']
             next_adaptive_dt = snap['next_adaptive_dt']
