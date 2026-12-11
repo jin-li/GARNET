@@ -1264,6 +1264,8 @@ class TransientSolver:
                                   symmetric_operator=self.symmetric_operator,
                                   xs_update=upd0,
                                   **mix_kwargs)
+            from .mesh import refuse_transient_discontinuity_factors
+            refuse_transient_discontinuity_factors(eig)
             G = eig.n_groups
             delayed_emission = DelayedEmission(kin, G)
             if kin.velocities.shape[-1] != G:

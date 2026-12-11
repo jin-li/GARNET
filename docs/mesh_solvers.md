@@ -17,15 +17,21 @@ every face; a sequence follows `mesh.bfaces` order. A class is one of:
 
 | Class | Diffusion | Mesh SPN/SDPN |
 |---|---|---|
-| `"vacuum"` | Robin, `alpha = 1/2` | Robin per moment, or coupled Marshak with `marshak_vacuum=True` |
+| `"vacuum"` | Robin, `alpha = 1/2` | Coupled Marshak (default), or Robin per moment with `marshak_vacuum=False` |
 | `"reflective"` | No current | No current |
 | `"zero-flux"` | `phi_s = 0` (leakage `S D/d`) | Same, per moment |
-| a number `alpha >= 0` | Robin `J = alpha phi_s` (`inf` means zero flux) | Robin per moment |
+| a number `alpha >= 0` | Robin `J = alpha phi_s` (`inf` means zero flux, in a sequence too) | Robin per moment |
 
 `MeshGrid(mesh, 0.5)` and `MeshGrid(mesh, alpha_boundary=0.5)` keep the earlier
 scalar-Robin form. The solvers' `bc=` (or `boundary_conditions=`) overrides the
 grid's classes. `TransientSolver` passes `bc=None` on a mesh grid, so the grid's
-classes apply there.
+classes apply there (and so does the frozen reference loop,
+`garnet.reference.diffusion_loop`).
+
+A bare `Mesh` given to `MeshDiffusionEigenSolver` gets the non-orthogonal
+correction, as `UnstructuredDiffusionSolver` does; pass
+`MeshGrid(mesh, ..., nonorthogonal_correction=False)` for the plain two-point
+scheme. The mesh SPN/SDPN solvers refuse a skewed bare `Mesh` for that reason.
 
 Side distances `d_i`, `d_j` are the normal distances from the cell centroids to
 the face. They come from the face normals and centres that `assemble_mesh`,
@@ -59,15 +65,19 @@ Lengths are in the mesh units (cm) and `D` in the same units.
   `a = alpha * boundary_df * bcf[owner]`. Reflective faces carry no current
   and zero-flux faces give `S D / d`, whatever the factors.
 - **Symmetry and solvers.** Equal factors on both sides of every face keep the
-  matrix symmetric, and CG is the default. Unequal factors make it
-  nonsymmetric: the default becomes BiCGSTAB, and CG is rejected.
+  matrix symmetric, and CG is the default. Unequal factors, or the
+  non-orthogonal correction, make it nonsymmetric: the default becomes GMRES,
+  and CG is rejected.
   `MeshGroupOperator.apply_transpose` is the exact transpose, so the adjoint
   eigenvalue solve works with unequal factors.
 
 Where the factors are accepted:
 
 - `MeshDiffusionEigenSolver(mesh_or_grid, materials, cell_material, face_df=, boundary_df=, bcf=)`
-  (structured-solver framework: blends, `xs_update`, adjoint, transients).
+  (structured-solver framework: blends, `xs_update`, adjoint). Its transients
+  (`TransientSolver` on a mesh) carry `bcf` through `problem_at` but not
+  `face_df`/`boundary_df`: a transient from an eigen solver with non-unit
+  factors is refused.
 - `UnstructuredDiffusionSolver(mesh, materials, cell_material, ..., face_df=, boundary_df=)`
   (steady solver with the lagged correction).
 - `MeshGroupOperator(xp, grid, D, removal, face_df=(n_faces, 2), boundary_df=(n_bfaces,))`
@@ -79,12 +89,13 @@ Where the factors are accepted:
 common cases. `MeshSPNEigenSolver(..., order=0..3)` gives SP1/SP3/SP5/SP7 and
 `MeshSDPNEigenSolver(..., order=1..3)` gives SDP1/SDP2/SDP3. They use the
 coefficient tables of the structured `SPNEigenSolver`/`SDPNEigenSolver`, with
-`MeshGroupOperator` as the spatial operator of every moment. On a mesh
-`marshak_vacuum` defaults to False: each moment takes its own Robin term on
-`"vacuum"` faces, as on the triangular grids. With `marshak_vacuum=True` the
+`MeshGroupOperator` as the spatial operator of every moment. As on Cartesian
+grids, `marshak_vacuum` defaults to True wherever a face is `"vacuum"`: the
 moments couple on those faces through the Marshak matrices, summed per owner
 cell. The SDPN block is then nonsymmetric (GMRES by default; CG is rejected),
-while SPN keeps a symmetric block.
+while SPN keeps a symmetric block. With `marshak_vacuum=False` each moment
+takes its own Robin term on `"vacuum"` faces, as on the triangular grids. The
+defaults equal the Cartesian solvers' defaults on uniform rectangles.
 
 ## Volume-weighted power iteration
 
@@ -96,14 +107,15 @@ grids keep a cell-mean of 1).
 
 ## Limits
 
-- **Non-orthogonal correction.** It is refused with non-unit `face_df` or
-  `boundary_df`, because corrected gradients for those traces are not
-  implemented (`bcf` is supported). Use
+- **Non-orthogonal correction.** It is refused with unequal `face_df` sides,
+  because corrected gradients for a trace jump are not implemented. Equal
+  factors cancel in the face weight, and `boundary_df` (like `bcf`)
+  multiplies the Robin coefficient, so both work with the correction. Use
   `MeshGrid(..., nonorthogonal_correction=False)` or
   `UnstructuredDiffusionSolver(..., nonorthogonal_correction=False)`: this is
   the conservative TPFA approximation, which is inconsistent on skewed meshes.
-- **Mesh SPN/SDPN.** TPFA only: a `MeshGrid` with an active correction is
-  refused, and a bare `Mesh` gives TPFA. No face or boundary DFs, `bcf` or
+- **Mesh SPN/SDPN.** Two-point flux only: a `MeshGrid` with an active
+  correction, or a skewed bare `Mesh`, is refused. No face or boundary DFs, `bcf` or
   `df`; no adjoint solve; no `active` or hybrid masks; no `spn_precondition`;
   no symmetrizing congruence.
 - **Masks.** A mesh has no inactive cells. Expose boundary faces explicitly

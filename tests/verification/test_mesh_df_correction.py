@@ -40,8 +40,14 @@ def test_skew_nonunit_factors_require_explicit_tpfa_opt_out(factors):
     kwargs = ({"boundary_df": np.full((1, len(mesh.bfaces)), 1.2)}
               if factors == "boundary" else
               {"face_df": np.array([[[1.2, .8 if factors == "unequal_face" else 1.2]]])})
-    with pytest.raises(ValueError, match="nonorthogonal correction.*discontinuity factors"):
-        solver(mesh, **kwargs)
+    if factors == "unequal_face":
+        # a trace jump needs corrected gradients, not implemented: refused
+        with pytest.raises(ValueError, match="nonorthogonal correction.*discontinuity factors"):
+            solver(mesh, **kwargs)
+    else:
+        # equal factors cancel in the face weight and boundary_df multiplies
+        # the Robin coefficient like bcf: both keep the correction (2026-12-11)
+        assert solver(mesh, **kwargs)._noc is not None
     approximate = solver(mesh, nonorthogonal_correction=False, **kwargs)
     assert approximate._noc is None
     # The explicit opt-out still retains the corrected-trace conservative
