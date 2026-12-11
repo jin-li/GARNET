@@ -104,3 +104,6 @@ The work plan and its rationale are in
 - An adaptive-BDF diffusion result reports the feedback iterations of
   rejected steps again (`rejected_feedback_iterations` had stayed empty
   since the adaptive march moved to `garnet.time_march`).
+- A quasi-static S_N transient with time-dependent materials no longer keeps
+  an engine for every fine step until it returns: the shape family holds the
+  four most recently used forward and adjoint engines.
