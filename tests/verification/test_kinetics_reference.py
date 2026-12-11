@@ -28,6 +28,15 @@ from garnet import (Grid, Kinetics, Material, TransientSDP1Solver,
                     TransientSPNSolver)
 from garnet.timescheme import graded_bdf_widths
 
+
+def _typed(**options):
+    """The loose time keywords (time_scheme=, adaptive_bdf=, ...) as the
+    typed time=TimeControl(...) the transport solvers take (their loose ones
+    are deprecated, T7 2026-12-11); the other keywords as given."""
+    from garnet.options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
+    return dict(options, time=TimeControl.from_solve_options(loose)) if loose else options
+
 # Four cells are enough: the solution is flat, and the reflective problem has
 # no spatial discretisation error at all.
 GRID = Grid(shape=(2, 2, 1), size=(10.0, 10.0, 1.0))
@@ -455,8 +464,8 @@ def test_sn_bdf3_runs_to_completion():
     for scheme in ("bdf2", "bdf3", "bdf6"):
         result = TransientSNSolver(
             slab, _step_problem(base, perturbed), kinetics, n_polar=2,
-            n_azi=4, acceleration="dsa").solve(t_end=0.008, dt=0.001,
-                                               time_scheme=scheme)
+            n_azi=4, acceleration="dsa").solve(**_typed(t_end=0.008, dt=0.001,
+                                               time_scheme=scheme))
         assert len(result.power) == 9
         assert np.all(np.isfinite(result.power))
         assert np.all(np.diff(result.power) > 0.0)

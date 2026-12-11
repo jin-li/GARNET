@@ -16,7 +16,7 @@ import pytest
 
 import garnet.options as options
 from garnet.transient import TransientSolver
-from garnet import (FTM, SN, AdaptiveBDF, AdaptiveFTM, Kinetics, Material, Model,
+from garnet import (FTM, SN, AdaptiveBDF, AdaptiveFTM, Kinetics, Material, Model, QuasiStatic,
                     TimeControl)
 
 FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
@@ -88,10 +88,16 @@ def test_only_set_fields_reach_the_solver():
 @pytest.mark.parametrize("kw,error,match", [
     (dict(time=TimeControl(scheme="bdf2"), time_scheme="bdf2"), TypeError, "only"),
     (dict(time={"scheme": "bdf2"}), TypeError, "TimeControl"),
-    (dict(time=TimeControl(scheme="bdf2"), method="sp3"), ValueError, "backward Euler"),
-    (dict(time=TimeControl(adaptive=AdaptiveBDF()), method="sn", transport=SN(n_polar=1, n_azi=1)),
-     ValueError, r"TimeControl\(scheme=\.\.\.\) only"),
-    (dict(time=TimeControl(scheme="bdf2"), quasistatic=True), ValueError, "quasi-static"),
+    (dict(time=TimeControl(scheme="ftm2", adaptive=AdaptiveFTM()), method="sp3"),
+     NotImplementedError, "adaptive FTM"),
+    (dict(time=TimeControl(scheme="ftm2", adaptive=AdaptiveFTM()), method="sn",
+          transport=SN(n_polar=1, n_azi=1)), NotImplementedError, "adaptive FTM"),
+    (dict(time=TimeControl(scheme="crank-nicolson", quasistatic=QuasiStatic())), ValueError,
+     "non-stationary"),
+    (dict(time=TimeControl(adaptive=AdaptiveBDF(), quasistatic=QuasiStatic())), ValueError,
+     "quasi-static marching"),
+    (dict(time=TimeControl(scheme="bdf2", quasistatic=QuasiStatic(method="adiabatic"))),
+     ValueError, "adiabatic"),
 ])
 def test_time_control_refusals(kw, error, match):
     with pytest.raises(error, match=match):

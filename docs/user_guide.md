@@ -12,9 +12,11 @@ builder reference and a validated TWIGL example, see
 [model_api.md](model_api.md). For coupling internals and external thermal-code
 integration, see [coupling.md](coupling.md).
 
-The [transient and r-z guide](transient_api.md) covers event schedules,
-adaptive BDF, progress callbacks, shared transient results, and full cylindrical
-models with physical annular volumes.
+The [transient and r-z guide](transient_api.md) covers the model workflow,
+progress callbacks, shared transient results, and full cylindrical models with
+physical annular volumes. [Time integration](time_integration.md) covers the
+schemes, events, adaptive control, steppers, checkpoints and quasi-static
+marching for every method.
 
 ## Main capabilities
 
@@ -29,7 +31,7 @@ models with physical annular volumes.
 | Neutron kinetics | `transient()` | Multigroup diffusion with delayed-neutron families |
 | SPH hand-off | `with_materials()` | Cartesian, triangular and general-mesh models; full lists or partial name/index mappings |
 | Thermal feedback | `configure_thermal()` | Material conductivity, heat capacity, sinks, Doppler and density feedback |
-| Coupled calculations | `coupled_steady()`, `coupled_transient()` (also `quasistatic=True`) | Cartesian, r-z and triangular diffusion/conduction coupling |
+| Coupled calculations | `coupled_steady()`, `coupled_transient()` (also quasi-static) | Cartesian, r-z and triangular diffusion/conduction coupling |
 | Moving controls | `state_at(t)` | Cached same-shaped reactor states, including rotating drum frames |
 | CPU/GPU portability | `device="auto"` | NumPy CPU fallback or CuPy/CUDA GPU execution |
 
@@ -448,7 +450,7 @@ coupled = core.coupled_transient(
 # Slow control motion / long thermal follow-through: advance amplitude at dt,
 # but correct the full spatial shape every 2 s and the adjoint every 5 shapes.
 qs = core.coupled_transient(
-    t_end=60.0, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
+    t_end=60.0, dt=0.2, dt_thermal=1.0, time=TimeControl(quasistatic=QuasiStatic(shape_dt=2.0)),
     adjoint_every=5, device="gpu", state_at=control_state, profile=True,
     residual_tol=2e-3, fallback_residual=1e-2,
 )
@@ -475,14 +477,15 @@ coupled.counters                 # steps, iterations, rebuilds, transfers
 ```
 
 The same quasi-static method runs without thermal physics as a standalone
-neutron transient: `transient(t_end, dt, materials_at=..., quasistatic=True,
-shape_dt=...)` (no `configure_thermal()` needed; diffusion shapes;
-`shape_method="iqs"` or `"adiabatic"`). See the
-[Model reference](model_api.md#transient-methods-and-mesh-kinetics).
+neutron transient: `transient(t_end, dt, materials_at=...,
+time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))` (no
+`configure_thermal()` needed; diffusion, SP_N/SDP_N or S_N shapes;
+`QuasiStatic(method="iqs")` or `"adiabatic"`). See
+[quasi-static marching](time_integration.md#quasi-static-marching).
 
-`coupled_transient(..., quasistatic=True)` defaults to time-dependent IQS
-treatment (`shape_method="iqs"`; the former `quasistatic_transient()` was
-removed). It carries
+Quasi-static `coupled_transient(...)` defaults to time-dependent IQS
+treatment (`QuasiStatic(method="iqs")`; the former `quasistatic_transient()`
+was removed). It carries
 the accepted fine-step spatial precursor history through each macro shape
 solve, removes the corrector's independent amplitude component, maintains
 the adjoint-weighted neutron-population coordinate, and corrects physical
@@ -496,7 +499,7 @@ replayed with the end-shape correction until its end power settles to
 `iqs_iteration_tol`. `iqs_predictor_tol` rejects and retries the current
 interval with half the width when the corrector's end power disagrees with
 the accepted power, and the width is restored after the event settles. Use
-`shape_method="adiabatic"` to select instantaneous eigen shapes.
+`QuasiStatic(method="adiabatic")` to select instantaneous eigen shapes.
 For production HP-MR drum transients, guarded adaptive IQS is preferred over
 fixed-cadence IQS. The r4, 11-group GH200 calibration uses
 `residual_tol=2e-3`, `fallback_residual=1e-2`,
@@ -607,7 +610,7 @@ cost of 8–17 extra steps. It is **refused for BDF5 and BDF6**
 fixed-step BDF5/6 are second-order methods in practice; for higher order
 use graded BDF3/4, or the adaptive controller below, which grades by its
 error control. See the
-[transient guide](transient_api.md#time-steps-events-and-adaptive-bdf).
+[time integration guide](time_integration.md#schemes).
 BDF3--6 are A(alpha)-stable, not A-stable, so they require a stability and
 time-step convergence comparison for the intended transient. Explicit step
 schedules remain the deterministic production path. An experimental adaptive
@@ -853,7 +856,7 @@ print((q * result.cell_volumes).sum())
 ```
 
 `Model` supports the same `configure_thermal`, `coupled_steady`,
-`coupled_transient` (and its `quasistatic=True` form) calls described above. Neutron
+`coupled_transient` (and its quasi-static form) calls described above. Neutron
 transients accept `materials_at(t)` returning either an ordered list or a
 partial mapping such as `{"fuel": hot_fuel}`; `{}` selects the base materials.
 For moving assignments, `state_at(t)` may return a cached Cartesian `Model`.
@@ -992,7 +995,8 @@ TriReactor
   .configure_thermal(thermal_materials, total_power=..., feedback=...)
   .coupled_steady(...)
   .coupled_transient(t_end, dt, dt_thermal=..., state_at=..., profile=...)
-  .coupled_transient(t_end, dt, quasistatic=True, shape_dt=..., adjoint_every=...)
+  .coupled_transient(t_end, dt, time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)),
+                     adjoint_every=...)
 
 Model(size, cells)
   .fill(...) / .add_box(...) / .set_boundary(...) / .set_kinetics(...)

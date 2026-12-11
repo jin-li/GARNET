@@ -240,6 +240,33 @@ class FTM:
 
 
 @dataclass(frozen=True)
+class QuasiStatic:
+    """Quasi-static marching, a property of the march
+    (``TimeControl(quasistatic=QuasiStatic(...))``): point kinetics on the
+    fine step ``dt``, the flux shape updated every ``shape_dt``.
+
+    shape_dt : the shape interval; ``None`` is the driver's default
+               (``4 * dt`` for ``transient()``, 2.0 s, a thermal time scale,
+               for ``coupled_transient()``).
+    method   : "iqs" (predictor-corrector improved quasi-static: a
+               time-dependent shape march, whose scheme is ``TimeControl``'s,
+               backward Euler or BDF) or "adiabatic" (instantaneous eigen
+               shapes).
+    """
+
+    shape_dt: float | None = None
+    method: str = "iqs"
+
+    def __post_init__(self):
+        if self.method not in ("iqs", "adiabatic"):
+            raise ValueError(f"QuasiStatic.method must be 'iqs' or 'adiabatic', got "
+                             f"{self.method!r}")
+        if self.shape_dt is not None and not (float(self.shape_dt) > 0.0
+                                              and float(self.shape_dt) < float("inf")):
+            raise ValueError("QuasiStatic.shape_dt must be finite and positive")
+
+
+@dataclass(frozen=True)
 class TimeControl:
     """Time integration of ``transient(time=TimeControl(...))``.
 
@@ -252,6 +279,8 @@ class TimeControl:
     adaptive : :class:`AdaptiveBDF` or :class:`AdaptiveFTM` for error-
                controlled steps (``dt`` is then the first step).
     ftm      : :class:`FTM` frequency-transform settings.
+    quasistatic : :class:`QuasiStatic` marches quasi-statically (the scheme
+               and startup then set the IQS shape corrector's march).
     """
 
     scheme: str | None = None
@@ -259,6 +288,7 @@ class TimeControl:
     startup: str | None = None
     adaptive: AdaptiveBDF | AdaptiveFTM | None = None
     ftm: FTM | None = None
+    quasistatic: QuasiStatic | None = None
 
     def __post_init__(self):
         if self.scheme is not None and not isinstance(self.scheme, str):
@@ -268,6 +298,22 @@ class TimeControl:
                             f"{type(self.adaptive).__name__}")
         if self.ftm is not None and not isinstance(self.ftm, FTM):
             raise TypeError(f"TimeControl.ftm must be an FTM, got {type(self.ftm).__name__}")
+        if self.quasistatic is not None and not isinstance(self.quasistatic, QuasiStatic):
+            raise TypeError("TimeControl.quasistatic must be a QuasiStatic, got "
+                            f"{type(self.quasistatic).__name__}")
+
+    @classmethod
+    def from_solve_options(cls, options):
+        """The inverse of :meth:`solve_options`: a TimeControl from the loose
+        solver keywords (those of them present in ``options``)."""
+        adaptive = None
+        if options.get("adaptive_bdf") is not None:
+            adaptive = AdaptiveBDF(**options["adaptive_bdf"])
+        elif options.get("adaptive_ftm") is not None:
+            adaptive = AdaptiveFTM(**options["adaptive_ftm"])
+        return cls(scheme=options.get("time_scheme"), weight=options.get("time_weight"),
+                   startup=options.get("bdf_startup"), adaptive=adaptive,
+                   ftm=None if options.get("ftm_kwargs") is None else FTM(**options["ftm_kwargs"]))
 
     def solve_options(self):
         """The transient solver's keyword arguments for these settings."""

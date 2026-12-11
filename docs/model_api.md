@@ -54,6 +54,8 @@ The result equals the hand-built solver call on the same arrays, eigenvalue
 and flux, to round-off (`tests/verification/test_model_bridges.py`). Problems
 that leave a boundary law to the caller (the HP-MR assembly, Takeda) or need
 inactive cells on a Cartesian grid (Biblis, IAEA) have no `to_model()` yet.
+The model-API examples in [examples/api/](../examples/api/README.md) start
+from these builders and reproduce their V&V records.
 
 ---
 
@@ -191,6 +193,8 @@ on small leaky cores. `sdp1`, `CylindricalModel`, `TriReactor` and hybrid
 blocks keep the per-moment term. The SDPN-family solvers (`sp5`, `sp7`,
 `sdp2`, `sdp3`) apply their own Marshak condition with
 `solver_kwargs={"marshak_vacuum": True}`; masked faces are included.
+[examples/api/c5g7_sp3_sdp3.py](../examples/api/c5g7_sp3_sdp3.py) runs SP3 and
+SDP3 this way on the pin-resolved C5G7 core (vv/validation/carreno2024-sdpn).
 
 ### Running
 
@@ -416,6 +420,9 @@ on 2026-12-08 and raise a `TypeError` naming `time=`. `linsolve_kwargs` goes dir
 such as `xs_update_at`, go in `solver_kwargs`. A misspelt keyword raises
 `TypeError` before any solver is built. Full low-level telemetry remains
 available as `result.raw`.
+[examples/api/anl7416_8a1.py](../examples/api/anl7416_8a1.py) runs an r-z
+transient with `time=TimeControl(scheme="bdf2")`
+(vv/verification/code-to-code/anl7416-8a1).
 
 The report includes a power-vs-time sparkline:
 
@@ -431,7 +438,7 @@ The report includes a power-vs-time sparkline:
 ### Cartesian thermal coupling
 
 `Model` also provides `configure_thermal`, `coupled_steady` and
-`coupled_transient` (with `quasistatic=True`), with the same named thermal/feedback inputs as
+`coupled_transient` (also quasi-static), with the same named thermal/feedback inputs as
 [`TriReactor`](#thermal-coupling). The geometry and diffusion solver are selected
 automatically. The complete runnable
 [Cartesian diffusion workflow](../examples/diffusion_workflow.py) shows power
@@ -557,7 +564,7 @@ raster padding is generated and excluded from reports automatically.
 `steady`, `power_at`, `step_widths`, `precursors_numpy`, and `raw`. Existing
 solver telemetry is forwarded. Final public flux is NumPy; use `raw.flux` for
 the original device array. Timed controls, accepted-step callbacks and adaptive
-BDF options are described in the [transient guide](transient_api.md).
+BDF options are described in the [time integration guide](time_integration.md).
 
 The compiled object exposes `grid`, `materials`, `material_map`, `active`,
 `mix_material`, and `mix_weight` for advanced uses. `TriReactor(...)` can also
@@ -642,7 +649,7 @@ mixed = core.coupled_transient(
     t_end=10, dt=0.05, dt_thermal=0.5, device="gpu",
     precond_degree=1, precond_dtype="float32", profile=True)
 qs = core.coupled_transient(
-    t_end=60, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
+    t_end=60, dt=0.2, dt_thermal=1.0, time=TimeControl(quasistatic=QuasiStatic(shape_dt=2.0)),
     adjoint_every=6, adjoint_residual_tol=5e-3,
     residual_tol=2e-3, fallback_residual=1e-2,
     device="gpu", state_at=control_state, profile=True)
@@ -661,7 +668,7 @@ Mixed preconditioning leaves the model state and convergence test in FP64; the
 result's `mixed_precision_fallbacks` reports any automatic return to the native
 FP64 preconditioner. Keep it opt-in until benchmarked on the target GPU.
 
-`coupled_transient(..., quasistatic=True)` uses those cached frames in a time-dependent IQS solve:
+Quasi-static `coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))` uses those cached frames in a time-dependent IQS solve:
 the adjoint-weighted population amplitude and spatial precursor inventory
 advance at `dt`, while the spatial flux shape is corrected at `shape_dt`.
 Physical `.power` is `.amplitude * .power_shape_factor`; the factor applies the
@@ -678,7 +685,7 @@ retry an interval with half the width when the corrector's end power differs
 from the accepted power by more than 2%; the maximum interval is restored
 geometrically once the manoeuvre settles. See the
 [transient guide](transient_api.md#thermal-coupling) for the counters.
-`shape_method="adiabatic"` selects instantaneous eigen shapes instead.
+`QuasiStatic(method="adiabatic")` selects instantaneous eigen shapes instead.
 
 ### Control drums
 
@@ -900,7 +907,9 @@ Result (40 × 40 cells):
 
 The runnable version is `examples/twigl_benchmark.py`, and
 `tests/benchmarks/test_model_twigl.py` guards these numbers against the published
-references.
+references. The ramp alone, with `time=TimeControl(...)`, is
+[examples/api/twigl_ramp.py](../examples/api/twigl_ramp.py); it reproduces the
+record vv/verification/code-to-code/twigl-langenbuch.
 
 ---
 
@@ -912,8 +921,19 @@ default stays diffusion:
 | `method` | Models | Time stepping | Not available (raises) |
 |---|---|---|---|
 | `"diffusion"` | all, `MeshModel` included | every scheme, adaptive, events | |
-| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp1"`..`"sdp3"` | `Model`, `CylindricalModel` | backward Euler, fixed `dt` | volume mix, `initial_steady`, events, `on_step`, per-material kinetics |
-| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | backward Euler or BDF, fixed `dt` | as for the steady S_N, plus `initial_steady` and events |
+| `"sp1"`, `"sp3"`, `"sp5"`, `"sp7"`, `"sdp1"`, `"sdp2"`, `"sdp3"` | `Model`, `CylindricalModel` | backward Euler, BDF1-6 (graded start), theta/CN; step-width lists; events; adaptive BDF | adaptive FTM, the FTM schemes; volume mix, per-material kinetics |
+| `"sn"` (`transport=SN(...)`) | `TriReactor`, 2-D `Model` | as for SP_N | adaptive FTM, the FTM schemes; as for the steady S_N |
+| `"sn-2d1d"` (`transport=SN2D1D(...)`) | extruded `TriReactor`, 3-D `Model` | as for SP_N | adaptive FTM, the FTM schemes; anisotropic scattering; as for the steady 2D/1D |
+
+`on_step(t, flux, power)` is available for every method (the scalar flux per
+group, in the grid layout), and so is `initial_steady`: for a transport method
+a `steady(method, keep_solver=True)` result of the same discretization, whose
+eigen solver the transient takes over instead of solving its own (SP_N/SDP_N:
+the operators must agree on the given state, the steady SP3 block mapped to
+the transient's moment form and checked against its eigen equation; S_N and
+2D/1D: the same engine, quadrature, cross sections, axial operator). With `TimeControl(quasistatic=QuasiStatic(...))` the flux shape may also
+come from `"sp1"`-`"sp7"`, `"sdp2"`, `"sdp3"` or `"sn"` (neutron-only; with
+`shape_dt == dt` IQS reproduces that method's full transient).
 
 ```python
 result = core.transient(0.5, 0.01, method="sn", transport=SN(n_polar=2, n_azi=8),
@@ -925,15 +945,85 @@ The transient of each method starts from that method's eigenstate (`k0`
 equals `steady(method).k_eff`) and equals its low-level solver run by hand
 (`tests/verification/test_model_transient_methods.py`).
 
-`transient(..., quasistatic=True, shape_dt=...)` runs the neutron transient
-quasi-statically, with no thermal physics: point kinetics on the fine step
-`dt` and the flux shape updated every `shape_dt` (default `4 * dt`; `shape_method="iqs"`,
-the predictor-corrector improved quasi-static method, or `"adiabatic"`).
+Every method -- diffusion, SP_N/SDP_N, S_N and 2D/1D -- marches on one set
+of time schemes (`garnet.timescheme`) and one driver (`garnet.time_march`:
+the schedule, events, graded start and the adaptive BDF controller); each
+method supplies only its step. Diffusion moved onto it on 2026-12-09,
+bit-identical to its former loop, which is kept frozen as
+`garnet.reference.diffusion_loop` and still runs the FTM family (the FTM
+schemes and adaptive FTM). Since 2026-12-11 the last three diffusion cases
+on the loop's own schedule and controller are on the driver too, and the
+loop's controller is retired: `step_alignment_times`, adaptive BDF with
+per-material kinetics, and adaptive BDF with a coupled driver's error-state
+or order hooks (`adaptive_error_state`, `adaptive_order_error_state`,
+`adaptive_order_callback`), bit for bit against the frozen loop. Every
+method's result carries the same per-step record (`time_scheme`,
+`time_orders`, `step_widths`, the adaptive diagnostics), and the transport
+solvers' `solve()` take `time=TimeControl(...)` (their loose keywords are
+deprecated); see [time integration](time_integration.md). On every
+method's adaptive march `on_step` sees
+each accepted step once and never a rejected trial. So:
+`time=TimeControl(scheme=..., weight=..., startup=...)`, `event_times` and a
+list of step widths mean the same for every method. At an event BDF restarts
+at order one, and Crank-Nicolson and theta re-seed their explicit half F^n
+at the event's right side, for every method as for diffusion: SP_N/SDP_N
+from the post-event operator applied to the moment state, S_N (2D/1D
+included) without a streaming apply, per ordinate from the last step's rate
+plus the jump of the local terms (the 2D/1D axial leakage among them). SP1
+equals the diffusion loop's restarted CN to 1.7e-13; S_N and 2D/1D stay
+second order across the event. On the exact
+infinite-medium references SP1/SP3/SDP3 reproduce the diffusion transient's
+errors and observed orders; SP1 equals the diffusion loop to 1e-12
+(`tests/verification/test_transport_time_schemes.py`). SDP1 marches on the
+same SDP_N stepper (its own two-moment block).
+
+`method="sn-2d1d"` is the 2D/1D transient (`garnet.sn2d1d_stepper`): the time
+term in the planar S_N equation, the axial leakage (FD diffusion/SP3 or the
+nodal closures, whose drift is refitted each step) implicit in every group
+solve (FGMRES with 3-D diffusion preconditioning, on the GPU too), triangular
+or Cartesian planes. Against the 3-D prism S_N transient on the same mesh the
+power differs by 3.7e-4 (`tests/verification/test_sn2d1d_transient.py`).
+
+`TimeControl(adaptive=AdaptiveBDF(...))` runs the diffusion transient's
+adaptive BDF controller on the same driver: the predictor-corrector defect of
+the scalar flux and precursors, rejection by restoring the saved step, and
+automatic order selection. With no history (t = 0, a restart) the first step
+is predicted by explicit Euler from the right-limit rates; for S_N these come
+without a streaming apply, since across a material jump only the local terms
+change. SP1 on this driver takes the diffusion loop's steps (same widths to
+1e-9, same rejections and orders). Adaptive FTM and the FTM schemes are
+diffusion only.
+
+`transient(..., time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))`
+runs the neutron transient quasi-statically, with no thermal physics: point
+kinetics on the fine step `dt` and the flux shape updated every `shape_dt`
+(default `4 * dt`; `method="iqs"`, the predictor-corrector improved
+quasi-static method, or `"adiabatic"`). Quasi-static marching is a property of
+the march ([time integration](time_integration.md#quasi-static-marching));
+`quasistatic=True, shape_dt=, shape_method=` are the deprecated spelling.
 With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
 two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
 adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
-shapes are diffusion only. The coupled thermal version stays
-`coupled_transient(..., quasistatic=True)` (`quasistatic_transient()` was removed).
+shapes may also be SP_N/SDP_N (`method="sp3"`, ...; sdp1 excepted) or S_N
+(`method="sn"`): the method's own eigen solves, an adjoint-weighted
+projection consistent with its operator, and an IQS corrector that is that
+method's transient march started from the shape. With `shape_dt == dt` IQS
+then reproduces the method's full transient (SP3 2.7e-9, SDP3 1.2e-8, S_N
+5.7e-11 tri, 4.7e-10 Cartesian). The S_N weight is the scalar adjoint (the
+first-order weight for isotropic perturbations: projection errors fall 3.94x
+per halving of the perturbation); `tests/verification/test_qs_shapes.py`.
+Transport shapes are neutron-only for now.
+
+`TimeControl(scheme="bdf2", quasistatic=...)` (any BDF; `startup` too) sets the IQS
+corrector march and the amplitude/precursor march, both restarted at each
+shape interval. The gain is limited by IQS itself: at 4 dt the error drops
+from 2.5e-3 to 1.7e-3, whereas the full transient at dt drops from 2.0e-3 to
+2.2e-4. Each interval re-solves the shape from a non-stationary start, and
+the corrections are interpolated linearly across it. Theta/CN (they need
+F at the interval start), adaptive control and `QuasiStatic(method="adiabatic")`
+(no corrector march) refuse a scheme. The coupled thermal version is
+`coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))`
+(`quasistatic_transient()` was removed).
 
 `MeshModel` has kinetics too: `set_kinetics(Kinetics(...))`, then
 `transient(t_end, dt, materials_at=...)` with the diffusion time controls,
@@ -983,6 +1073,9 @@ appears only through the volume mix (the polar drum absorber) fills no cell
 and cannot name a region; name the drum body instead. The result equals the
 hand-built engine call bit for bit
 (`tests/verification/test_model_transport_api.py`).
+[examples/api/sn_absorber_block.py](../examples/api/sn_absorber_block.py)
+compares S_N with diffusion and SP3 on a 2-D `Model`
+(vv/verification/analytic/sn-transport).
 
 On an SP_N/SDP_N method, `transport_region` marks the cells that keep the
 angular block, with diffusion elsewhere (the solvers' `hybrid_mask`):
@@ -1045,11 +1138,30 @@ reproduces the reference k only with its boundary factors:
 ## Coupling hosts: steppers, preCICE, MOOSE
 
 `model.stepper(t_end, dt, materials_at=..., method=...)` is `transient()` as
-a checkpointable, step-wise solver (diffusion, SP_N/SDP_N except `sdp1`,
-S_N): `advance(width)`, `save_state()` / `restore_state()`,
-`state_to_bytes()` / `state_from_bytes()` (a restart into a fresh stepper),
-`result()`. With `with_inputs=True`, `materials_at(t, inputs)` sees the
-coupled fields set by `set_input`. `model.precice_participant(participant,
+a checkpointable, step-wise solver for every method (diffusion, SP_N/SDP_N
+with `sdp1`, S_N, `sn-2d1d`): `advance(width)`, `save_state()` /
+`restore_state()`, `state_to_bytes()` / `state_from_bytes()` (a restart into
+a fresh stepper), `result()`. Every stepper takes the schemes of
+`time=TimeControl(...)`, adaptive BDF (`advance(width)` is then a coupling
+window, the controller's steps inside it, the BDF history restarted at each
+window start) and `initial_steady` (checked as for `transient()`). With
+`with_inputs=True`, `materials_at(t, inputs)` sees the coupled fields set by
+`set_input`.
+
+A checkpoint is self-contained (2026-12-10): besides the march state it holds
+what `initialize()` derived and every step uses -- `k0`, the t = 0 eigenvalue
+the fission source is divided by, the coarse adjoint, the adaptive width
+limits -- so it restores onto a fresh stepper of the same problem initialized
+from other inputs (a disk restart whose replacement started at another
+temperature) and continues the saved march exactly. `state_to_bytes()`
+writes a header, the checkpoint format and a problem fingerprint (stepper,
+solver and order, grid, groups, precursor families, time scheme, adaptive
+or not, CPU or GPU); `state_from_bytes()` refuses another format or a
+mismatched fingerprint, naming the field. What the fingerprint cannot see
+stays the caller's: the same materials and kinetics data, the same solver
+options, the same GARNET version. A CPU checkpoint does not restore on the
+GPU or the reverse (refused). The t = 0 steady result in
+`result().steady` is the replacement's own. `model.precice_participant(participant,
 stepper, mesh=..., reads=...)` and `model.moose_app(stepper, ...)` wrap it
 for preCICE and MOOSE on the model's active cells (`model.field_map()`).
 See [coupling.md](coupling.md), section 8.
