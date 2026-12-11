@@ -562,8 +562,10 @@ class ThetaMethod(TimeScheme):
         self.name = "crank-nicolson" if self.w == 0.5 else f"theta({self.w})"
         self._carry = (1.0 - self.w) / self.w
         self._psi = None
+        self._last = None          # (u^{n+1}, Psi^n, dt_n) after a push
+        self._dt = None            # width of the step being taken
 
-    def start(self, u0, increment=None):
+    def start(self, u0, increment=None, width=None):
         """Seed ``Psi^n = u^n + (1 - w) v dt F^n``.
 
         ``increment`` is the explicit-Euler increment ``v dt F^n`` at ``u0``
@@ -571,26 +573,56 @@ class ThetaMethod(TimeScheme):
         has ``F^0 = 0`` (evaluated with ``problem_at(0)``), so it may be
         omitted there. A mid-transient restart must supply it: ``Psi = u``
         alone drops the ``(1 - w) F^n`` half of the trapezoid and makes the
-        restarted step first order.
+        restarted step first order. ``width``: the step width ``increment``
+        was formed with, when the coming step may differ (it is then rescaled
+        by :meth:`prepare_step`).
         """
         if increment is None:
             self._psi = list(u0)
+            self._last = None
         else:
             self._psi = [u + (1.0 - self.w) * d for u, d in zip(u0, increment)]
+            self._last = (None if width is None else
+                          ("increment", list(u0), list(increment), float(width)))
         return list(u0)
 
     def a0(self, step):
         return 1.0 / self.w
 
+    def prepare_step(self, step, dt):
+        """Width of the coming step. The carried explicit half
+        ``(1 - w) v dt F^n`` scales with the width: :meth:`push` (or
+        :meth:`start` with ``width``) built it for the width of the step just
+        taken, so a different width rescales it by the ratio (an equal width
+        keeps the carried field as it is)."""
+        dt = float(dt)
+        last = self._last
+        if last is not None and self._carry != 0.0 and dt != last[3]:
+            kind, u_new, other, dt_old = last
+            ratio = dt / dt_old
+            if kind == "push":        # other = Psi^n: u - Psi^n = w v dt_old F
+                factor = self._carry * ratio
+                self._psi = [u + factor * (u - p) for u, p in zip(u_new, other)]
+            else:                     # other = v dt_old F
+                factor = (1.0 - self.w) * ratio
+                self._psi = [u + factor * d for u, d in zip(u_new, other)]
+        self._last = None
+        self._dt = dt
+
     def carried(self, step):
         return list(self._psi)
 
     def push(self, u_new):
+        psi_old = self._psi
         if self._carry == 0.0:
             self._psi = list(u_new)
         else:
             self._psi = [u + self._carry * (u - p)
                          for u, p in zip(u_new, self._psi)]
+        # kept so that prepare_step can rescale to another width; only when
+        # the width of the step just taken is known (prepare_step was called)
+        self._last = (None if self._dt is None else
+                      ("push", list(u_new), psi_old, self._dt))
 
     # ---- precursors: theta-method form ------------------------------------
     # Applying the same weight to dC/dt = beta S - lambda C gives

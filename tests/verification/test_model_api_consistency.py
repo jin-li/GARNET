@@ -18,6 +18,7 @@ import pytest
 import garnet.model as gm
 from garnet import HexLattice, Kinetics, Material, MeshModel, Model, PWR_TWO_GROUP
 from garnet.mesh import assemble_mesh_3d
+from garnet import QuasiStatic, TimeControl
 
 TOL = dict(tol_k=1e-9, tol_source=1e-8)
 FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
@@ -183,10 +184,11 @@ def test_quasistatic_transient_was_removed():
          "refl": ThermalMaterial(conductivity=0.35, heat_capacity=2.0, name="refl solid")},
         total_power=100.0, thermal_mask_bc=0.01, ambient_temperature=400.0)
     assert not hasattr(reactor, "quasistatic_transient")
-    new = reactor.coupled_transient(0.04, 0.02, quasistatic=True, shape_dt=0.04,
+    new = reactor.coupled_transient(0.04, 0.02,
+                                    time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.04)),
                                     dt_thermal=0.04, device="cpu")
     assert np.all(np.isfinite(new.power))
-    with pytest.raises(TypeError, match="quasistatic=True"):
+    with pytest.raises(TypeError, match="quasi-static marching"):
         reactor.coupled_transient(0.04, 0.02, shape_dt=0.04, device="cpu")
 
 

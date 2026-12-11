@@ -1833,18 +1833,23 @@ class _MeshSolverMixin:
             raise ValueError("pass boundary_conditions or bc, not both")
         specs = boundary_conditions if boundary_conditions is not None else bc
         # A MeshGrid keeps its own non-orthogonal correction setting; a bare
-        # Mesh gives the plain two-point (TPFA) discretization.
+        # Mesh gets the correction, as UnstructuredDiffusionSolver (the plain
+        # two-point scheme is inconsistent on a skewed mesh: -1813 pcm on a
+        # jittered triangulation). The moment solvers then refuse a skewed
+        # bare Mesh below; MeshGrid(..., nonorthogonal_correction=False) is the
+        # explicit opt-in to the plain scheme.
         if isinstance(mesh, MeshGrid):
             grid = (mesh if specs is None else
                     MeshGrid(mesh.mesh, specs, mesh.nonorthogonal_correction))
         elif isinstance(mesh, Mesh):
             grid = MeshGrid(mesh, "vacuum" if specs is None else specs,
-                            nonorthogonal_correction=False)
+                            nonorthogonal_correction=self.mesh_discretization != "corrected")
         else:
             raise TypeError("mesh solver expects a Mesh or MeshGrid")
         if (grid.nonorthogonal and self.mesh_discretization == "tpfa"
                 and not isinstance(self, DiffusionEigenSolver)):
-            raise ValueError("the implicit non-orthogonal correction is diffusion-only; use "
+            raise ValueError("the mesh is non-orthogonal and the implicit non-orthogonal "
+                             "correction is diffusion-only; use "
                              "MeshGrid(..., nonorthogonal_correction=False) or "
                              "mesh_discretization='corrected' for mesh moment solvers")
         if model is not None:
@@ -1934,16 +1939,19 @@ class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
 
     ``face_df`` has shape ``(G,n_interior_faces,2)`` in face i/j order;
     ``boundary_df`` has shape ``(G,n_boundary_faces)``. Both default to ones.
-    Factors are finite and positive. Unequal face factors require a
-    nonsymmetric solver; the default chooses BiCGSTAB, otherwise CG.
+    Factors are finite and positive. Unequal face factors, or the
+    non-orthogonal correction, make the operator nonsymmetric; the default
+    linear solver is then GMRES, otherwise CG.
     ``bcf`` (G, n_cells) multiplies the Robin coefficient of every boundary
     face by its owner cell's value (the boundary factors of
     :func:`garnet.sph.sph_bcf_correct`); it and ``boundary_df`` multiply.
 
-    A bare :class:`~garnet.mesh.Mesh` gives plain TPFA. A
-    :class:`~garnet.mesh.MeshGrid` keeps its non-orthogonal correction setting:
-    on a non-orthogonal mesh the implicit correction makes the operator
-    nonsymmetric, so pass ``linear_solver="gmres"``. The adjoint solves with
+    A bare :class:`~garnet.mesh.Mesh` gets the non-orthogonal correction, as
+    :class:`~garnet.mesh.UnstructuredDiffusionSolver`; a
+    :class:`~garnet.mesh.MeshGrid` keeps its own setting
+    (``nonorthogonal_correction=False`` is the plain two-point scheme). On a
+    non-orthogonal mesh the implicit correction makes the operator
+    nonsymmetric, and the default linear solver is GMRES. The adjoint solves with
     the exact transpose of every nonsymmetric operator. For steady solves
     :class:`~garnet.mesh.UnstructuredDiffusionSolver` is the faster path
     (lagged correction, CG).
@@ -1968,12 +1976,25 @@ class MeshDiffusionEigenSolver(_MeshSolverMixin, DiffusionEigenSolver):
             if np.any(bcf < 0) or not np.all(np.isfinite(bcf)):
                 raise ValueError("bcf must be finite and non-negative")
         self.bcf = bcf
-        nonsymmetric = np.any(self.face_df[..., 0] != self.face_df[..., 1])
+        if not isinstance(mesh, MeshGrid):
+            # a bare Mesh: the corrected grid now (the default solver depends
+            # on whether it is non-orthogonal), with the boundary given
+            specs, bc_given = kwargs.pop("boundary_conditions", None), kwargs.pop("bc", None)
+            if specs is not None and bc_given is not None:
+                raise ValueError("pass boundary_conditions or bc, not both")
+            specs = specs if specs is not None else bc_given
+            mesh = MeshGrid(raw_mesh, "vacuum" if specs is None else specs,
+                            nonorthogonal_correction=kwargs.get("mesh_discretization", "tpfa") != "corrected")
+        nonsymmetric = (bool(np.any(self.face_df[..., 0] != self.face_df[..., 1]))
+                        or mesh.nonorthogonal)
         if linear_solver is None:
-            linear_solver = ("gmres" if kwargs.get("mesh_discretization") == "corrected"
-                             else "bicgstab" if nonsymmetric else "cg")
+            # GMRES for a nonsymmetric operator: BiCGSTAB stalled the
+            # Anderson outer loop on the SDP_N path (SDP3, BIBLIS)
+            linear_solver = ("gmres" if nonsymmetric or kwargs.get("mesh_discretization") == "corrected"
+                             else "cg")
         if nonsymmetric and get_linear_solver(linear_solver) is pcg:
-            raise ValueError("CG cannot solve a nonsymmetric mesh diffusion DF operator; use bicgstab or gmres")
+            raise ValueError("CG cannot solve a nonsymmetric mesh diffusion operator (unequal face "
+                             "factors or the non-orthogonal correction); use gmres or bicgstab")
         super().__init__(mesh, materials, cell_material, linear_solver=linear_solver, **kwargs)
         # TPFA adjoints solve the exact algebraic transpose. The volume weights
         # are cell-diagonal and commute with the cell-local fission and

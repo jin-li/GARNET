@@ -2565,6 +2565,17 @@ class TriSNTransportSolver:
             reg["mom"][g] = self._t_moments(psi)
         return phi.reshape(self.grid.shape), psi, state
 
+    def t_cell_to_psi(self, field):
+        """A cell field broadcast to the transient angular-flux layout: (M, N)
+        cell values for step, (M, K, 3) corner values for SCB (each corner of
+        an active cell takes the cell's value); on the level engine's backend,
+        on the host for LU."""
+        xp = self.xp if self._t_check() == "levels" else np
+        f = xp.asarray(field, dtype=float).reshape(-1)
+        if self.scheme == "scb":
+            return f[xp.asarray(self._scb["ac"])][None, :, None]
+        return f[None, :]
+
     def t_solve_group(self, g, qext, psi_old, tol, phi0, state):
         """DSA-accelerated within-group solve for one backward-Euler step, with
         the per-ordinate time source theta*psi_old held fixed. Mirrors the

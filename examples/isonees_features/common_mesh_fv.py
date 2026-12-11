@@ -12,8 +12,8 @@ from garnet.nodal_mesh import build_rectilinear_mesh_3d
 def solve():
     mesh, topology = build_rectilinear_mesh_3d(
         [0., 20., 50.], [0., 10.], [0., 10.],
-        active_mask=np.ones((1, 1, 2), dtype=bool),
-        tags=np.zeros((1, 1, 2), dtype=int))
+        active_mask=np.ones((2, 1, 1), dtype=bool),      # (nx, ny, nz)
+        tags=np.zeros((2, 1, 1), dtype=int))
     material = Material([1.2], [.03], [.035], [[0.]], [1.])
     solver = MeshDiffusionEigenSolver(mesh, [material], mesh.cell_tag,
                                     boundary_conditions='reflective', device='cpu')

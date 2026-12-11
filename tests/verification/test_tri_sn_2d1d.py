@@ -293,7 +293,10 @@ def test_rejects_unsupported_configurations():
 @pytest.mark.parametrize("order", [0, 2])
 @pytest.mark.parametrize("axial", ["diffusion", "sp3"])
 def test_gpu_levels_engine_matches_cpu(order, axial, disc):
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -445,7 +448,10 @@ def test_wielandt_and_power_cmfd_give_the_same_2d1d_solution():
 def test_gpu_backend_cmfd_and_amg_match_host():
     """GPU: the device assembly equals the host one, and the AMG group solves
     (pyamg hierarchy on the device) give the LU eigenpair."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     pytest.importorskip("pyamg")
     try:
         cp.cuda.runtime.getDeviceCount()

@@ -117,9 +117,11 @@ def test_broken_restore_without_the_controller_state_misses():
     st.set_input("wrong", [1.0])
     for _ in range(2):
         st.advance(WINDOW)
-    held = st._march.capture()["next_adaptive_dt"]
+    # the controller (garnet.time_march.AdaptiveMarch since 2026-12-11, the
+    # loop's own retired) keeps the discarded branch's proposed width
+    held = st._window._march.next_width
     st.restore_state(snap)
-    st._march.restore(dict(snap["march"], next_adaptive_dt=held))
+    st._window._march.next_width = held
     for _ in range(2):
         st.advance(WINDOW)
     plain = _windows(_stepper("bdf2"), 4)

@@ -189,7 +189,10 @@ def test_nodal_thick_layers_match_fd_thin_layers(axial):
 
 
 def test_gpu_matches_cpu():
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -255,7 +258,10 @@ def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape, blocks):
     fluxes not reset between sweeps, flux 4e-1 from the second sweep on (the
     first is exact); x outflow face on the wrong side, currents 2 (flux
     exact)."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:

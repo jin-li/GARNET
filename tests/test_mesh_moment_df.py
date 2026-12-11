@@ -1,11 +1,17 @@
 """Algebra checks for generic common-trace factors, not Serpent qualification."""
 
+from pathlib import Path
+import sys
+
 import numpy as np
 import pytest
 
 from garnet import MeshGrid, MeshGroupOperator, MeshSP3EigenSolver, MeshSDP1EigenSolver
 from garnet.linalg import bicgstab
-from test_mesh_moments import rectangles, boxes, materials
+
+# the mesh helpers live with the mesh moment tests (tests/verification since 2026-12-11)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "verification"))
+from test_mesh_moments import rectangles, boxes, materials   # noqa: E402
 
 
 def pencil(mesh, mats, cm, family, specs, ff, bf):
@@ -169,9 +175,14 @@ def test_independent_face_traces_conservation_rescaling_reversal_and_subfaces(cl
             leakage=spatial.apply(u[moment]).ravel()-reaction*u[moment].ravel()
             np.testing.assert_allclose(leakage,[current,-current],atol=3e-15)
     i,j,S,d=mesh.faces[0]
+    # a bare Mesh gets the non-orthogonal correction since 2026-12-11, which reads the face geometry:
+    # the hand-edited faces carry theirs (two subfaces of the same face; the reversed face's normal)
     split=replace(mesh,faces=[(i,j,.3*S,d),(i,j,.7*S,d)],
-                  face_distances=np.repeat(mesh.face_distances,2,axis=0))
-    reverse=replace(mesh,faces=[(j,i,S,d)],face_distances=mesh.face_distances[:,::-1])
+                  face_distances=np.repeat(mesh.face_distances,2,axis=0),
+                  face_normal=np.repeat(mesh.face_normal,2,axis=0),
+                  face_center=np.repeat(mesh.face_center,2,axis=0))
+    reverse=replace(mesh,faces=[(j,i,S,d)],face_distances=mesh.face_distances[:,::-1],
+                    face_normal=-np.asarray(mesh.face_normal))
     alternatives=[cls(mesh,materials(),[0,1],moment_face_df=19*ff,**kw),
                   cls(split,materials(),[0,1],moment_face_df=np.repeat(ff,2,axis=1),**kw),
                   cls(reverse,materials(),[0,1],moment_face_df=ff[...,::-1],**kw)]
