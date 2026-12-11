@@ -41,14 +41,24 @@ contain doubled quotes.
 | Optional micro-group grid | `MICRO_NG` with `MICRO_E` (both or neither) |
 | Optional ADF | `DF_N_SURF`, `DF_VOLUME`, `DF_SURF_AREA`, `DF_HET_VOL_FLUX`, `DF_HOM_VOL_FLUX`, `DF_HET_SURF_FLUX`, `DF_HOM_SURF_FLUX`, `DF_SURF_DF`, `DF_SURF_IN_CURR`, `DF_SURF_OUT_CURR`, `DF_SURF_NET_CURR` |
 
-Every recognized field is validated when the file is read: statistical
-fields must hold `G`, `G²` or `n_surfaces × G` mean/error pairs, means and
-relative errors must be finite, errors nonnegative and means nonnegative
-(except `INF_RABSXS` and `DF_SURF_NET_CURR`, which may be negative), `INF_TOT`
-and diffusion coefficients must be positive, `MACRO_E` must hold `G+1` finite,
-nonnegative, strictly descending boundaries, `INF_CHIT` must sum to one within
-`1e-5` (unless the region is non-fissile and the spectrum is all zero), and
-`INF_FLX` must have a positive sum. An expression or unsupported indexing in a
+Validation is in two stages. When the file is read, every record's layout is
+checked: the required fields, `MACRO_NG`, `MACRO_E` (`G+1` finite,
+nonnegative, strictly descending boundaries), the surface count, and the
+lengths of the statistical fields (`G`, `G²` or `n_surfaces × G` mean/error
+pairs). A record's values are checked when it is used, and only for the fields
+that use needs. `to_diffusion_material` checks the cross-section fields and
+the selected diffusion coefficient: means and relative errors finite, errors
+nonnegative, means nonnegative except `INF_RABSXS`, `INF_TOT` and the
+diffusion coefficient positive, `INF_CHIT` summing to one within `1e-5`
+(unless the region is non-fissile and the spectrum is all zero), `INF_FLX`
+with a positive sum. `adf_estimate` checks the requested ADF field and the
+volume and face areas; `DF_SURF_NET_CURR` may be negative. So a universe with
+bad values, such as a reflector's negative `CMM_DIFFCOEF`, does not make the
+file or its other universes unreadable; it is refused, with the record and
+field named, when it is converted. When Serpent's out-scattering sums
+`INF_SCATT0` / `INF_SCATTP0` are present, they must equal the row sums of
+`INF_S0` / `INF_SP0`. That confirms the `[from, to]` layout; a file laid out
+the other way is refused rather than silently transposed. An expression or unsupported indexing in a
 recognized field is an error, as are a declared length that differs from the
 data and a duplicate assignment within a record. Other fields are kept in
 `record.fields` when they are literals and ignored otherwise, so a full Serpent
@@ -59,9 +69,12 @@ without change.
 
 `read_serpent_results(path)` returns every record, with zero-based
 `record_index` in file order. `read_serpent_xs(path, universe=None,
-record_index=None)` returns exactly one record; a selection that matches zero
-or several records raises an error listing the available
-`(record_index, universe)` pairs. Each record keeps the source path and its
+record_index=None, burn_step=None)` returns exactly one record; a selection
+that matches zero or several records raises an error listing the available
+`(record_index, universe)` pairs, with the burn step when the file has one. A
+depletion `_res.m` repeats every universe once per step. Each record exposes
+`burn_step`, `burnup` (MWd/kgU) and `burn_days` from `BURN_STEP`, `BURNUP`
+and `BURN_DAYS`, or `None` when the file has no depletion output. Each record keeps the source path and its
 SHA-256, the Serpent version, the universe name, `n_groups`, the raw fields and
 `energy_bounds_mev` (descending, MeV, Serpent's upper `1e37` sentinel included).
 `micro_energy_bounds_mev` and `n_micro_groups` return the printed micro-group
@@ -105,10 +118,12 @@ collision balance (`INF_TOT − INF_ABS − ΣINF_S0`), of the production balanc
 modifying the data. When the production balance closes, `INF_RABSXS` equals
 what `garnet.net_absorption` computes from `INF_TOT` and `INF_SP0`.
 
-`INF_RABSXS` can be negative where the (n,xn) gain exceeds absorption. The
-reader keeps the signed value, but `to_diffusion_material` refuses a negative
-reduced absorption with an explicit error; it neither clamps it nor substitutes
-another field.
+`INF_RABSXS` can be negative where the (n,xn) gain exceeds absorption, as in
+beryllium or heavy water. `to_diffusion_material` keeps the signed value as
+`sigma_a`, which `Material` accepts while the removal (`sigma_a` plus
+out-scattering) stays positive in every group. It neither clamps it nor
+substitutes another field. A record whose removal would not be positive is
+refused, with the record named.
 
 Non-fissile regions (all `INF_NSF` zero) may omit `INF_CHIT` or print it as
 zeros; an absent or zero spectrum becomes the placeholder `[1, 0, …]`, which
@@ -148,17 +163,20 @@ build that array from the Serpent faces with an explicit face map.
   thermal feedback.
 - Higher scattering moments, kinetics parameters and micro-depletion output are
   not interpreted.
-- Negative reduced absorption is preserved in the record but refused by
-  `to_diffusion_material`.
+- One state per record: a depletion file is read step by step (`burn_step=`),
+  with no interpolation between steps; coefficient and branch files (`.coe`)
+  are not read.
 
 ## Verification
 
 `tests/verification/test_serpent_xs.py`, `test_serpent_xs_contract.py` and
 `test_serpent_adf_reader.py` use synthetic records only. They cover the literal
 grammar (comments, escaped strings, `D` exponents, declared lengths, rejected
-expressions that are never executed), record selection, validation of every
-field group, the field mapping, non-fissile and power fields, signed reduced
-absorption, micro-group and ADF fields, and an independent dense eigenvalue
+expressions that are never executed), record selection (by depletion step
+too), layout checks on reading and value checks on use (one bad universe
+leaves the others usable), the scattering orientation against `INF_SCATT0`,
+the field mapping, non-fissile and power fields, signed reduced absorption
+(k∞ against Serpent's production balance), micro-group and ADF fields, and an independent dense eigenvalue
 check of the reflective one-cell solve within `1e-8`. Two optional ADF checks
 read a local Serpent result named by `GARNET_SERPENT_ADF_CORE_PROBE` or
 `GARNET_SERPENT_ADF_INVALID_CORE_PROBE` and skip otherwise.

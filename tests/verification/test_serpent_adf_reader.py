@@ -98,9 +98,15 @@ def test_face_major_group_inner_signed_net_and_native_geometry(tmp_path,nfaces):
     ("DF_HOM_SURF_FLUX",np.ones(23)),
 ])
 def test_invalid_geometry_statistics_and_lengths(tmp_path,key,value):
+    # layout errors are refused on reading, bad values when the ADF data are
+    # used (2026-12-11): either way, with the field named
     raw = fields() | {key:np.asarray(value)}
     with pytest.raises(ValueError,match=key):
-        read_serpent_xs(write(tmp_path,raw))
+        record = read_serpent_xs(write(tmp_path,raw))
+        for field in ("DF_HET_VOL_FLUX","DF_HOM_VOL_FLUX","DF_HET_SURF_FLUX","DF_HOM_SURF_FLUX",
+                      "DF_SURF_DF","DF_SURF_NET_CURR","DF_SURF_IN_CURR","DF_SURF_OUT_CURR"):
+            if field in record.fields:
+                record.adf_estimate(field)
 
 
 def test_missing_surface_count_and_invalid_declared_length(tmp_path):
@@ -158,12 +164,19 @@ def test_optional_native_six_face_core_probe():
 
 
 def test_optional_unqualified_core_probe_preserves_strict_xs_gate():
+    """The file reads (values are checked per record, when used); the
+    unqualified universes are refused on conversion, with the field named."""
     source = os.environ.get("GARNET_SERPENT_ADF_INVALID_CORE_PROBE")
     if not source:
         pytest.skip("set GARNET_SERPENT_ADF_INVALID_CORE_PROBE to an unqualified local result file")
     assert Path(source).is_file()
-    with pytest.raises(ValueError,match="INF_(?:DIFFCOEF|TOT): values must be strictly positive"):
-        read_serpent_results(source)
+    refused = []
+    for record in read_serpent_results(source):
+        try:
+            record.to_diffusion_material()
+        except ValueError as exc:
+            refused.append(str(exc))
+    assert any("values must be strictly positive" in message for message in refused)
 
 
 def test_explicit_trc_preserves_native_values_and_default_cmm(tmp_path):
@@ -183,9 +196,14 @@ def test_missing_trc_rejects_without_cmm_fallback(tmp_path):
 
 @pytest.mark.parametrize('means', [[0,.2],[-1,.2],[float('nan'),.2]])
 def test_invalid_native_trc_rejects(tmp_path,means):
+    """An invalid TRC_DIFFCOEF is refused when selected; the record still
+    reads and converts with the default CMM (2026-12-11: only the selected
+    diffusion coefficient is checked)."""
     raw=fields();raw['TRC_DIFFCOEF']=paired(means)
+    record=read_serpent_xs(write(tmp_path,raw))
     with pytest.raises(ValueError,match='TRC_DIFFCOEF'):
-        read_serpent_xs(write(tmp_path,raw))
+        record.to_diffusion_material(diffusion='trc')
+    assert record.to_diffusion_material().n_groups==record.n_groups
 
 
 def test_parser_optional_micro_group_properties_and_unsupported_expression(tmp_path):
