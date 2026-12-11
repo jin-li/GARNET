@@ -70,6 +70,8 @@ without a checkout, located by `_femffusion.py`: `$FEMFFUSION_DIR`, a sibling
 | `test_adf_slab_reference.py`, `test_dallosso_adf_reference.py` | reference-factor equivalence against analytical heterogeneous one- and two-group slabs |
 | `test_colorset_adf.py` | C5G7 colorset ADF workflow: homogenized isolated assemblies keep k∞; symmetric library factors; node-level reference XS + DF reproduce the fine reference exactly, and inadmissible (negative-trace) nodes are reported |
 | `test_femffusion_io.py` | .xsec/XML readers vs the files' exact contents |
+| `test_serpent_xs.py`, `test_serpent_xs_contract.py` | Serpent `*_res.m` literal parsing (expressions never executed), record selection, field validation, reduced-absorption/production-scattering mapping, non-fissile and power fields; reflective one-cell k and spectrum vs an independent dense eigenproblem |
+| `test_serpent_adf_reader.py` | Serpent four- and six-face ADF tallies: face-major shapes, signed net current, native geometry, invalid lengths and statistics; CMM/TRC diffusion choice; micro-group fields |
 | `test_conduction.py` | conduction vs the exact sinked-slab `cosh` solution (2nd order, Dirichlet and Robin, Cartesian and tri-prism); the discrete energy balance as an exact identity |
 | `test_power_density.py` | power normalizes to the rated watts; independent of the eigenvalue flux's arbitrary scale; kappa- vs nu-weighting; mixing |
 | `test_kappa_consistency.py` | κΣf in the power edit, SPH homogenization and mixed cells; fissile materials with and without κΣf rejected |

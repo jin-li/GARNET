@@ -15,7 +15,7 @@ The core solvers support:
 - Frequency-domain neutron noise and first-order perturbation reactivity.
 - SPH correction, including boundary discontinuity factors (hybrid SPH-DF),
   assembly discontinuity factors (ADF), pin-power reconstruction, and
-  cross-section readers for Griffin and FEMFFUSION data.
+  cross-section readers for Griffin, FEMFFUSION and Serpent 2 data.
 
 ## Built for GPU
 
@@ -74,6 +74,8 @@ about 7 s on a laptop CPU).
 - [Transient and r-z workflows](docs/transient_api.md): timed controls, adaptive BDF, progress callbacks, and reusable results.
 - [Thermal coupling](docs/coupling.md): conduction, feedback, energy balance,
   and preCICE integration.
+- [Serpent 2 group constants](docs/serpent_xs.md): fixed-state `*_res.m`
+  reader, field mapping, diffusion-coefficient choice and native ADF tallies.
 - [Theory report](docs/theory/garnet-theory.pdf): equations, finite-volume
   discretization, eigenvalue and transient algorithms, with recomputed
   verification and validation ([LaTeX source and data](docs/theory/)).
