@@ -2,7 +2,7 @@
 
 **GARNET**️ is a Python-based reactor physics solver for multigroup neutron diffusion and simplified transport (SPN/SDPN). It is a GPU-focused code; the employed methods are meant to simplify GPU implementation and optimise performance. The code is written with CuPy (CUDA Python) for GPU with an automatic numpy fallback for testing on CPU. The main application is homogenized full-core transient analysis.
 
-GARNET was formerly called **NDgpu**; that name may still appear in saved
+GARNET was formerly called NDgpu; that name may still appear in saved
 results and older reports. The Python package is now `garnet`.
 
 The core solvers support:
@@ -83,9 +83,9 @@ about 7 s on a laptop CPU).
 - [Examples](examples/) and a [GPU walkthrough](notebooks/colab_coupled_transient_gpu_latest.ipynb).
 
 ## Verification and validation
-**Start here: [vv/README.md](vv/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
-
 **GARNET** code is AI generated. For that reason, there is greater emphasis on V&V and regression testing. Results of major test cases are examined with human eyes. 
+
+**Start here: [vv/README.md](vv/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
 
 The test suite covers analytic solutions, spatial and
 temporal convergence, conservation, and published reactor benchmarks. The
