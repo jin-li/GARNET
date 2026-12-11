@@ -12,6 +12,9 @@ executes them. Each test compares the GPU result with an independent path:
   iterate, same iteration count, one capture reused by a second solve;
 * GMRES with two-pass classical Gram-Schmidt (CGS2) on the device against
   modified Gram-Schmidt on the host, across restarts;
+* the Arnoldi projection (kernels.basis_project: the dense product on CUDA,
+  a chunked kernel on ROCm) against the host product, and FGMRES with a
+  workspace on the device against the host, across restarts;
 * the transient triangular S_N on the level-scheduled sweep with CUDA graphs
   (tests/verification/test_transient_tri_sn_levels.py) against the CPU LU
   engine (5 steps of a nu*Sigma_f step, 2.8e-13), and its P2 steady state
@@ -155,6 +158,69 @@ def test_gpu_gmres_cgs2_matches_host_mgs(cuda):
     assert abs(device_it - host_it) <= 1
     np.testing.assert_allclose(cp.asnumpy(device), host, rtol=1e-9)
     np.testing.assert_allclose(A @ cp.asnumpy(device), b, rtol=0,
+                               atol=1e-10 * np.linalg.norm(b))
+
+
+@pytest.mark.parametrize("shape", [(1,), (255,), (256,), (257,), (3, 1700)])
+def test_gpu_basis_projection_matches_the_host_product(cuda, shape):
+    """kernels.basis_project (the dense product on CUDA, the chunked kernel on
+    ROCm) and the chunked kernel itself against the host product, for vectors
+    shorter than, equal to and longer than one chunk, and for some and all of
+    the basis vectors.
+
+    Chunked kernel broken on purpose (Radeon 8060S, 2026-12-11; the tolerance
+    is 1e-12 of the largest product): the last, partial chunk dropped misses
+    by 6e+0 at (257,) and by 2e-1 at (3, 1700), and not at all at the other
+    three lengths; the last basis vector skipped misses by 8e-1 to 1e+2;
+    reading the next basis vector by 2e+0 to 1e+2; ``w`` read one entry late
+    by 3e+0 to 9e+1 at every length above one. The correct kernel agrees to
+    9e-15 or better."""
+    cp = cuda
+    assert kernels.PROJECT_CHUNK == 256                   # the lengths above straddle it
+    rng = np.random.default_rng(5)
+    basis = rng.uniform(-1.0, 1.0, (8,) + shape)
+    w = rng.uniform(-1.0, 1.0, shape)
+    basis_d, w_d = cp.asarray(basis), cp.asarray(w)
+    for n in (1, 3, 8):
+        host = basis[:n].reshape(n, -1) @ w.reshape(-1)
+        scale = np.abs(host).max()
+        for project in (kernels.basis_project, kernels._basis_project_chunked):
+            got = cp.asnumpy(project(cp, basis_d, w_d, n))
+            assert got.shape == (n,)
+            np.testing.assert_allclose(got, host, rtol=0, atol=1e-12 * scale)
+
+
+def test_gpu_fgmres_workspace_matches_host(cuda):
+    """FGMRES with a workspace on the device (batched CGS2 projections through
+    kernels.basis_project) against the host (modified Gram-Schmidt), across
+    restarts: same iteration count within one, same solution.
+
+    Projection kernel broken on purpose (2026-12-11; the host needs 14
+    iterations): the last basis vector skipped, 108 iterations; the next
+    basis vector read, 66; ``w`` read one entry late, stopped at the cap of
+    400 with the solution 2e-4 off. Dropping the last partial chunk costs
+    only two iterations (16) and leaves the solution right to 9e-12: the
+    kernel test above is the one that catches it by a margin."""
+    from garnet.linalg import FGMRESWorkspace, fgmres
+    cp = cuda
+    rng = np.random.default_rng(4)
+    shape = (2, 300)
+    n = shape[0] * shape[1]
+    A = rng.random((n, n)) - 0.5
+    A += np.diag(np.abs(A).sum(axis=1) * 0.3 + 1.0)   # non-normal, needs restarts
+    b = rng.random(shape)
+    inv_diag = (1.0 / np.diag(A)).reshape(shape)
+    kw = dict(rtol=1e-11, restart=5, maxiter=400)
+    host, host_it = fgmres(lambda x: (A @ x.reshape(-1)).reshape(shape), b, np.zeros(shape),
+                           inv_diag, np, workspace=FGMRESWorkspace.like(b, restart=5), **kw)
+    A_d, b_d = cp.asarray(A), cp.asarray(b)
+    device, device_it = fgmres(lambda x: (A_d @ x.reshape(-1)).reshape(shape), b_d,
+                               cp.zeros(shape), cp.asarray(inv_diag), cp,
+                               workspace=FGMRESWorkspace.like(b_d, restart=5), **kw)
+    assert 5 < host_it < 400                          # at least one restart, converged
+    assert abs(device_it - host_it) <= 1
+    np.testing.assert_allclose(cp.asnumpy(device), host, rtol=1e-9)
+    np.testing.assert_allclose(A @ cp.asnumpy(device).reshape(-1), b.reshape(-1), rtol=0,
                                atol=1e-10 * np.linalg.norm(b))
 
 
