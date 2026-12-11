@@ -77,3 +77,15 @@ The work plan and its rationale are in
     out-scatter sums.
 - A transient refuses a mesh eigen solver with discontinuity factors, which
   the time steps would not carry.
+- Inputs a transient cannot honour are refused where they are given:
+  - the 2D/1D transient refuses per-material kinetics and a per-family
+    `chi_delayed`, as `TransientSNSolver` does (it failed with a NumPy
+    conversion error);
+  - `transient(on_step=...)` given both directly and in `solver_kwargs` raises
+    on every path (the transport and mesh paths dropped the second one), and
+    a non-callable `on_step` raises before anything is solved;
+  - quasi-static SP_N/SDP_N/S_N shapes refuse `TimeControl(startup="graded")`
+    (it ran with the uniform start-up) and an unknown start-up name.
+- A per-face mesh boundary entry that is not a boundary law is named in a
+  `ValueError` again (`None` raised a NumPy `TypeError`), and a
+  `fractions.Fraction` coefficient is accepted again.

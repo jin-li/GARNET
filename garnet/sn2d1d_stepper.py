@@ -473,6 +473,10 @@ class TransientSN2D1DSolver:
 
     def __init__(self, grid, problem_at, kinetics: Kinetics, *, on_step=None, **solver_kwargs):
         from .grid import Grid
+        from .transient import _require_global_kinetics
+        # the march is SNTransientStepper's: one beta per family, one shared
+        # chi_delayed (as TransientSNSolver)
+        _require_global_kinetics(kinetics, "TransientSN2D1DSolver")
         if solver_kwargs.get("scattering_order", 0):
             raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
         self.grid = grid
