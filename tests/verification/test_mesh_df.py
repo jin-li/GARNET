@@ -15,6 +15,13 @@ def mesh_two():
     return assemble_mesh(coords, [(0, 2, 3, 1), (2, 4, 5, 3)], [0, 0])
 
 
+def without_geometry(mesh):
+    """A hand-built mesh without face normals or centres (no side distances)."""
+    # Fork: the assembler also stores explicit side distances, which are authoritative; drop them too
+    return replace(mesh, face_normal=None, face_center=None,
+                   bface_normal=None, bface_center=None, face_distances=None)
+
+
 def mats():
     return [Material([.8, .3], [.07, .11], [.08, .16],
                      [[0, .03], [.01, 0]], [.85, .15], total=[.6, 1.2]),
@@ -54,7 +61,10 @@ def test_literal_asymmetric_matrix_resistance_and_integrated_conservation():
 def test_refined_subfaces_have_same_total_current():
     mesh = mesh_two()
     i,j,S,d = mesh.faces[0]
+    # Fork: the explicit side distances are per face, so the subfaces repeat them as well
     split = replace(mesh, faces=[(i,j,.3*S,d),(i,j,.7*S,d)],
+                    face_normal=np.repeat(mesh.face_normal, 2, axis=0),
+                    face_center=np.repeat(mesh.face_center, 2, axis=0),
                     face_distances=np.repeat(mesh.face_distances, 2, axis=0))
     np.testing.assert_allclose(matrix(operator(split, [[1.2,.7],[1.2,.7]])),
                                matrix(operator(mesh, [[1.2,.7]])), atol=1e-14)
@@ -64,7 +74,7 @@ def test_refined_subfaces_have_same_total_current():
 def test_unit_df_preserves_legacy_action_and_cg(normal):
     mesh = mesh_two()
     if not normal:
-        mesh = replace(mesh, face_distances=None)
+        mesh = without_geometry(mesh)
     a = operator(mesh, None)
     b = operator(mesh, np.ones((1,2)), np.ones(len(mesh.bfaces)))
     np.testing.assert_array_equal(matrix(a), matrix(b))
@@ -78,7 +88,7 @@ def test_unit_df_preserves_legacy_action_and_cg(normal):
 
 
 def test_missing_normal_distances_uses_equal_split_resistance():
-    mesh = replace(mesh_two(), face_distances=None)
+    mesh = without_geometry(mesh_two())
     op = operator(mesh, [[1.2,.7]])
     d = mesh.faces[0][3]
     w = 2/(1.2*d/2/.8 + .7*d/2/1.7)
@@ -189,3 +199,23 @@ def test_single_cell_scalar_df_and_no_interior_faces():
             loss += S*(D/d)*(1-trace)
         np.testing.assert_allclose(op.apply(np.ones(op.grid.shape)).ravel(),[loss])
         assert op.symmetric
+
+
+def test_unequal_factor_exact_transpose_and_adjoint_eigenvalue():
+    # The transposed slot weights are the dense transpose of the nonsymmetric
+    # DF operator, so the adjoint eigenvalue equals the forward one.
+    factors = np.array([[[1.2,.7]],[[.9,1.1]]])
+    boundary = np.array([[.8,1.1,.7,1.2,1.3,.6],[1.1,.9,1.3,.8,.7,1.2]])
+    solver = MeshDiffusionEigenSolver(mesh_two(),mats(),[0,1],face_df=factors,
+                                    boundary_df=boundary,device="cpu")
+    for op in solver.ops:
+        A = matrix(op)
+        transpose = np.column_stack([op.apply_transpose(v.reshape(op.grid.shape)).ravel()
+                                     for v in np.eye(2)])
+        assert np.abs(A-A.T).max() > .1
+        np.testing.assert_allclose(transpose, A.T, atol=1e-14)
+    tight = dict(tol_k=1e-12,tol_source=1e-11,inner_rtol_floor=1e-13)
+    forward = solver.solve(**tight)
+    adjoint = solver.solve(adjoint=True,**tight)
+    assert forward.converged and adjoint.converged
+    assert adjoint.k_eff == pytest.approx(forward.k_eff, abs=1e-10)

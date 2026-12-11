@@ -428,6 +428,17 @@ def _marshak_applies(grid, bc, active=None, mask_bc=BC_VACUUM, op_cls=None,
     mask, and a vacuum box face or, with an active mask, a vacuum mask
     boundary. The SPN/SDPN solvers apply Marshak by default exactly when this
     holds and fall back to the per-moment Robin term otherwise."""
+    if grid is not None and hasattr(grid, "boundary_blocks"):
+        # An unstructured mesh (garnet.mesh.MeshGrid): per-face classes, and
+        # the coupled Marshak term per vacuum face (MeshGrid.boundary_blocks),
+        # so the default is the Cartesian solvers' (2026-12-11)
+        if hybrid:
+            return False
+        try:
+            specs = grid.classify_boundary(bc)
+        except (ValueError, TypeError):
+            return False
+        return any(s == "vacuum" for s in specs)
     if hybrid or op_cls not in (None, GroupOperator) or grid is None:
         return False
     if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:

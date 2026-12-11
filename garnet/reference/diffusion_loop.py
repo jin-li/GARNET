@@ -588,7 +588,10 @@ class TransientSolver:
         # committed by reading this scalar.
         self.step_source_weight = 0.0
         self.kinetics = kinetics
-        self.bc = bc
+        # A mesh grid classifies its own boundary faces (as the live
+        # transient.py; added with the mesh boundary classes, 2026-12-11):
+        # passing the zero-flux default on would override them.
+        self.bc = None if getattr(grid, "geometry", None) == "mesh" else bc
         self.active = active
         self.mask_bc = mask_bc
         self.mix_material = mix_material
@@ -1262,6 +1265,8 @@ class TransientSolver:
                                   symmetric_operator=self.symmetric_operator,
                                   xs_update=upd0,
                                   **mix_kwargs)
+            from ..mesh import refuse_transient_discontinuity_factors
+            refuse_transient_discontinuity_factors(eig)
             G = eig.n_groups
             delayed_emission = DelayedEmission(kin, G)
             if kin.velocities.shape[-1] != G:

@@ -2,7 +2,7 @@
 
 A reflected two-group PWR quarter core: build it from materials and boxes,
 solve it with diffusion and SP3, edit a material by name, and run a rod
-withdrawal transient. This is [examples/quickstart.py](../examples/quickstart.py);
+withdrawal transient. This is {download}`examples/quickstart.py <../examples/quickstart.py>`;
 it runs in about 7 s on a laptop CPU (`python examples/quickstart.py --device cpu`).
 
 ```python
@@ -81,19 +81,19 @@ print(f"P(0.5 s) = {tr.power_at(0.5):.3f} P0, P(2 s) = {tr.final_power:.3f} P0")
 Abridged output (CPU):
 
 ```text
-  k_eff       : 1.037525
-  status      : converged in 22 outer / 288 inner iterations, 0.02 s
+  k_eff       : 1.037526
+  status      : converged in 20 outer / 1624 inner iterations, 0.05 s
   material           volume   fission
     reflector        42.9%      0.0%
     outer fuel       29.1%     53.9%
     inner fuel       24.9%     43.2%
     rodded fuel       3.1%      2.9%
 power peaking (5 cm cells): 1.376
-diffusion k = 1.037525, SP3 k = 1.038349 (+82.4 pcm), adjoint k = 1.037526
+diffusion k = 1.037526, SP3 k = 1.038348 (+82.2 pcm), adjoint k = 1.037526
 bank worth: 2093 pcm
   time span            : 0 -> 2 s, 100 steps (backward-euler), 4.09 s on cpu (numpy)
     trace     :    ▁▂▂▃▃▄▄▅▆▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇█
-P(0.5 s) = 1.170 P0, P(2 s) = 1.199 P0
+P(0.5 s) = 1.169 P0, P(2 s) = 1.199 P0
 ```
 
 The data are the 2-D IAEA benchmark's two-group constants on a simplified

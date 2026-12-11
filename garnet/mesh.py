@@ -781,6 +781,19 @@ def _mesh_df(value, shape, name):
     return factors
 
 
+def refuse_transient_discontinuity_factors(eig):
+    """The transient step operators carry ``bcf`` (through ``problem_at``) but
+    not a mesh eigen solver's ``face_df``/``boundary_df``: a transient started
+    from such a steady state would step without its factors and jump at the
+    first step. Refused until the factors are carried through like ``bcf``."""
+    for name in ("face_df", "boundary_df"):
+        factors = getattr(eig, name, None)
+        if factors is not None and np.any(np.asarray(asnumpy(factors)) != 1):
+            raise NotImplementedError(
+                f"mesh {name} is steady-only: the transient step operators do not carry "
+                "discontinuity factors yet (bcf, through problem_at, they do)")
+
+
 class MeshGrid:
     """An unstructured :class:`Mesh` as a geometry of the structured-solver
     framework: :class:`garnet.solver.MeshDiffusionEigenSolver`, the mesh
@@ -899,7 +912,9 @@ class MeshGrid:
                 bc = "zero-flux"
             specs = [bc] * len(self.mesh.bfaces)
         else:
-            specs = list(bc)
+            # inf = zero flux, per face as for a scalar
+            specs = ["zero-flux" if (not isinstance(s, str) and np.isinf(s) and s > 0) else s
+                     for s in bc]
             if len(specs) != len(self.mesh.bfaces):
                 raise ValueError("mesh boundary_conditions must have one entry per boundary face")
         result = tuple(_face_valid(s) for s in specs)
@@ -1200,9 +1215,12 @@ class MeshGroupOperator:
         factors = None if face_df is None else _mesh_df(face_df, (len(grid.mesh.faces), 2), "face_df")
         correct = grid.nonorthogonal and (nonorthogonal_correction is None
                                           or bool(nonorthogonal_correction))
-        if correct and ((factors is not None and np.any(factors != 1)) or
-                        (boundary_df is not None and np.any(np.asarray(asnumpy(boundary_df)) != 1))):
-            raise ValueError("nonorthogonal correction with non-unit discontinuity factors "
+        # Under the correction only UNEQUAL interior factors are unsupported
+        # (corrected gradients for a trace jump are not implemented). Equal
+        # factors cancel in the face weight, and boundary_df multiplies the
+        # Robin coefficient exactly as bcf does, which the correction takes.
+        if correct and factors is not None and np.any(factors[:, 0] != factors[:, 1]):
+            raise ValueError("nonorthogonal correction with unequal face discontinuity factors "
                              "is unsupported; use MeshGrid(..., nonorthogonal_correction=False) "
                              "for the conservative TPFA approximation")
         t = grid.group_terms(D_host, r_host, bcf, dtype, bc=bc, face_df=factors,
@@ -1353,8 +1371,8 @@ class UnstructuredDiffusionSolver:
         # gradient data) is shared with the transient operators: MeshGrid.
         self.grid = grid = MeshGrid(mesh, "zero-flux" if np.isinf(self.alpha) else self.alpha,
                                     nonorthogonal_correction)
-        if grid.nonorthogonal and (np.any(self.face_df != 1) or np.any(self.boundary_df != 1)):
-            raise ValueError("nonorthogonal correction with non-unit discontinuity factors "
+        if grid.nonorthogonal and np.any(self.face_df[..., 0] != self.face_df[..., 1]):
+            raise ValueError("nonorthogonal correction with unequal face discontinuity factors "
                              "is unsupported; use nonorthogonal_correction=False for "
                              "the conservative TPFA approximation")
         self._b_owner = grid.boundary_owner

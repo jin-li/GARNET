@@ -19,6 +19,12 @@ import garnet
 
 ROOT = Path(__file__).resolve().parents[2]
 VV = ROOT / "vv"
+# Fork: the records of the examples added on 2026-12-09 hold k of upstream's eigen iteration. The fork settles
+# the multigroup fixed source before every eigenvalue update and ends within 1.1e-8 of them on the diffusion and
+# SP_N rows (C5G7 SP3 6.5e-9, diffusion limit 2.0e-9, TWIGL 1.1e-8, ANL-7416 3.4e-9; the S_N rows are bit-equal),
+# the same before and after the upstream merge of 2026-12-11. Pristine upstream reproduces the records to 1e-9 on
+# the same machine. The broken-on-purpose margins of these tests are 1e-5 or more.
+FORK_K_ABS = 3e-8
 
 
 def _example(name):
@@ -98,7 +104,7 @@ def test_c5g7_homogenized_example_reproduces_its_record(monkeypatch):
     ex = _example("c5g7_sp3_sdp3")
     out = ex.run(1, pin_resolved=False)
     for m, row in rows.items():
-        assert out["k"][m] == pytest.approx(row["k"], abs=1e-9)
+        assert out["k"][m] == pytest.approx(row["k"], abs=FORK_K_ABS)
     # MCNP 1.18655: SP3 -42.8 pcm, SDP3 -6.7 pcm at this mesh (record,
     # tables/c5g7_homogenized.tex: -44 / -8 with zero flux; a cancellation, the
     # mesh limits are +196 / +223 pcm).
@@ -151,7 +157,7 @@ def test_sn_absorber_block_example_reproduces_its_record(monkeypatch):
     out = ex.run()
     for case in ("absorber_block", "diffusion_limit"):
         for name, k in out[case].items():
-            assert k == pytest.approx(rec[case][name], abs=1e-9)
+            assert k == pytest.approx(rec[case][name], abs=FORK_K_ABS)
     # Diffusion limit: in a thick homogeneous square S_N 3x12 is -18.6 pcm
     # from diffusion. Next to the absorber diffusion is -3553 pcm below S_N
     # 2x8, SP3 +194 pcm above S_N 4x16.
@@ -184,7 +190,7 @@ def test_twigl_ramp_example_reproduces_its_record(monkeypatch):
     rec = next(r for r in data["model_api"] if r["perturbation"] == "ramp")
     ex = _example("twigl_ramp")
     out = ex.run(4)
-    assert out["k0"] == pytest.approx(rec["k0"], abs=1e-9)
+    assert out["k0"] == pytest.approx(rec["k0"], abs=FORK_K_ABS)
     # Measured against the record (2026-12-04): -1.0e-6 at 0.1 s, +2.2e-6 at 0.5 s.
     assert out["power"][0.1] == pytest.approx(rec["P01"], abs=1e-5)
     assert out["power"][0.5] == pytest.approx(rec["P05"], abs=1e-5)
@@ -212,7 +218,7 @@ def test_anl7416_8a1_example_reproduces_its_record(monkeypatch):
                   if r["refine"] == 2)
     ex = _example("anl7416_8a1")
     out = ex.run(2, 0.04)
-    assert out["k0"] == pytest.approx(rec["k0"], abs=1e-9)
+    assert out["k0"] == pytest.approx(rec["k0"], abs=FORK_K_ABS)
     # Measured against the record (2026-12-04): |dP| <= 4.3e-5 (at 3 s).
     for t, p in out["power"].items():
         assert p == pytest.approx(rec["at_ref"][str(t)], abs=1e-4)

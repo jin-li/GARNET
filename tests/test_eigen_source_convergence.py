@@ -18,13 +18,13 @@ def masked_mesh():
     x = [-110., -65., -20., 20., 65., 110.]
     y = [-90., -45., -10., 15., 55., 100.]
     z = [0., 20., 20.5613, 80., 160., 220.5613, 240.]
-    mask = np.ones((6, 5, 5), dtype=bool)
-    mask[:, 0, 0] = mask[:, 0, -1] = mask[:, -1, 0] = mask[:, -1, -1] = False
+    mask = np.ones((5, 5, 6), dtype=bool)                  # (nx, ny, nz): the four x-y corner columns are cut
+    mask[0, 0, :] = mask[-1, 0, :] = mask[0, -1, :] = mask[-1, -1, :] = False
     return build_rectilinear_mesh_3d(x, y, z, active_mask=mask, tags=np.zeros(mask.shape, dtype=int))[0]
 
 
 def small_masked_mesh():
-    mask = np.ones((2, 2, 3), dtype=bool)
+    mask = np.ones((3, 2, 2), dtype=bool)                  # (nx, ny, nz)
     mask[0, 1, 0] = False
     return build_rectilinear_mesh_3d([0, 3, 8, 12], [0, 2, 7], [0, 1, 4],
                                    active_mask=mask, tags=np.zeros(mask.shape, dtype=int))[0]
@@ -107,7 +107,7 @@ def observed_positive(result):
 
 def test_plain_iteration_small_mesh_reaches_same_dense_reference():
     mesh, _ = build_rectilinear_mesh_3d([0, 2, 5], [0, 3], [0, 4],
-        active_mask=np.ones((1, 1, 2), dtype=bool), tags=np.zeros((1, 1, 2), dtype=int))
+        active_mask=np.ones((2, 1, 1), dtype=bool), tags=np.zeros((2, 1, 1), dtype=int))
     mat = material()
     loss, fission = dense_pencil(mesh, mat)
     k = np.linalg.eigvals(np.linalg.solve(loss, fission)).real.max()

@@ -1,107 +1,226 @@
-# Fixed-state Serpent cross sections
+# Serpent 2 fixed-state group constants
 
-GARNET reads Serpent `*_res.m` group constants as literal data, without
-executing MATLAB or requiring an additional parser package. The initial
-interface supports a fixed-state, homogenized infinite-spectrum diffusion
-eigenvalue problem. It has been validated with the supplied Serpent 2.2.0
-assembly datasets containing 2, 4, 7, 14 and 23 groups.
-The [2-D assembly example](https://github.com/jin-li/GARNET/blob/main/examples/serpent-xs/fa-2d/README.md) also
-reconstructs 289 regional four-group materials with exact nonuniform cell
-dimensions and compares CPU/AMD diffusion results against Serpent.
+`garnet.serpent_xs` reads the group constants that Serpent 2 writes to
+`*_res.m` and turns one homogenized universe into a diffusion `Material`.
+The file is parsed as literal data: no MATLAB/Octave code is executed and no
+additional package is needed. The reader covers a single fixed state (no
+branch interpolation, depletion history or B1 correction) and also exposes
+the native assembly discontinuity factor (ADF) tallies of each record.
 
 ```python
 from garnet import DiffusionEigenSolver, Grid
-from garnet.serpent_xs import read_serpent_results, read_serpent_xs
+from garnet import read_serpent_results, read_serpent_xs
 
 record = read_serpent_xs("assembly_res.m", universe="0")
 material = record.to_diffusion_material(diffusion="cmm")
-solver = DiffusionEigenSolver(
-    Grid((1, 1, 1), (1., 1., 1.)), material,
-    bc="reflective", device="cpu",
-)
-result = solver.solve(tol_k=1e-11, tol_source=1e-10, max_outer=2000)
-spectrum = result.flux_numpy.reshape(-1)
-spectrum /= spectrum.sum()
+result = DiffusionEigenSolver(Grid((1, 1, 1), (1.0, 1.0, 1.0)), material,
+                              bc="reflective", device="cpu").solve(
+    tol_k=1e-11, tol_source=1e-10, max_outer=2000)
 ```
 
-The reflective one-cell model has zero leakage. Its arbitrary cell dimensions
-and diffusion coefficients do not affect the eigenpair. Here “point reactor”
-means this spatially uniform multigroup balance; it does not introduce a
-point-kinetics solver or delayed-neutron dynamics. Comparing it to a Serpent
-assembly requires a compatible zero-leakage reference. A finite assembly
-with vacuum boundaries would require a spatial model and leakage treatment.
+A reflective single cell is a zero-leakage, spatially uniform multigroup
+balance: its eigenvalue is k∞ of the imported constants, independent of the
+cell size and of the diffusion coefficients. Comparing it with Serpent needs a
+zero-leakage reference (`TOT_LEAKRATE` = 0, no B1 correction).
 
-## Records, conventions and validation
+## Supported output
 
-`read_serpent_results(path)` returns all records. `read_serpent_xs(path,
-universe=None, record_index=None)` selects exactly one; ambiguous selections
-raise an error listing the available `(record_index, universe)` pairs. When both
-selectors are supplied, both must match the same record. The opt-in
-`read_serpent_moment_xs` uses this same selection contract. Record indices are zero-based. Each record retains its source
-path, SHA256, universe, Serpent version, group count, raw literal fields and
-descending energy boundaries in MeV. The supplied upper `1e37` sentinel and
-lower zero boundary are preserved. Different group structures need not be
-nested; the reader does not rebin them.
+Serpent 2 `*_res.m` files with group-constant generation (`set gcu`) and,
+optionally, ADF output (`set adf`). Each `if (exist('idx', 'var')) ... end;`
+counter block starts one record (one universe). Assignments of the form
+`NAME (idx, [1: n]) = [ ... ];` or `NAME (idx, 1) = ...;` are read; numbers may
+use `E` or `D` exponents, `Inf`/`NaN`, commas and `%` comments, and strings may
+contain doubled quotes.
 
-`record.estimate(name)` returns separate `mean`, `relative_error` and
-`absolute_error` arrays for recognized statistical fields. Relative errors
-are Serpent's relative standard errors, not percentages. Original interleaved
-values remain in `record.fields`. No covariance or combined uncertainty is
-inferred. The parser checks required fields, declared vector lengths,
-dimensions, finite values, nonnegative means/errors, positive diffusion
-coefficients and descending boundaries. Unsupported expressions in required
-or recognized physics fields fail; unrelated expressions are ignored.
+| Group | Fields |
+| --- | --- |
+| Required | `VERSION`, `GC_UNIVERSE_NAME`, `MACRO_NG`, `MACRO_E`, `INF_TOT`, `INF_ABS`, `INF_RABSXS`, `INF_NSF`, `INF_FLX`, `INF_S0`, `INF_SP0` |
+| Required if fissile | `INF_CHIT` |
+| Optional XS | `CMM_DIFFCOEF`, `INF_DIFFCOEF`, `TRC_DIFFCOEF`, `INF_FISS` with `INF_KAPPA` (both or neither) |
+| Optional references | `IMP_KEFF`, `ANA_KEFF`, `INF_KINF`, `TOT_LEAKRATE` |
+| Optional micro-group grid | `MICRO_NG` with `MICRO_E` (both or neither) |
+| Optional ADF | `DF_N_SURF`, `DF_VOLUME`, `DF_SURF_AREA`, `DF_HET_VOL_FLUX`, `DF_HOM_VOL_FLUX`, `DF_HET_SURF_FLUX`, `DF_HOM_SURF_FLUX`, `DF_SURF_DF`, `DF_SURF_IN_CURR`, `DF_SURF_OUT_CURR`, `DF_SURF_NET_CURR` |
 
-The diffusion adapter uses these conventions:
+Validation is in two stages. When the file is read, every record's layout is
+checked: the required fields, `MACRO_NG`, `MACRO_E` (`G+1` finite,
+nonnegative, strictly descending boundaries), the surface count, and the
+lengths of the statistical fields (`G`, `G²` or `n_surfaces × G` mean/error
+pairs). A record's values are checked when it is used, and only for the fields
+that use needs. `to_diffusion_material` checks the cross-section fields and
+the selected diffusion coefficient: means and relative errors finite, errors
+nonnegative, means nonnegative except `INF_RABSXS`, `INF_TOT` and the
+diffusion coefficient positive, `INF_CHIT` summing to one within `1e-5`
+(unless the region is non-fissile and the spectrum is all zero), `INF_FLX`
+with a positive sum. `adf_estimate` checks the requested ADF field and the
+volume and face areas; `DF_SURF_NET_CURR` may be negative. So a universe with
+bad values, such as a reflector's negative `CMM_DIFFCOEF`, does not make the
+file or its other universes unreadable; it is refused, with the record and
+field named, when it is converted. When Serpent's out-scattering sums
+`INF_SCATT0` / `INF_SCATTP0` are present, they must equal the row sums of
+`INF_S0` / `INF_SP0`. That confirms the `[from, to]` layout; a file laid out
+the other way is refused rather than silently transposed. An expression or unsupported indexing in a
+recognized field is an error, as are a declared length that differs from the
+data and a duplicate assignment within a record. Other fields are kept in
+`record.fields` when they read cleanly. An unrecognized field with an
+expression, a duplicate assignment or a length mismatch is ignored, not an
+error. A full Serpent output, including the higher scattering moments
+`INF_S1`… and `INF_SP1`…, therefore reads without change.
 
-| GARNET material quantity | Serpent field | Convention |
+## Records and statistics
+
+`read_serpent_results(path)` returns every record, with zero-based
+`record_index` in file order. `read_serpent_xs(path, universe=None,
+record_index=None, burn_step=None)` returns exactly one record; a selection
+that matches zero or several records raises an error listing the available
+`(record_index, universe)` pairs, with the burn step when the file has one. A
+depletion `_res.m` repeats every universe once per step. Each record exposes
+`burn_step`, `burnup` (MWd/kgU) and `burn_days` from `BURN_STEP`, `BURNUP`
+and `BURN_DAYS`, or `None` when the file has no depletion output. Each record keeps the source path and its
+SHA-256, the Serpent version, the universe name, `n_groups`, the raw fields and
+`energy_bounds_mev` (descending, MeV, Serpent's upper `1e37` sentinel included).
+`micro_energy_bounds_mev` and `n_micro_groups` return the printed micro-group
+grid, or `None` when it is absent. Group structures are never rebinned.
+
+`record.estimate(name)` splits a statistical field into `mean`,
+`relative_error` and `absolute_error = |mean| × relative_error`. Serpent prints
+relative standard errors (not percentages); a printed zero error does not mean
+an exact value. No covariance or propagated uncertainty is inferred, and
+returned arrays are copies. Only the recognized fields decode this way. The
+rest of Serpent's output stays in `record.fields` as printed, as interleaved
+mean and relative-error pairs (`raw[::2]`, `raw[1::2]`). That includes the
+kinetics data (`INF_INVV`, `INF_CHID`, beta and lambda), the higher scattering
+moments and the pin powers.
+
+## Mapping to `Material`
+
+`to_diffusion_material(diffusion="cmm")` uses the production balance:
+
+| `Material` field | Serpent field | Note |
 | --- | --- | --- |
-| `sigma_a` | `INF_RABSXS` | Reduced absorption, including neutron multiplication corrections |
-| `sigma_s` | `INF_SP0` | Scattering production, reshaped as source group × destination group |
-| `nu_sigma_f` | `INF_NSF` | Total fission neutron production |
-| `chi` | `INF_CHIT` | Total fission spectrum |
-| `sigma_t` | `INF_TOT` | Total collision cross section |
-| `diffusion` | `CMM_DIFFCOEF` | Default CMM diffusion coefficient |
-| `kappa_fission` | `INF_KAPPA × INF_FISS` | Optional fission-energy cross section in MeV/cm |
+| `diffusion` | `CMM_DIFFCOEF` (default), `INF_DIFFCOEF` or `TRC_DIFFCOEF` | cm; see below |
+| `sigma_a` | `INF_RABSXS` | reduced absorption: absorption minus (n,xn) multiplication, cm⁻¹ |
+| `sigma_s` | `INF_SP0` | scattering production matrix, row = source group, column = destination group, cm⁻¹ |
+| `nu_sigma_f` | `INF_NSF` | cm⁻¹ |
+| `chi` | `INF_CHIT` | total fission spectrum, renormalized to sum to one |
+| `total` | `INF_TOT` | cm⁻¹ |
+| `kappa_fission` | `INF_FISS × INF_KAPPA` | MeV/cm, only when both fields are present |
 
-Macroscopic cross sections use cm⁻¹ and diffusion coefficients use cm.
-`diffusion="inf"` explicitly selects `INF_DIFFCOEF`; missing requested
-coefficients raise an error. Chi is normalized only after its sum passes a
-`1e-5` tolerance, without modifying the record.
-Non-fissile regions may have absent or zero chi; their material receives a
-benign first-group spectrum with zero fission source. `INF_FISS` and
-`INF_KAPPA` must both be present or both absent. Their product supports
-normalized power shapes; its uncertainty is not propagated without covariance.
+The diffusion coefficient is chosen explicitly and never falls back to
+another field: `"cmm"` (default; cumulative migration method coefficient,
+suited to whole-assembly infinite-lattice constants), `"inf"` (Serpent's
+infinite-spectrum out-scattering approximation) or `"trc"` (Serpent's
+transport-corrected coefficient, printed when the Serpent input supplies
+transport-correction data). A missing requested field is an error. A
+coefficient suited to a whole lattice is not automatically suited to a pin or
+reflector subregion.
 
-The CMM default is appropriate for the whole-assembly infinite-lattice use
-case. It must not be assumed valid for pin subregions. The 2-D example
-explicitly selects `diffusion="inf"` as an approximation study and records
-that limitation; it does not silently replace missing regional coefficients.
+Reduced absorption with production scattering keeps the (n,xn) neutron gain.
+Physical absorption (`INF_ABS`) and collision scattering (`INF_S0`) stay
+available in the record, but using them instead drops that gain and lowers
+k∞. `sigma_a` is therefore not a physical absorption tally. `record.balance_diagnostics()` reports the per-group residuals of the
+collision balance (`INF_TOT − INF_ABS − ΣINF_S0`), of the production balance
+(`INF_TOT − INF_RABSXS − ΣINF_SP0`) and of the multiplication term, without
+modifying the data. When the production balance closes, `INF_RABSXS` equals
+what `garnet.net_absorption` computes from `INF_TOT` and `INF_SP0`.
 
-Physical absorption (`INF_ABS`) and collision scattering (`INF_S0`) remain
-available separately. Replacing reduced absorption and production scattering
-with them loses the `(n,xn)` neutron contribution: in these datasets that
-changes k by about 175–182 × 10⁻⁵. Consequently, the adapted `sigma_a` must
-not be interpreted as a physical absorption tally. `balance_diagnostics()`
-reports collision and production closure discrepancies from printed constants;
-it does not alter or fit the data.
+`INF_RABSXS` can be negative where the (n,xn) gain exceeds absorption, as in
+beryllium or heavy water. `to_diffusion_material` keeps the signed value as
+`sigma_a`, which `Material` accepts while the removal (`sigma_a` plus
+out-scattering) stays positive in every group. It neither clamps it nor
+substitutes another field. A record whose removal would not be positive is
+refused, with the record named.
 
-Reduced absorption can be negative when extra neutron production in `(n,xn)`
-reactions exceeds physical absorption. The reader preserves finite signed
-`INF_RABSXS` means and still requires finite, nonnegative reported relative
-errors. Physical absorption, total cross sections and diffusion coefficients
-retain their separate sign checks. The scalar diffusion adapter cannot represent
-negative reduced absorption in `Material.sigma_a` and reports this limitation
-explicitly. The native moment adapter instead constructs losses from total minus
-production scattering, retaining reduced absorption for provenance and balance
-diagnostics. Neither adapter clamps these values or treats a reported zero error
-as proof of adequate Monte Carlo precision.
+Non-fissile regions (all `INF_NSF` zero) may omit `INF_CHIT` or print it as
+zeros; an absent or zero spectrum becomes the placeholder `[1, 0, …]`, which
+carries no fission source. `kappa_fission` supports normalized power shapes
+(it is zero where `INF_FISS` is zero); its uncertainty is not propagated. It is
+in MeV/cm by default. `to_diffusion_material(energy_unit="J")` gives J/cm, the
+unit `garnet.femffusion` uses. Use one unit for every material of a model;
+otherwise the power shape tilts.
 
-See the [Serpent group-constant documentation](https://serpent.vtt.fi/docs/user_guide/gc_generation.html)
-and [standard-output documentation](https://serpent.vtt.fi/docs/user_guide/standard_output.html)
-for definitions and generation options.
+**Diffusion only.** The `Material` carries `total=INF_TOT` (the true total)
+with P0 scattering only and no transport correction, and its name says
+"diffusion only". Given to an SP_N or S_N solver, it would run uncorrected
+isotropic transport.
 
-## Explicit native energy aggregation
+## ADF tallies
+
+`record.adf_estimate(name)` returns the native ADF estimates without rescaling
+or reordering. Surface fields have shape `(n_surfaces, G)` (face-major, group
+innermost, as printed); volume fields have shape `(G,)`. `n_surfaces` comes
+from `DF_N_SURF`; four- and six-face records are tested. Six faces are
+ambiguous: they can be a hexagonal prism's six sides or a cuboid's x−, x+, y−,
+y+, z−, z+, and Serpent prints no surface type. `record.adf_surface` and
+`record.adf_symmetry` keep the surface name (`DF_SURFACE`) and the symmetry
+option (`DF_SYM`) Serpent prints; the face map is yours.
+
+- Faces stay in the order in which Serpent prints them for the ADF surface
+  type. The reader assigns no compass or axis labels: map faces to the
+  receiving model's sides explicitly, using the Serpent ADF documentation for
+  the surface type.
+- `DF_HET_SURF_FLUX` and `DF_HOM_SURF_FLUX` are surface-averaged fluxes.
+  `DF_SURF_IN_CURR`, `DF_SURF_OUT_CURR` and `DF_SURF_NET_CURR` are
+  surface-integrated currents; divide by `DF_SURF_AREA` for a current density.
+  The net current is inward minus outward (Serpent 2.2.2) and may be negative.
+- `DF_SURF_DF` is Serpent's heterogeneous-to-homogeneous surface-flux ratio.
+  `DF_VOLUME` and `DF_SURF_AREA` are checked to be positive.
+
+The reader does not apply these factors in a solver or qualify them for a
+different homogeneous reference. GARNET's Cartesian ADF interface
+(`assembly_face_factors`) takes per-side factors in x−/x+/y−/y+/z−/z+ order;
+build that array from the Serpent faces with an explicit face map.
+
+## Limits
+
+- One fixed state per record: no interpolation in temperature, density or
+  burnup, no depletion history and no B1 leakage correction.
+- Infinite-lattice constants only (`INF_` fields and the CMM/TRC diffusion
+  coefficients); `B1_` fields are not read. The conversion has been checked for
+  diffusion eigenvalue problems, not qualified for SPN/SN, transients or
+  thermal feedback.
+- Higher scattering moments, kinetics parameters and micro-depletion output are
+  not interpreted: they stay raw in `record.fields`.
+- One state per record: a depletion file is read step by step (`burn_step=`),
+  with no interpolation between steps; coefficient and branch files (`.coe`)
+  are not read.
+
+## Verification
+
+`tests/verification/test_serpent_xs.py`, `test_serpent_xs_contract.py` and
+`test_serpent_adf_reader.py` use synthetic records only. They cover the literal
+grammar (comments, escaped strings, `D` exponents, declared lengths, rejected
+expressions that are never executed), record selection (by depletion step
+too), layout checks on reading and value checks on use (one bad universe
+leaves the others usable), the scattering orientation against `INF_SCATT0`,
+the field mapping, non-fissile and power fields, signed reduced absorption
+(k∞ against Serpent's production balance), micro-group and ADF fields, and an independent dense eigenvalue
+check of the reflective one-cell solve within `1e-8`. Two optional ADF checks
+read a local Serpent result named by `GARNET_SERPENT_ADF_CORE_PROBE` or
+`GARNET_SERPENT_ADF_INVALID_CORE_PROBE` and skip otherwise.
+
+See Serpent's documentation on [group constant generation](https://serpent.vtt.fi/docs/user_guide/gc_generation.html)
+and its [output parameters](https://serpent.vtt.fi/mediawiki/index.php/Output_parameters)
+for the definitions of each field.
+
+## Fork extensions
+
+The sections above describe the reader shared with upstream GARNET. This fork
+adds the following; none of it is selected by `to_diffusion_material`.
+
+### Signed higher scattering moments
+
+`read_serpent_moment_results(path, required_orders=(0, 1, 2, 3))` and
+`read_serpent_moment_xs(path, universe=, record_index=, burn_step=)` return
+`SerpentMomentRecord` objects with the same selection contract as
+`read_serpent_xs`. The required orders, and any other printed `INF_S1`…`INF_S7`
+/ `INF_SP1`…`INF_SP7`, must hold `G²` finite signed mean/reported-error pairs;
+this is checked when the file is read, with the other layout checks. The scalar
+values are checked when the record is used, as for the scalar reader.
+`record.to_moment_material(orientation=...)` builds the native moment material:
+its loss is the total minus production scattering, and reduced absorption is
+kept for provenance and balance diagnostics.
+
+### Explicit native energy aggregation
 
 `garnet.moment_energy_homogenization.collapse_native_energy_coefficients`
 creates a derived `MomentMaterial` from native **mean arrays**, an explicitly
@@ -150,7 +269,7 @@ higher-moment estimator limitations remain; this algebra does not establish
 angular-moment-rate preservation or deterministic transport accuracy. See the
 [formal Serpent definitions](https://serpent.vtt.fi/docs/user_guide/gc_generation.html).
 
-## Point-reactor validation
+### Point-reactor validation
 
 The [example runner](https://github.com/jin-li/GARNET/blob/main/examples/serpent-xs/point-reactor/README.md) compares
 each reflective GARNET solve with an independent dense balance:
@@ -183,13 +302,7 @@ source hashes, software versions, solver settings and individual checks; CSV
 contains energy boundaries and normalized spectra. Solve timings are diagnostic,
 not warmed performance benchmarks.
 
-## Scope limits
-
-The fixed-state diffusion adapter does not interpolate temperature/density
-branches, process depletion history or apply B1 leakage corrections. Its
-material conversion does not by itself qualify constants for SPN/SN,
-transient or thermal-feedback calculations. The point-reactor runner rejects
-nonzero-leakage references.
+### Related fork interfaces
 
 Separate explicit interfaces now retain native ADF surface estimates and signed
 higher scattering moments. The experimental native-moment CPU/GPU adapters

@@ -2,12 +2,13 @@
 
 **GARNET**️ is a Python-based reactor physics solver for multigroup neutron diffusion and simplified transport (SPN/SDPN). It is a GPU-focused code; the employed methods are meant to simplify GPU implementation and optimise performance. The code is written with CuPy (CUDA Python) for GPU with an automatic numpy fallback for testing on CPU. The main application is homogenized full-core transient analysis.
 
-GARNET was formerly called **NDgpu**; that name may still appear in saved
+GARNET was formerly called NDgpu; that name may still appear in saved
 results and older reports. The Python package is now `garnet`.
 
 The core solvers support:
 - Cartesian and cylindrical r-z grids, body-fitted triangular meshes, and
-  extruded triangular prisms; unstructured meshes for diffusion.
+  extruded triangular prisms; unstructured meshes for diffusion (with face
+  discontinuity factors) and SPN/SDPN ([mesh solvers](docs/mesh_solvers.md)).
 - Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3.
 - SN transport on Cartesian, triangular/prism and 1-D spherical grids, hybrid
   SN/diffusion, and SN transients.
@@ -15,7 +16,7 @@ The core solvers support:
 - Frequency-domain neutron noise and first-order perturbation reactivity.
 - SPH correction, including boundary discontinuity factors (hybrid SPH-DF),
   assembly discontinuity factors (ADF), pin-power reconstruction, and
-  cross-section readers for Griffin and FEMFFUSION data.
+  cross-section readers for Griffin, FEMFFUSION and Serpent 2 data.
 
 ## Built for GPU
 
@@ -68,11 +69,13 @@ Python 3.10 or later is required. From a checkout:
 ```bash
 python -m pip install -e .              # CPU: NumPy and SciPy
 python -m pip install -e '.[cuda12]'    # GPU: also install CuPy for CUDA 12
+python -m pip install -e '.[rocm]'      # AMD GPU: CuPy for ROCm 7 (Linux x86_64)
 ```
 
 Set `device="cpu"`, `"gpu"`, or `"auto"` on a solve. `auto` selects a GPU
-when available and otherwise uses the CPU; `gpu` requires a working CUDA
-installation.
+when available and otherwise uses the CPU; `gpu` requires a working GPU (CUDA
+or ROCm) and never falls back to the CPU. `"cuda"` and `"rocm"` (or `"hip"`)
+additionally require that GPU family. See [AMD GPUs (ROCm)](docs/amd_rocm.md).
 
 ## Quickstart
 
@@ -95,15 +98,17 @@ about 7 s on a laptop CPU).
 - [Transient and r-z workflows](docs/transient_api.md): timed controls, adaptive BDF, progress callbacks, and reusable results.
 - [Thermal coupling](docs/coupling.md): conduction, feedback, energy balance,
   and preCICE integration.
+- [Serpent 2 group constants](docs/serpent_xs.md): fixed-state `*_res.m`
+  reader, field mapping, diffusion-coefficient choice and native ADF tallies.
 - [Theory report](docs/theory/garnet-theory.pdf): equations, finite-volume
   discretization, eigenvalue and transient algorithms, with recomputed
   verification and validation ([LaTeX source and data](docs/theory/)).
 - [Examples](examples/) and a [GPU walkthrough](notebooks/colab_coupled_transient_gpu_latest.ipynb).
 
 ## Verification and validation
-**Start here: [vv/README.md](vv/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
-
 **GARNET** code is AI generated. For that reason, there is greater emphasis on V&V and regression testing. Results of major test cases are examined with human eyes. 
+
+**Start here: [vv/README.md](vv/README.md)** lists every V&V record (data, scripts and PDF report), sorted by the kind of reference it is compared with, with links to the covering tests.
 
 The test suite covers analytic solutions, spatial and
 temporal convergence, conservation, and published reactor benchmarks. The

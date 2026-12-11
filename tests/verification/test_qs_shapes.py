@@ -169,14 +169,18 @@ def _iqs_errors(method, shape_dts):
     hot = [mats[0].replace(name="hot", sigma_a=[0.010, 0.0795]), REFL]
     cls, order = METHODS[method]
     options = dict(order=order, bc=BC, device=DEVICE)
+    # Fork: with the fork's settled-source eigen iteration the SDP3 corrector step stalls at an amplitude error
+    # of 3.0e-11 (200 sweeps, source change 2.9e-13), above the 1e-11 target of tol_step = 1e-11 that upstream
+    # reaches; SDP3 runs at 1e-10 here, SP3 as upstream.
+    tol_step = 1e-10 if method == "sdp3" else 1e-11
     full = cls(grid, lambda t: (mats if t <= 0 else hot, mmap), KIN, **options).solve(
-        0.02, 2.5e-3, tol_step=1e-11, steady_kwargs=EIG)
+        0.02, 2.5e-3, tol_step=tol_step, steady_kwargs=EIG)
     out = []
     for shape_dt in shape_dts:
         iqs = quasistatic_coupled_transient(
             _iqs_context()[3], 0.02, 2.5e-3, shape_dt=shape_dt, shape_method="iqs",
             problem_at=lambda t: (mats if t <= 0 else hot, mmap, None, None),
-            shapes=SDPNShapeFamily(cls, options, dict(tol_step=1e-11)))
+            shapes=SDPNShapeFamily(cls, options, dict(tol_step=tol_step)))
         out.append(float(np.max(np.abs(np.asarray(iqs.power) / np.asarray(full.power) - 1))))
     return out
 

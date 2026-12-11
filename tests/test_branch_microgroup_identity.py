@@ -1,13 +1,19 @@
 """Native micro-grid compatibility survives legacy JSON and interpolation."""
 from dataclasses import replace
 import json
+from pathlib import Path
+import sys
+
 import numpy as np
 import pytest
 
 from garnet.branch_xs import BranchLibrary, NativeBranchState, import_serpent_state
 from garnet.serpent_xs import read_serpent_xs
 from test_branch_xs import state, line
-from test_serpent_adf_reader import fields, write
+
+# the synthetic Serpent record helpers live with the reader's tests (tests/verification since 2026-12-11)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "verification"))
+from test_serpent_adf_reader import fields, write   # noqa: E402
 
 
 def native(bounds, *, second=None, container=np.array):

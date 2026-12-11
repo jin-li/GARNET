@@ -159,7 +159,7 @@ against (`tests/verification/test_reference_diffusion_loop.py`).
 The experimental schemes `"ftm2"` and `"ftm-bdf2"` take fixed or explicit
 widths. The latter supplies a damped, full-state transformed BDF2 recurrence.
 Both refuse `AdaptiveBDF`. See the
-[damping checkpoint](../vv/studies/exponential-second-order/CHUNK3.md) for
+{download}`damping checkpoint <../vv/studies/exponential-second-order/CHUNK3.md>` for
 safeguards, precursor differences and the measured limits.
 
 Neutron/precursor adaptation uses a separate opt-in controller:
@@ -256,10 +256,10 @@ two opt-in modes; the default mode leaves them empty. A `None` history defect
 means there was not enough safe second-order history. In `"history"` mode,
 `local_error_blocks` contains the selected history or fallback full/fine
 defects. In audit mode it always contains the full/fine reference defects.
-The [estimator checkpoint](../vv/studies/exponential-second-order/CHUNK6.md)
+The {download}`estimator checkpoint <../vv/studies/exponential-second-order/CHUNK6.md>`
 records same-trial calibration and matched physical error/work comparisons.
 
-The [TWIGL assessment](../vv/studies/exponential-second-order/CHUNK7.md) also
+The {download}`TWIGL assessment <../vv/studies/exponential-second-order/CHUNK7.md>` also
 checks spatial fields and region powers. Its ramp shows that a smaller
 `AdaptiveBDF(max_dt=...)` can meet the linear-output budget with less work
 than tightening `rtol` at a larger cap. Choose output resolution
@@ -272,9 +272,9 @@ thermal coupling. Local midpoint checks do not certify every interior point
 or the accumulated integration error, so keep physical output budgets
 separate from either local tolerance. A jump in the recorded power itself
 needs two-sided event output, which this continuous chord does not provide.
-The [adaptive checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
+The {download}`adaptive checkpoint <../vv/studies/exponential-second-order/CHUNK4.md>`
 records the original rapid-growth interpolation limit. The
-[output checkpoint](../vv/studies/exponential-second-order/CHUNK5.md) records
+{download}`output checkpoint <../vv/studies/exponential-second-order/CHUNK5.md>` records
 its resolution and the remaining cost comparison.
 
 ## Results: one record for every method
@@ -353,7 +353,7 @@ at half width. It is also rejected when the corrector's own end power differs
 from the accepted power by more than `iqs_predictor_tol`. Before
 29 October 2026 that tolerance only shortened the *next* interval. The HP-MR
 guard profile was re-checked under the new behaviour and kept
-([record](../vv/studies/hpmr-iqs-gh200/README.md)). `result.counters` reports:
+({download}`record <../vv/studies/hpmr-iqs-gh200/README.md>`). `result.counters` reports:
 - `iqs_corrector_iterations` (replays) and `iqs_max_iteration_change_ppm`;
 - `iqs_interval_rejections`, split into `iqs_predictor_interval_reductions`
   and `iqs_unconverged_rejections`;
@@ -363,7 +363,7 @@ guard profile was re-checked under the new behaviour and kept
 - `thermal_redos`, the thermal windows re-stepped after a power correction.
 
 See the
-[quasi-static plan](quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix)
+[quasi-static plan](https://github.com/jin-li/GARNET/blob/main/docs/quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix)
 for the algorithm and measured accuracy.
 
 ## Low-level solvers and deprecated spellings

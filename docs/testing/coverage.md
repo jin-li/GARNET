@@ -19,13 +19,13 @@ policy. Paths below are relative to `tests/`; related modules extend each topic.
 
 ### Serpent moments
 
-`test_serpent_moments.py`, `test_serpent_adf_reader.py`
+`test_serpent_moments.py`, `verification/test_serpent_adf_reader.py`
 
 Synthetic native records, signed pairs, explicit group/moment orientation, face-major ADF layout, uncertainty/geometry validation and malformed input rejection. Parsing a synthetic record does not qualify a native estimator or a full library.
 
 ### Mesh and interface factors
 
-`test_mesh_df.py`, `test_mesh_moment_df.py`, `test_adf_fixed_source_integration.py`, `test_reflector_interface_nem_integration.py`, `test_face_conventions.py`
+`verification/test_mesh_df.py`, `test_mesh_moment_df.py`, `test_adf_fixed_source_integration.py`, `test_reflector_interface_nem_integration.py`, `test_face_conventions.py`
 
 Directed interface factors, forward/transpose behavior, dense multigroup fixed-source pencil and reflector interface integration. Mesh, Cartesian and NEM factor contracts are distinct; do not transfer qualification between them.
 

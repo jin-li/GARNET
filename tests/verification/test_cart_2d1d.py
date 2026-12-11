@@ -189,7 +189,10 @@ def test_nodal_thick_layers_match_fd_thin_layers(axial):
 
 
 def test_gpu_matches_cpu():
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -242,7 +245,10 @@ def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape):
     anti-diagonals inside the kernel, atomic accumulation) equals the
     vectorized wavefront sweep -- scalar flux and the four current families --
     for random sources and plane-dependent materials, nx != ny."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
