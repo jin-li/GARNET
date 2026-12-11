@@ -89,3 +89,9 @@ The work plan and its rationale are in
 - A per-face mesh boundary entry that is not a boundary law is named in a
   `ValueError` again (`None` raised a NumPy `TypeError`), and a
   `fractions.Fraction` coefficient is accepted again.
+- A 2D/1D stepper with a nodal axial closure continues the saved march
+  after a restore: its checkpoint now holds the closure's drift, source
+  moments and flux copy. A rollback over discarded steps, or a restore onto
+  a fresh stepper, used to refit the drift from the other march's closure
+  (power off by up to 9e-3 on the following steps). The checkpoint format is
+  2; regenerate stored checkpoints.
