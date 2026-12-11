@@ -101,3 +101,6 @@ The work plan and its rationale are in
   history" when a host sub-cycled an iterated coupling window.
 - Both change the checkpoint content: the format is 2; regenerate stored
   checkpoints.
+- An adaptive-BDF diffusion result reports the feedback iterations of
+  rejected steps again (`rejected_feedback_iterations` had stayed empty
+  since the adaptive march moved to `garnet.time_march`).

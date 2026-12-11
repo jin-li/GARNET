@@ -331,6 +331,7 @@ class _DiffusionMarch:
     error_state: object = None       # flux + precursors (adaptive error fields)
     startup_rates: object = None     # startup_rates(h): explicit-Euler start rates
     step_iterations: object = None   # the accepted steps' iteration counts
+    feedback_iterations: object = None  # ... and their feedback iteration counts
     startup_prediction: object = None  # startup_prediction(h): flux + precursors
 
 
@@ -2618,6 +2619,7 @@ class TransientSolver:
                                 startup_rates=march_startup_rates,
                                 startup_prediction=march_startup_prediction,
                                 step_iterations=lambda: step_its,
+                                feedback_iterations=lambda: feedback_its,
                                 step_count=lambda: n, time=lambda: times[-1],
                                 power=lambda: power[-1], flux=lambda: phi,
                                 fission_source=lambda: fission_source, scheme=lambda: scheme)
