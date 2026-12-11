@@ -375,3 +375,53 @@ def test_a_record_error_names_the_file_once(tmp_path):
     with pytest.raises(ValueError) as exc:
         read_serpent_xs(path)
     assert str(exc.value).count(path.name) == 1
+
+
+# ---- follow-ups of the PR #3 review (maintainer decisions, 2026-12-11) ----
+def test_the_material_is_flagged_diffusion_only(tmp_path):
+    """It carries the true total with P0 scattering and no transport
+    correction, so its name says it is for diffusion only."""
+    material = read_serpent_xs(_write(tmp_path)).to_diffusion_material()
+    assert "diffusion only" in material.name
+
+
+def test_kappa_fission_energy_unit(tmp_path):
+    """INF_KAPPA is printed in MeV: kappa_fission in MeV/cm by default, in
+    J/cm with energy_unit="J" (as garnet.femffusion builds it)."""
+    record = read_serpent_xs(_write(tmp_path, overrides={
+        "INF_FISS": "[ .002 .03 .06 .04 ]", "INF_KAPPA": "[ 205 .005 200 .006 ]"}))
+    mev = record.to_diffusion_material().kappa_fission
+    np.testing.assert_allclose(mev, [.002 * 205, .06 * 200])
+    joule = record.to_diffusion_material(energy_unit="J").kappa_fission
+    np.testing.assert_allclose(joule, mev * 1.602176634e-13, rtol=1e-15)
+    with pytest.raises(ValueError, match="energy_unit"):
+        record.to_diffusion_material(energy_unit="eV")
+
+
+@pytest.mark.parametrize("statement", [
+    "EXTRA_FIELD (idx, [1: 2]) = [ 1 2 ];\nEXTRA_FIELD (idx, [1: 2]) = [ 3 4 ];\n",  # duplicate
+    "EXTRA_FIELD (idx, [1: 3]) = [ 1 2 ];\n",                                         # length
+])
+def test_an_unrecognized_field_that_does_not_read_cleanly_is_ignored(tmp_path, statement):
+    """A duplicate or a declared-length mismatch in a field the reader does
+    not use is ignored (dropped), not an error; in a recognized field it
+    still is one."""
+    record = read_serpent_xs(_write(tmp_path, text=_block() + statement))
+    assert "EXTRA_FIELD" not in record.fields
+    assert record.to_diffusion_material().n_groups == 2
+    known = statement.replace("EXTRA_FIELD", "INF_FLX")
+    with pytest.raises(ValueError, match="INF_FLX"):
+        read_serpent_xs(_write(tmp_path, text=_block() + known))
+
+
+def test_adf_surface_name_and_symmetry_are_kept(tmp_path):
+    record = read_serpent_xs(_write(tmp_path, overrides={"DF_SURFACE": "'s1'", "DF_SYM": "[ 1 ]"}))
+    assert (record.adf_surface, record.adf_symmetry) == ("s1", 1)
+    plain = read_serpent_xs(_write(tmp_path))
+    assert (plain.adf_surface, plain.adf_symmetry) == (None, None)
+
+
+def test_the_reader_is_exported():
+    import garnet
+    assert garnet.read_serpent_xs is read_serpent_xs
+    assert garnet.read_serpent_results is read_serpent_results

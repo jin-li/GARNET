@@ -9,7 +9,7 @@ the native assembly discontinuity factor (ADF) tallies of each record.
 
 ```python
 from garnet import DiffusionEigenSolver, Grid
-from garnet.serpent_xs import read_serpent_results, read_serpent_xs
+from garnet import read_serpent_results, read_serpent_xs
 
 record = read_serpent_xs("assembly_res.m", universe="0")
 material = record.to_diffusion_material(diffusion="cmm")
@@ -61,9 +61,10 @@ field named, when it is converted. When Serpent's out-scattering sums
 the other way is refused rather than silently transposed. An expression or unsupported indexing in a
 recognized field is an error, as are a declared length that differs from the
 data and a duplicate assignment within a record. Other fields are kept in
-`record.fields` when they are literals and ignored otherwise, so a full Serpent
-output (including higher scattering moments `INF_S1`… and `INF_SP1`…) reads
-without change.
+`record.fields` when they read cleanly. An unrecognized field with an
+expression, a duplicate assignment or a length mismatch is ignored, not an
+error. A full Serpent output, including the higher scattering moments
+`INF_S1`… and `INF_SP1`…, therefore reads without change.
 
 ## Records and statistics
 
@@ -84,7 +85,11 @@ grid, or `None` when it is absent. Group structures are never rebinned.
 `relative_error` and `absolute_error = |mean| × relative_error`. Serpent prints
 relative standard errors (not percentages); a printed zero error does not mean
 an exact value. No covariance or propagated uncertainty is inferred, and
-returned arrays are copies.
+returned arrays are copies. Only the recognized fields decode this way. The
+rest of Serpent's output stays in `record.fields` as printed, as interleaved
+mean and relative-error pairs (`raw[::2]`, `raw[1::2]`). That includes the
+kinetics data (`INF_INVV`, `INF_CHID`, beta and lambda), the higher scattering
+moments and the pin powers.
 
 ## Mapping to `Material`
 
@@ -128,14 +133,26 @@ refused, with the record named.
 Non-fissile regions (all `INF_NSF` zero) may omit `INF_CHIT` or print it as
 zeros; an absent or zero spectrum becomes the placeholder `[1, 0, …]`, which
 carries no fission source. `kappa_fission` supports normalized power shapes
-(it is zero where `INF_FISS` is zero); its uncertainty is not propagated.
+(it is zero where `INF_FISS` is zero); its uncertainty is not propagated. It is
+in MeV/cm by default. `to_diffusion_material(energy_unit="J")` gives J/cm, the
+unit `garnet.femffusion` uses. Use one unit for every material of a model;
+otherwise the power shape tilts.
+
+**Diffusion only.** The `Material` carries `total=INF_TOT` (the true total)
+with P0 scattering only and no transport correction, and its name says
+"diffusion only". Given to an SP_N or S_N solver, it would run uncorrected
+isotropic transport.
 
 ## ADF tallies
 
 `record.adf_estimate(name)` returns the native ADF estimates without rescaling
 or reordering. Surface fields have shape `(n_surfaces, G)` (face-major, group
 innermost, as printed); volume fields have shape `(G,)`. `n_surfaces` comes
-from `DF_N_SURF`; four- and six-face records are tested.
+from `DF_N_SURF`; four- and six-face records are tested. Six faces are
+ambiguous: they can be a hexagonal prism's six sides or a cuboid's x−, x+, y−,
+y+, z−, z+, and Serpent prints no surface type. `record.adf_surface` and
+`record.adf_symmetry` keep the surface name (`DF_SURFACE`) and the symmetry
+option (`DF_SYM`) Serpent prints; the face map is yours.
 
 - Faces stay in the order in which Serpent prints them for the ADF surface
   type. The reader assigns no compass or axis labels: map faces to the
@@ -162,7 +179,7 @@ build that array from the Serpent faces with an explicit face map.
   diffusion eigenvalue problems, not qualified for SPN/SN, transients or
   thermal feedback.
 - Higher scattering moments, kinetics parameters and micro-depletion output are
-  not interpreted.
+  not interpreted: they stay raw in `record.fields`.
 - One state per record: a depletion file is read step by step (`burn_step=`),
   with no interpolation between steps; coefficient and branch files (`.coe`)
   are not read.

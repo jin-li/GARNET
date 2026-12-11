@@ -16,7 +16,6 @@ import re
 import numpy as np
 
 from .materials import Material
-from ._microgroup_identity import microgroup_bounds
 from ._serpent_literals import _ASSIGNMENT, _COUNTER, _literal, _statements
 
 
@@ -47,9 +46,34 @@ _BURNUP_FIELDS = {"BURN_STEP", "BURNUP", "BURN_DAYS"}
 _KNOWN = (_REQUIRED | _STATISTICAL_FIELDS | _ADF_GEOMETRY_FIELDS | _BURNUP_FIELDS
           | {"MICRO_NG", "MICRO_E"})
 _DIFFUSION_KEYS = {"cmm": "CMM_DIFFCOEF", "inf": "INF_DIFFCOEF", "trc": "TRC_DIFFCOEF"}
+# kappa_fission units: INF_KAPPA is printed in MeV
+_ENERGY_UNITS = {"MeV": 1.0, "J": 1.602176634e-13}
 # the cross-section fields a diffusion Material is built from or checked with
 # (the diffusion coefficients apart: only the selected one is used)
 _XS_FIELDS = (_VECTOR_FIELDS | _MATRIX_FIELDS) - set(_DIFFUSION_KEYS.values())
+
+
+def _microgroup_bounds(fields):
+    """Return immutable boundaries, or None when both optional fields are absent.
+
+    Lists/tuples are accepted as well as parser arrays. The micro-grid need
+    not share the macro-grid's outer boundaries.
+    """
+    present = ('MICRO_NG' in fields, 'MICRO_E' in fields)
+    if not any(present):
+        return None
+    if not all(present):
+        raise ValueError('MICRO_NG/MICRO_E must both be present or both absent')
+    ng = np.asarray(fields['MICRO_NG'])
+    if (ng.dtype.kind not in 'iuf' or ng.shape != (1,)
+            or not np.isfinite(ng[0]) or ng[0] < 1 or ng[0] != int(ng[0])):
+        raise ValueError('MICRO_NG must contain one finite positive integer')
+    bounds = np.asarray(fields['MICRO_E'])
+    if (bounds.dtype.kind not in 'iuf' or bounds.shape != (int(ng[0]) + 1,)
+            or not np.all(np.isfinite(bounds)) or np.any(bounds < 0)
+            or not np.all(np.diff(bounds.astype(float)) < 0)):
+        raise ValueError('MICRO_E must contain G+1 finite nonnegative strictly descending boundaries in MeV')
+    return tuple(float(value) for value in bounds)
 
 
 @dataclass(frozen=True)
@@ -116,14 +140,29 @@ class SerpentXSRecord:
     @property
     def micro_energy_bounds_mev(self):
         """Optional printed micro-group boundaries, separate from macro groups."""
-        bounds = microgroup_bounds(self.fields)
+        bounds = _microgroup_bounds(self.fields)
         return None if bounds is None else np.array(bounds)
 
     @property
     def n_micro_groups(self):
         """Optional micro-group count; None denotes unknown structure."""
-        bounds = microgroup_bounds(self.fields)
+        bounds = _microgroup_bounds(self.fields)
         return None if bounds is None else len(bounds) - 1
+
+    @property
+    def adf_surface(self):
+        """Serpent's ADF surface name (``DF_SURFACE``), or None. With six
+        faces the record does not say whether the surface is a hexagonal
+        prism's sides or a cuboid's x-/x+/y-/y+/z-/z+: Serpent prints no
+        surface type. The face order is Serpent's own; map it yourself."""
+        value = self.fields.get("DF_SURFACE")
+        return value if isinstance(value, str) else None
+
+    @property
+    def adf_symmetry(self):
+        """Serpent's ADF symmetry option (``DF_SYM``), or None."""
+        value = self.fields.get("DF_SYM")
+        return None if value is None else int(np.asarray(value).reshape(-1)[0])
 
     @property
     def n_surfaces(self):
@@ -133,7 +172,13 @@ class SerpentXSRecord:
         return int(self.fields["DF_N_SURF"][0])
 
     def estimate(self, field):
-        """Decode a recognized paired statistical field, preserving raw values."""
+        """Decode a recognized paired statistical field, preserving raw values.
+
+        Only the recognized cross-section, reference and ADF fields decode
+        here. Other Serpent output -- kinetics (``INF_INVV``, ``INF_CHID``,
+        ``BETA_EFF``/``LAMBDA``), higher scattering moments (``INF_SP1``...),
+        pin powers (``PPW_*``) -- stays in ``record.fields`` as printed:
+        interleaved mean / relative-error pairs (``raw[::2]``, ``raw[1::2]``)."""
         if field not in _STATISTICAL_FIELDS:
             raise self._error(field, "not a recognized mean/error field")
         if field not in self.fields:
@@ -148,7 +193,11 @@ class SerpentXSRecord:
 
         Surface estimates have shape (n_surfaces, G), face-major with group
         innermost; volume estimates have shape (G,). This supports both four
-        and six faces. Heterogeneous surface fluxes are surface-average
+        and six faces. Six faces are ambiguous: a hexagonal prism's six sides
+        or a cuboid's x-/x+/y-/y+/z-/z+, and Serpent prints no surface type
+        (:attr:`adf_surface` and :attr:`adf_symmetry` keep what it prints).
+        The faces are in Serpent's native order, NOT garnet.adf's
+        x-, x+, y-, y+, z-, z+: map them before expand_region_side_factors. Heterogeneous surface fluxes are surface-average
         densities; partial and net currents are surface-integrated. Serpent
         2.2.2 net current is inward minus outward, so negative values are valid.
         DF_SURF_DF is the heterogeneous/homogeneous surface-flux ratio.
@@ -188,7 +237,7 @@ class SerpentXSRecord:
                 or not np.all(np.diff(edges) < 0)):
             raise self._error("MACRO_E", "expected G+1 finite nonnegative descending boundaries in MeV")
         try:
-            microgroup_bounds(self.fields)
+            _microgroup_bounds(self.fields)
         except ValueError as exc:
             raise self._error("MICRO_NG/MICRO_E", str(exc)) from exc
         if "DF_N_SURF" in self.fields:
@@ -278,7 +327,7 @@ class SerpentXSRecord:
             raise self._error("INF_FLX", "flux must have a positive sum")
         self._check_scattering_orientation()
 
-    def to_diffusion_material(self, diffusion="cmm"):
+    def to_diffusion_material(self, diffusion="cmm", energy_unit="MeV"):
         """Map INF production balance, with reduced (not physical) absorption.
 
         Reduced absorption can be signed when scattering produces extra
@@ -288,21 +337,29 @@ class SerpentXSRecord:
         Values are checked here, for this record and the fields used (the
         selected diffusion coefficient only).
 
-        This adapter is validated for diffusion eigenpairs. Do not interpret
-        ``Material.sigma_a`` as a physical absorption tally, or assume these
-        uncorrected data have been validated for SPN/SN or thermal feedback.
+        DIFFUSION ONLY. The Material carries ``total=INF_TOT`` (the true total)
+        with P0 scattering only and no transport correction: given to an
+        SP_N or S_N solver it would run uncorrected isotropic transport. It is
+        validated for diffusion eigenpairs only; its name says "diffusion
+        only". Do not interpret ``Material.sigma_a`` as a physical absorption
+        tally, or assume these data validated for thermal feedback.
         CMM is the default; ``diffusion='inf'`` explicitly opts into Serpent's
         out-scattering diffusion approximation. ``diffusion='trc'`` selects native
         TRC_DIFFCOEF and requires documented correction data/provenance.
         No selection falls back or establishes physical applicability by itself.
-        Paired INF_FISS and INF_KAPPA supply kappa_fission in MeV/cm for
-        normalized power shapes; raw estimates and errors remain unchanged.
+        Paired INF_FISS and INF_KAPPA supply kappa_fission for normalized
+        power shapes, in MeV/cm (``energy_unit="MeV"``, the default) or J/cm
+        (``energy_unit="J"``, as garnet.femffusion builds it: use the same
+        unit for every material of a model, or the power shape tilts); raw
+        estimates and errors remain unchanged.
         Nonfissile regions with absent/zero chi use a benign first-group
         spectrum, which contributes no fission source.
         """
         keys = _DIFFUSION_KEYS
         if diffusion not in keys:
             raise self._error("diffusion", "use 'cmm', 'inf' or 'trc'")
+        if energy_unit not in _ENERGY_UNITS:
+            raise self._error("energy_unit", f"use one of {sorted(_ENERGY_UNITS)}")
         self._validate(diffusion)
         if keys[diffusion] not in self.fields:
             raise self._error(keys[diffusion], "missing field (no fallback to another diffusion coefficient)")
@@ -314,6 +371,7 @@ class SerpentXSRecord:
         else:
             chi /= chi.sum()
         kappa_fission = (self.estimate("INF_FISS").mean * self.estimate("INF_KAPPA").mean
+                         * _ENERGY_UNITS[energy_unit]
                          if "INF_FISS" in self.fields else None)
         try:
             return self._material(keys[diffusion], reduced, chi, kappa_fission)
@@ -328,7 +386,8 @@ class SerpentXSRecord:
             sigma_s=self.estimate("INF_SP0").mean.reshape(self.n_groups, self.n_groups),
             chi=chi, total=self.estimate("INF_TOT").mean,
             kappa_fission=kappa_fission,
-            name=f"Serpent universe {self.universe} (reduced absorption, production scattering)")
+            name=f"Serpent universe {self.universe} (diffusion only: reduced absorption, "
+                 "production scattering, P0)")
 
     def balance_diagnostics(self):
         """Report closure without fitting data or assigning a covariance model."""
@@ -360,7 +419,7 @@ def read_serpent_results(path):
     path = Path(path)
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    records, fields = [], {}
+    records, fields, ignored = [], {}, set()
 
     def finish():
         if fields:
@@ -368,6 +427,7 @@ def read_serpent_results(path):
             record._validate_layout()      # values: when the record is used
             records.append(record)
             fields.clear()
+            ignored.clear()
 
     try:
         for statement in _statements(raw.decode("utf-8")):
@@ -388,9 +448,18 @@ def read_serpent_results(path):
                 if key in _KNOWN:
                     raise ValueError(f"record {len(records)}, {key}: {exc}") from exc
                 continue
-            if key in fields:
+            duplicate = key in fields
+            mismatch = (isinstance(value, np.ndarray)
+                        and value.size != (int(count) if count else 1))
+            if key not in _KNOWN and (duplicate or mismatch or key in ignored):
+                # an unrecognized field is kept only when it reads cleanly;
+                # otherwise it is ignored, not an error (2026-12-11)
+                fields.pop(key, None)
+                ignored.add(key)
+                continue
+            if duplicate:
                 raise ValueError(f"record {len(records)}, {key}: duplicate assignment")
-            if isinstance(value, np.ndarray) and value.size != (int(count) if count else 1):
+            if mismatch:
                 raise ValueError(f"record {len(records)}, {key}: declared length differs from numeric data")
             fields[key] = value
         finish()
