@@ -426,7 +426,10 @@ def test_region_side_traces_excludes_masked_interfaces(axis, with_adf):
 
 @pytest.fixture
 def cuda():
-    cp = pytest.importorskip('cupy')
+    try:
+        import cupy as cp
+    except ImportError as exc:
+        pytest.skip(f'CuPy runtime is unavailable: {exc}')
     try:
         if cp.cuda.runtime.getDeviceCount() < 1:
             pytest.skip('no CUDA device')
