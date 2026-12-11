@@ -74,7 +74,8 @@ def region_side_traces(ops, flux, regions):
     """Area-averaged surface flux and net current on region interfaces.
 
     ``ops`` holds one Cartesian ``GroupOperator`` per group and ``flux`` the
-    matching (G, nx, ny, nz) solution. On each interior face between two
+    matching (G, nx, ny, nz) solution. All group operators must share the
+    same active-cell mask. On each interior face between two
     different regions, the trace on each side comes from
     ``GroupOperator.face_traces``. For a solution without discontinuity
     factors, the two sides agree and give the heterogeneous surface flux.
@@ -101,7 +102,10 @@ def region_side_traces(ops, flux, regions):
         lo[axis], hi[axis] = slice(None, -1), slice(1, None)
         lo, hi = tuple(lo), tuple(hi)
         ra, rb = regions[lo], regions[hi]
-        interface = ra != rb
+        # Masked faces have zero coupling even when their region labels differ.
+        # Use the shared operator geometry rather than counting their cell traces.
+        coupling = (ops[0].wx, ops[0].wy, ops[0].wz)[axis]
+        interface = (ra != rb) & (asnumpy(coupling) != 0)
         ra, rb = ra[interface], rb[interface]
         face_area = float(np.prod([spacing[a] for a in range(3) if a != axis]))
         np.add.at(area, (ra, 2 * axis + 1), face_area)
