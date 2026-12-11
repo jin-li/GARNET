@@ -186,6 +186,17 @@ class KineticsStepper(StateCheckpointMixin):
         super().restore_state(snapshot)
         self._after_restore()
 
+    def _march_record(self) -> dict:
+        """The per-step record every method's TransientResult carries, as the
+        diffusion transient's (T7, 2026-12-11): the time scheme, the order and
+        the width of each accepted step. Before, a transport stepper's result
+        said "backward-euler" for any scheme and left both lists empty unless
+        garnet.time_march.march filled them afterwards."""
+        scheme = getattr(self, "scheme", None)
+        return dict(time_scheme=getattr(scheme, "name", "backward-euler"),
+                    time_orders=list(self._step_orders),
+                    step_widths=[float(w) for w in np.diff(np.asarray(self._times, float))])
+
     def checkpoint_fingerprint(self) -> dict:
         """What :meth:`state_from_bytes` requires to match: the stepper, the
         grid, the groups, the precursor families, the time scheme and the

@@ -27,6 +27,15 @@ from garnet.sn2d1d_stepper import TransientSN2D1DSolver, _Engine2D1D
 from garnet.sn_2d1d import TriSN2D1DSolver
 from garnet.tri_sn import TriSNTransportSolver
 
+
+def _typed(**options):
+    """The loose time keywords (time_scheme=, adaptive_bdf=, ...) as the
+    typed time=TimeControl(...) the transport solvers take (their loose ones
+    are deprecated, T7 2026-12-11); the other keywords as given."""
+    from garnet.options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
+    return dict(options, time=TimeControl.from_solve_options(loose)) if loose else options
+
 KIN = Kinetics(velocities=[1e7, 3e5], beta=[0.0065], decay=[0.08])
 FUEL, ABSORBER = T2.isotropic_materials()
 HOT = FUEL.replace(name="hot", sigma_a=FUEL.sigma_a * np.array([1.0, 0.99]))
@@ -45,8 +54,8 @@ DT, N = 1e-3, 5
 def _run(axial_bc, problem, tol_step=1e-9, **kw):
     grid = TriGrid((NR, NC, 2, NZ), 1.7, height=6.0)
     return TransientSN2D1DSolver(grid, problem, KIN, active=ACTIVE, axial_bc=axial_bc,
-                                 **SN).solve(N * DT, DT, tol_step=tol_step,
-                                             steady_kwargs=STEADY, **kw)
+                                 **SN).solve(N * DT, DT, **_typed(tol_step=tol_step,
+                                             steady_kwargs=STEADY, **kw))
 
 
 def test_unperturbed_core_stays_critical():
@@ -68,7 +77,7 @@ def test_reflective_identical_layers_are_the_2d_transient():
     planar = TransientSNSolver(
         TriGrid((NR, NC, 2), 1.7), lambda t: ([FUEL if t <= 0 else HOT, ABSORBER], RADIAL),
         KIN, engine_cls=TriSNTransportSolver, active=ACTIVE, **SN).solve(
-        N * DT, DT, tol_step=1e-9, steady_kwargs=STEADY)
+        N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     assert uniform.k0 == pytest.approx(planar.k0, rel=1e-9)
     np.testing.assert_allclose(uniform.power, planar.power, rtol=1e-7)
     assert uniform.power[-1] > 1.2
@@ -126,7 +135,7 @@ def _cart(axial_bc, pert, **kw):
     layers = np.repeat(CART_RADIAL[..., None], CART_NZ, axis=2)
     return TransientSN2D1DSolver(
         grid, lambda t: ([FUEL if t <= 0 or not pert else HOT, ABSORBER], layers), KIN,
-        axial_bc=axial_bc, **SN, **kw).solve(N * DT, DT, tol_step=1e-9, steady_kwargs=STEADY)
+        axial_bc=axial_bc, **SN, **kw).solve(N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
 
 
 @pytest.mark.parametrize("axial", ["fd", "nodal"])
@@ -143,7 +152,7 @@ def test_cartesian_planes(axial):
         Grid(shape=(5, 4, 1), size=(7.5, 6.0, 1.0)),
         lambda t: ([FUEL if t <= 0 else HOT, ABSORBER], CART_RADIAL[..., None]), KIN,
         bc="vacuum", n_polar=2, n_azi=8, acceleration="dsa", device=DEVICE).solve(
-        N * DT, DT, tol_step=1e-9, steady_kwargs=STEADY)
+        N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     assert uniform.k0 == pytest.approx(planar.k0, rel=1e-9)
     np.testing.assert_allclose(uniform.power, planar.power, rtol=1e-7)
     assert uniform.power[-1] > 1.2
@@ -159,14 +168,14 @@ def test_tri_nodal_planes():
     planar = TransientSNSolver(
         TriGrid((NR, NC, 2), 1.7), lambda t: ([FUEL if t <= 0 else HOT, ABSORBER], RADIAL),
         KIN, engine_cls=TriSNTransportSolver, active=ACTIVE, **SN).solve(
-        N * DT, DT, tol_step=1e-9, steady_kwargs=STEADY)
+        N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     np.testing.assert_allclose(uniform.power, planar.power, rtol=1e-7)
 
 
 def _run_kw(axial_bc, problem, tol_step=1e-9, **kw):
     grid = TriGrid((NR, NC, 2, NZ), 1.7, height=6.0)
     return TransientSN2D1DSolver(grid, problem, KIN, active=ACTIVE, axial_bc=axial_bc, **SN,
-                                 **kw).solve(N * DT, DT, tol_step=tol_step, steady_kwargs=STEADY)
+                                 **kw).solve(N * DT, DT, **_typed(tol_step=tol_step, steady_kwargs=STEADY))
 
 
 # --------------------------------------------- a near-critical 60 cm core (3-D)
@@ -193,7 +202,7 @@ TALL_STEADY = dict(tol_k=1e-10, tol_source=1e-8)
 def _tall_2d1d(nz, rod=False, **kw):
     grid, problem = _tall(nz, rod)
     return TransientSN2D1DSolver(grid, problem, KIN, axial_bc="vacuum", **SN, **kw).solve(
-        6 * DT, DT, tol_step=1e-6, steady_kwargs=TALL_STEADY)
+        6 * DT, DT, **_typed(tol_step=1e-6, steady_kwargs=TALL_STEADY))
 
 
 def test_nodal_refit_reproduces_the_steady_drift():
@@ -237,8 +246,8 @@ def test_matches_the_3d_prism_transient():
     grid, problem = _tall(30)
     reference = TransientSNSolver(grid, problem, KIN, bc="vacuum",
                                   engine_cls=TriSNTransportSolver, engine="lu", n_polar=4,
-                                  n_azi=8).solve(6 * DT, DT, tol_step=1e-5,
-                                                 steady_kwargs=TALL_STEADY)
+                                  n_azi=8).solve(6 * DT, DT, **_typed(tol_step=1e-5,
+                                                 steady_kwargs=TALL_STEADY))
     result = _tall_2d1d(30)
     assert reference.power[-1] > 1.1
     assert np.max(np.abs(result.power / reference.power - 1)) < 2e-3
@@ -265,7 +274,7 @@ def test_model_api_sn_2d1d_transient(axial):
     direct = TransientSN2D1DSolver(
         grid, lambda t: ([fuel, absorber, HOT if t > 0 else top], layers), KIN,
         axial_bc=("vacuum", "vacuum"), n_polar=2, n_azi=8, device=DEVICE, **kw).solve(
-        N * DT, DT, tol_step=1e-9, steady_kwargs=STEADY)
+        N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     assert result.power[-1] > 1.02
     np.testing.assert_allclose(result.power, direct.power, rtol=1e-12)
     np.testing.assert_allclose(seen, result.power, rtol=1e-12)
@@ -297,9 +306,9 @@ def _reseed_power(n, scheme):
         return cache[key]
     grid = TriGrid((NR, NC, 2, NZ), 1.7, height=6.0)
     return TransientSN2D1DSolver(grid, problem, kinetics, active=ACTIVE, axial_bc="vacuum",
-                                 **SN).solve(t_end, t_end / n, tol_step=1e-10,
+                                 **SN).solve(t_end, t_end / n, **_typed(tol_step=1e-10,
                                              steady_kwargs=STEADY, time_scheme=scheme,
-                                             bdf_restart_times=[t_event]).power[-1]
+                                             bdf_restart_times=[t_event])).power[-1]
 
 
 def test_theta_reseed_takes_the_axial_leakage_jump(monkeypatch):

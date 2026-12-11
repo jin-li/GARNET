@@ -27,6 +27,10 @@ Two modes:
   (adaptive FTM's step doubling needs no restart). Restarts and alignment
   times inside (0, t_end) work as in ``solve``. The controller state
   (proposed width, rejection streak, order) is part of the checkpoint.
+  Adaptive BDF runs on garnet.time_march (AdaptiveWindowStepper over
+  DiffusionDriverStepper: the loop's step body, the shared controller --
+  the loop's own BDF controller was retired on 2026-12-11); adaptive FTM
+  keeps the loop's FTM controller.
 
 Graded startup drives the widths itself and stays with ``solve``; fixed-step
 restarts / alignment (indexed on a precomputed schedule) too.
@@ -95,6 +99,14 @@ class DiffusionTransientStepper:
         self.inputs: dict = {}
         self._provider = None
         self._march = None
+        #: adaptive BDF windows run on garnet.time_march (AdaptiveWindowStepper
+        #: over DiffusionDriverStepper: the loop's step body under the shared
+        #: controller); the loop's own BDF controller is retired (2026-12-11).
+        #: Adaptive FTM keeps the loop's controller (the FTM family's own).
+        self._bdf_adaptive = solve_options.get("adaptive_bdf") is not None
+        if self._bdf_adaptive and solve_options.get("step_solver", "fixed-point") != "monolithic":
+            raise ValueError("adaptive_bdf currently requires step_solver='monolithic'")
+        self._window = None
 
     # ---- external fields ----------------------------------------------------------
     def set_problem(self, problem_at, *, with_inputs: bool = False) -> None:
@@ -115,10 +127,24 @@ class DiffusionTransientStepper:
         """Steady state at t = 0 (critically adjusted, P(0) = 1, precursors at
         equilibrium) and the step operators for the first width ``dt``."""
         dt = float(dt)
-        t_end = self.t_end if self.adaptive else dt
-        self._march = self.solver.solve(t_end=t_end, dt=dt, _march_only=True, **self.options)
         self._t_anchor, self._n_anchor, self._dt_anchor = 0.0, 0, dt
         self._windows = 0
+        if self._bdf_adaptive:
+            from .time_march import AdaptiveWindowStepper
+            schedule = ("adaptive_bdf", "bdf_restart_times", "step_alignment_times",
+                        "bdf_startup")
+            driver = DiffusionDriverStepper(
+                self.solver, {k: v for k, v in self.options.items() if k not in schedule})
+            self._window = AdaptiveWindowStepper(
+                driver, t_end=self.t_end, adaptive=self.options["adaptive_bdf"],
+                restart_windows=self.restart_windows,
+                restart_times=self.options.get("bdf_restart_times"),
+                align_times=self.options.get("step_alignment_times"))
+            self._window.initialize(dt)
+            self._march = driver._march          # the closures: time, flux, ...
+            return
+        t_end = self.t_end if self.adaptive else dt
+        self._march = self.solver.solve(t_end=t_end, dt=dt, _march_only=True, **self.options)
 
     @property
     def time(self) -> float:
@@ -159,6 +185,8 @@ class DiffusionTransientStepper:
         dt = float(dt)
         if not np.isfinite(dt) or dt <= 0.0:
             raise ValueError("dt must be finite and positive")
+        if self._bdf_adaptive:
+            return self._window.advance(dt)
         if self.adaptive:
             return self._advance_window(dt)
         if dt != self._dt_anchor and isinstance(self._march.scheme(), ThetaMethod):
@@ -173,8 +201,8 @@ class DiffusionTransientStepper:
         return self.time
 
     def _advance_window(self, dt):
-        """Adaptive: march to the window end ``time + dt`` (anchored like the
-        fixed steps), the controller choosing the steps inside."""
+        """Adaptive FTM: march to the window end ``time + dt`` (anchored like
+        the fixed steps), the loop's FTM controller choosing the steps inside."""
         end, reanchor = self._target_time(dt)
         if end > self.t_end * (1 + 1e-12) + 1e-14:
             raise ValueError(f"window end {end:g} beyond the horizon t_end = {self.t_end:g}")
@@ -193,10 +221,16 @@ class DiffusionTransientStepper:
     def save_state(self) -> dict:
         if self._march is None:
             raise RuntimeError("call initialize() first")
+        if self._bdf_adaptive:      # the march, the controller and the window clock
+            return dict(window=self._window.save_state(), inputs=copy.deepcopy(self.inputs))
         return dict(march=self._march.capture(), inputs=copy.deepcopy(self.inputs),
                     clock=(self._t_anchor, self._n_anchor, self._dt_anchor, self._windows))
 
     def restore_state(self, snapshot: dict) -> None:
+        if self._bdf_adaptive:
+            self._window.restore_state(snapshot["window"])
+            self.inputs = copy.deepcopy(snapshot["inputs"])
+            return
         self._march.restore(snapshot["march"])
         self.inputs = copy.deepcopy(snapshot["inputs"])
         self._t_anchor, self._n_anchor, self._dt_anchor, self._windows = snapshot["clock"]
@@ -221,10 +255,15 @@ class DiffusionTransientStepper:
                     groups=len(march.flux()) if march is not None else None,
                     families=int(self.solver.kinetics.n_families),
                     scheme=march.scheme().name if march is not None else None,
-                    adaptive=self.adaptive, backend=backend_name(self.xp))
+                    adaptive=self.adaptive, backend=backend_name(self.xp),
+                    # adaptive BDF: the shared controller's state (2026-12-11),
+                    # not the retired loop controller's -- refused by name
+                    **(dict(controller="time_march") if self._bdf_adaptive else {}))
 
     def result(self):
         """The :class:`~garnet.transient.TransientResult` of the march so far."""
+        if self._bdf_adaptive:
+            return self._window.result()        # with the controller's diagnostics
         return self._march.result()
 
 
@@ -251,8 +290,17 @@ class DiffusionDriverStepper:
         self._order_selection = False
         self.variable_dt = False                 # (set by the drivers; widths may vary)
         kin = solver.kinetics
-        self.beta = np.asarray(kin.beta, dtype=float)   # global (I,) for adaptive_march
+        self.beta = np.asarray(kin.beta, dtype=float)   # (I,) or per material (M, I)
         self.lam = np.asarray(kin.decay, dtype=float)
+        # A coupled driver's hooks, for garnet.time_march.AdaptiveMarch, only
+        # when given (the loop's adaptive_error_state & co., same contract):
+        # its state in the error norm, its candidate-order defects, the order
+        # chosen after an accepted step.
+        for hook, name in (("adaptive_error_state", "external_error_state"),
+                           ("adaptive_order_error_state", "external_order_error_state"),
+                           ("adaptive_order_callback", "order_selected")):
+            if getattr(solver, hook, None) is not None:
+                setattr(self, name, getattr(solver, hook))
 
     @property
     def G(self) -> int:

@@ -949,6 +949,54 @@ in this round.
     transient_api.md.
   Deprecate, then remove, as for the earlier API changes.
 
+  **Status 2026-12-11: done** (the four items the maintainer approved; method
+  and time control were already orthogonal, and `stepper()` parity was done
+  on 2026-12-10).
+  - Item 2, diffusion: every adaptive BDF run is on `garnet.time_march`. The
+    per-material start-up prediction comes from the step body. The
+    coupled-driver hooks are stepper attributes read by `AdaptiveMarch`.
+    `align_times` are stops without a restart, also checked on a fixed
+    schedule. The diffusion stepper's adaptive BDF windows use
+    `AdaptiveWindowStepper`, and its checkpoint fingerprint names
+    `controller="time_march"`, so a checkpoint from the retired controller
+    is refused by name. The loop's BDF controller, its schedule (graded
+    start, alignment) and its full run are deleted; `_loop_solve` now only
+    builds the march for a stepper, and keeps the FTM controller.
+    The start-up rate cache is captured with the march. Before that, a
+    coupling host's retry of a window at the same time with other inputs
+    reused the discarded rates (6.5e-4 off a plain march, check 27).
+    Bit for bit against the frozen loop: per-material kinetics, the coupled
+    hooks (steps, rejections, order callbacks), and fixed and adaptive
+    alignment (test_reference_diffusion_loop.py), plus step5_compare 20/20
+    and step5_adaptive 3/3.
+  - Item 1: one per-step record for every method's result and stepper:
+    `time_scheme`, `time_orders`, `step_widths` and `step_iterations`
+    (`KineticsStepper._march_record`). `time=TimeControl(...)` is accepted on
+    every transient `solve()` (`transient._time_typed`). The transport
+    solvers' loose keywords warn; the diffusion `TransientSolver` keeps them
+    as its internal layer. `TimeControl.from_solve_options` converts the
+    loose keywords.
+  - Item 4: `TimeControl(quasistatic=QuasiStatic(shape_dt, method))` on
+    `transient()` and `coupled_transient()`; the latter also takes `time=`
+    for a full run. The old `quasistatic=True, shape_dt=, shape_method=`
+    keywords warn. `stepper()` and `MeshModel` refuse the option.
+  - Item 3: docs/time_integration.md, with a method/capability table;
+    transient_api.md points to it.
+  - Checks: x86 checks 27/28; GH200 CPU array 28; seven broken-on-purpose
+    runs, each failing as it should; full GH200 regression of the working
+    tree (151 modules, 2285 tests, 0 failures, results/time-unify-gpu30).
+  - Found along the way, not T7's: on Grace CPUs
+    (`GARNET_TEST_DEVICE=cpu` on GH200) the triangular 2D/1D path is not
+    deterministic. Two bit-equality tests in test_model_coupling_api.py
+    (`test_tri_2d1d_is_the_hand_built_solver`,
+    `test_2d1d_stepper_is_the_transient_in_the_grid_layout[tri]`) differ
+    by 8e-16 to 9e-10 from run to run, single-threaded too, on ef4b804 as
+    on the T7 tree (check 29). They are bit-equal on x86 and on the GH200
+    GPU path. Follow-up: find the order-dependent reduction (a threaded
+    library call that ignores the thread settings, or an iteration count
+    that varies), or compare with a tolerance on aarch64 only.
+  - Removal of the deprecated spellings: a later round.
+
 Verification for every method/scheme pair:
 - point kinetics (test_kinetics_reference.py, test_transient_point_kinetics.py);
 - the observed order of each scheme;

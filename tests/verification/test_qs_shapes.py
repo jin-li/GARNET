@@ -33,6 +33,7 @@ from garnet._qs_shapes import DiffusionShapes, SDPNShapes, sdpn_eigen_solver, st
 from garnet.backend import asnumpy
 from garnet.spn_stepper import SDPNTransientStepper
 from garnet.transient import TransientSDPNSolver, TransientSPNSolver
+from garnet import QuasiStatic, TimeControl
 
 DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
 
@@ -212,7 +213,7 @@ def test_iqs_sees_the_moment_projection(monkeypatch):
 
 
 def test_model_sp3_quasistatic_is_the_sp3_transient_at_shape_dt_dt():
-    """transient(method="sp3", quasistatic=True) through the model API: the
+    """transient(method="sp3", time=TimeControl(quasistatic=...)) through the model API: the
     SP3 shapes and corrector, equal to transient(method="sp3") when
     shape_dt == dt."""
     from garnet import Model
@@ -222,7 +223,7 @@ def test_model_sp3_quasistatic_is_the_sp3_transient_at_shape_dt_dt():
     kw = dict(materials_at=lambda t: {"fuel": hot} if t > 0 else {}, device=DEVICE,
               method="sp3", steady_kwargs=EIG)
     full = model.transient(0.01, 2.5e-3, tol_step=1e-11, **kw)
-    iqs = model.transient(0.01, 2.5e-3, quasistatic=True, shape_dt=2.5e-3,
+    iqs = model.transient(0.01, 2.5e-3, time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.0025)),
                           iqs_kwargs={"tol_step": 1e-11}, **kw)
     assert full.power[-1] > 1.5
     np.testing.assert_allclose(iqs.power, full.power, rtol=5e-8)
@@ -355,7 +356,7 @@ def test_sn_iqs_coarse_shapes_and_broken_time_term(monkeypatch):
 
 
 def test_model_sn_quasistatic_is_the_sn_transient_at_shape_dt_dt():
-    """transient(method="sn", quasistatic=True) through the model API (S_N
+    """transient(method="sn", time=TimeControl(quasistatic=...)) through the model API (S_N
     shapes, transport= settings passed on) equals transient(method="sn")
     when shape_dt == dt; Cartesian 8 x 8 core, two groups."""
     import test_transient_tri_sn_levels as TS
@@ -369,7 +370,7 @@ def test_model_sn_quasistatic_is_the_sn_transient_at_shape_dt_dt():
               method="sn", transport=SN(n_polar=2, n_azi=8),
               steady_kwargs=TS.STEADY)
     full = model.transient(0.03, 0.01, tol_step=1e-10, **kw)
-    iqs = model.transient(0.03, 0.01, quasistatic=True, shape_dt=0.01,
+    iqs = model.transient(0.03, 0.01, time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.01)),
                           iqs_kwargs={"tol_step": 1e-10}, **kw)
     assert full.power[-1] > 1.5
     np.testing.assert_allclose(iqs.power, full.power, rtol=5e-9)

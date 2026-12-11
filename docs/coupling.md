@@ -24,7 +24,7 @@ expose the internal coupling directly:
 - `coupled_steady(device="auto", context_kwargs=None, **solve_kwargs)` solves
   the self-consistent steady state (section 4).
 - `coupled_transient(t_end, dt, ...)` runs the coupled transient, and
-  `coupled_transient(..., quasistatic=True, shape_dt=...)` its quasi-static
+  `coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))` its quasi-static
   form (section 7); the former `quasistatic_transient()` was removed.
 - `coupling_context(**overrides)` returns the low-level `CouplingContext`
   that these methods build.
@@ -561,7 +561,7 @@ At each replacement, the old/new ``<phi*,V^-1 psi>`` ratio keeps the
 adjoint-weighted population coordinate continuous and converts it to physical
 fission power. Results expose that split as `.amplitude`, `.power`, and
 `.power_shape_factor`. The precursor inventory is projected back into the same
-adjoint coordinate after each correction. Set `shape_method="adiabatic"` for
+adjoint coordinate after each correction. Set `QuasiStatic(method="adiabatic")` for
 periodic eigen shapes instead.
 
 Each IQS interval is a predictor–corrector iteration. The amplitude, power

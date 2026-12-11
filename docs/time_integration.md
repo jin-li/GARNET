@@ -1,0 +1,387 @@
+# Time integration
+
+Every neutron transient in GARNET marches on one set of time schemes
+(`garnet.timescheme`) and one driver (`garnet.time_march`). The driver owns
+the schedule, the events, the graded start, the adaptive BDF controller and
+quasi-static marching. Each method (diffusion, SP_N/SDP_N, S_N, 2D/1D)
+supplies only its step. One typed argument, `time=TimeControl(...)`, selects
+all of it, and it means the same for every method:
+
+```python
+from garnet import AdaptiveBDF, QuasiStatic, TimeControl
+
+TimeControl(scheme="bdf2")                                    # fixed steps
+TimeControl(scheme="bdf3", adaptive=AdaptiveBDF(rtol=1e-3))   # error-controlled
+TimeControl(scheme="bdf2", quasistatic=QuasiStatic(shape_dt=0.02))
+```
+
+This page covers schemes, step widths and events, adaptive control, the FTM
+family, results, steppers and checkpoints, and quasi-static marching. The
+[transient guide](transient_api.md) covers the model workflow (materials over
+time, r-z models, thermal coupling). The [model API](model_api.md) covers the
+methods' discretizations.
+
+## Methods and capabilities
+
+`transient(method=...)` selects the method. Diffusion is the default.
+
+| Capability | `diffusion` | `sp1`–`sp7`, `sdp1`–`sdp3` | `sn` (Cartesian, triangular) | `sn-2d1d` |
+|---|---|---|---|---|
+| Backward Euler, BDF1–BDF6 | yes | yes | yes | yes |
+| Theta, Crank–Nicolson | yes | yes | yes | yes |
+| Graded BDF3/BDF4 start | yes | yes | yes | yes |
+| Explicit list of step widths | yes | yes | yes | yes |
+| `event_times` (history restart) | yes | yes | yes | yes |
+| Adaptive BDF, automatic order | yes | yes | yes | yes |
+| FTM schemes, adaptive FTM | yes | no | no | no |
+| `stepper()`: fixed steps, adaptive BDF windows | yes | yes | yes | yes |
+| `stepper()`: adaptive FTM windows | yes | no | no | no |
+| Self-contained checkpoints | yes | yes | yes | yes |
+| Quasi-static marching (neutron only) | yes | yes, not `sdp1` | yes | no |
+| `coupled_transient` (thermal), full and quasi-static | yes | no | no | no |
+| Per-material kinetics, volume mixing | yes | no | no | no |
+| `MeshModel` | yes | no | no | no |
+
+A setting a method lacks raises; nothing is silently ignored. The models each
+method runs on are listed under
+[transient methods](model_api.md#transient-methods-and-mesh-kinetics).
+
+## Schemes
+
+`TimeControl(scheme=...)` is `"backward-euler"` (the default),
+`"bdf1"`–`"bdf6"`, `"crank-nicolson"`, `"theta"` (with `weight=`), or one of
+the diffusion-only FTM schemes `"ftm"`, `"ftm2"`, `"ftm-bdf2"`. With an
+adaptive controller and no scheme, adaptive BDF uses BDF1 and adaptive FTM
+uses `ftm-bdf2`.
+
+**Formal order.** Fixed-step BDF3–BDF6 converge only at second order,
+although with a smaller error constant than BDF2. Their BDF1/BDF2 startup
+steps, at t = 0 and after each restart, run at the full width, and the
+startup error persists. Higher order needs startup widths that shrink faster
+than `dt`, and the adaptive controller selects such widths. With a fixed step,
+BDF3 and BDF4 accept `TimeControl(startup="graded")`. The march then starts at
+t = 0, and after each event, from `dt*(dt/t_end)**((q-1)/2)`, and grows the
+width by 1.5 up to `dt`. The measured orders are 2.97 and 4.19, against 2.09
+and 2.00, for 8–17 extra steps. BDF5 and BDF6 diverge on such growing steps
+and refuse it. The graded steps are ordinary steps in `result.times` and
+`on_step`. A driver with its own schedule, such as `run_lra2d_cpu`, passes
+`garnet.graded_bdf_widths(t_end, dt, order)` as `dt`.
+
+**Crank–Nicolson** is second order for data that are continuous at t = 0. It
+stays second order across restarts, which re-seed its explicit half from the
+post-event state. For a perturbation applied at t = 0 it is first order,
+because its first explicit half uses the t = 0 steady state. Each method
+re-seeds its own way. SP_N/SDP_N applies the post-event operator to the moment
+state. S_N (2D/1D included) does it per ordinate, from the last step's rate
+plus the jump of the local terms, without a streaming apply. SP1 equals the
+diffusion transient's restarted CN to 1.7e-13. S_N and 2D/1D stay second order
+across the event.
+
+## Step widths and events
+
+`dt` is a scalar fixed width, an explicit list of widths summing to `t_end`,
+or the first width of an adaptive march. Width lists, and event schedules
+that change the width, need backward Euler, BDF or FTM; theta and
+Crank–Nicolson keep one width (an event on a step end only re-seeds them).
+
+`event_times` must lie strictly inside `(0, t_end)`. With fixed steps the
+schedule is split at those times, with a final short interval if needed. A
+grid endpoint within `1e-3` of the local step width of an event is moved onto
+the event instead, so no sliver step is created (`t_end` itself is never
+moved). The adaptive march hits the same times exactly. This prevents a
+control jump from being silently crossed by a long step.
+
+The event endpoint belongs to the old smooth segment. The callback's value at
+`t_e` must be the pre-event state, as its value at t = 0 is. Write
+`t > event` when the new state begins there. History is discarded before the
+step *leaving* the event, which restarts at order one. This holds for fixed
+and adaptive steps, for every method, and for the low-level
+`bdf_restart_times`. Before 29 October 2026, fixed schedules restarted the
+step ending at the event and recommended `t >= event`; the observed order
+then fell to about one.
+
+The low-level diffusion `TransientSolver.solve(step_alignment_times=...)` adds
+stops that steps end on exactly without a restart. A coupled driver uses them
+for thermal exchange times. A fixed schedule must already end steps there,
+and they are checked.
+
+## Adaptive BDF
+
+```python
+from garnet import AdaptiveBDF, TimeControl
+
+run = core.transient(
+    t_end=0.1, dt=0.005, device="auto",
+    time=TimeControl(scheme="bdf3",
+                     adaptive=AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01,
+                                          automatic_order=True)),
+    materials_at=lambda t: {"fuel": poisoned} if t > 0.035 else {},
+    event_times=[0.035],
+)
+```
+
+The controller is the same for every method. It takes the predictor–corrector
+defect of the scalar flux and precursors, with one RMS error per field
+(`error_norm="blockwise"`, the default since 2026-10-29;
+`error_norm="concatenated"` keeps the original joined-state norm). A
+rejected step is undone by restoring the saved state, and with
+`automatic_order` it also selects the order. `on_step` sees each accepted
+step once and never a rejected trial. Supplying `AdaptiveBDF` selects
+monolithic stepping for diffusion unless `step_solver` was given. Controller
+tolerances govern a local defect estimate, so assess time convergence for the
+observable and transient of interest.
+
+With no history (t = 0, a restart) the defect is taken against an
+explicit-Euler predictor from the right-limit rates: the materials just after
+the start. This gives an O(h²) defect like later steps, so a fast prompt jump
+is resolved rather than rejected down to `min_dt`. For S_N the rates come
+without a streaming apply, since across a material jump only the local terms
+change. With per-material kinetics (diffusion), the diffusion step supplies
+this prediction itself, with its per-material β and λ.
+
+A coupled driver can put its own state in the error test through the
+diffusion solver's hooks. `adaptive_error_state(t, dt) -> (corrected,
+predicted)` is appended to the norm. `adaptive_order_error_state(t, dt,
+order)` gives the candidate-order defects of the same state.
+`adaptive_order_callback(order)` is called after an accepted step selects the
+next order. A constant startup prediction there is still an O(h) defect.
+
+Since 2026-12-11 every adaptive BDF run is on this shared controller, the
+diffusion cases that used to keep the diffusion loop's own controller
+included: per-material kinetics, the coupled-driver hooks and
+`step_alignment_times`. The loop's controller and schedule are retired. The
+loop is kept frozen, bit for bit, as `garnet.reference.diffusion_loop`; it
+runs the FTM family and is the reference the shared controller is checked
+against (`tests/verification/test_reference_diffusion_loop.py`).
+
+## The FTM family (diffusion only)
+
+The experimental schemes `"ftm2"` and `"ftm-bdf2"` take fixed or explicit
+widths. The latter supplies a damped, full-state transformed BDF2 recurrence.
+Both refuse `AdaptiveBDF`. See the
+[damping checkpoint](../vv/studies/exponential-second-order/CHUNK3.md) for
+safeguards, precursor differences and the measured limits.
+
+Neutron/precursor adaptation uses a separate opt-in controller:
+
+```python
+from garnet import AdaptiveFTM
+
+transformed = core.transient(
+    t_end=0.1, dt=0.005, device="cpu",
+    time=TimeControl(scheme="ftm-bdf2",
+                     adaptive=AdaptiveFTM(rtol=1e-4, output_rtol=1e-4,
+                                          min_dt=1e-10, max_dt=0.01)),
+    materials_at=lambda t: {"fuel": poisoned} if t > 0.035 else {},
+    event_times=[0.035],
+)
+```
+
+`AdaptiveFTM` supports `ftm2` and `ftm-bdf2`. Omitting the scheme selects
+`ftm-bdf2`, and omitting the spatial solver selects `monolithic`. It compares
+a full step with two half steps in physical flux and precursor fields, then
+commits the two-half-step state once per macro endpoint. Rejections restore
+the physical state, frequency samples and recurrence histories. Callbacks and
+reported times include only committed macro endpoints. Events follow the BDF
+convention: use `t > event`.
+
+Each group/family has a separate active-volume weighted RMS error, and the
+maximum controls acceptance. Scaling uses
+`atol + rtol * max(abs(start), abs(fine))`, with scalar `atol=0` by default.
+The raw full/fine difference has no Richardson divisor. The width controller
+defaults to `max_factor=1.2` and `rejection_strategy="error"`. Its other width
+controls match `AdaptiveBDF`, without automatic order selection. `min_dt` and
+`max_dt` bound macro widths; internal half widths are half that.
+
+`local_error_blocks` and `rejected_error_blocks` list flux-group errors, then
+precursor-family errors. `ftm_trial_diagnostics` and
+`rejected_ftm_trial_diagnostics` keep each full/half trial's width, order,
+frequency, fallback and correction counts. An early invalid-population retry
+can stop after the first half. Solve and iteration counters include discarded
+full steps, both halves, refinements and rejected attempts. `time_orders` uses
+the minimum active trial order. `step_frequencies`,
+`step_frequency_log_defects` and `ftm_fallback_reasons` describe the final
+half. `step_frequency_refinements` totals every trial of an accepted attempt,
+including any discarded work when an estimator fallback replays the attempt.
+The backward-Euler startup counts internal accepted half steps.
+
+Set `output_rtol` to also restrict widths for linear output. The controller
+compares the physical first-half-step state with the average of the starting
+and final states. Each group and precursor family has a separate
+active-volume weighted RMS chord defect, scaled by
+`output_atol + output_rtol * abs(midpoint)`. A separate scalar check applies
+the same scale to the midpoint relative power, including changing fission
+coefficients. `output_atol` defaults to zero and requires `output_rtol`. It is
+an absolute floor in each field's units, and in P/P0 for power. Initially zero
+fields follow the same zero-scale rules as the state defect. This check uses
+the existing first half step and adds no spatial solve. The state and output
+checks each propose a width, and the smaller proposal wins. The chord defect
+uses square-root scaling because it is O(h²).
+
+With this option, `local_errors` and `rejected_errors` contain the maximum of
+the state and output defects. `local_error_blocks` and `rejected_error_blocks`
+keep the full/fine physical state defects. `output_error_blocks` and
+`rejected_output_error_blocks` contain the chord defects in flux-group,
+precursor-family, then scalar-power order. The output arrays stay empty when
+the option is omitted or `output_rtol=None`. Macro times, callbacks and the
+linear `power_at` formula keep their meaning.
+
+An experimental `AdaptiveFTM(estimator=...)` selects the state check:
+
+| Value | State check and solve cost |
+|---|---|
+| `"step-doubling"` (default) | Full step versus two half steps; three endpoint solves before frequency refinements. |
+| `"history"` | Quadratic physical-history prediction versus the two-half-step endpoint; normally two endpoint solves. Uses step doubling when history is unavailable or unsafe. |
+| `"history-audit"` | Records both estimates on the same eligible trials, keeping the step-doubling decisions and its three-solve trajectory. |
+
+The history prediction uses the previous accepted midpoint, the macro start
+and the current midpoint, with their actual widths. It stores physical flux
+and precursor fields, so a changed frequency does not mix exponential frames.
+The raw prediction/correction defect uses the same per-field norm and has no
+Richardson divisor or universal error constant. It can be more restrictive on
+a nearly exact exponential tail, because it still sees physical curvature.
+`output_rtol` remains an independent midpoint/chord check in all modes.
+
+Startup, explicit events, backward-Euler safeguards and half-width ratios
+outside `[0.25, 2]` use step doubling. If a provisional half step
+unexpectedly enters a backward-Euler safeguard, the controller rolls back and
+replays that macro attempt with step doubling. Its discarded half solves and
+frequency refinements stay charged, so an attempt can exceed three solves.
+The error order uses the replayed trajectory; the work diagnostics keep all
+discarded trials.
+
+`ftm_estimator_diagnostics` and `rejected_ftm_estimator_diagnostics` contain
+`method`, `reason` and `history_error_blocks` for each macro attempt in the
+two opt-in modes; the default mode leaves them empty. A `None` history defect
+means there was not enough safe second-order history. In `"history"` mode,
+`local_error_blocks` contains the selected history or fallback full/fine
+defects. In audit mode it always contains the full/fine reference defects.
+The [estimator checkpoint](../vv/studies/exponential-second-order/CHUNK6.md)
+records same-trial calibration and matched physical error/work comparisons.
+
+The [TWIGL assessment](../vv/studies/exponential-second-order/CHUNK7.md) also
+checks spatial fields and region powers. Its ramp shows that a smaller
+`AdaptiveBDF(max_dt=...)` can meet the linear-output budget with less work
+than tightening `rtol` at a larger cap. Choose output resolution
+independently of the state tolerance for every scheme, and keep mesh error
+separate from temporal error. This study does not establish an FTM
+performance gain.
+
+The FTM controller excludes implicit feedback, external error state and
+thermal coupling. Local midpoint checks do not certify every interior point
+or the accumulated integration error, so keep physical output budgets
+separate from either local tolerance. A jump in the recorded power itself
+needs two-sided event output, which this continuous chord does not provide.
+The [adaptive checkpoint](../vv/studies/exponential-second-order/CHUNK4.md)
+records the original rapid-growth interpolation limit. The
+[output checkpoint](../vv/studies/exponential-second-order/CHUNK5.md) records
+its resolution and the remaining cost comparison.
+
+## Results: one record for every method
+
+Every method's `TransientResult`, and every stepper's `result()`, carries the
+same per-step record:
+
+| Field | Meaning |
+|---|---|
+| `time_scheme` | The scheme's name, e.g. `"bdf2"` |
+| `times`, `power` | Accepted times (t = 0 included) and `P/P0` |
+| `step_widths` | Width of each accepted step; they sum to `t_end` |
+| `time_orders` | Order each accepted step used (1 at t = 0 and after a restart) |
+| `step_iterations` | Iterations of each accepted step |
+| `local_errors`, `next_time_orders`, `order_candidate_errors` | Adaptive: the accepted steps' defects and order selection |
+| `rejected_steps`, `rejected_times`, `rejected_step_widths`, `rejected_time_orders`, `rejected_errors` | Adaptive: each rejected trial |
+
+The model's `TransientModelResult` forwards these fields from `raw`. Before
+2026-12-11 a transport result named `"backward-euler"` for any scheme, and a
+transport stepper's result left the orders and widths empty.
+
+## Steppers and checkpoints
+
+`model.stepper(t_end, dt, method=..., time=TimeControl(...))` returns the
+same transient as a step-wise solver for a coupling host. `initialize(dt)`
+solves the t = 0 state. `advance(width)` takes one step, or with adaptive BDF
+one coupling window in which the controller chooses the steps and lands on
+the window's end. The adaptive history restarts at each window start, since
+partner fields held per window make the cross sections jump there.
+`save_state()` / `restore_state()` roll back bit for bit, the controller's
+state included. `state_to_bytes()` / `state_from_bytes()` write and read a
+checkpoint with a format number and the problem's fingerprint (method, order,
+grid, groups, families, scheme, adaptive, backend). They refuse a checkpoint
+of another problem, naming the field, and refuse CPU↔GPU restores. A
+checkpoint carries `k0` and the rest of the t = 0 state, so it restores onto a
+fresh stepper of the same problem initialized from other inputs. See
+[coupling](coupling.md) for the hosts (MOOSE, preCICE).
+
+## Quasi-static marching
+
+Quasi-static marching is a property of the march:
+
+```python
+from garnet import QuasiStatic, TimeControl
+
+qs = core.transient(
+    t_end=0.1, dt=0.005, method="sp3",
+    time=TimeControl(scheme="bdf2", quasistatic=QuasiStatic(shape_dt=0.02)),
+    materials_at=lambda t: {"fuel": poisoned} if t > 0.035 else {},
+)
+```
+
+Point kinetics advances the adjoint-weighted amplitude and the precursors on
+the fine step `dt`. The flux shape is corrected every `shape_dt`, by default
+`4 * dt` for `transient()` and 2.0 s (a thermal time scale) for
+`coupled_transient()`. `QuasiStatic(method="iqs")` (the default) corrects it
+with a time-dependent shape march over the interval: improved quasi-static,
+predictor–corrector. `method="adiabatic"` uses instantaneous eigen shapes.
+With `shape_dt == dt` IQS reproduces the method's full transient. The shapes
+come from diffusion, `sp1`–`sp7`, `sdp2`, `sdp3` or `sn` (neutron only;
+`coupled_transient` is diffusion only).
+
+The same `TimeControl`'s `scheme` and `startup` set the IQS corrector's march
+and the amplitude/precursor march. Both take backward Euler or BDF, restarted
+at each shape interval. Adaptive control, theta and the FTM schemes are
+refused, since the corrector restarts every interval from a non-stationary
+state. Against a fine full transient with `shape_dt = 4 dt` and 4 corrector
+substeps, BDF2 lowers the maximum power error from 2.52e-3 (backward Euler)
+to 1.68e-3.
+
+The IQS predictor–corrector replays each shape interval from its start, with
+the end-shape correction to ρ, Λ and β interpolated in time, until the end
+power changes by at most `iqs_iteration_tol` (default `1e-4`). After
+`iqs_max_iterations` replays (default 4) the interval is rejected and retried
+at half width. It is also rejected when the corrector's own end power differs
+from the accepted power by more than `iqs_predictor_tol`. Before
+29 October 2026 that tolerance only shortened the *next* interval. The HP-MR
+guard profile was re-checked under the new behaviour and kept
+([record](../vv/studies/hpmr-iqs-gh200/README.md)). `result.counters` reports:
+- `iqs_corrector_iterations` (replays) and `iqs_max_iteration_change_ppm`;
+- `iqs_interval_rejections`, split into `iqs_predictor_interval_reductions`
+  and `iqs_unconverged_rejections`;
+- `iqs_predictor_interval_recoveries`;
+- `iqs_unconverged_accepts` and `iqs_predictor_tol_accepts`, which count
+  one-fine-step intervals that cannot be halved further;
+- `thermal_redos`, the thermal windows re-stepped after a power correction.
+
+See the
+[quasi-static plan](quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix)
+for the algorithm and measured accuracy.
+
+## Low-level solvers and deprecated spellings
+
+The model API takes the time settings only through `time=TimeControl(...)`.
+The low-level transport solvers' `solve()` (`TransientSPNSolver`,
+`TransientSDPNSolver`, `TransientSDP1Solver`, `TransientSNSolver`,
+`TransientSN2D1DSolver`) take `time=` as well. The diffusion
+`TransientSolver.solve()` takes `time=` and keeps the loose keywords as its
+documented internal layer, with `bdf_restart_times`, `step_alignment_times`
+and the coupled-driver hooks.
+
+| Deprecated (warns) | Use |
+|---|---|
+| transport `solve(time_scheme=, time_weight=, bdf_startup=, adaptive_bdf=)` | `solve(time=TimeControl(scheme=, weight=, startup=, adaptive=AdaptiveBDF(...)))` |
+| `transient(quasistatic=True, shape_dt=, shape_method=)` | `transient(time=TimeControl(quasistatic=QuasiStatic(shape_dt=, method=)))` |
+| `coupled_transient(quasistatic=True, shape_dt=, shape_method=)` | `coupled_transient(time=TimeControl(quasistatic=QuasiStatic(...)))` |
+
+The model's loose keywords (`transient(time_scheme=...)`) were removed on
+2026-12-08 and raise. The deprecated spellings above run the same march and
+will be removed in turn.

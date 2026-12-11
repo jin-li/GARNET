@@ -95,7 +95,7 @@ def test_spn_schemes_widths_and_on_step(method):
         return ((hot if t > 0 else model).materials, model._map)
 
     raw = cls(model.grid, problem, KIN, bc=model.boundary_conditions, device="cpu",
-              **kw).solve(0.03, widths, time_scheme="bdf2",
+              **kw).solve(0.03, widths, time=TimeControl(scheme="bdf2"),
                           steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
     np.testing.assert_array_equal(result.power, raw.power)
     np.testing.assert_array_equal([p for _, p, _ in seen], result.power)

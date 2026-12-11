@@ -2,7 +2,7 @@
 
 The quasi-static driver (``garnet.quasistatic._coupled_quasistatic``) runs
 without thermal physics when its context has no thermal materials, feedback or
-power; ``transient(quasistatic=True, shape_dt=...)`` uses that path. Against
+power; ``transient(time=TimeControl(quasistatic=QuasiStatic(...)))`` uses that path. Against
 the full neutron transient on the two-group core of
 test_quasistatic_accuracy.py (power x2.2 in 10 ms, x-z), measured maximum
 relative power errors (2026-12-07):
@@ -27,6 +27,7 @@ from garnet import (DiffusionEigenSolver, HexLattice, Kinetics, Material, Model,
                     PWR_TWO_GROUP, quasistatic_coupled_transient)
 from garnet.coupling import CouplingContext
 from garnet.transient import TransientSolver
+from garnet import QuasiStatic, TimeControl
 
 BASE = PWR_TWO_GROUP
 KIN = Kinetics(velocities=[1e7, 2.2e5], beta=[0.002, 0.004], decay=[0.08, 1.0],
@@ -118,18 +119,21 @@ def test_model_quasistatic_is_the_driver_and_matches_the_full_model_transient():
     model = _model()
     full = model.transient(T_END, DT, materials_at=_insert, device="cpu", tol_step=1e-10,
                            steady_kwargs=EIGEN)
-    exact = model.transient(T_END, DT, materials_at=_insert, device="cpu", quasistatic=True,
-                            shape_dt=DT, steady_kwargs=EIGEN)
+    exact = model.transient(T_END, DT, materials_at=_insert, device="cpu",
+                            time=TimeControl(quasistatic=QuasiStatic(shape_dt=DT)),
+                            steady_kwargs=EIGEN)
     assert exact.quasistatic and not full.quasistatic
     assert np.max(np.abs(exact.power / full.power - 1.0)) < 1e-7
     assert exact.k0 == pytest.approx(full.k0, abs=1e-10)
     assert exact.steady.method == "diffusion" and exact.flux.shape == full.flux.shape
     assert "quasi-static iqs" in exact.summary() and "backward-euler" in full.summary()
-    coarse = model.transient(T_END, DT, materials_at=_insert, device="cpu", quasistatic=True,
-                             shape_dt=4 * DT, steady_kwargs=EIGEN)
+    coarse = model.transient(T_END, DT, materials_at=_insert, device="cpu",
+                             time=TimeControl(quasistatic=QuasiStatic(shape_dt=4 * DT)),
+                             steady_kwargs=EIGEN)
     assert np.max(np.abs(coarse.power / full.power - 1.0)) < 4e-3
     # the default shape interval is four fine steps
-    default = model.transient(T_END, DT, materials_at=_insert, device="cpu", quasistatic=True,
+    default = model.transient(T_END, DT, materials_at=_insert, device="cpu",
+                              time=TimeControl(quasistatic=QuasiStatic()),
                               steady_kwargs=EIGEN)
     np.testing.assert_array_equal(default.power, coarse.power)
     assert default.shape_dt == 4 * DT
@@ -147,27 +151,59 @@ def test_tri_reactor_quasistatic_matches_its_full_transient():
 
     full = core.transient(0.004, DT, materials_at=hot, device="cpu", tol_step=1e-10,
                           steady_kwargs=EIGEN)
-    exact = core.transient(0.004, DT, materials_at=hot, device="cpu", quasistatic=True,
-                           shape_dt=DT, steady_kwargs=EIGEN)
+    exact = core.transient(0.004, DT, materials_at=hot, device="cpu",
+                           time=TimeControl(quasistatic=QuasiStatic(shape_dt=DT)),
+                           steady_kwargs=EIGEN)
     assert full.power[-1] > 1.05
     assert np.max(np.abs(exact.power / full.power - 1.0)) < 1e-7
 
 
+QS = TimeControl(quasistatic=QuasiStatic(shape_dt=DT))
+
+
 @pytest.mark.parametrize("kw,error,match", [
-    (dict(shape_dt=DT), TypeError, "quasistatic=True"),
-    (dict(quasistatic=True, shape_dt=DT, method="sdp1"), NotImplementedError, "not 'sdp1' yet"),
-    (dict(quasistatic=True, shape_dt=DT, event_times=[0.001]), ValueError, "full-transient"),
-    (dict(quasistatic=True, shape_dt=DT, dt_thermal=DT), TypeError, "dt_thermal"),
-    (dict(quasistatic=True, shape_dt=DT, shape_method="explicit"), ValueError, "shape_method"),
+    (dict(shape_dt=DT), TypeError, "quasi-static marching"),
+    (dict(time=QS, method="sdp1"), NotImplementedError, "not 'sdp1' yet"),
+    (dict(time=QS, event_times=[0.001]), ValueError, "full-transient"),
+    (dict(time=QS, dt_thermal=DT), TypeError, "dt_thermal"),
     (dict(quasistatic="yes", shape_dt=DT), TypeError, "True or False"),
+    (dict(time=QS, quasistatic=True), TypeError, "both"),
 ])
 def test_quasistatic_requests_that_raise(kw, error, match):
     with pytest.raises(error, match=match):
         _model().transient(0.002, DT, materials_at=_insert, device="cpu", **kw)
 
 
+def test_quasistatic_option_types_and_where_it_applies():
+    """QuasiStatic checks its own fields; entry points that do not march
+    quasi-statically refuse it rather than run a full transient."""
+    with pytest.raises(ValueError, match="iqs' or 'adiabatic"):
+        QuasiStatic(method="explicit")
+    with pytest.raises(ValueError, match="shape_dt"):
+        QuasiStatic(shape_dt=0.0)
+    with pytest.raises(TypeError, match="QuasiStatic"):
+        TimeControl(quasistatic={"shape_dt": DT})
+    with pytest.raises(NotImplementedError, match="quasi-static marching"):
+        _model().stepper(0.002, DT, materials_at=_insert, device="cpu", time=QS)
+
+
+def test_deprecated_quasistatic_keywords_still_run_the_same_march():
+    """quasistatic=True, shape_dt=, shape_method= (deprecated, T7 2026-12-11)
+    warn and run the TimeControl(quasistatic=...) march, bit for bit."""
+    typed = _model().transient(0.002, DT, materials_at=_insert, device="cpu",
+                               time=TimeControl(quasistatic=QuasiStatic(shape_dt=DT,
+                                                                        method="adiabatic")),
+                               steady_kwargs=EIGEN)
+    with pytest.deprecated_call(match="quasistatic=True"):
+        loose = _model().transient(0.002, DT, materials_at=_insert, device="cpu",
+                                   quasistatic=True, shape_dt=DT, shape_method="adiabatic",
+                                   steady_kwargs=EIGEN)
+    np.testing.assert_array_equal(typed.power, loose.power)
+    assert loose.quasistatic and loose.shape_method == "adiabatic"
+
+
 def test_bdf2_iqs_sets_the_corrector_and_the_amplitude_march(monkeypatch):
-    """time=TimeControl(scheme="bdf2") with quasistatic=True (plan T5,
+    """TimeControl(scheme="bdf2", quasistatic=QuasiStatic(...)) (plan T5,
     2026-12-09): the IQS corrector march and the amplitude/precursor march
     take BDF2, restarted at each shape interval. Against a fine full
     transient (BDF2, dt/16), shape_dt = 4 dt, 4 corrector substeps: max
@@ -176,20 +212,20 @@ def test_bdf2_iqs_sets_the_corrector_and_the_amplitude_march(monkeypatch):
     transient at dt is 2.0e-3 BE, 2.2e-4 BDF2), not by the restarts:
     carrying the amplitude history across shape corrections gives 1.61e-3.
     Broken, the amplitude march left backward Euler: 2.35e-3."""
-    from garnet import TimeControl
     fine = TransientSolver(GRID, _problem(), KIN, bc="reflective", device="cpu").solve(
         T_END, DT / 16, tol_step=1e-11, steady_kwargs=EIGEN, time_scheme="bdf2")
 
-    def error(**kw):
+    def error(scheme=None):
         core = Model.from_grid(GRID, BASE, bc="reflective", kinetics=KIN)
-        r = core.transient(T_END, DT, at=_problem(), quasistatic=True, shape_dt=4 * DT,
-                           device="cpu", iqs_substeps=4, steady_kwargs=EIGEN, **kw)
+        time = TimeControl(scheme=scheme, quasistatic=QuasiStatic(shape_dt=4 * DT))
+        r = core.transient(T_END, DT, at=_problem(), time=time, device="cpu", iqs_substeps=4,
+                           steady_kwargs=EIGEN)
         return float(np.max(np.abs(np.asarray(r.power)
                                    / np.interp(r.times, fine.times, fine.power) - 1.0)))
 
     euler = error()
-    bdf2 = error(time=TimeControl(scheme="bdf2"))
+    bdf2 = error("bdf2")
     assert bdf2 < 0.75 * euler, (euler, bdf2)
     monkeypatch.setattr(qs._AmplitudeMarch, "advance",
                         lambda self, p, dt, a, c: qs.advance_point_kinetics(p, dt, a, c))
-    assert error(time=TimeControl(scheme="bdf2")) > 0.9 * euler
+    assert error("bdf2") > 0.9 * euler

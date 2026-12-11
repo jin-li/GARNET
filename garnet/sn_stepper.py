@@ -710,4 +710,6 @@ class SNTransientStepper(KineticsStepper):
             total_inner_iterations=inner,
             solve_seconds=time.perf_counter() - self._t_start, device=self.solver.device,
             step_iterations=list(self._step_its),
+            # the per-step record every method's result carries (T7, 2026-12-11)
+            **self._march_record(),
         )

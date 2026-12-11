@@ -6,6 +6,7 @@ import pytest
 from garnet import (DiffusionEigenSolver, FeedbackSpec, HexLattice, Kinetics,
                     Material, MeshModel, Model, PWR_TWO_GROUP, ThermalMaterial,
                     UnstructuredDiffusionSolver, assemble_mesh)
+from garnet import QuasiStatic, TimeControl
 
 
 FUEL = PWR_TWO_GROUP.replace(name="fuel", kappa_fission=[0.004, 0.05])
@@ -285,7 +286,9 @@ def test_cartesian_coupling_has_correct_power_and_unperturbed_equilibrium():
     transient = core.coupled_transient(0.10, 0.02, dt_thermal=0.10, device="cpu",
                                      initial_coupled_steady=steady)
     np.testing.assert_allclose(transient.power, 1.0, atol=2e-6)
-    qs = core.coupled_transient(0.10, 0.02, quasistatic=True, shape_dt=0.10, dt_thermal=0.10,
+    qs = core.coupled_transient(0.10, 0.02,
+                                time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.10)),
+                                dt_thermal=0.10,
                                 device="cpu")
     np.testing.assert_allclose(qs.power, 1.0, atol=2e-6)
     clone = core.with_materials({"fuel": FUEL.replace()})

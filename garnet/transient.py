@@ -263,6 +263,43 @@ def _external_error_pair(extra, name):
     return corrected, predicted
 
 
+def _time_typed(*, deprecate_loose):
+    """Decorator of a transient ``solve(t_end, dt, ...)``: the typed spelling
+    ``time=TimeControl(...)`` of its time controls (T7, 2026-12-11), expanded
+    into the loose keywords it takes (time_scheme, time_weight, bdf_startup,
+    adaptive_bdf, adaptive_ftm, ftm_kwargs). Both at once raise.
+    ``deprecate_loose``: the loose keywords warn (the transport solvers; the
+    diffusion transient keeps them as the reference layer). The signature
+    shows ``time`` (the model checks keywords against it)."""
+    import functools
+    import inspect
+    import warnings
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def solve(self, t_end, dt, *args, time=None, **options):
+            from .options import LOOSE_TIME_KEYWORDS, TimeControl
+            loose = [k for k in LOOSE_TIME_KEYWORDS if k in options]
+            if time is not None:
+                if not isinstance(time, TimeControl):
+                    raise TypeError(f"time must be a garnet.TimeControl, got "
+                                    f"{type(time).__name__}")
+                if loose:
+                    raise TypeError(f"give the time controls through time= or {loose}, "
+                                    "not both")
+                options = dict(options, **time.solve_options())
+            elif loose and deprecate_loose:
+                warnings.warn(f"{type(self).__name__}.solve({', '.join(k + '=' for k in loose)}) "
+                              "is deprecated; use time=TimeControl(...)",
+                              DeprecationWarning, stacklevel=2)
+            return fn(self, t_end, dt, *args, **options)
+        signature = inspect.signature(fn)
+        solve.__signature__ = signature.replace(parameters=list(signature.parameters.values()) + [
+            inspect.Parameter("time", inspect.Parameter.KEYWORD_ONLY, default=None)])
+        return solve
+    return deco
+
+
 def _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm):
     """Whether a diffusion solve asks for the FTM family (frequency-transform
     schemes, their controls, adaptive FTM)."""
@@ -1044,31 +1081,21 @@ class TransientSolver:
         unknown_mg = sorted(set(mg_kw) - allowed_mg)
         if unknown_mg:
             raise ValueError(f"unknown multigroup_kwargs: {unknown_mg}")
-        if adaptive_bdf is not None and adaptive_ftm is not None:
-            raise ValueError("use adaptive_bdf or adaptive_ftm, not both")
+        # The schedule and the adaptive BDF controller are garnet.time_march's
+        # (2026-12-11: the loop's own were retired; TransientSolver.solve and
+        # DiffusionTransientStepper drive this step body from there). The
+        # loop keeps the FTM family's adaptive controller (adaptive_ftm).
+        if adaptive_bdf is not None:
+            raise ValueError("adaptive_bdf runs on garnet.time_march (TransientSolver.solve, "
+                             "DiffusionTransientStepper): the loop's own BDF controller "
+                             "is retired")
+        if bdf_startup != "uniform":
+            raise ValueError("bdf_startup is garnet.time_march's schedule: this step body "
+                             "takes the widths it is given")
         ftm_adaptive = adaptive_ftm is not None
-        adaptive_name = "adaptive_ftm" if ftm_adaptive else "adaptive_bdf"
-        adaptive_controls = adaptive_ftm if ftm_adaptive else adaptive_bdf
-        adaptive_kw = None if adaptive_controls is None else dict(adaptive_controls)
+        adaptive_name = "adaptive_ftm"
+        adaptive_kw = None if adaptive_ftm is None else dict(adaptive_ftm)
         adaptive = adaptive_kw is not None
-        if bdf_startup not in ("uniform", "graded"):
-            raise ValueError("bdf_startup must be 'uniform' or 'graded'")
-        if bdf_startup == "graded":
-            if not isinstance(scheme, BDF):
-                raise ValueError("bdf_startup='graded' needs a BDF time_scheme")
-            if scheme.max_order > 4:
-                raise ValueError("bdf_startup='graded' is unstable for BDF5 "
-                                 "and BDF6, which diverge on growing steps")
-            if adaptive:
-                raise ValueError("bdf_startup='graded' does not combine with "
-                                 "adaptive_bdf, whose error control sets the "
-                                 "startup widths")
-            if np.ndim(dt) != 0:
-                raise ValueError("bdf_startup='graded' needs a scalar dt; an "
-                                 "explicit schedule is used as given")
-            if step_alignment_times is not None:
-                raise NotImplementedError("bdf_startup='graded' does not "
-                                          "combine with step_alignment_times")
         ftm_output_rtol = None
         ftm_output_atol = 0.0
         ftm_estimator = "step-doubling"
@@ -1076,12 +1103,9 @@ class TransientSolver:
             allowed_adaptive = {
                 "rtol", "atol", "min_dt", "max_dt", "safety", "floor",
                 "min_factor", "max_factor", "max_rejections",
-                "automatic_order", "order_hysteresis",
-                "rejection_strategy", "reject_max_factor", "error_norm",
+                "rejection_strategy", "reject_max_factor",
+                "output_rtol", "output_atol", "estimator",
             }
-            if ftm_adaptive:
-                allowed_adaptive -= {"automatic_order", "order_hysteresis", "error_norm"}
-                allowed_adaptive |= {"output_rtol", "output_atol", "estimator"}
             unknown = sorted(set(adaptive_kw) - allowed_adaptive)
             if unknown:
                 raise ValueError(f"unknown {adaptive_name} controls: {unknown}")
@@ -1090,19 +1114,16 @@ class TransientSolver:
             if step_solver != "monolithic":
                 raise ValueError(f"{adaptive_name} currently requires "
                                  "step_solver='monolithic'")
-            if ftm_adaptive:
-                ftm_estimator = adaptive_kw.get("estimator", "step-doubling")
-                if ftm_estimator not in ("step-doubling", "history", "history-audit"):
-                    raise ValueError("adaptive_ftm estimator must be step-doubling, history or history-audit")
-                if not isinstance(scheme, (ExponentialTheta, ExponentialBDF2)):
-                    raise ValueError("adaptive_ftm requires ftm2 or ftm-bdf2")
-                if (self.feedback_iteration is not None
-                        or self.adaptive_error_state is not None
-                        or self.adaptive_order_error_state is not None
-                        or self.adaptive_order_callback is not None):
-                    raise ValueError("adaptive_ftm does not yet support external feedback/state")
-            elif not isinstance(scheme, BDF):
-                raise ValueError("adaptive_bdf currently requires bdf1..bdf6")
+            ftm_estimator = adaptive_kw.get("estimator", "step-doubling")
+            if ftm_estimator not in ("step-doubling", "history", "history-audit"):
+                raise ValueError("adaptive_ftm estimator must be step-doubling, history or history-audit")
+            if not isinstance(scheme, (ExponentialTheta, ExponentialBDF2)):
+                raise ValueError("adaptive_ftm requires ftm2 or ftm-bdf2")
+            if (self.feedback_iteration is not None
+                    or self.adaptive_error_state is not None
+                    or self.adaptive_order_error_state is not None
+                    or self.adaptive_order_callback is not None):
+                raise ValueError("adaptive_ftm does not yet support external feedback/state")
             initial_dt = float(dt)
             if (not np.isfinite(t_end) or t_end < 0.0
                     or not np.isfinite(initial_dt) or initial_dt <= 0.0):
@@ -1147,20 +1168,7 @@ class TransientSolver:
                 reject_max_factor=adaptive_kw.get(
                     "reject_max_factor", 0.5),
             )
-            automatic_order = bool(adaptive_kw.get("automatic_order", False))
-            order_hysteresis = float(adaptive_kw.get(
-                "order_hysteresis", 1.05))
-            if (not np.isfinite(order_hysteresis)
-                    or order_hysteresis < 1.0):
-                raise ValueError(
-                    "adaptive_bdf order_hysteresis must be finite and >= 1")
-            if automatic_order:
-                scheme.enable_order_selection()
-                if (self.adaptive_error_state is not None
-                        and self.adaptive_order_error_state is None):
-                    raise ValueError(
-                        "automatic_order with external adaptive_error_state "
-                        "requires adaptive_order_error_state")
+            automatic_order = False      # FTM: no order selection
             # Dynamic stepping owns its target sequence. Fixed schedules keep
             # the old arrays bit-for-bit so the validated path is unchanged.
             target_times = np.empty(0)
@@ -1169,13 +1177,7 @@ class TransientSolver:
             dt_step = min(initial_dt, adaptive_max_dt,
                           t_end if t_end > 0.0 else initial_dt)
         else:
-            schedule = dt
-            if bdf_startup == "graded" and scheme.max_order > 2:
-                schedule = graded_bdf_widths(
-                    t_end, dt, scheme.max_order,
-                    restart_times=(() if bdf_restart_times is None
-                                   else bdf_restart_times))
-            target_times, step_widths = _step_schedule(t_end, schedule)
+            target_times, step_widths = _step_schedule(t_end, dt)
             n_steps = len(step_widths)
             dt_step = (float(step_widths[0]) if n_steps else float(dt))
         if np.ndim(dt) != 0 and not (
@@ -1902,17 +1904,6 @@ class TransientSolver:
                 restart_history()
             scheme.prepare_step(n, dt_step)
             self.step_source_weight = scheme.source_integral_weight(dt_step)
-            predicted_phi = (scheme.predict(
-                dt_step,
-                max_degree=(scheme.order_at(n)
-                            if automatic_order else None))
-                if adaptive and not ftm_adaptive else None)
-            accepted_phi = ([p.copy() for p in phi]
-                            if adaptive and not ftm_adaptive else None)
-            if (adaptive and not ftm_adaptive and scheme.history_length == 1
-                    and (startup is None or startup["time"] != times[-1])):
-                # Before this step's fields replace the accepted feedback hook.
-                startup = startup_rates(times[-1], dt_step)
             accepted_source = fission_source
             time_order_n = int(getattr(
                 scheme, "order_at", lambda _n: scheme.order)(n))
@@ -2145,140 +2136,6 @@ class TransientSolver:
                     # Only the final half remains to push below. The heat
                     # equation is outside this controller's scope.
                     self.step_source_weight = macro_width
-                elif adaptive:
-                    if scheme.history_length == 1:
-                        # t=0 or a restart: BDF1 with no history to extrapolate.
-                        predicted_phi, predicted_precursors = startup_prediction(
-                            startup, dt_step)
-                    else:
-                        predicted_precursors = scheme.predict_history(
-                            precursor_history, dt_step,
-                            max_degree=(time_order_n
-                                        if automatic_order else None))
-                    corrected_error_state = list(phi) + list(trial_precursors)
-                    predicted_error_state = (list(predicted_phi)
-                                             + list(predicted_precursors))
-                    external_corrected = []
-                    if self.adaptive_error_state is not None:
-                        extra_corrected, extra_predicted = _external_error_pair(
-                            self.adaptive_error_state(t, dt_step), "adaptive_error_state")
-                        corrected_error_state.extend(extra_corrected)
-                        predicted_error_state.extend(extra_predicted)
-                        external_corrected = extra_corrected
-                    local_error = scheme.error_norm(
-                        corrected_error_state, predicted_error_state,
-                        rtol=adaptive_rtol,
-                        atol=adaptive_atol, norm=adaptive_norm)
-                    if local_error > 1.0:
-                        rejected_errors.append(local_error)
-                        rejected_times.append(t)
-                        rejected_widths.append(dt_step)
-                        rejected_orders.append(time_order_n)
-                        rejected_step_its.append(outer_total)
-                        rejected_feedback_its.append(coupled_it)
-                        rejection_streak += 1
-                        if rejection_streak > max_rejections:
-                            raise RuntimeError(
-                                f"adaptive BDF exceeded {max_rejections} "
-                                f"consecutive rejections at t={times[-1]:g} s")
-                        if dt_step <= adaptive_min_dt * (1.0 + 1e-12):
-                            raise RuntimeError(
-                                f"adaptive BDF error {local_error:.3e} exceeds "
-                                f"one at min_dt={adaptive_min_dt:g} s")
-                        # Restore the last accepted neutron state. Precursor,
-                        # BDF, and external on_step histories have not moved.
-                        for g in range(G):
-                            phi[g][...] = accepted_phi[g]
-                        fission_source = accepted_source
-                        next_adaptive_dt = max(
-                            adaptive_min_dt,
-                            controller.propose(dt_step, local_error,
-                                               time_order_n, accepted=False))
-                        monolithic_step = None
-                        if verbose:
-                            print(f"  reject t = {t:8.4f} s   "
-                                  f"h = {dt_step:.3e}   "
-                                  f"error = {local_error:.3e}")
-                        return                  # (was: continue the march loop)
-
-                    next_order_n = time_order_n
-                    if automatic_order:
-                        # Each candidate k is scored by the defect an order-k
-                        # step of this width would show, (K_p + K_c) Y_{k+1}
-                        # (BDF.error_constants), so all three proposals rest
-                        # on the controller's own scale (audit O15). The
-                        # order-q solution carries -K_c Y_{q+1}: negligible
-                        # against the degree-(q-1) predictor's error, but it
-                        # would dominate the degree-(q+1) one, so it is
-                        # removed first. Scored on the raw order-q solution,
-                        # q+1 only ever showed the order-q error.
-                        candidate_errors = {time_order_n: local_error}
-                        candidates = {max(1, time_order_n - 1), time_order_n}
-                        higher = time_order_n + 1
-                        if (higher <= scheme.max_order
-                                and scheme.history_length >= higher + 1):
-                            candidates.add(higher)
-                        for candidate in sorted(candidates):
-                            if candidate == time_order_n:
-                                continue
-                            candidate_predicted = (
-                                scheme.predict(dt_step, max_degree=candidate)
-                                + scheme.predict_history(
-                                    precursor_history, dt_step, max_degree=candidate))
-                            candidate_corrected = list(phi) + list(trial_precursors)
-                            if self.adaptive_order_error_state is not None:
-                                extra_c, extra_p = _external_error_pair(
-                                    self.adaptive_order_error_state(t, dt_step, candidate),
-                                    "adaptive_order_error_state")
-                                candidate_corrected.extend(extra_c)
-                                candidate_predicted.extend(extra_p)
-                            elif external_corrected:
-                                raise AssertionError(
-                                    "external candidate-order state is missing")
-                            if candidate > time_order_n:
-                                # exact ~ corrected - K_c Y_{q+1}, with
-                                # Y_{q+1} = (corrected - predicted_q)/(K_p + K_c)
-                                k_p_q, k_c_q = scheme.error_constants(
-                                    dt_step, time_order_n)
-                                w = k_c_q / (k_p_q + k_c_q)
-                                candidate_predicted = [
-                                    p + w * (c - p_q) for p, c, p_q in zip(
-                                        candidate_predicted,
-                                        corrected_error_state,
-                                        predicted_error_state)]
-                            k_p, k_c = scheme.error_constants(dt_step, candidate)
-                            candidate_errors[candidate] = (
-                                (1.0 + k_c / k_p) * scheme.error_norm(
-                                    candidate_corrected, candidate_predicted,
-                                    rtol=adaptive_rtol, atol=adaptive_atol,
-                                    norm=adaptive_norm))
-                        # The next step can be no wider than max_dt or the
-                        # distance to the next stop (event, alignment, t_end).
-                        limit = next_stop(t)
-                        next_order_n, proposed_dt = controller.choose_order(
-                            dt_step, candidate_errors, time_order_n,
-                            hysteresis=order_hysteresis,
-                            max_width=max(min(adaptive_max_dt, limit - t),
-                                          adaptive_min_dt))
-                        if (higher <= scheme.max_order
-                                and higher not in candidates
-                                and next_order_n == time_order_n):
-                            # Too little history to score q+1 (t=0 or a
-                            # restart): ramp as a fixed maximum order does.
-                            # The error test still guards every step, and
-                            # selection takes over once q+1 can be scored.
-                            next_order_n = higher
-                        order_candidate_errors.append(candidate_errors)
-                        next_time_orders.append(next_order_n)
-                    else:
-                        proposed_dt = controller.propose(
-                            dt_step, local_error, time_order_n, accepted=True)
-                    local_errors.append(local_error)
-                    accepted_widths.append(dt_step)
-                    next_adaptive_dt = min(
-                        adaptive_max_dt,
-                        max(adaptive_min_dt, proposed_dt))
-                    rejection_streak = 0
                 else:
                     accepted_widths.append(dt_step)
 
@@ -2288,12 +2145,7 @@ class TransientSolver:
                     frequency_refinements[-1] = sum(
                         trial["frequency_refinements"] for trial in ftm_attempt.trials)
                     ftm_attempt = None
-                if adaptive and automatic_order:
-                    scheme.select_order(next_order_n)
                 record_step(outer_total, coupled_it)
-                if (adaptive and automatic_order
-                        and self.adaptive_order_callback is not None):
-                    self.adaptive_order_callback(next_order_n)
                 if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
                     print(f"  t = {t:8.4f} s   P/P0 = {power[-1]:.5f}   "
                           f"({outer_total} FGMRES applies, "
@@ -2518,6 +2370,11 @@ class TransientSolver:
                 previous_fission_source=previous_fission_source,
                 scheme=scheme,
                 startup=startup,
+                # the shared driver's start-up rates (march_startup_prediction),
+                # keyed on the time alone: a restore to an earlier state must
+                # bring back the cache of then, or a coupling host's retry at
+                # the same time with other inputs reuses the discarded rates
+                startup_cache=dict(startup_cache),
                 restarted_events=restarted_events,
                 ftm_history=ftm_history,
                 ftm_attempt=ftm_attempt,
@@ -2587,6 +2444,8 @@ class TransientSolver:
             previous_fission_source = snap['previous_fission_source']
             scheme = snap['scheme']
             startup = snap['startup']
+            startup_cache.clear()
+            startup_cache.update(snap.get('startup_cache', {}))
             restarted_events = snap['restarted_events']
             ftm_history = snap['ftm_history']
             ftm_attempt = snap['ftm_attempt']
@@ -2749,13 +2608,17 @@ class TransientSolver:
                                 step_count=lambda: n, time=lambda: times[-1],
                                 power=lambda: power[-1], flux=lambda: phi,
                                 fission_source=lambda: fission_source, scheme=lambda: scheme)
-        if _march_only:
-            return march
-        while running():
-            step_once()
-        return result()
+        # The march is driven from outside: garnet.time_march's schedule and
+        # adaptive BDF controller (DiffusionDriverStepper), or a coupling host
+        # (DiffusionTransientStepper, adaptive FTM windows included). The
+        # loop's own full run is retired (2026-12-11).
+        if not _march_only:
+            raise RuntimeError("_loop_solve builds the march for a stepper "
+                               "(_march_only=True); TransientSolver.solve runs it")
+        return march
 
 
+    @_time_typed(deprecate_loose=False)
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               scatter_subsweeps: int | None = None,
@@ -2800,42 +2663,31 @@ class TransientSolver:
             frozen = _FrozenLoop.__new__(_FrozenLoop)
             frozen.__dict__ = self.__dict__
             return _FrozenLoop.solve(frozen, t_end, dt, **options, **schedule)
-        if step_alignment_times is not None:
-            return self._loop_solve(t_end, dt, **options, **schedule)
-        if adaptive_bdf is not None and step_solver != "monolithic":
-            # the loop's own refusal, checked first as there (the driver
-            # route would otherwise fail later, on the scheme, or run it)
-            raise ValueError("adaptive_bdf currently requires step_solver='monolithic'")
-        if adaptive_bdf is not None and (np.ndim(self.kinetics.beta) != 1
-                                         or np.ndim(self.kinetics.decay) != 1):
-            # per-material kinetics: the loop's own controller (the shared
-            # driver's precursor predictor takes global beta, lambda)
-            return self._loop_solve(t_end, dt, **options, **schedule)
-        if adaptive_bdf is not None and (self.adaptive_error_state is not None
-                                         or self.adaptive_order_error_state is not None
-                                         or self.adaptive_order_callback is not None):
-            # a coupled driver's state in the error test and its order
-            # callback: only the loop's own controller calls them
-            return self._loop_solve(t_end, dt, **options, **schedule)
+        from .diffusion_stepper import DiffusionDriverStepper
+        from .time_march import adaptive_march, march
         if adaptive_bdf is not None:
-            # the adaptive BDF controller of garnet.time_march (the port of
-            # this loop's) over the loop's step body
-            from .diffusion_stepper import DiffusionDriverStepper
-            from .time_march import adaptive_march
+            if step_solver != "monolithic":
+                # the loop's own refusal, first as there
+                raise ValueError("adaptive_bdf currently requires step_solver='monolithic'")
             if bdf_startup != "uniform":
                 raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+            # garnet.time_march's adaptive BDF controller (the port of this
+            # loop's, which is retired) over the loop's step body: per-material
+            # kinetics through the step body's own start-up prediction, a
+            # coupled driver's error-state / order hooks through the stepper,
+            # alignment times as stops without a restart
             return adaptive_march(DiffusionDriverStepper(self, options), t_end, dt, adaptive_bdf,
-                                  restart_times=bdf_restart_times)
+                                  restart_times=bdf_restart_times,
+                                  align_times=step_alignment_times)
         # Fixed steps: the shared driver (garnet.time_march) -- its schedule,
-        # events and graded start -- over this loop's step body.
-        from .diffusion_stepper import DiffusionDriverStepper
-        from .time_march import march
+        # events, graded start and alignment checks -- over this loop's step body.
         if np.ndim(dt) != 0 and isinstance(make_time_scheme(time_scheme, time_weight),
                                            ThetaMethod):
             raise NotImplementedError(
                 "explicit nonuniform steps currently support BDF and FTM schemes only")
         return march(DiffusionDriverStepper(self, options), t_end, dt,
-                     restart_times=bdf_restart_times, startup=bdf_startup)
+                     restart_times=bdf_restart_times, startup=bdf_startup,
+                     align_times=step_alignment_times)
 
     solve.__doc__ = ((_loop_solve.__doc__ or "") + """
         Routing (2026-12-09, one time driver for every method): fixed steps
@@ -2843,11 +2695,12 @@ class TransientSolver:
         (:class:`garnet.diffusion_stepper.DiffusionDriverStepper`); the FTM
         family (FTM schemes, ``adaptive_ftm``, ``ftm_kwargs``) runs the frozen
         loop :mod:`garnet.reference.diffusion_loop`; adaptive BDF runs
-        :func:`garnet.time_march.adaptive_march` over the same step body,
-        except with per-material kinetics or the coupled-driver hooks
+        :func:`garnet.time_march.adaptive_march` over the same step body --
+        per-material kinetics, the coupled-driver hooks
         (``adaptive_error_state``, ``adaptive_order_error_state``,
-        ``adaptive_order_callback``), which, like ``step_alignment_times``,
-        still run this loop's own controller.""")
+        ``adaptive_order_callback``) and ``step_alignment_times`` included
+        (2026-12-11: the loop's own BDF controller and schedule are retired;
+        only the FTM family keeps a controller of its own).""")
 
 class TransientSDP1Solver:
     """Time-dependent multigroup SDP1 (simplified double-P1) solver.
@@ -2914,6 +2767,7 @@ class TransientSDP1Solver:
                                device="cpu" if self.xp is np else "gpu",
                                dtype=self.dtype, active=self.active, mask_bc=self.mask_bc)
 
+    @_time_typed(deprecate_loose=True)
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               steady_kwargs: dict | None = None,
@@ -3063,6 +2917,7 @@ class TransientSDPNSolver:
                                            self.precond_degree) for op in ops]
         return ops, preconds
 
+    @_time_typed(deprecate_loose=True)
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               steady_kwargs: dict | None = None,
@@ -3390,6 +3245,7 @@ class TransientSNSolver:
         # 5e-5 -> 0.12 after each coarse step)
         return S_out, X
 
+    @_time_typed(deprecate_loose=True)
     def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
               steady_kwargs: dict | None = None,

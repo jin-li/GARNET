@@ -58,6 +58,7 @@ import numpy as np
 from .backend import asnumpy, get_backend
 from .materials import Kinetics
 from .sn_stepper import SNTransientStepper
+from .transient import _time_typed
 
 _PLANAR_DEFAULTS = dict(n_polar=3, n_azi=12, scheme="step", acceleration="dsa",
                         max_inner=800, engine=None, device="cpu", lu_cache="all",
@@ -538,6 +539,7 @@ class TransientSN2D1DSolver:
             verbose=verbose, update_in_place=False, rebalance=rebalance,
             initial_steady=initial_steady)
 
+    @_time_typed(deprecate_loose=True)
     def solve(self, t_end, dt, tol_step: float = 1e-6, max_sweeps: int = 200,
               anderson_depth: int = 1, steady_kwargs: dict | None = None,
               time_scheme: str = "backward-euler", time_weight: float | None = None,

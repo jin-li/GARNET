@@ -436,7 +436,7 @@ The report includes a power-vs-time sparkline:
 ### Cartesian thermal coupling
 
 `Model` also provides `configure_thermal`, `coupled_steady` and
-`coupled_transient` (with `quasistatic=True`), with the same named thermal/feedback inputs as
+`coupled_transient` (also quasi-static), with the same named thermal/feedback inputs as
 [`TriReactor`](#thermal-coupling). The geometry and diffusion solver are selected
 automatically. The complete runnable
 [Cartesian diffusion workflow](../examples/diffusion_workflow.py) shows power
@@ -562,7 +562,7 @@ raster padding is generated and excluded from reports automatically.
 `steady`, `power_at`, `step_widths`, `precursors_numpy`, and `raw`. Existing
 solver telemetry is forwarded. Final public flux is NumPy; use `raw.flux` for
 the original device array. Timed controls, accepted-step callbacks and adaptive
-BDF options are described in the [transient guide](transient_api.md).
+BDF options are described in the [time integration guide](time_integration.md).
 
 The compiled object exposes `grid`, `materials`, `material_map`, `active`,
 `mix_material`, and `mix_weight` for advanced uses. `TriReactor(...)` can also
@@ -647,7 +647,7 @@ mixed = core.coupled_transient(
     t_end=10, dt=0.05, dt_thermal=0.5, device="gpu",
     precond_degree=1, precond_dtype="float32", profile=True)
 qs = core.coupled_transient(
-    t_end=60, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
+    t_end=60, dt=0.2, dt_thermal=1.0, time=TimeControl(quasistatic=QuasiStatic(shape_dt=2.0)),
     adjoint_every=6, adjoint_residual_tol=5e-3,
     residual_tol=2e-3, fallback_residual=1e-2,
     device="gpu", state_at=control_state, profile=True)
@@ -666,7 +666,7 @@ Mixed preconditioning leaves the model state and convergence test in FP64; the
 result's `mixed_precision_fallbacks` reports any automatic return to the native
 FP64 preconditioner. Keep it opt-in until benchmarked on the target GPU.
 
-`coupled_transient(..., quasistatic=True)` uses those cached frames in a time-dependent IQS solve:
+Quasi-static `coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))` uses those cached frames in a time-dependent IQS solve:
 the adjoint-weighted population amplitude and spatial precursor inventory
 advance at `dt`, while the spatial flux shape is corrected at `shape_dt`.
 Physical `.power` is `.amplitude * .power_shape_factor`; the factor applies the
@@ -683,7 +683,7 @@ retry an interval with half the width when the corrector's end power differs
 from the accepted power by more than 2%; the maximum interval is restored
 geometrically once the manoeuvre settles. See the
 [transient guide](transient_api.md#thermal-coupling) for the counters.
-`shape_method="adiabatic"` selects instantaneous eigen shapes instead.
+`QuasiStatic(method="adiabatic")` selects instantaneous eigen shapes instead.
 
 ### Control drums
 
@@ -929,7 +929,7 @@ a `steady(method, keep_solver=True)` result of the same discretization, whose
 eigen solver the transient takes over instead of solving its own (SP_N/SDP_N:
 the operators must agree on the given state, the steady SP3 block mapped to
 the transient's moment form and checked against its eigen equation; S_N and
-2D/1D: the same engine, quadrature, cross sections, axial operator). With `quasistatic=True` the flux shape may also
+2D/1D: the same engine, quadrature, cross sections, axial operator). With `TimeControl(quasistatic=QuasiStatic(...))` the flux shape may also
 come from `"sp1"`-`"sp7"`, `"sdp2"`, `"sdp3"` or `"sn"` (neutron-only; with
 `shape_dt == dt` IQS reproduces that method's full transient).
 
@@ -949,11 +949,17 @@ the schedule, events, graded start and the adaptive BDF controller); each
 method supplies only its step. Diffusion moved onto it on 2026-12-09,
 bit-identical to its former loop, which is kept frozen as
 `garnet.reference.diffusion_loop` and still runs the FTM family (the FTM
-schemes and adaptive FTM). Three diffusion cases also stay on the loop's
-own schedule and controller: `step_alignment_times`, adaptive BDF with
+schemes and adaptive FTM). Since 2026-12-11 the last three diffusion cases
+on the loop's own schedule and controller are on the driver too, and the
+loop's controller is retired: `step_alignment_times`, adaptive BDF with
 per-material kinetics, and adaptive BDF with a coupled driver's error-state
 or order hooks (`adaptive_error_state`, `adaptive_order_error_state`,
-`adaptive_order_callback`). On every method's adaptive march `on_step` sees
+`adaptive_order_callback`), bit for bit against the frozen loop. Every
+method's result carries the same per-step record (`time_scheme`,
+`time_orders`, `step_widths`, the adaptive diagnostics), and the transport
+solvers' `solve()` take `time=TimeControl(...)` (their loose keywords are
+deprecated); see [time integration](time_integration.md). On every
+method's adaptive march `on_step` sees
 each accepted step once and never a rejected trial. So:
 `time=TimeControl(scheme=..., weight=..., startup=...)`, `event_times` and a
 list of step widths mean the same for every method. At an event BDF restarts
@@ -986,10 +992,13 @@ change. SP1 on this driver takes the diffusion loop's steps (same widths to
 1e-9, same rejections and orders). Adaptive FTM and the FTM schemes are
 diffusion only.
 
-`transient(..., quasistatic=True, shape_dt=...)` runs the neutron transient
-quasi-statically, with no thermal physics: point kinetics on the fine step
-`dt` and the flux shape updated every `shape_dt` (default `4 * dt`; `shape_method="iqs"`,
-the predictor-corrector improved quasi-static method, or `"adiabatic"`).
+`transient(..., time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))`
+runs the neutron transient quasi-statically, with no thermal physics: point
+kinetics on the fine step `dt` and the flux shape updated every `shape_dt`
+(default `4 * dt`; `method="iqs"`, the predictor-corrector improved
+quasi-static method, or `"adiabatic"`). Quasi-static marching is a property of
+the march ([time integration](time_integration.md#quasi-static-marching));
+`quasistatic=True, shape_dt=, shape_method=` are the deprecated spelling.
 With `shape_dt == dt` IQS reproduces the full transient (7e-9 on the
 two-group test core); at 4 dt the power error is 2e-3 against 1.1e-2 for
 adiabatic (`tests/verification/test_model_quasistatic_neutron.py`). The
@@ -1003,15 +1012,16 @@ first-order weight for isotropic perturbations: projection errors fall 3.94x
 per halving of the perturbation); `tests/verification/test_qs_shapes.py`.
 Transport shapes are neutron-only for now.
 
-`time=TimeControl(scheme="bdf2")` (any BDF; `startup` too) sets the IQS
+`TimeControl(scheme="bdf2", quasistatic=...)` (any BDF; `startup` too) sets the IQS
 corrector march and the amplitude/precursor march, both restarted at each
 shape interval. The gain is limited by IQS itself: at 4 dt the error drops
 from 2.5e-3 to 1.7e-3, whereas the full transient at dt drops from 2.0e-3 to
 2.2e-4. Each interval re-solves the shape from a non-stationary start, and
 the corrections are interpolated linearly across it. Theta/CN (they need
-F at the interval start), adaptive control and `shape_method="adiabatic"`
-(no corrector march) refuse `time=`. The coupled thermal version stays
-`coupled_transient(..., quasistatic=True)` (`quasistatic_transient()` was removed).
+F at the interval start), adaptive control and `QuasiStatic(method="adiabatic")`
+(no corrector march) refuse a scheme. The coupled thermal version is
+`coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))`
+(`quasistatic_transient()` was removed).
 
 `MeshModel` has kinetics too: `set_kinetics(Kinetics(...))`, then
 `transient(t_end, dt, materials_at=...)` with the diffusion time controls,

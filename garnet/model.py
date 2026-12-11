@@ -129,10 +129,11 @@ def _keep(out, solver, keep_solver):
     return out
 
 
-def _time_options(owner, time, solve_kwargs):
+def _time_options(owner, time, solve_kwargs, *, quasistatic_ok=False):
     """Solve keywords with ``time=TimeControl(...)`` expanded. The loose time
     keywords (time_scheme=, adaptive_bdf=, ...) were removed (2026-12-08):
-    they raise, naming ``time=``."""
+    they raise, naming ``time=``. ``TimeControl.quasistatic`` is the caller's
+    to handle (``quasistatic_ok``); elsewhere it raises."""
     from .options import LOOSE_TIME_KEYWORDS, TimeControl
     loose = [k for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs]
     if loose:
@@ -142,7 +143,63 @@ def _time_options(owner, time, solve_kwargs):
         return dict(solve_kwargs)
     if not isinstance(time, TimeControl):
         raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
+    if time.quasistatic is not None and not quasistatic_ok:
+        raise NotImplementedError(f"quasi-static marching (TimeControl.quasistatic) is "
+                                  f"available in transient() and coupled_transient(), not "
+                                  f"here ({owner})")
     return dict(solve_kwargs, **time.solve_options())
+
+
+def _quasistatic_choice(call, time, quasistatic, shape_dt, shape_method):
+    """The :class:`~garnet.options.QuasiStatic` of a transient call, or None:
+    ``time=TimeControl(quasistatic=QuasiStatic(...))``, or the deprecated
+    ``quasistatic=True, shape_dt=, shape_method=`` keywords (T7, 2026-12-11:
+    quasi-static marching is a property of the march)."""
+    import warnings
+    from .options import QuasiStatic
+    if quasistatic is not True and quasistatic is not False:
+        raise TypeError("quasistatic must be True or False")
+    typed = getattr(time, "quasistatic", None)
+    if not quasistatic:
+        if shape_dt is not None or shape_method != "iqs":
+            raise TypeError("shape_dt and shape_method apply to quasi-static marching: "
+                            "time=TimeControl(quasistatic=QuasiStatic(shape_dt=..., method=...))")
+        return typed
+    if typed is not None:
+        raise TypeError("quasi-static marching given both by time=TimeControl(quasistatic=...) "
+                        "and by quasistatic=True")
+    warnings.warn(f"{call}(quasistatic=True, shape_dt=, shape_method=) is deprecated; use "
+                  "time=TimeControl(quasistatic=QuasiStatic(shape_dt=..., method=...))",
+                  DeprecationWarning, stacklevel=3)
+    return QuasiStatic(shape_dt=shape_dt, method=shape_method)
+
+
+_IQS_TIME_KEYWORDS = ("time_scheme", "bdf_startup")
+
+
+def _iqs_time(timed, iqs_kwargs, method):
+    """``time=``'s settings (expanded) for the IQS shape corrector's march:
+    a BDF scheme and its startup only, merged into ``iqs_kwargs``."""
+    if not timed:
+        return iqs_kwargs
+    if method != "iqs":
+        raise ValueError("time= sets the IQS corrector march; QuasiStatic(method="
+                         "'adiabatic') has none")
+    if set(timed) - set(_IQS_TIME_KEYWORDS):
+        raise ValueError("the IQS corrector takes TimeControl(scheme=..., startup=...) "
+                         "with a BDF scheme; adaptive control, theta and FTM are not "
+                         "available with quasi-static marching")
+    from .timescheme import BDF, TimeScheme, make_time_scheme
+    corrector = make_time_scheme(timed.get("time_scheme", "backward-euler"))
+    if not (type(corrector) is TimeScheme or isinstance(corrector, BDF)):
+        raise ValueError("the IQS corrector restarts every interval from a "
+                         "non-stationary state, which the theta-method cannot "
+                         "(it needs F there); use backward Euler or BDF")
+    iqs = dict(iqs_kwargs or {})
+    clash = sorted(set(iqs) & set(timed))
+    if clash:
+        raise ValueError(f"{clash} given both in time= and in iqs_kwargs")
+    return {**iqs, **timed}
 
 
 def _kinetics_argument(kinetics):
@@ -754,12 +811,15 @@ class _CoupledModel:
         frequency-transform settings); backward Euler with fixed steps when
         omitted.
 
-        ``quasistatic=True`` runs the same neutron transient quasi-statically:
-        point kinetics on the fine step ``dt`` with the flux shape updated
-        every ``shape_dt`` (default ``4 * dt``; ``shape_method`` ``"iqs"``,
-        predictor-corrector improved quasi-static, or ``"adiabatic"``); no
-        thermal physics is needed. With ``shape_dt == dt`` IQS reproduces the
-        full transient.
+        ``time=TimeControl(quasistatic=QuasiStatic(shape_dt=..., method=...))``
+        runs the same neutron transient quasi-statically: point kinetics on
+        the fine step ``dt`` with the flux shape updated every ``shape_dt``
+        (default ``4 * dt``; ``method`` ``"iqs"``, predictor-corrector
+        improved quasi-static, or ``"adiabatic"``); no thermal physics is
+        needed. With ``shape_dt == dt`` IQS reproduces the full transient.
+        The scheme and startup of the same TimeControl set the IQS shape
+        corrector's march. ``quasistatic=True, shape_dt=, shape_method=`` are
+        the deprecated spelling.
 
         ``materials_at(t)`` returns a partial name/index mapping or an ordered
         material list. ``state_at(t)`` selects cached models on the same grid;
@@ -782,11 +842,13 @@ class _CoupledModel:
         returning the same object leaves the time-zero operator in use, silently.
         """
         method = _checked_transient_method(method)
-        solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs)
+        solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs,
+                                     quasistatic_ok=True)
+        qs = _quasistatic_choice("transient", time, quasistatic, shape_dt, shape_method)
         if method == "diffusion":
             if transport is not None:
                 raise TypeError("transport= applies to method='sn', not 'diffusion'")
-            if quasistatic is not True:       # the quasi-static path checks its own options
+            if qs is None:                    # the quasi-static path checks its own options
                 _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
         kinetics_data = self.kinetics if kinetics is None else kinetics
@@ -794,15 +856,13 @@ class _CoupledModel:
             raise ValueError("no kinetics: call set_kinetics() or pass kinetics=")
         checked_kinetics(kinetics_data, self.n_groups, material_count=len(self.materials))
         problem_at = self._transient_problem(materials_at, state_at, at)
-        if quasistatic is not True and quasistatic is not False:
-            raise TypeError("quasistatic must be True or False")
-        if quasistatic:
+        if qs is not None:
+            # quasi-static marching (TimeControl.quasistatic): the same
+            # transient, point kinetics on dt, the shape every shape_dt
             return self._neutron_quasistatic(
                 t_end, dt, method, kinetics_data, problem_at, device, transport,
                 event_times, on_step, precond_degree, precond_dtype, linear_solver,
-                solver_kwargs, shape_dt, shape_method, solve_kwargs)
-        if shape_dt is not None or shape_method != "iqs":
-            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
+                solver_kwargs, qs.shape_dt, qs.method, solve_kwargs)
         if method != "diffusion":
             if precond_degree != 0 or precond_dtype is not None or linear_solver != "cg":
                 raise ValueError("precond_degree, precond_dtype and linear_solver are "
@@ -827,6 +887,13 @@ class _CoupledModel:
                 options["on_step"] = on_step
             solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
                                                  device, transport, options)
+            # the transport solvers take their time controls typed (their loose
+            # keywords are deprecated, T7 2026-12-11): the expanded settings,
+            # with transient_schedule's defaults, back into one TimeControl
+            from .options import LOOSE_TIME_KEYWORDS, TimeControl
+            loose = {k: solve_kwargs.pop(k) for k in LOOSE_TIME_KEYWORDS if k in solve_kwargs}
+            if loose:
+                solve_kwargs["time"] = TimeControl.from_solve_options(loose)
             _check_keywords(solve_kwargs, type(solver).solve, "transient()")
             result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
             initial = problem_at(0.0)
@@ -1101,33 +1168,13 @@ class _CoupledModel:
         from .options import LOOSE_TIME_KEYWORDS      # from time=, handled below
         unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS - set(LOOSE_TIME_KEYWORDS))
         if unknown:
-            raise TypeError(f"transient(quasistatic=True) got unexpected keyword argument(s) "
+            raise TypeError(f"quasi-static transient() got unexpected keyword argument(s) "
                             f"{unknown}; accepted: {sorted(self._QUASISTATIC_OPTIONS)}")
         options = dict(options)
-        timed = {k: options.pop(k) for k in ("time_scheme", "time_weight", "bdf_startup",
-                                             "adaptive_bdf", "adaptive_ftm", "ftm_kwargs")
-                 if k in options}
+        # time=TimeControl(scheme=..., startup=...) sets the IQS corrector march
+        timed = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
         if timed:
-            # time=TimeControl(...) sets the scheme of the IQS corrector march
-            from .timescheme import BDF, make_time_scheme
-            if shape_method != "iqs":
-                raise ValueError("time= sets the IQS corrector march; shape_method="
-                                 "'adiabatic' has none")
-            if set(timed) - {"time_scheme", "bdf_startup"}:
-                raise ValueError("the IQS corrector takes TimeControl(scheme=..., startup=...) "
-                                 "with a BDF scheme; adaptive control, theta and FTM are not "
-                                 "available with quasistatic=True")
-            from .timescheme import TimeScheme
-            corrector = make_time_scheme(timed.get("time_scheme", "backward-euler"))
-            if not (type(corrector) is TimeScheme or isinstance(corrector, BDF)):
-                raise ValueError("the IQS corrector restarts every interval from a "
-                                 "non-stationary state, which the theta-method cannot "
-                                 "(it needs F there); use backward Euler or BDF")
-            iqs = dict(options.get("iqs_kwargs") or {})
-            clash = sorted(set(iqs) & set(timed))
-            if clash:
-                raise ValueError(f"{clash} given both in time= and in iqs_kwargs")
-            options["iqs_kwargs"] = {**iqs, **timed}
+            options["iqs_kwargs"] = _iqs_time(timed, options.get("iqs_kwargs"), shape_method)
         initial = problem_at(0.0)
         initial = tuple(initial) + (None,) * (4 - len(initial))
         steady = options.pop("initial_steady", None)
@@ -1273,8 +1320,8 @@ class _CoupledModel:
         return CoupledSolver(ctx).solve(**solve_kwargs)
 
     def coupled_transient(self, t_end, dt, *, device="auto", problem_at=None,
-                          state_at=None, materials_at=None, on_step=None, quasistatic=False,
-                          shape_dt=None, shape_method="iqs", **kwargs):
+                          state_at=None, materials_at=None, on_step=None, time=None,
+                          quasistatic=False, shape_dt=None, shape_method="iqs", **kwargs):
         """Run a coupled diffusion/conduction transient.
 
         Named ``materials_at`` and cached ``state_at`` follow neutron kinetics.
@@ -1282,11 +1329,15 @@ class _CoupledModel:
         after any due thermal exchange. Arrays stay on their current device and
         must be treated as read-only; copy them to retain a history.
 
-        ``quasistatic=True`` runs it quasi-statically: the adjoint-weighted
+        ``time=TimeControl(...)`` sets the neutron march (its scheme and
+        adaptive settings, as ``transient_kwargs`` would). With
+        ``quasistatic=QuasiStatic(shape_dt=..., method=...)`` in it, the
+        transient runs quasi-statically (the deprecated spelling:
+        ``quasistatic=True, shape_dt=, shape_method=``): the adjoint-weighted
         population amplitude and precursors advance every ``dt`` while the full
         spatial shape is corrected every ``shape_dt`` (default 2.0 s, a thermal
         time scale); the returned power includes the shape's adjoint-weighted
-        fission-power factor. ``shape_method`` is ``"iqs"`` (time-dependent
+        fission-power factor. ``method`` is ``"iqs"`` (time-dependent
         improved quasi-static, default) or ``"adiabatic"`` (instantaneous eigen
         shapes). Residual thresholds can force early corrections or
         full-diffusion fallback intervals for rapid localized motion;
@@ -1300,20 +1351,31 @@ class _CoupledModel:
 
         if self.kinetics is None:
             raise ValueError("no kinetics: call set_kinetics() first")
-        if quasistatic is not True and quasistatic is not False:
-            raise TypeError("quasistatic must be True or False")
+        from .options import TimeControl
+        if time is not None and not isinstance(time, TimeControl):
+            raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
+        qs = _quasistatic_choice("coupled_transient", time, quasistatic, shape_dt, shape_method)
+        timed = {} if time is None else time.solve_options()
         if any(callback is not None for callback in (materials_at, state_at, problem_at)):
             problem_at = self._transient_problem(materials_at, state_at, problem_at)
-        if quasistatic:
+        if qs is not None:
             from .quasistatic import quasistatic_coupled_transient
             if on_step is not None:
                 raise ValueError("on_step is not available for quasi-static transients")
+            if timed:
+                kwargs["iqs_kwargs"] = _iqs_time(timed, kwargs.get("iqs_kwargs"), qs.method)
             ctx = self.coupling_context(device=device)
             return quasistatic_coupled_transient(
-                ctx, t_end=t_end, dt=dt, shape_dt=2.0 if shape_dt is None else shape_dt,
-                shape_method=shape_method, problem_at=problem_at, **kwargs)
-        if shape_dt is not None or shape_method != "iqs":
-            raise TypeError("shape_dt and shape_method apply to quasistatic=True")
+                ctx, t_end=t_end, dt=dt, shape_dt=2.0 if qs.shape_dt is None else qs.shape_dt,
+                shape_method=qs.method, problem_at=problem_at, **kwargs)
+        if timed:
+            # time=TimeControl(...): the neutron march's settings, as the
+            # loose transient_kwargs ones
+            given = dict(kwargs.get("transient_kwargs") or {})
+            clash = sorted(set(given) & set(timed))
+            if clash:
+                raise ValueError(f"{clash} given both in time= and in transient_kwargs")
+            kwargs["transient_kwargs"] = {**given, **timed}
         if kwargs.get("transient_kwargs") is not None:
             _, kwargs["transient_kwargs"] = transient_schedule(
                 t_end, dt, None, kwargs["transient_kwargs"])

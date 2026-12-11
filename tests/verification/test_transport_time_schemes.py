@@ -46,11 +46,21 @@ import pytest
 from scipy.linalg import expm
 
 import test_kinetics_reference as R
-from garnet import (Grid, Kinetics, Material, Model, SN, TimeControl, TransientSNSolver,
+from garnet import (AdaptiveBDF, Grid, Kinetics, Material, Model, SN, TimeControl,
+                    TransientSNSolver,
                     TransientSPNSolver, TransientSDPNSolver)
 from garnet.spn_stepper import SDPNTransientStepper
 from garnet.transient import TransientSDP1Solver
 from garnet.timescheme import ThetaMethod
+
+
+def _typed(**options):
+    """The loose time keywords (time_scheme=, adaptive_bdf=, ...) as the
+    typed time=TimeControl(...) the transport solvers take (their loose ones
+    are deprecated, T7 2026-12-11); the other keywords as given."""
+    from garnet.options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
+    return dict(options, time=TimeControl.from_solve_options(loose)) if loose else options
 
 #: the SP_N/SDP_N and S_N runs use GARNET_TEST_DEVICE ("gpu" in a GH200 job); the
 #: diffusion references stay on the CPU
@@ -74,8 +84,8 @@ def _spn(name, problem_at, kinetics=R.KIN, grid=R.GRID, bc="reflective"):
 
 
 def _solve(name, problem_at, dt, scheme, **kw):
-    return _spn(name, problem_at).solve(t_end=T, dt=dt, tol_step=1e-12, time_scheme=scheme,
-                                        steady_kwargs=STEADY, **kw)
+    return _spn(name, problem_at).solve(**_typed(t_end=T, dt=dt, tol_step=1e-12, time_scheme=scheme,
+                                        steady_kwargs=STEADY, **kw))
 
 
 def _order(errors):
@@ -107,7 +117,7 @@ def test_two_group_bdf2_with_per_family_delayed_spectra():
     base, perturbed = R._two_group(), R._two_group(0.0004)
     for name in ("sp3", "sdp3"):
         result = _spn(name, R._step_problem(base, perturbed), kinetics).solve(
-            t_end=T, dt=T / 80, tol_step=1e-12, time_scheme="bdf2", steady_kwargs=STEADY)
+            **_typed(t_end=T, dt=T / 80, tol_step=1e-12, time_scheme="bdf2", steady_kwargs=STEADY))
         reference = R._step_reference(base, perturbed, kinetics, result.times)
         assert result.power[-1] == pytest.approx(reference[-1], rel=1.5e-6)   # 2.25e-7
 
@@ -142,8 +152,8 @@ def _het_power(n, scheme):
     grid, at = _het_ramp()
     return _spn("sp3", at, _HET_KIN, grid,
                 [("reflective", "vacuum"), "reflective", ("reflective", "vacuum")]).solve(
-        t_end=_HET_T, dt=_HET_T / n, tol_step=1e-12, time_scheme=scheme,
-        steady_kwargs=STEADY).power[-1]
+        **_typed(t_end=_HET_T, dt=_HET_T / n, tol_step=1e-12, time_scheme=scheme,
+        steady_kwargs=STEADY)).power[-1]
 
 
 def test_higher_moments_carry_the_time_history(monkeypatch):
@@ -223,8 +233,8 @@ def _het_event_power(n, scheme, reseed=None, monkeypatch=None):
         return [cold if t <= 0.5 * _HET_T + 1e-12 else hot, _HET_REFL], mmap
     return _spn("sp3", at, _HET_KIN, grid,
                 [("reflective", "vacuum"), "reflective", ("reflective", "vacuum")]).solve(
-        t_end=_HET_T, dt=_HET_T / n, tol_step=1e-12, time_scheme=scheme,
-        steady_kwargs=STEADY, bdf_restart_times=[0.5 * _HET_T]).power[-1]
+        **_typed(t_end=_HET_T, dt=_HET_T / n, tol_step=1e-12, time_scheme=scheme,
+        steady_kwargs=STEADY, bdf_restart_times=[0.5 * _HET_T])).power[-1]
 
 
 def test_theta_reseed_on_the_moment_state(monkeypatch):
@@ -289,8 +299,8 @@ def test_model_transient_takes_schemes_events_and_widths():
     result = model.transient(0.1, 0.01, method="sp3", event_times=[0.05],
                              time=TimeControl(scheme="crank-nicolson"), **kw)
     raw = _spn("sp3", lambda t: ([hot] if t > 0.05 else [fuel], None)).solve(
-        t_end=0.1, dt=0.01, tol_step=1e-12, time_scheme="crank-nicolson",
-        steady_kwargs=STEADY, bdf_restart_times=[0.05])
+        **_typed(t_end=0.1, dt=0.01, tol_step=1e-12, time_scheme="crank-nicolson",
+        steady_kwargs=STEADY, bdf_restart_times=[0.05]))
     # the event splits the schedule into a list of widths (np.diff of the step ends):
     # the same steps up to the last bit of the step times. That bit moves P(T)
     # by 1.84e-12 on some x86 nodes (cn002, cn010; 0 on cn020, the old tree
@@ -320,9 +330,9 @@ def _sn(n, scheme, widths=None, restart=None, problem=None):
     solver = TransientSNSolver(SLAB, problem or R._ramp_problem(), SN_KIN, n_polar=2, n_azi=4,
                                device=DEVICE,
                                acceleration="dsa")
-    return solver.solve(t_end=T_SN, dt=widths if widths is not None else T_SN / n,
+    return solver.solve(**_typed(t_end=T_SN, dt=widths if widths is not None else T_SN / n,
                         time_scheme=scheme, tol_step=1e-7,
-                        bdf_restart_times=restart).power[-1]
+                        bdf_restart_times=restart)).power[-1]
 
 
 def test_sn_crank_nicolson_with_delayed_neutrons_is_second_order():
@@ -363,8 +373,8 @@ def _tri_reseed_power(n, scheme):
     return TransientSNSolver(TS.GRID, problem, TS.KIN, bc="vacuum",
                              engine_cls=TriSNTransportSolver, n_polar=2, n_azi=8,
                              scheme="scb", engine="levels", device=DEVICE).solve(
-        t_end, t_end / n, tol_step=1e-11, steady_kwargs=TS.STEADY, time_scheme=scheme,
-        bdf_restart_times=[t_event]).power[-1]
+        t_end, t_end / n, **_typed(tol_step=1e-11, steady_kwargs=TS.STEADY, time_scheme=scheme,
+        bdf_restart_times=[t_event])).power[-1]
 
 
 def test_sn_theta_reseed_across_an_event(monkeypatch):
@@ -400,8 +410,8 @@ _ADAPTIVE_DIFFUSION = dict(dt=1e-3, step_solver="monolithic", multigroup_kwargs=
 
 def _adaptive_spn(name, problem_at, scheme, adaptive, kinetics=R.KIN, **kw):
     return _spn(name, problem_at, kinetics).solve(
-        t_end=T, dt=1e-3, tol_step=1e-12, time_scheme=scheme, adaptive_bdf=adaptive,
-        steady_kwargs=STEADY, **kw)
+        **_typed(t_end=T, dt=1e-3, tol_step=1e-12, time_scheme=scheme, adaptive_bdf=adaptive,
+        steady_kwargs=STEADY, **kw))
 
 
 @pytest.mark.parametrize("scheme,adaptive", [
@@ -461,8 +471,8 @@ def _first_local_error(name, width):
     step = R._step_problem(R._one_group(), R._one_group(R.STEP))
     if name == "sn":
         return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
-                                 device=DEVICE).solve(tol_step=1e-7, **kw).local_errors[0]
-    return _spn(name, step).solve(tol_step=1e-12, steady_kwargs=STEADY, **kw).local_errors[0]
+                                 device=DEVICE).solve(**_typed(tol_step=1e-7, **kw)).local_errors[0]
+    return _spn(name, step).solve(**_typed(tol_step=1e-12, steady_kwargs=STEADY, **kw)).local_errors[0]
 
 
 @pytest.mark.parametrize("name", ["sp3", "sn"])
@@ -504,7 +514,7 @@ def test_sn_adaptive_bdf_follows_its_tolerance():
     def solve(**kw):
         return TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
                                  device=DEVICE).solve(
-            t_end=T_SN, time_scheme="bdf2", tol_step=1e-7, **kw)
+            **_typed(t_end=T_SN, time_scheme="bdf2", tol_step=1e-7, **kw))
 
     reference = solve(dt=T_SN / 400).power[-1]
     loose = solve(dt=1e-3, adaptive_bdf={"rtol": 1e-3})
@@ -539,14 +549,83 @@ def test_adaptive_on_step_sees_only_accepted_steps(name):
     elif name == "sp3":
         result = TransientSPNSolver(R.GRID, step, R.KIN, order=1, bc="reflective",
                                     device=DEVICE, on_step=on_step).solve(
-            t_end=T, dt=1e-3, tol_step=1e-12, time_scheme="bdf2",
-            adaptive_bdf={"rtol": 1e-4}, steady_kwargs=STEADY)
+            **_typed(t_end=T, dt=1e-3, tol_step=1e-12, time_scheme="bdf2",
+            adaptive_bdf={"rtol": 1e-4}, steady_kwargs=STEADY))
     else:
         result = TransientSNSolver(SLAB, step, R.KIN, n_polar=2, n_azi=4, acceleration="dsa",
                                    device=DEVICE, on_step=on_step).solve(
-            t_end=T_SN, dt=1e-3, time_scheme="bdf2", tol_step=1e-7,
-            adaptive_bdf={"rtol": 1e-4})
+            **_typed(t_end=T_SN, dt=1e-3, time_scheme="bdf2", tol_step=1e-7,
+            adaptive_bdf={"rtol": 1e-4}))
     assert result.rejected_steps > 0          # the case exercises rejection
     accepted = [(t, p) for t, p in seen if t > 0.0]
     assert [t for t, _ in accepted] == [float(t) for t in result.times[1:]]
     assert [p for _, p in accepted] == [float(p) for p in result.power[1:]]
+
+
+# ------------------------------------------- typed time controls (T7, 2026-12-11)
+def test_typed_time_equals_the_loose_keywords_which_are_deprecated_on_transport():
+    """time=TimeControl(...) on a transient solve() is the loose keywords'
+    run bit for bit. On the transport solvers the loose keywords warn
+    (deprecated); on the diffusion transient they stay (its reference layer).
+    Both at once are refused."""
+    from garnet.transient import TransientSolver
+    step = R._step_problem(R._one_group(), R._one_group(R.STEP))
+    kw = dict(t_end=T, dt=T / 20, tol_step=1e-12, steady_kwargs=STEADY)
+    typed = _spn("sp3", step).solve(time=TimeControl(scheme="bdf2"), **kw)
+    with pytest.deprecated_call(match="time_scheme="):
+        loose = _spn("sp3", step).solve(time_scheme="bdf2", **kw)
+    np.testing.assert_array_equal(typed.power, loose.power)
+    with pytest.raises(TypeError, match="not both"):
+        _spn("sp3", step).solve(time=TimeControl(scheme="bdf2"), time_scheme="bdf2", **kw)
+    diffusion = dict(t_end=T, dt=T / 20, tol_step=1e-12)
+    a = TransientSolver(R.GRID, step, R.KIN, bc="reflective", device="cpu").solve(
+        time=TimeControl(scheme="bdf2"), **diffusion)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        b = TransientSolver(R.GRID, step, R.KIN, bc="reflective", device="cpu").solve(
+            time_scheme="bdf2", **diffusion)
+    np.testing.assert_array_equal(a.power, b.power)
+
+
+_RECORD_CASES = {
+    "bdf2": (TimeControl(scheme="bdf2"), None),
+    "bdf2-event": (TimeControl(scheme="bdf2"), [T / 2]),
+    "adaptive-bdf2": (TimeControl(scheme="bdf2", adaptive=AdaptiveBDF(rtol=1e-4)), None),
+}
+_RECORD_METHODS = {"diffusion": {}, "sp3": {}, "sdp1": {},
+                   "sn": dict(transport=SN(n_polar=2, n_azi=4))}
+
+
+@pytest.mark.parametrize("method", sorted(_RECORD_METHODS))
+@pytest.mark.parametrize("case", sorted(_RECORD_CASES))
+def test_every_method_reports_the_same_per_step_record(method, case):
+    """Every method's result carries the same record (T7, 2026-12-11): the
+    scheme's name, one order, one width and one iteration count per accepted
+    step, the widths summing to t_end -- through transient() and, at fixed
+    steps, through a stepper's result(). Before, a transport result said
+    "backward-euler" for any scheme and, from a stepper, left orders and
+    widths empty."""
+    time, events = _RECORD_CASES[case]
+    model = (Model(size=(40.0, 40.0), cells=(8, 8)).fill(R._one_group())
+             .set_boundary("reflective").set_kinetics(R.KIN))
+    hot = R._one_group(R.STEP)
+
+    def materials_at(t):
+        return {hot.name: hot} if t > 0 else {}
+
+    kw = dict(method=method, time=time, materials_at=materials_at, device="cpu",
+              tol_step=1e-10, **_RECORD_METHODS[method])
+    result = model.transient(T, T / 10, event_times=events, **kw).raw
+    n = len(result.times) - 1
+    assert result.time_scheme == "bdf2"
+    assert len(result.time_orders) == len(result.step_widths) == len(result.step_iterations) == n
+    assert sum(result.step_widths) == pytest.approx(T, rel=1e-12)
+    if case == "bdf2":
+        stepper = model.stepper(T, T / 10, **kw)
+        for _ in range(10):
+            stepper.advance(T / 10)
+        record = stepper.result()
+        assert record.time_scheme == "bdf2"
+        assert len(record.time_orders) == len(record.step_widths) == 10
+        assert sum(record.step_widths) == pytest.approx(T, rel=1e-12)

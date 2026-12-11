@@ -27,7 +27,7 @@ import numpy as np
 
 
 def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="uniform",
-                   with_targets=False):
+                   with_targets=False, align_times=None):
     """The widths and the restart step indices of a fixed-step march (and,
     ``with_targets``, the step end times of the schedule).
 
@@ -36,6 +36,8 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
     step leaves a restart time (call ``stepper.restart()`` before them).
     ``startup="graded"`` grades the start of each segment for BDF3/BDF4 (a
     scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion.
+    ``align_times`` (``step_alignment_times``) must be step ends; a fixed
+    schedule already ends steps there, so they are only checked.
     """
     from .timescheme import BDF, graded_bdf_widths
     from .transient import _step_schedule
@@ -59,6 +61,20 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
             schedule = graded_bdf_widths(t_end, float(dt), scheme.max_order,
                                          restart_times=tuple(restarts))
     targets, widths = _step_schedule(t_end, schedule)
+    if align_times is not None:
+        aligns = np.asarray(align_times, dtype=float)
+        if aligns.ndim != 1 or not np.all(np.isfinite(aligns)):
+            raise ValueError("step_alignment_times must be a finite 1D sequence")
+        if np.any(aligns <= 0.0) or np.any(aligns >= t_end):
+            raise ValueError("step_alignment_times must lie inside (0, t_end)")
+        if startup == "graded":
+            raise NotImplementedError("bdf_startup='graded' does not combine with "
+                                      "step_alignment_times")
+        for event in np.unique(aligns):
+            if not np.any(np.isclose(targets, event, rtol=1e-12,
+                                     atol=1e-14 * max(1.0, abs(event)))):
+                raise ValueError(f"step alignment time {event:g} must coincide "
+                                 "with a step end")
     restart_before = set()
     for event in restarts:
         matches = np.flatnonzero(np.isclose(targets, event, rtol=1e-12,
@@ -72,11 +88,12 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
     return np.asarray(widths, dtype=float), restart_before
 
 
-def march(stepper, t_end, dt, *, restart_times=None, startup="uniform"):
+def march(stepper, t_end, dt, *, restart_times=None, startup="uniform", align_times=None):
     """Initialize ``stepper`` and march it over the fixed schedule of
     :func:`fixed_schedule`; returns ``stepper.result()``."""
     widths, restart_before = fixed_schedule(
-        t_end, dt, scheme=stepper.scheme, restart_times=restart_times, startup=startup)
+        t_end, dt, scheme=stepper.scheme, restart_times=restart_times, startup=startup,
+        align_times=align_times)
     if hasattr(stepper, "variable_dt") and np.unique(widths).size > 1:
         # S_N keeps the exact constant-width coefficient tables unless told
         # the widths vary (a uniform march stays bit for bit as it was)
@@ -96,12 +113,24 @@ def march(stepper, t_end, dt, *, restart_times=None, startup="uniform"):
             stepper.advance(float(width), to=float(targets[i]))
     result = stepper.result()
     # the per-step record of the diffusion loop's fixed march: the widths and
-    # the order each step used (the adaptive march fills its own)
-    if not len(getattr(result, "step_widths", []) or []):
-        result.step_widths = [float(w) for w in widths]
+    # the order each step used (the adaptive march fills its own). The
+    # schedule's widths exactly (a stepper's own record differences its step
+    # times, which can differ from the widths in the last bit)
+    result.step_widths = [float(w) for w in widths]
     if not len(getattr(result, "time_orders", []) or []) and hasattr(stepper, "_step_orders"):
         result.time_orders = list(stepper._step_orders)
     return result
+
+
+def _external_pair(extra, name):
+    """A coupled driver's ``(corrected, predicted)`` as two lists of equal
+    length (garnet.transient._external_error_pair)."""
+    if not isinstance(extra, (tuple, list)) or len(extra) != 2:
+        raise ValueError(f"{name} must return (corrected, predicted)")
+    corrected, predicted = map(list, extra)
+    if len(corrected) != len(predicted):
+        raise ValueError(f"{name} corrected/predicted lengths differ")
+    return corrected, predicted
 
 
 _ADAPTIVE_BDF_CONTROLS = {
@@ -111,7 +140,7 @@ _ADAPTIVE_BDF_CONTROLS = {
 }
 
 
-def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
+def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None, align_times=None):
     """March ``stepper`` with the adaptive BDF controller of the diffusion
     transient (``adaptive_bdf``, the controls of :class:`garnet.AdaptiveBDF`).
 
@@ -127,9 +156,18 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
     this march and diffusion on its own loop take the same steps.
 
     The march itself is :class:`AdaptiveMarch`, run to ``t_end`` here and
-    window by window in :class:`AdaptiveWindowStepper`.
+    window by window in :class:`AdaptiveWindowStepper`. ``align_times``:
+    steps end exactly on them too, without a restart (``step_alignment_times``
+    of the diffusion transient).
+
+    A stepper may offer the coupled-driver hooks of the diffusion transient
+    (:class:`~garnet.diffusion_stepper.DiffusionDriverStepper`):
+    ``external_error_state(t, h)`` -> ``(corrected, predicted)`` appended to
+    the error norm, ``external_order_error_state(t, h, order)`` for the
+    candidate orders, ``order_selected(order)`` after an accepted step.
     """
-    march = AdaptiveMarch(stepper, t_end, dt, adaptive, restart_times=restart_times)
+    march = AdaptiveMarch(stepper, t_end, dt, adaptive, restart_times=restart_times,
+                          align_times=align_times)
     march.advance_to(march.t_end)
     return march.result()
 
@@ -151,7 +189,7 @@ class AdaptiveMarch:
     _STATE = ("flux_hist", "prec_hist", "diag", "restarted", "streak", "startup",
               "next_width", "min_dt", "max_dt")
 
-    def __init__(self, stepper, t_end, dt, adaptive, *, restart_times=None):
+    def __init__(self, stepper, t_end, dt, adaptive, *, restart_times=None, align_times=None):
         from .timescheme import BDF, BDFStepController
 
         adaptive = dict(adaptive)
@@ -201,7 +239,22 @@ class AdaptiveMarch:
             raise ValueError("restart times must be a finite 1D sequence")
         if np.any(restarts <= 0.0) or np.any(restarts >= t_end):
             raise ValueError("adaptive BDF restart times must lie inside (0, t_end)")
+        aligns = (np.empty(0) if align_times is None
+                  else np.unique(np.asarray(align_times, dtype=float)))
+        if aligns.ndim != 1 or not np.all(np.isfinite(aligns)):
+            raise ValueError("step alignment times must be a finite 1D sequence")
+        if np.any(aligns <= 0.0) or np.any(aligns >= t_end):
+            raise ValueError("step alignment times must lie inside (0, t_end)")
+        # the coupled-driver hooks (the diffusion transient's), when offered
+        self._ext_error = getattr(stepper, "external_error_state", None)
+        self._ext_order_error = getattr(stepper, "external_order_error_state", None)
+        self._order_selected = getattr(stepper, "order_selected", None)
+        if self.automatic and self._ext_error is not None and self._ext_order_error is None:
+            raise ValueError("automatic_order with external adaptive_error_state "
+                             "requires adaptive_order_error_state")
         self.restarts, self.t_end, self.stepper = restarts, t_end, stepper
+        # every stop: the restart times and the alignment times (no restart)
+        self._stops = np.unique(np.concatenate((restarts, aligns)))
         self._horizon = None                 # advance_to's target: one more stop
 
         if hasattr(stepper, "variable_dt"):
@@ -211,11 +264,14 @@ class AdaptiveMarch:
         width = min(initial_dt, self.max_dt, t_end if t_end > 0.0 else initial_dt)
         stepper.initialize(width)
 
-        self._beta = [float(b) for b in stepper.beta]
-        self._lam = [float(x) for x in stepper.lam]
-        self._velocities = [float(v) for v in stepper.solver.kinetics.velocities]
-        self._keep = scheme.max_order + 1    # the degree-q predictor needs q+1 states
         self._own_startup = getattr(stepper, "startup_prediction", None)
+        if self._own_startup is None:
+            # the generic start-up prediction: global kinetics (a stepper with
+            # per-material tables brings its own, as the diffusion one does)
+            self._beta = [float(b) for b in stepper.beta]
+            self._lam = [float(x) for x in stepper.lam]
+            self._velocities = [float(v) for v in stepper.solver.kinetics.velocities]
+        self._keep = scheme.max_order + 1    # the degree-q predictor needs q+1 states
         self._G = stepper.G
         state = self._copies(stepper.error_state())
         self.flux_hist, self.prec_hist = [state[:self._G]], [state[self._G:]]
@@ -233,7 +289,7 @@ class AdaptiveMarch:
     def _next_stop(self, after):
         """The next stop beyond ``after``: a restart time, ``t_end``, or the
         target of the current :meth:`advance_to`."""
-        later = self.restarts[self.restarts > after + 1e-14]
+        later = self._stops[self._stops > after + 1e-14]
         limit = min(self.t_end, float(later[0])) if later.size else self.t_end
         if self._horizon is not None and self._horizon > after + 1e-14:
             limit = min(limit, self._horizon)
@@ -325,7 +381,14 @@ class AdaptiveMarch:
                            if any(c > q for c in candidates) else None)
         snapshot = stepper.save_state()
         info = stepper.advance(h, to=t)
-        corrected = stepper.error_state()
+        neutron = stepper.error_state()            # the history keeps these alone
+        corrected, predicted = list(neutron), list(predicted)
+        if self._ext_error is not None:
+            # a coupled driver's state in the error test (the loop's
+            # adaptive_error_state): appended to both sides of the norm
+            extra_c, extra_p = _external_pair(self._ext_error(t, h), "adaptive_error_state")
+            corrected += extra_c
+            predicted += extra_p
         error = BDF.error_norm(corrected, predicted, rtol=rtol, atol=atol, norm=norm)
         if error > 1.0:
             diag["rejected_errors"].append(error)
@@ -348,7 +411,13 @@ class AdaptiveMarch:
         if self.automatic:
             errors = {q: error}
             for c, cand in candidates.items():
-                cand_pred = cand["predicted"]
+                cand_pred = list(cand["predicted"])
+                cand_corr = list(neutron)
+                if self._ext_order_error is not None:
+                    extra_c, extra_p = _external_pair(self._ext_order_error(t, h, c),
+                                                      "adaptive_order_error_state")
+                    cand_corr += extra_c
+                    cand_pred += extra_p
                 if c > q:
                     # exact ~ corrected - K_c Y_{q+1}, Y_{q+1} = (corrected -
                     # predicted_q)/(K_p + K_c), as in the diffusion transient
@@ -358,7 +427,7 @@ class AdaptiveMarch:
                                  for p, u, p_q in zip(cand_pred, corrected, predicted)]
                 k_p, k_c = cand["constants"]
                 errors[c] = (1.0 + k_c / k_p) * BDF.error_norm(
-                    corrected, cand_pred, rtol=rtol, atol=atol, norm=norm)
+                    cand_corr, cand_pred, rtol=rtol, atol=atol, norm=norm)
             next_q, proposed = controller.choose_order(
                 h, errors, q, hysteresis=self.hysteresis,
                 max_width=max(min(max_dt, self._next_stop(t) - t), min_dt))
@@ -378,7 +447,9 @@ class AdaptiveMarch:
         for call in held:                 # the accepted step's on_step
             observer(*call)
         held.clear()
-        state = self._copies(corrected)
+        if self.automatic and self._order_selected is not None:
+            self._order_selected(next_q)  # the loop's adaptive_order_callback
+        state = self._copies(neutron)
         flux_hist.insert(0, state[:G])
         prec_hist.insert(0, state[G:])
         del flux_hist[self._keep:], prec_hist[self._keep:]
@@ -429,11 +500,14 @@ class AdaptiveWindowStepper:
     stepper's.
     """
 
-    def __init__(self, stepper, *, t_end, adaptive, restart_windows=True):
+    def __init__(self, stepper, *, t_end, adaptive, restart_windows=True, restart_times=None,
+                 align_times=None):
         self.inner = stepper
         self.t_end = float(t_end)
         self.adaptive = dict(adaptive)
         self.restart_windows = bool(restart_windows)
+        # restarts and stops inside the run, besides the window ends
+        self.restart_times, self.align_times = restart_times, align_times
         self._march = None
 
     def __getattr__(self, name):
@@ -443,7 +517,9 @@ class AdaptiveWindowStepper:
         return getattr(self.inner, name)
 
     def initialize(self, dt: float) -> None:
-        self._march = AdaptiveMarch(self.inner, self.t_end, dt, self.adaptive)
+        self._march = AdaptiveMarch(self.inner, self.t_end, dt, self.adaptive,
+                                    restart_times=self.restart_times,
+                                    align_times=self.align_times)
         self._t_anchor, self._n_anchor, self._dt_anchor = 0.0, 0, float(dt)
         self._windows = 0
 
