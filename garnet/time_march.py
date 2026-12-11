@@ -125,120 +125,169 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None):
     times and on ``t_end``. The algorithm, the defaults and the diagnostics
     are those of :meth:`garnet.transient.TransientSolver.solve`, so SP1 on
     this march and diffusion on its own loop take the same steps.
+
+    The march itself is :class:`AdaptiveMarch`, run to ``t_end`` here and
+    window by window in :class:`AdaptiveWindowStepper`.
     """
-    from .timescheme import BDF, BDFStepController
-
-    adaptive = dict(adaptive)
-    unknown = sorted(set(adaptive) - _ADAPTIVE_BDF_CONTROLS)
-    if unknown:
-        raise ValueError(f"unknown adaptive_bdf controls: {unknown}")
-    scheme = stepper.scheme
-    if not isinstance(scheme, BDF):
-        raise ValueError("adaptive_bdf currently requires bdf1..bdf6")
-    if np.ndim(dt) != 0:
-        raise ValueError("adaptive_bdf requires a scalar initial dt")
-    t_end, initial_dt = float(t_end), float(dt)
-    if not np.isfinite(t_end) or t_end < 0.0 or not np.isfinite(initial_dt) or initial_dt <= 0.0:
-        raise ValueError("adaptive t_end/dt must be finite and positive")
-    rtol = float(adaptive.get("rtol", 1e-3))
-    atol = float(adaptive.get("atol", 0.0))
-    norm = adaptive.get("error_norm", "blockwise")
-    if norm not in BDF.error_norms:
-        raise ValueError(f"adaptive_bdf error_norm must be one of {BDF.error_norms}")
-    if not np.isfinite(rtol) or rtol <= 0.0:
-        raise ValueError("adaptive_bdf rtol must be finite and positive")
-    if not np.isfinite(atol) or atol < 0.0:
-        raise ValueError("adaptive_bdf atol must be finite and non-negative")
-    min_dt = float(adaptive.get("min_dt", max(1e-12, initial_dt * 1e-4)))
-    max_dt = float(adaptive.get("max_dt", max(initial_dt, t_end if t_end > 0.0 else initial_dt)))
-    if not np.isfinite(min_dt) or min_dt <= 0.0 or not np.isfinite(max_dt) or max_dt < min_dt:
-        raise ValueError("adaptive_bdf min_dt/max_dt are invalid")
-    max_rejections = int(adaptive.get("max_rejections", 20))
-    if max_rejections < 1:
-        raise ValueError("adaptive_bdf max_rejections must be positive")
-    controller = BDFStepController(
-        safety=adaptive.get("safety", 1.25), floor=adaptive.get("floor", 1e-6),
-        min_factor=adaptive.get("min_factor", 0.2), max_factor=adaptive.get("max_factor", 5.0),
-        rejection_strategy=adaptive.get("rejection_strategy", "half"),
-        reject_max_factor=adaptive.get("reject_max_factor", 0.5))
-    automatic = bool(adaptive.get("automatic_order", False))
-    hysteresis = float(adaptive.get("order_hysteresis", 1.05))
-    if not np.isfinite(hysteresis) or hysteresis < 1.0:
-        raise ValueError("adaptive_bdf order_hysteresis must be finite and >= 1")
-    restarts = (np.empty(0) if restart_times is None
-                else np.unique(np.asarray(restart_times, dtype=float)))
-    if restarts.ndim != 1 or not np.all(np.isfinite(restarts)):
-        raise ValueError("restart times must be a finite 1D sequence")
-    if np.any(restarts <= 0.0) or np.any(restarts >= t_end):
-        raise ValueError("adaptive BDF restart times must lie inside (0, t_end)")
-
-    def next_stop(after):
-        later = restarts[restarts > after + 1e-14]
-        return min(t_end, float(later[0])) if later.size else t_end
-
-    if hasattr(stepper, "variable_dt"):
-        stepper.variable_dt = True
-    if automatic:
-        stepper.enable_order_selection()
-
-    width = min(initial_dt, max_dt, t_end if t_end > 0.0 else initial_dt)
-    stepper.initialize(width)
-    # on_step is the accepted-step commit hook (as in the diffusion loop): a
-    # trial the controller rejects is restored and must never reach it. Each
-    # trial's call is held and passed on only once the step is accepted.
-    solver = stepper.solver
-    observer = getattr(solver, "on_step", None)
-    held = []
-    if observer is not None:
-        solver.on_step = lambda t, flux, power: held.append((t, flux, power))
-    try:
-        return _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis,
-                              restarts, next_stop, min_dt, max_dt, max_rejections,
-                              rtol, atol, norm, width, observer, held)
-    finally:
-        if observer is not None:
-            solver.on_step = observer
+    march = AdaptiveMarch(stepper, t_end, dt, adaptive, restart_times=restart_times)
+    march.advance_to(march.t_end)
+    return march.result()
 
 
-def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, restarts,
-                   next_stop, min_dt, max_dt, max_rejections, rtol, atol, norm, width,
-                   observer, held):
-    """The step loop of :func:`adaptive_march` (``held``: the on_step calls
-    of the current trial, passed to ``observer`` on acceptance)."""
-    import dataclasses
+class AdaptiveMarch:
+    """The adaptive BDF march of :func:`adaptive_march` as an object: it
+    stops at any time (:meth:`advance_to`, the time becomes one more stop,
+    like a restart time) and resumes, and its own state -- the next width,
+    the rejection streak, the predictor histories, the cached start-up
+    rates, the events already restarted, the diagnostics -- is checkpointed
+    with the stepper's (:meth:`save_state`). :func:`adaptive_march` runs it
+    to ``t_end`` in one call: the same decisions as before, step for step.
 
-    from .timescheme import BDF
+    ``initialize`` is called on ``stepper`` here, at the first width.
+    """
 
-    beta = [float(b) for b in stepper.beta]
-    lam = [float(x) for x in stepper.lam]
-    velocities = [float(v) for v in stepper.solver.kinetics.velocities]
-    keep = scheme.max_order + 1          # the degree-q predictor needs q+1 states
-    own_startup = getattr(stepper, "startup_prediction", None)
+    # min_dt / max_dt: their defaults follow the initial width, so a restore
+    # onto a march initialized at another width keeps the saved ones
+    _STATE = ("flux_hist", "prec_hist", "diag", "restarted", "streak", "startup",
+              "next_width", "min_dt", "max_dt")
 
-    def copies(fields):
+    def __init__(self, stepper, t_end, dt, adaptive, *, restart_times=None):
+        from .timescheme import BDF, BDFStepController
+
+        adaptive = dict(adaptive)
+        unknown = sorted(set(adaptive) - _ADAPTIVE_BDF_CONTROLS)
+        if unknown:
+            raise ValueError(f"unknown adaptive_bdf controls: {unknown}")
+        scheme = stepper.scheme
+        if not isinstance(scheme, BDF):
+            raise ValueError("adaptive_bdf currently requires bdf1..bdf6")
+        if np.ndim(dt) != 0:
+            raise ValueError("adaptive_bdf requires a scalar initial dt")
+        t_end, initial_dt = float(t_end), float(dt)
+        if (not np.isfinite(t_end) or t_end < 0.0 or not np.isfinite(initial_dt)
+                or initial_dt <= 0.0):
+            raise ValueError("adaptive t_end/dt must be finite and positive")
+        self.rtol = float(adaptive.get("rtol", 1e-3))
+        self.atol = float(adaptive.get("atol", 0.0))
+        self.norm = adaptive.get("error_norm", "blockwise")
+        if self.norm not in BDF.error_norms:
+            raise ValueError(f"adaptive_bdf error_norm must be one of {BDF.error_norms}")
+        if not np.isfinite(self.rtol) or self.rtol <= 0.0:
+            raise ValueError("adaptive_bdf rtol must be finite and positive")
+        if not np.isfinite(self.atol) or self.atol < 0.0:
+            raise ValueError("adaptive_bdf atol must be finite and non-negative")
+        self.min_dt = float(adaptive.get("min_dt", max(1e-12, initial_dt * 1e-4)))
+        self.max_dt = float(adaptive.get("max_dt", max(initial_dt,
+                                                       t_end if t_end > 0.0 else initial_dt)))
+        if (not np.isfinite(self.min_dt) or self.min_dt <= 0.0
+                or not np.isfinite(self.max_dt) or self.max_dt < self.min_dt):
+            raise ValueError("adaptive_bdf min_dt/max_dt are invalid")
+        self.max_rejections = int(adaptive.get("max_rejections", 20))
+        if self.max_rejections < 1:
+            raise ValueError("adaptive_bdf max_rejections must be positive")
+        self.controller = BDFStepController(
+            safety=adaptive.get("safety", 1.25), floor=adaptive.get("floor", 1e-6),
+            min_factor=adaptive.get("min_factor", 0.2),
+            max_factor=adaptive.get("max_factor", 5.0),
+            rejection_strategy=adaptive.get("rejection_strategy", "half"),
+            reject_max_factor=adaptive.get("reject_max_factor", 0.5))
+        self.automatic = bool(adaptive.get("automatic_order", False))
+        self.hysteresis = float(adaptive.get("order_hysteresis", 1.05))
+        if not np.isfinite(self.hysteresis) or self.hysteresis < 1.0:
+            raise ValueError("adaptive_bdf order_hysteresis must be finite and >= 1")
+        restarts = (np.empty(0) if restart_times is None
+                    else np.unique(np.asarray(restart_times, dtype=float)))
+        if restarts.ndim != 1 or not np.all(np.isfinite(restarts)):
+            raise ValueError("restart times must be a finite 1D sequence")
+        if np.any(restarts <= 0.0) or np.any(restarts >= t_end):
+            raise ValueError("adaptive BDF restart times must lie inside (0, t_end)")
+        self.restarts, self.t_end, self.stepper = restarts, t_end, stepper
+        self._horizon = None                 # advance_to's target: one more stop
+
+        if hasattr(stepper, "variable_dt"):
+            stepper.variable_dt = True
+        if self.automatic:
+            stepper.enable_order_selection()
+        width = min(initial_dt, self.max_dt, t_end if t_end > 0.0 else initial_dt)
+        stepper.initialize(width)
+
+        self._beta = [float(b) for b in stepper.beta]
+        self._lam = [float(x) for x in stepper.lam]
+        self._velocities = [float(v) for v in stepper.solver.kinetics.velocities]
+        self._keep = scheme.max_order + 1    # the degree-q predictor needs q+1 states
+        self._own_startup = getattr(stepper, "startup_prediction", None)
+        self._G = stepper.G
+        state = self._copies(stepper.error_state())
+        self.flux_hist, self.prec_hist = [state[:self._G]], [state[self._G:]]
+        self.diag = dict(time_orders=[], step_widths=[], local_errors=[],
+                         order_candidate_errors=[], next_time_orders=[], rejected_errors=[],
+                         rejected_times=[], rejected_step_widths=[], rejected_time_orders=[],
+                         rejected_step_iterations=[])
+        self.restarted, self.streak, self.startup = set(), 0, None
+        self.next_width = width
+
+    @staticmethod
+    def _copies(fields):
         return [f.copy() for f in fields]
 
-    G = stepper.G
-    state = copies(stepper.error_state())
-    flux_hist, prec_hist = [state[:G]], [state[G:]]
-    diag = dict(time_orders=[], step_widths=[], local_errors=[], order_candidate_errors=[],
-                next_time_orders=[], rejected_errors=[], rejected_times=[],
-                rejected_step_widths=[], rejected_time_orders=[], rejected_step_iterations=[])
-    restarted, streak, startup = set(), 0, None
-    next_width = width
-    while stepper.time < t_end:
+    def _next_stop(self, after):
+        """The next stop beyond ``after``: a restart time, ``t_end``, or the
+        target of the current :meth:`advance_to`."""
+        later = self.restarts[self.restarts > after + 1e-14]
+        limit = min(self.t_end, float(later[0])) if later.size else self.t_end
+        if self._horizon is not None and self._horizon > after + 1e-14:
+            limit = min(limit, self._horizon)
+        return limit
+
+    def restart_now(self):
+        """Discard the multistep history at the current time (an event, or a
+        coupling window whose cross sections jump): the stepper restarts, and
+        the predictor starts again from the current state."""
+        self.stepper.restart()
+        state = self._copies(self.stepper.error_state())
+        self.flux_hist, self.prec_hist = [state[:self._G]], [state[self._G:]]
+
+    def advance_to(self, t_target):
+        """March until the time reaches ``t_target`` (<= ``t_end``), a stop:
+        the last step ends on it. ``on_step`` sees accepted steps only -- each
+        trial's call is held and passed on when the step is accepted (a
+        rejected trial is restored and never reaches it)."""
+        t_target = float(t_target)
+        if t_target > self.t_end * (1 + 1e-12) + 1e-14:
+            raise ValueError(f"target {t_target:g} beyond t_end = {self.t_end:g}")
+        self._horizon = t_target
+        solver = self.stepper.solver
+        observer = getattr(solver, "on_step", None)
+        held = []
+        if observer is not None:
+            solver.on_step = lambda t, flux, power: held.append((t, flux, power))
+        try:
+            while self.stepper.time < t_target:
+                self._step(observer, held)
+        finally:
+            if observer is not None:
+                solver.on_step = observer
+            self._horizon = None
+
+    def _step(self, observer, held):
+        """One trial: accepted (the history and the next width advance) or
+        rejected (the stepper restored, a narrower width proposed)."""
+        from .timescheme import BDF
+
+        stepper, controller, diag = self.stepper, self.controller, self.diag
+        rtol, atol, norm = self.rtol, self.atol, self.norm
+        min_dt, max_dt, G = self.min_dt, self.max_dt, self._G
         # restore_state installs a copy of the checkpointed scheme: fetch it anew
         scheme = stepper.scheme
         t_start = stepper.time
-        for event in restarts:
-            if event not in restarted and np.isclose(t_start, event, rtol=1e-12,
-                                                     atol=1e-14 * max(1.0, abs(event))):
-                stepper.restart()
-                state = copies(stepper.error_state())
-                flux_hist, prec_hist = [state[:G]], [state[G:]]
-                restarted.add(float(event))
-        limit = next_stop(t_start)
-        h = min(next_width, max_dt, limit - t_start)
+        for event in self.restarts:
+            if event not in self.restarted and np.isclose(t_start, event, rtol=1e-12,
+                                                          atol=1e-14 * max(1.0, abs(event))):
+                self.restart_now()
+                self.restarted.add(float(event))
+        flux_hist, prec_hist = self.flux_hist, self.prec_hist
+        limit = self._next_stop(t_start)
+        h = min(self.next_width, max_dt, limit - t_start)
         if h <= 0.0 or t_start + h == t_start:
             raise RuntimeError("adaptive integration produced a non-positive step")
         t = min(t_start + h, limit)
@@ -246,22 +295,23 @@ def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, re
         q = int(scheme.order_at(n))
         # The predictions use the accepted history only, so they are formed
         # before the step (which pushes the new state into the scheme).
-        if len(flux_hist) == 1 and own_startup is not None:
+        if len(flux_hist) == 1 and self._own_startup is not None:
             # the stepper's own arithmetic (diffusion: its loop's, bit for bit)
-            predicted = own_startup(h)
+            predicted = self._own_startup(h)
         elif len(flux_hist) == 1:
-            if startup is None or startup[0] != t_start:
-                startup = (t_start, stepper.startup_rates(h))
-            rates, source = startup[1]
-            predicted = ([u + (h * velocities[g]) * rates[g] for g, u in enumerate(flux_hist[0])]
-                         + [c + h * (beta[i] * source - lam[i] * c)
+            if self.startup is None or self.startup[0] != t_start:
+                self.startup = (t_start, stepper.startup_rates(h))
+            rates, source = self.startup[1]
+            predicted = ([u + (h * self._velocities[g]) * rates[g]
+                          for g, u in enumerate(flux_hist[0])]
+                         + [c + h * (self._beta[i] * source - self._lam[i] * c)
                             for i, c in enumerate(prec_hist[0])])
         else:
-            degree = q if automatic else None
+            degree = q if self.automatic else None
             predicted = (scheme.predict_history(flux_hist, h, max_degree=degree)
                          + scheme.predict_history(prec_hist, h, max_degree=degree))
         candidates = {}
-        if automatic:
+        if self.automatic:
             orders = {max(1, q - 1), q}
             higher = q + 1
             if higher <= scheme.max_order and scheme.history_length >= higher + 1:
@@ -283,19 +333,19 @@ def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, re
             diag["rejected_step_widths"].append(h)
             diag["rejected_time_orders"].append(q)
             diag["rejected_step_iterations"].append(info.sweeps)
-            streak += 1
-            if streak > max_rejections:
-                raise RuntimeError(f"adaptive BDF exceeded {max_rejections} consecutive "
+            self.streak += 1
+            if self.streak > self.max_rejections:
+                raise RuntimeError(f"adaptive BDF exceeded {self.max_rejections} consecutive "
                                    f"rejections at t={t_start:g} s")
             if h <= min_dt * (1.0 + 1e-12):
                 raise RuntimeError(f"adaptive BDF error {error:.3e} exceeds one at "
                                    f"min_dt={min_dt:g} s")
             stepper.restore_state(snapshot)
             held.clear()                  # the rejected trial never reaches on_step
-            next_width = max(min_dt, controller.propose(h, error, q, accepted=False))
-            continue
+            self.next_width = max(min_dt, controller.propose(h, error, q, accepted=False))
+            return
         next_q = q
-        if automatic:
+        if self.automatic:
             errors = {q: error}
             for c, cand in candidates.items():
                 cand_pred = cand["predicted"]
@@ -310,8 +360,8 @@ def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, re
                 errors[c] = (1.0 + k_c / k_p) * BDF.error_norm(
                     corrected, cand_pred, rtol=rtol, atol=atol, norm=norm)
             next_q, proposed = controller.choose_order(
-                h, errors, q, hysteresis=hysteresis,
-                max_width=max(min(max_dt, next_stop(t) - t), min_dt))
+                h, errors, q, hysteresis=self.hysteresis,
+                max_width=max(min(max_dt, self._next_stop(t) - t), min_dt))
             higher = q + 1
             if higher <= scheme.max_order and higher not in errors and next_q == q:
                 next_q = higher           # too little history to score q+1: ramp
@@ -323,15 +373,138 @@ def _adaptive_loop(stepper, t_end, scheme, controller, automatic, hysteresis, re
         diag["local_errors"].append(error)
         diag["step_widths"].append(h)
         diag["time_orders"].append(q)
-        next_width = min(max_dt, max(min_dt, proposed))
-        streak = 0
+        self.next_width = min(max_dt, max(min_dt, proposed))
+        self.streak = 0
         for call in held:                 # the accepted step's on_step
             observer(*call)
         held.clear()
-        state = copies(corrected)
+        state = self._copies(corrected)
         flux_hist.insert(0, state[:G])
         prec_hist.insert(0, state[G:])
-        del flux_hist[keep:], prec_hist[keep:]
-    result = stepper.result()
-    return dataclasses.replace(result, time_scheme=scheme.name,
-                               rejected_steps=len(diag["rejected_errors"]), **diag)
+        del flux_hist[self._keep:], prec_hist[self._keep:]
+
+    def result(self):
+        """The stepper's transient result with the controller's diagnostics."""
+        import dataclasses
+        result = self.stepper.result()
+        return dataclasses.replace(
+            result, time_scheme=self.stepper.scheme.name,
+            rejected_steps=len(self.diag["rejected_errors"]),
+            **{k: list(v) for k, v in self.diag.items()})
+
+    def save_state(self) -> dict:
+        """The stepper's checkpoint and the march's own state (deep copies)."""
+        import copy
+        return dict(stepper=self.stepper.save_state(),
+                    march=copy.deepcopy({k: getattr(self, k) for k in self._STATE}))
+
+    def restore_state(self, snapshot: dict) -> None:
+        """Back to a checkpoint (not consumed: it serves any number of retries)."""
+        import copy
+        self.stepper.restore_state(snapshot["stepper"])
+        for k, v in copy.deepcopy(snapshot["march"]).items():
+            setattr(self, k, v)
+
+
+class AdaptiveWindowStepper:
+    """A transport stepper (:class:`~garnet.spn_stepper.SDPNTransientStepper`,
+    :class:`~garnet.sn_stepper.SNTransientStepper`, the 2D/1D one) under the
+    adaptive BDF controller, advanced one coupling window per
+    :meth:`advance`: the counterpart of the diffusion stepper's adaptive mode
+    (:class:`~garnet.diffusion_stepper.DiffusionTransientStepper`). The
+    controller chooses the steps inside a window, rejections included, and
+    lands exactly on its end; window ends are anchored like the fixed steps
+    (anchor + m width at a constant width).
+
+    ``restart_windows`` (default on, as for diffusion): the multistep history
+    restarts at every window start -- partner fields held per window make the
+    cross sections jump there, and a BDF error estimate across a jump fails
+    at any width. A windowed march then equals :func:`adaptive_march` with
+    restart times at the window ends; without restarts, with stops there.
+
+    Checkpoints hold the stepper's march state and the controller's (the
+    next width, the rejection streak, the predictor histories, the
+    diagnostics) and the window clock. Everything else -- ``set_input``,
+    ``inputs``, ``flux``, ``fission_rate_density``, ``solver`` -- is the
+    stepper's.
+    """
+
+    def __init__(self, stepper, *, t_end, adaptive, restart_windows=True):
+        self.inner = stepper
+        self.t_end = float(t_end)
+        self.adaptive = dict(adaptive)
+        self.restart_windows = bool(restart_windows)
+        self._march = None
+
+    def __getattr__(self, name):
+        # set_input, inputs, flux, fission_rate_density, solver, xp, ...
+        if name == "inner":                     # (not yet set: unpickling)
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+    def initialize(self, dt: float) -> None:
+        self._march = AdaptiveMarch(self.inner, self.t_end, dt, self.adaptive)
+        self._t_anchor, self._n_anchor, self._dt_anchor = 0.0, 0, float(dt)
+        self._windows = 0
+
+    @property
+    def time(self) -> float:
+        return float(self.inner.time)
+
+    @property
+    def power(self) -> float:
+        return float(self.inner.power)
+
+    def advance(self, dt: float) -> float:
+        """One coupling window of width ``dt``: adaptive steps to its end."""
+        if self._march is None:
+            raise RuntimeError("call initialize() first")
+        dt = float(dt)
+        if not np.isfinite(dt) or dt <= 0.0:
+            raise ValueError("dt must be finite and positive")
+        if dt != self._dt_anchor:
+            end, reanchor = self.time + dt, True
+        else:
+            end, reanchor = self._t_anchor + (self._windows - self._n_anchor + 1) * dt, False
+        if end > self.t_end * (1 + 1e-12) + 1e-14:
+            raise ValueError(f"window end {end:g} beyond the horizon t_end = {self.t_end:g}")
+        t_before, n_before = self.time, self._windows
+        if self.restart_windows and self._windows > 0:
+            self._march.restart_now()
+        self._march.advance_to(min(end, self.t_end))
+        self._windows += 1
+        if reanchor:
+            self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
+        return self.time
+
+    def restart(self) -> None:
+        """A discontinuity at the current time: the history restarts now."""
+        self._march.restart_now()
+
+    def result(self):
+        return self._march.result()
+
+    def save_state(self) -> dict:
+        if self._march is None:
+            raise RuntimeError("call initialize() first")
+        return dict(march=self._march.save_state(),
+                    clock=(self._t_anchor, self._n_anchor, self._dt_anchor, self._windows))
+
+    def restore_state(self, snapshot: dict) -> None:
+        self._march.restore_state(snapshot["march"])
+        self._t_anchor, self._n_anchor, self._dt_anchor, self._windows = snapshot["clock"]
+
+    def checkpoint_fingerprint(self) -> dict:
+        return dict(self.inner.checkpoint_fingerprint(), adaptive=True)
+
+    def state_to_bytes(self, snapshot: dict | None = None) -> bytes:
+        """The checkpoint with its header (garnet.rollback.checkpoint_to_bytes).
+        Only load bytes you wrote: the format is a pickle."""
+        from .rollback import checkpoint_to_bytes
+        snapshot = self.save_state() if snapshot is None else snapshot
+        return checkpoint_to_bytes(snapshot, self.checkpoint_fingerprint())
+
+    def state_from_bytes(self, data: bytes) -> dict:
+        from .rollback import checkpoint_from_bytes
+        return checkpoint_from_bytes(data, self.checkpoint_fingerprint(),
+                                     getattr(self.inner, "xp", np))

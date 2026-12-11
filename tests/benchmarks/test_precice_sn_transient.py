@@ -76,7 +76,9 @@ def test_implicit_windows_match_the_in_process_implicit_coupling(runs, in_proces
     run = runs[("implicit", WINDOWS[0])]
     assert min(run["thermal"]["window_iterations"]) >= 2
     ref = in_process["implicit"][0].result().power
-    assert np.max(np.abs(run["neutronics"]["power"] - ref)) < 1e-8
+    # both converged to the implicit tolerance T.TOL (relative temperature
+    # change), so they agree to about that: 1e-8 at the former 1e-11
+    assert np.max(np.abs(run["neutronics"]["power"] - ref)) < 1e3 * T.TOL
     assert float(run["neutronics"]["time"]) == pytest.approx(T.T_END)
 
 

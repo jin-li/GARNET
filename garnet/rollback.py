@@ -265,14 +265,69 @@ class StateCheckpointMixin:
             setattr(self, k, snap[k])
 
     def state_to_bytes(self, snapshot: dict | None = None) -> bytes:
-        """Only load bytes you wrote: the format is a pickle."""
+        """The checkpoint as bytes (:func:`checkpoint_to_bytes`). Only load
+        bytes you wrote: the format is a pickle."""
         snap = self.save_state() if snapshot is None else snapshot
-        buf = io.BytesIO()
-        pickle.dump(to_host(snap), buf, protocol=pickle.HIGHEST_PROTOCOL)
-        return buf.getvalue()
+        return checkpoint_to_bytes(snap, self.checkpoint_fingerprint())
 
     def state_from_bytes(self, data: bytes) -> dict:
-        return to_backend(pickle.loads(data), getattr(self, "xp", np))
+        """A checkpoint back from :meth:`state_to_bytes`, refused if it was
+        written by another format or for another problem
+        (:func:`checkpoint_from_bytes`)."""
+        return checkpoint_from_bytes(data, self.checkpoint_fingerprint(),
+                                     getattr(self, "xp", np))
+
+    def checkpoint_fingerprint(self) -> dict:
+        """What a restore requires to match (overridden by the steppers):
+        here the class and the array backend."""
+        return dict(stepper=type(self).__name__, backend=backend_name(getattr(self, "xp", np)))
+
+
+# ---- serialized checkpoints: a format number and a problem fingerprint ---------------
+#: Bumped whenever the content of a checkpoint changes (format 1, 2026-12-10:
+#: the steppers' checkpoints carry k0 and the other initialize()-derived state
+#: their march uses, so they restore onto a fresh stepper of the same problem
+#: initialized from other inputs).
+CHECKPOINT_FORMAT = 1
+
+
+def backend_name(xp) -> str:
+    return "cpu" if xp is np else "gpu"
+
+
+def checkpoint_to_bytes(snapshot, fingerprint: dict) -> bytes:
+    """A checkpoint with its header -- the format number, the GARNET version
+    and the problem fingerprint (stepper, grid, groups, precursor families,
+    time scheme, backend, ...) -- as bytes. Device arrays are tagged so that
+    :func:`checkpoint_from_bytes` puts them back on the device."""
+    from . import __version__
+    payload = dict(format=CHECKPOINT_FORMAT, garnet=__version__,
+                   fingerprint=dict(fingerprint), state=to_host(snapshot))
+    buf = io.BytesIO()
+    pickle.dump(payload, buf, protocol=pickle.HIGHEST_PROTOCOL)
+    return buf.getvalue()
+
+
+def checkpoint_from_bytes(data: bytes, fingerprint: dict, xp):
+    """The snapshot of :func:`checkpoint_to_bytes`, refused with a message
+    naming the field when the format or any fingerprint field differs (a
+    checkpoint of another problem, discretization, scheme or backend would
+    otherwise restore silently into the wrong march). What it does not
+    check stays the caller's: the same materials and kinetics data, the
+    same solver options, the same GARNET version."""
+    payload = pickle.loads(data)
+    if not isinstance(payload, dict) or "format" not in payload:
+        raise ValueError("not a GARNET checkpoint with a header (written before checkpoint "
+                         f"format {CHECKPOINT_FORMAT}, 2026-12-10, or not by state_to_bytes)")
+    if payload["format"] != CHECKPOINT_FORMAT:
+        raise ValueError(f"checkpoint format {payload['format']}, this GARNET reads format "
+                         f"{CHECKPOINT_FORMAT} (written by GARNET {payload.get('garnet')})")
+    saved, here = payload["fingerprint"], dict(fingerprint)
+    for key in sorted(set(saved) | set(here)):
+        if saved.get(key) != here.get(key):
+            raise ValueError(f"checkpoint of another problem: {key} is {saved.get(key)!r} in "
+                             f"the checkpoint, {here.get(key)!r} here")
+    return to_backend(payload["state"], xp)
 
 
 # ---- host <-> backend conversion of nested checkpoint structures -------------------

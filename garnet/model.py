@@ -662,6 +662,13 @@ def _warn_painted_extent(axis, lo, hi, selected, length):
 # ---------------------------------------------------------------------------
 # Structured Cartesian model
 # ---------------------------------------------------------------------------
+class _NoInputsYet:
+    """Stand-in for a stepper not yet built: ``materials_at(t, inputs)`` with
+    the empty inputs a stepper starts with (``stepper(with_inputs=True)``
+    validating ``initial_steady`` against the t = 0 problem)."""
+    inputs: dict = {}
+
+
 class _CoupledModel:
     """Common thermal-coupling API for Cartesian and triangular models."""
 
@@ -873,25 +880,31 @@ class _CoupledModel:
         solver for a coupling host (:mod:`garnet.rollback`,
         :mod:`garnet.coupling_backends`), initialized at t = 0.
 
-        ``advance(width)`` takes one step (an adaptive diffusion stepper: one
-        coupling window, its steps chosen inside); ``save_state`` /
+        ``advance(width)`` takes one step -- with adaptive control
+        (``TimeControl(adaptive=AdaptiveBDF(...))``) one coupling window, the
+        controller choosing the steps inside it and landing on its end, the
+        BDF history restarted at each window start; ``save_state`` /
         ``restore_state`` and ``state_to_bytes`` / ``state_from_bytes`` go
-        back to a saved state, bit for bit; ``result()`` is the transient
-        result so far. ``dt`` is the first step width (the step operators are
-        built for it); ``t_end`` is the run's horizon (an adaptive controller
-        needs it). Methods: ``"diffusion"``
-        (:class:`~garnet.diffusion_stepper.DiffusionTransientStepper`, every
-        scheme of ``time=TimeControl(...)`` except a graded start), SP_N/SDP_N
-        except ``"sdp1"`` (:class:`~garnet.spn_stepper.SDPNTransientStepper`)
-        , ``"sn"`` (:class:`~garnet.sn_stepper.SNTransientStepper`) and
-        ``"sn-2d1d"`` (:class:`~garnet.sn2d1d_stepper.SN2D1DTransientStepper`:
-        its flux, fission rate density and result in the grid layout, which
-        the coupling maps index), all with the fixed-step schemes of
-        ``TimeControl(scheme=..., weight=...)``; call ``stepper.restart()``
-        before the step leaving a discontinuity. Other keywords as for
-        :meth:`transient`; the stepper's own settings (``tol_step``, ...) are
-        the ``solve()`` keywords (for ``"sn-2d1d"``, those of
-        :meth:`~garnet.sn2d1d_stepper.TransientSN2D1DSolver.stepper`).
+        back to a saved state, bit for bit (the adaptive controller's state
+        included); ``result()`` is the transient result so far. ``dt`` is the
+        first step width (the step operators are built for it); ``t_end`` is
+        the run's horizon (an adaptive controller needs it). Every method has
+        a stepper, with the schemes of ``time=TimeControl(...)`` (a graded
+        start excepted: the host chooses the widths), adaptive BDF windows and
+        ``initial_steady`` (checked as for :meth:`transient`):
+        ``"diffusion"``
+        (:class:`~garnet.diffusion_stepper.DiffusionTransientStepper`; adaptive
+        FTM too), SP_N/SDP_N with ``"sdp1"``
+        (:class:`~garnet.spn_stepper.SDPNTransientStepper`), ``"sn"``
+        (:class:`~garnet.sn_stepper.SNTransientStepper`) and ``"sn-2d1d"``
+        (:class:`~garnet.sn2d1d_stepper.SN2D1DTransientStepper`: its flux,
+        fission rate density and result in the grid layout, which the coupling
+        maps index); adaptive transport steppers are wrapped in
+        :class:`~garnet.time_march.AdaptiveWindowStepper`. Call
+        ``stepper.restart()`` before the step leaving a discontinuity. Other
+        keywords as for :meth:`transient`; the stepper's own settings
+        (``tol_step``, ...) are the ``solve()`` keywords (for ``"sn-2d1d"``,
+        those of :meth:`~garnet.sn2d1d_stepper.TransientSN2D1DSolver.stepper`).
 
         ``with_inputs=True``: ``materials_at(t, inputs)`` also receives the
         stepper's coupled input fields (``stepper.inputs``, set by
@@ -925,25 +938,40 @@ class _CoupledModel:
                 raise TypeError("transport= applies to method='sn', not 'diffusion'")
             from .diffusion_stepper import DiffusionTransientStepper
             _check_keywords(solve_kwargs, TransientSolver.solve, "stepper()")
-            if solve_kwargs.get("initial_steady") is not None:
-                raise NotImplementedError("the stepper computes its own t = 0 steady state")
-            solver, _ = self._diffusion_transient_solver(
+            # the adaptive defaults of transient() (monolithic steps, the
+            # controller's scheme): without them TimeControl(adaptive=...)
+            # failed in the loop for want of step_solver="monolithic"
+            _, solve_kwargs = transient_schedule(t_end, dt, None, solve_kwargs)
+            solver, options = self._diffusion_transient_solver(
                 problem_at, kinetics_data, device, 0, None, "cg", solver_kwargs, None)
+            if solve_kwargs.get("initial_steady") is not None:
+                # validated as transient() does; with_inputs: the stepper's
+                # inputs at t = 0 are empty (a stand-in until it exists)
+                holder.setdefault("stepper", _NoInputsYet())
+                solve_kwargs["initial_steady"] = self._initial_steady(
+                    solve_kwargs["initial_steady"], solver._unpack(problem_at(0.0))[:4],
+                    external_xs=options.get("xs_update_at") is not None)
             stepper = DiffusionTransientStepper(solver, t_end=t_end, **solve_kwargs)
         else:
-            if method == "sdp1":
-                raise NotImplementedError("the sdp1 transient has no stepper; use sdp2, sdp3 or "
-                                          "an SP_N method")
-            controlled = [k for k in ("adaptive_bdf", "adaptive_ftm", "ftm_kwargs")
-                          if k in solve_kwargs]
+            controlled = [k for k in ("adaptive_ftm", "ftm_kwargs") if k in solve_kwargs]
             if controlled:
                 raise NotImplementedError(
-                    f"adaptive steps and the FTM settings are not available for the "
-                    f"{method!r} stepper yet; TimeControl(scheme=..., weight=...) is")
+                    f"adaptive FTM and the FTM settings are diffusion only, not for the "
+                    f"{method!r} stepper; the other TimeControl settings are")
             scheduled = [k for k in ("bdf_startup", "bdf_restart_times") if k in solve_kwargs]
             if scheduled:
                 raise ValueError(f"{scheduled} belong to transient(): a stepper's host "
                                  "chooses the widths and calls stepper.restart() at an event")
+            adaptive = solve_kwargs.pop("adaptive_bdf", None)
+            if adaptive is not None:
+                # the adaptive default scheme of transient() (transient_schedule)
+                solve_kwargs.setdefault("time_scheme", "bdf1")
+            if solve_kwargs.get("initial_steady") is not None:
+                holder.setdefault("stepper", _NoInputsYet())
+                start = tuple(problem_at(0.0))
+                start = start + (None,) * (4 - len(start))
+                solve_kwargs["initial_steady"] = self._initial_steady(
+                    solve_kwargs["initial_steady"], start[:4], method=method)
             solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
                                                  device, transport, dict(solver_kwargs or {}))
             if method == _transport.SN2D1D_METHOD:
@@ -951,16 +979,18 @@ class _CoupledModel:
                 # layout the coupling maps index (sn2d1d_stepper.SN2D1DTransientStepper)
                 _check_keywords(solve_kwargs, type(solver).stepper, "stepper()")
                 stepper = solver.stepper(**solve_kwargs)
-                holder["stepper"] = stepper
-                stepper.initialize(float(dt))
-                return stepper
-            _check_keywords(solve_kwargs, type(solver).solve, "stepper()")
-            if method == "sn":
-                from .sn_stepper import SNTransientStepper
-                stepper = SNTransientStepper(solver, **solve_kwargs)
             else:
-                from .spn_stepper import SDPNTransientStepper
-                stepper = SDPNTransientStepper(solver, **solve_kwargs)
+                _check_keywords(solve_kwargs, type(solver).solve, "stepper()")
+                if method == "sn":
+                    from .sn_stepper import SNTransientStepper
+                    stepper = SNTransientStepper(solver, **solve_kwargs)
+                else:                                   # SP_N / SDP_N, sdp1 included
+                    from .spn_stepper import SDPNTransientStepper
+                    stepper = SDPNTransientStepper(solver, **solve_kwargs)
+            if adaptive is not None:
+                # one coupling window per advance(), adaptive steps inside
+                from .time_march import AdaptiveWindowStepper
+                stepper = AdaptiveWindowStepper(stepper, t_end=t_end, adaptive=adaptive)
         holder["stepper"] = stepper
         stepper.initialize(float(dt))
         return stepper

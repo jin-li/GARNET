@@ -50,6 +50,15 @@ head -3 "$repo/PROVENANCE.txt" 2>/dev/null || true
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null || true
 
 status=0
-"$@" || status=$?
+# The command runs in the background and the script waits for it: bash runs a
+# trap only between commands, so with a foreground command Slurm's TERM at the
+# time limit was held until the command ended, Slurm's KILL came first, and no
+# .done file was written (job 749151, 2026-12-10). `wait` returns on the
+# signal; the trap passes TERM on to the command and exits 143 (recorded by
+# on_exit).
+"$@" &
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null; exit 143' TERM
+wait "$child" || status=$?
 printf '=== finished %s with status %d ===\n' "$(date -Is)" "$status"
 exit "$status"

@@ -186,5 +186,19 @@ class KineticsStepper(StateCheckpointMixin):
         super().restore_state(snapshot)
         self._after_restore()
 
+    def checkpoint_fingerprint(self) -> dict:
+        """What :meth:`state_from_bytes` requires to match: the stepper, the
+        grid, the groups, the precursor families, the time scheme and the
+        array backend (garnet.rollback.checkpoint_from_bytes)."""
+        from .rollback import backend_name
+        scheme = getattr(self, "scheme", None)
+        return dict(stepper=type(self).__name__, solver=type(self.solver).__name__,
+                    order=getattr(self.solver, "order", None),
+                    grid=tuple(int(n) for n in self.solver.grid.shape),
+                    groups=int(getattr(self, "G", 0) or 0),
+                    families=int(self.solver.kinetics.n_families),
+                    scheme=getattr(scheme, "name", None),
+                    backend=backend_name(self.xp))
+
     def _after_restore(self):
         pass

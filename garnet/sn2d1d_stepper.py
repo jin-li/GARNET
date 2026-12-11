@@ -443,6 +443,12 @@ class SN2D1DTransientStepper(SNTransientStepper):
         :attr:`power`)."""
         return self.solver.to_grid([self._S])[0]
 
+    def _after_restore(self):
+        # the 2D/1D engine reads k0 from its transient (the nodal axial
+        # currents): the restored one, not the replacement's own
+        super()._after_restore()
+        self.solver._k0 = float(self.k0)
+
     def result(self):
         result = super().result()
         result.flux = self.solver.to_grid(result.flux)

@@ -634,7 +634,12 @@ rebalance).
 A checkpoint holds the march state: time and step counters, scalar and
 angular fluxes, fission source, precursor history, the time scheme's
 carried-field history, the engine-held boundary/moment state, the external
-input fields and the output traces. It does **not** hold the transport
+input fields and the output traces -- and `k0`, the t = 0 eigenvalue every
+step divides the fission source by (since 2026-12-10, for every stepper, with
+the diffusion transient's coarse adjoint and adaptive width limits), so a
+checkpoint restores onto a fresh stepper initialized from other inputs and
+continues the saved march. The bytes carry a format number and a problem
+fingerprint, checked on load ([model_api.md](model_api.md), coupling hosts). It does **not** hold the transport
 engine (operators, sweep schedules, factorizations): those follow from the
 materials and the time-step shift, and the stepper compares the next step's
 needs with what the engine *actually holds*, not with the restored step's

@@ -70,8 +70,11 @@ class SNTransientStepper(KineticsStepper):
         round-off.
     """
 
+    # k0: the t = 0 eigenvalue every step divides the fission source by --
+    # checkpointed, so a restore onto a stepper initialized from other inputs
+    # continues the saved march (plan, round item 6)
     _MARCH_KEYS = ("_phi", "_psi", "_S", "_S_prev", "_C_hist", "_state", "_sch_psi",
-                   "_sch_phi", "_restart_pending", "_rate_end", "_rate_end_psi")
+                   "_sch_phi", "_restart_pending", "_rate_end", "_rate_end_psi", "k0")
     _WIDTH_HINT = "only backward Euler, or any scheme with variable_dt=True, accepts variable widths"
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,

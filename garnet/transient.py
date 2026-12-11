@@ -2497,6 +2497,15 @@ class TransientSolver:
             if ftm_attempt is not None:
                 raise RuntimeError("cannot checkpoint inside an adaptive-FTM macro step")
             return copy.deepcopy(dict(
+                # what initialize() derived and every step uses: the t = 0
+                # eigenvalue the fission source is divided by, the coarse
+                # adjoint (monolithic coarse correction), the adaptive width
+                # limits (defaults follow the initial dt) -- so a checkpoint
+                # restores onto a stepper initialized from other inputs
+                # (plan, round item 6; MOOSE disk restart, 2026-12-10)
+                k0=k0,
+                coarse_adjoint=coarse_adjoint,
+                width_limits=(adaptive_min_dt, adaptive_max_dt) if adaptive else None,
                 phi=[p.copy() for p in phi],
                 step_source_weight=self.step_source_weight,
                 # the accepted step's feedback hook: the adaptive startup
@@ -2562,7 +2571,12 @@ class TransientSolver:
             nonlocal source_weights, frequencies, frequency_refinements
             nonlocal frequency_log_defects, ftm_fallback_reasons
             nonlocal precursor_productions, flux_scheme, last_upd, last, monolithic_step
+            nonlocal k0, coarse_adjoint, adaptive_min_dt, adaptive_max_dt
             snap = copy.deepcopy(snapshot)
+            k0 = snap["k0"]
+            coarse_adjoint = snap["coarse_adjoint"]
+            if adaptive and snap["width_limits"] is not None:
+                adaptive_min_dt, adaptive_max_dt = snap["width_limits"]
             for g in range(G):
                 phi[g][...] = snap["phi"][g]
             self.step_source_weight = snap["step_source_weight"]

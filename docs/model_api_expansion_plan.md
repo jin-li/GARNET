@@ -861,8 +861,14 @@ in this round.
     boundary fixed point multiplied the cost: 70,311 -> ~900 sweeps per
     step; test_model_transient_methods 55 min (timed out) -> 3.9 min on
     the GH200. Tests and broken-on-purpose checks in test_transient_sn.py
-    and test_sn_dsa.py. Open: triangular S_N on such cells (its DSA has
-    the same switch-off, without the boundary loop) is not measured.
+    and test_sn_dsa.py. Triangular S_N on such cells (measured 2026-12-11,
+    results/time-unify/experiment_tri_sn_thick.py, one transient step):
+    DSA 69 sweeps per group solve against 125 for plain source iteration
+    on ~6 cm triangles (7.6 against 39 on ~0.6 cm ones) -- degraded, likely
+    switching itself off in part of the solves, but with no boundary loop
+    multiplying it a thick-core step takes 1.4 s; no fix needed. If thick
+    triangular cores matter: a Krylov inner solve with DSA as
+    preconditioner, as the Cartesian one (low priority).
   - stepper(method="sn-2d1d") built an SP_N stepper; it is now the 2D/1D
     transient's own (SN2D1DTransientStepper), its fields in the grid
     layout the coupling maps index.
@@ -877,8 +883,44 @@ in this round.
     find: why the coupling tests slow down 11x on that node (contention on
     a shared node, threads, the partner processes or sockets of the
     adapters), and whether test_precice_sn_transient finishes elsewhere.
-  - Not yet run: a full regression of the committed tree (x86 + GH200).
+    Double-check (2026-12-10, jobs 12049515 on cn020 and 12049516 on cn015,
+    results/time-unify-coupling21): every MOOSE / preCICE module passes on
+    both nodes, test_precice_sn_transient in 4.0 / 5.4 min. Both nodes are
+    shared and loaded (load average 170-240 on 128 cores, > 3,400 processes
+    of other users), which explains the earlier slowdowns; timings of our
+    jobs on the daily partition vary that much. Still open: on cn020
+    test_transient_coupling_windows[diffusion-adaptive] (a legitimately
+    long test, > 10 min on both nodes) ended in a segmentation fault in
+    stencil._apply; that copy held the uncommitted edits of the day; rerun
+    on the current tree in results/time-unify-check22.
+  - Full GH200 regression of 325b854, pinned with git archive (array
+    786995, results/time-unify-gpu23): 149 of 151 modules pass, none fails
+    (the first attempt, array 758713, copied the working tree during edits
+    and was cancelled).
   T7 (the API reshape) comes after that commit.
+
+  **After the commit (2026-12-10/11), awaiting results/time-unify-check22.**
+  - Round item 6 done: every stepper's checkpoint holds k0 and the other
+    initialize()-derived state its march uses (diffusion: k0, the coarse
+    adjoint, the adaptive width limits; SP_N/SDP_N, S_N, 2D/1D: k0, the
+    2D/1D solver's copy following a restore; the adaptive march: min_dt /
+    max_dt). state_to_bytes writes a header (garnet.rollback
+    CHECKPOINT_FORMAT 1, a fingerprint: stepper, solver and order, grid,
+    groups, families, scheme, adaptive, backend); state_from_bytes refuses
+    another format or problem, naming the field, and CPU <-> GPU.
+    test_model_coupling_api: restore onto a stepper initialized at another
+    temperature (and first width) equals the uninterrupted march bit for
+    bit (diffusion fixed / adaptive, SP3 fixed / adaptive, tri S_N); broken
+    on purpose without k0 it parts. 47 passed on x86 and GH200.
+  - stepper() parity (the scope chosen for the T7 work, 2026-12-10): every
+    method has a stepper with adaptive BDF windows
+    (garnet.time_march.AdaptiveMarch, resumable and checkpointable, and
+    AdaptiveWindowStepper: one coupling window per advance, the history
+    restarted at window starts; equal to transient() with events at the
+    window ends, bit for bit), sdp1 included, and initial_steady (checked
+    as for transient()). stepper() also takes transient()'s adaptive
+    defaults for diffusion (step_solver="monolithic"): TimeControl(adaptive)
+    failed there before.
 
 - **T7. Reshape the API to the unified time integration (requested by the
   maintainer, 2026-12-09; after T1-T6).** Once every method marches on the

@@ -30,7 +30,8 @@ import os
 import numpy as np
 import pytest
 
-from garnet import (SN, SN2D1D, AdaptiveBDF, CartSN2D1DSolver, HexLattice, Kinetics,
+from garnet import (SN, SN2D1D, AdaptiveBDF, AdaptiveFTM, CartSN2D1DSolver, HexLattice,
+                    Kinetics,
                     Material, Model,
                     PWR_TWO_GROUP, ThermalMaterial, TimeControl, TriSN2D1DSolver)
 from garnet.backend import asnumpy
@@ -75,6 +76,7 @@ CASES = {
     "diffusion-bdf2": (_model, dict(method="diffusion", time=TimeControl(scheme="bdf2")), "cpu"),
     "sp3": (_model, dict(method="sp3"), "cpu"),
     "sdp3": (_model, dict(method="sdp3"), "cpu"),
+    "sdp1": (_model, dict(method="sdp1"), "cpu"),
     "sn-tri": (_lattice_core, dict(method="sn", transport=SN(n_polar=2, n_azi=4)), DEVICE),
 }
 
@@ -141,17 +143,235 @@ def test_stepper_inputs_reach_the_materials():
 
 
 @pytest.mark.parametrize("kw,error,match", [
-    (dict(method="sdp1"), NotImplementedError, "no stepper"),
-    (dict(method="sp3", time=TimeControl(adaptive=AdaptiveBDF())), NotImplementedError,
-     "adaptive steps"),
+    (dict(method="sp3", time=TimeControl(adaptive=AdaptiveFTM())), NotImplementedError,
+     "diffusion only"),
     (dict(method="sp3", time=TimeControl(scheme="bdf3", startup="graded")), ValueError,
      "stepper.restart"),
-    (dict(initial_steady=object()), NotImplementedError, "own t = 0"),
+    (dict(initial_steady=object()), TypeError, "solver Result"),
     (dict(time_scheme="bdf2"), TypeError, "TimeControl"),
 ])
 def test_stepper_refusals(kw, error, match):
     with pytest.raises(error, match=match):
         _model().stepper(DT, DT, materials_at=_hot, device="cpu", **kw)
+
+
+# ------------------------------------------- stepper parity (2026-12-10)
+# Every method's stepper takes adaptive BDF windows and initial_steady (the
+# transport steppers refused both, sdp1 had none).
+ADAPTIVE = TimeControl(scheme="bdf2", adaptive=AdaptiveBDF(rtol=1e-4))
+WINDOWED = {
+    "sp3": (_model, dict(method="sp3"), "cpu"),
+    "sdp1": (_model, dict(method="sdp1"), "cpu"),
+    "sn-tri": (_lattice_core, dict(method="sn", transport=SN(n_polar=2, n_azi=4)), DEVICE),
+}
+
+
+def _windowed(case, n=3):
+    make, kw, device = WINDOWED[case]
+    model = make()
+    stepper = model.stepper(n * DT, DT, materials_at=_hot, device=device, time=ADAPTIVE,
+                            **kw, **STEP)
+    return model, stepper
+
+
+@pytest.mark.parametrize("case", list(WINDOWED))
+def test_adaptive_window_stepper_is_the_transient_with_restarts_at_the_windows(case):
+    """advance(DT) is a coupling window: the controller's steps inside it,
+    the BDF history restarted at each window start. So three windows equal
+    transient() with events at the window ends -- the same steps, orders,
+    rejections and power, bit for bit; several steps per window."""
+    model, stepper = _windowed(case)
+    for _ in range(3):
+        stepper.advance(DT)
+    assert stepper.time == pytest.approx(3 * DT, abs=1e-15)
+    got = stepper.result()
+    make, kw, device = WINDOWED[case]
+    whole = model.transient(3 * DT, DT, materials_at=_hot, device=device, time=ADAPTIVE,
+                            event_times=[DT, 2 * DT], **kw, **STEP).raw
+    _same(got.times, whole.times)
+    _same(got.power, whole.power)
+    assert got.rejected_steps == whole.rejected_steps
+    assert list(got.time_orders) == list(whole.time_orders)
+    assert len(got.times) > 3 + 1                       # adaptive steps inside windows
+    assert whole.power[-1] > 1.01
+    # Broken on purpose: windows without the restart are another march.
+    _, plain = _windowed(case)
+    plain.restart_windows = False
+    for _ in range(3):
+        plain.advance(DT)
+    assert list(plain.result().time_orders) != list(got.time_orders)
+
+
+@pytest.mark.parametrize("case", ["sp3", "sn-tri"])
+def test_adaptive_window_rollback_and_bytes_restart_are_exact(case, monkeypatch):
+    """A window's checkpoint holds the controller's state (next width,
+    rejection streak, histories, diagnostics) with the stepper's: restore and
+    redo, or restart a fresh stepper from the bytes, and the march is the
+    uninterrupted one. Broken on purpose: a checkpoint without the
+    controller's state misses."""
+    _, ref = _windowed(case)
+    for _ in range(3):
+        ref.advance(DT)
+    taken = np.array(ref.result().power)
+    _, stepper = _windowed(case)
+    stepper.advance(DT)
+    snapshot, data = stepper.save_state(), stepper.state_to_bytes()
+    stepper.advance(DT)                                  # a window to discard
+    stepper.restore_state(snapshot)
+    stepper.advance(DT)
+    stepper.advance(DT)
+    np.testing.assert_array_equal(stepper.result().power, taken)
+    _, fresh = _windowed(case)
+    fresh.restore_state(fresh.state_from_bytes(data))
+    fresh.advance(DT)
+    fresh.advance(DT)
+    np.testing.assert_array_equal(fresh.result().power, taken)
+    from garnet.time_march import AdaptiveMarch
+    monkeypatch.setattr(AdaptiveMarch, "_STATE", ())
+    _, broken = _windowed(case)
+    broken.advance(DT)
+    snapshot = broken.save_state()
+    broken.advance(DT)
+    broken.restore_state(snapshot)
+    broken.advance(DT)
+    broken.advance(DT)
+    assert not np.array_equal(np.array(broken.result().power), taken)
+
+
+@pytest.mark.parametrize("method", ["diffusion", "sp3"])
+def test_stepper_starts_from_initial_steady(method):
+    """initial_steady for every stepper, checked as transient() checks it:
+    the stepper started from a steady result equals transient() started from
+    it, bit for bit; one of another problem is refused."""
+    model = _model()
+    steady = model.steady(method, device="cpu", keep_solver=True, **TOL)
+    stepper = model.stepper(3 * DT, DT, materials_at=_hot, device="cpu", method=method,
+                            initial_steady=steady, **STEP)
+    for _ in range(3):
+        stepper.advance(DT)
+    whole = model.transient(3 * DT, DT, materials_at=_hot, device="cpu", method=method,
+                            initial_steady=steady, **STEP)
+    np.testing.assert_array_equal(stepper.result().power, whole.power)
+    other = model.with_materials({FUEL.name: HOT}).steady(method, device="cpu",
+                                                          keep_solver=True, **TOL)
+    with pytest.raises(ValueError, match="time-zero"):
+        model.stepper(3 * DT, DT, materials_at=_hot, device="cpu", method=method,
+                      initial_steady=other, **STEP)
+
+
+# ------------------------------ self-contained checkpoints (2026-12-10)
+# A MOOSE-GARNET disk restart restored a checkpoint onto a fresh stepper
+# initialized from other temperatures and continued another transient: k0 (the
+# t = 0 eigenvalue every step divides the fission source by) and the other
+# initialize()-derived state were not in the checkpoint. They are now; the
+# bytes carry a format number and a problem fingerprint.
+RESTART = {
+    "diffusion-bdf2": (_model, dict(method="diffusion", time=TimeControl(scheme="bdf2")), "cpu"),
+    "diffusion-adaptive": (_model, dict(method="diffusion", time=ADAPTIVE), "cpu"),
+    "sp3": (_model, dict(method="sp3", time=TimeControl(scheme="bdf2")), "cpu"),
+    "sp3-adaptive": (_model, dict(method="sp3", time=ADAPTIVE), "cpu"),
+    "sn-tri": (_lattice_core, dict(method="sn", transport=SN(n_polar=2, n_azi=4)), DEVICE),
+}
+
+
+def _temperature_feedback(start_temperature):
+    """materials_at(t, inputs): fuel absorption follows the "temperature"
+    input; before any input arrives (the t = 0 steady state of initialize())
+    the fuel sits at ``start_temperature``. The same Material objects while
+    the temperature is unchanged."""
+    cache = {}
+
+    def materials(t, inputs):
+        temperature = (float(np.mean(inputs["temperature"])) if "temperature" in inputs
+                       else start_temperature)
+        if temperature not in cache:
+            scale = 1.0 + 4e-5 * (temperature - 600.0)
+            cache[temperature] = {FUEL.name: FUEL.replace(sigma_a=FUEL.sigma_a * [1.0, scale])}
+        return cache[temperature]
+    return materials
+
+
+def _coupled(case, start_temperature, dt=DT, n=4):
+    make, kw, device = RESTART[case]
+    model = make()
+    stepper = model.stepper(n * DT, dt, materials_at=_temperature_feedback(start_temperature),
+                            with_inputs=True, device=device, **kw, **STEP)
+    return model, stepper
+
+
+def _window(stepper, temperature):
+    stepper.set_input("temperature", np.full(stepper_shape(stepper), temperature))
+    stepper.advance(DT)
+
+
+def stepper_shape(stepper):
+    return tuple(stepper.solver.grid.shape)
+
+
+@pytest.mark.parametrize("case", list(RESTART))
+def test_checkpoint_restores_onto_a_stepper_initialized_from_other_inputs(case):
+    """Two windows, the bytes, two more windows: the uninterrupted march. A
+    fresh stepper initialized at another temperature (and, adaptive, another
+    first width) restores the bytes and continues: the same power trace, bit
+    for bit -- its own k0 replaced by the saved one."""
+    temperatures = (700.0, 720.0, 690.0, 710.0)
+    _, first = _coupled(case, 600.0)
+    for temperature in temperatures[:2]:
+        _window(first, temperature)
+    data = first.state_to_bytes()
+    for temperature in temperatures[2:]:
+        _window(first, temperature)
+    taken = np.array(first.result().power)
+    k0 = first.result().k0
+    adaptive = "adaptive" in case
+    _, fresh = _coupled(case, 650.0, dt=DT / 2 if adaptive else DT)
+    assert fresh.result().k0 != k0                 # initialized from other inputs
+    fresh.restore_state(fresh.state_from_bytes(data))
+    for temperature in temperatures[2:]:
+        _window(fresh, temperature)
+    np.testing.assert_array_equal(np.array(fresh.result().power), taken)
+    assert fresh.result().k0 == k0
+
+
+@pytest.mark.parametrize("case", ["sp3", "sn-tri"])
+def test_broken_checkpoint_without_k0_continues_another_transient(case, monkeypatch):
+    """Broken on purpose -- the reported bug: a checkpoint without k0
+    restored onto a stepper initialized at another temperature continues
+    with the replacement's k0, and the power trace parts."""
+    from garnet.kinetics_stepper import KineticsStepper
+    temperatures = (700.0, 720.0, 690.0, 710.0)
+    _, first = _coupled(case, 600.0)
+    for temperature in temperatures[:2]:
+        _window(first, temperature)
+    data = first.state_to_bytes()
+    for temperature in temperatures[2:]:
+        _window(first, temperature)
+    taken = np.array(first.result().power)
+    _, fresh = _coupled(case, 650.0)
+    stepper_cls = type(getattr(fresh, "inner", fresh))
+    keys = tuple(k for k in stepper_cls._STATE_KEYS if k != "k0")
+    assert issubclass(stepper_cls, KineticsStepper) and len(keys) < len(stepper_cls._STATE_KEYS)
+    monkeypatch.setattr(stepper_cls, "_STATE_KEYS", keys)
+    fresh.restore_state(fresh.state_from_bytes(data))
+    for temperature in temperatures[2:]:
+        _window(fresh, temperature)
+    assert np.max(np.abs(np.array(fresh.result().power) / taken - 1)) > 1e-9
+
+
+def test_checkpoint_bytes_of_another_problem_or_format_are_refused():
+    """The header: bytes of another stepper or method, and bytes without a
+    header (before format 1), are refused, naming what differs."""
+    import pickle
+    _, diffusion = _coupled("diffusion-bdf2", 600.0)
+    _, sp3 = _coupled("sp3", 600.0)
+    with pytest.raises(ValueError, match="another problem"):   # first field: adaptive
+        sp3.state_from_bytes(diffusion.state_to_bytes())
+    sdp3 = _model().stepper(4 * DT, DT, materials_at=_hot, device="cpu", method="sdp3",
+                            time=TimeControl(scheme="bdf2"), **STEP)
+    with pytest.raises(ValueError, match="another problem: order"):
+        sdp3.state_from_bytes(sp3.state_to_bytes())
+    with pytest.raises(ValueError, match="header"):
+        sp3.state_from_bytes(pickle.dumps({"_t": 0.0}))
 
 
 # --------------------------------------------------------- coupling adapters

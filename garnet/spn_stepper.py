@@ -57,7 +57,8 @@ class SDPNTransientStepper(KineticsStepper):
         The FTM family is not available here yet.
     """
 
-    _MARCH_KEYS = ("_U", "_S", "_S_prev", "_C_hist", "_scheme", "_restart_pending")
+    # k0 checkpointed: see SNTransientStepper._MARCH_KEYS
+    _MARCH_KEYS = ("_U", "_S", "_S_prev", "_C_hist", "_scheme", "_restart_pending", "k0")
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,

@@ -35,21 +35,26 @@ March state (checkpointed, :meth:`save_state`): the step count, the flux (restor
 in place: it aliases the batch stack and the Krylov workspaces), fission
 source, precursors and their history, the time-scheme object (its history),
 controller state and all result traces, plus this stepper's clock anchoring
-and inputs. Not checkpointed: fields, operators, workspaces -- a restore
-invalidates the field key, so the next step rebuilds them -- and the work
-counters.
+and inputs -- and what initialize() derived that the march uses: k0 (the t = 0
+eigenvalue every step divides the fission source by), the coarse adjoint and
+the adaptive width limits. So a checkpoint restores onto a fresh stepper of
+the same problem initialized from other inputs (a disk restart whose
+replacement solver started at another temperature) and continues the saved
+march, not one with another k0. Not checkpointed: fields, operators,
+workspaces -- a restore invalidates the field key, so the next step rebuilds
+them -- the work counters, and the t = 0 steady result ``result().steady``
+(the replacement's own). ``state_to_bytes`` writes a header (format number,
+problem fingerprint); ``state_from_bytes`` refuses another format or problem.
 """
 
 from __future__ import annotations
 
 import copy
-import io
-import pickle
 
 import numpy as np
 
 from .backend import asnumpy
-from .rollback import to_backend, to_host
+from .rollback import backend_name, checkpoint_from_bytes, checkpoint_to_bytes
 
 _FIXED_ONLY_REFUSED = ("bdf_restart_times", "step_alignment_times")
 
@@ -197,13 +202,26 @@ class DiffusionTransientStepper:
         self._t_anchor, self._n_anchor, self._dt_anchor, self._windows = snapshot["clock"]
 
     def state_to_bytes(self, snapshot: dict | None = None) -> bytes:
+        """The checkpoint with its format number and problem fingerprint
+        (garnet.rollback.checkpoint_to_bytes). Self-contained: it carries
+        k0 and the other initialize()-derived state the march uses, so it
+        restores onto a fresh stepper of the same problem initialized from
+        other inputs."""
         snapshot = self.save_state() if snapshot is None else snapshot
-        buf = io.BytesIO()
-        pickle.dump(to_host(snapshot), buf, protocol=pickle.HIGHEST_PROTOCOL)
-        return buf.getvalue()
+        return checkpoint_to_bytes(snapshot, self.checkpoint_fingerprint())
 
     def state_from_bytes(self, data: bytes) -> dict:
-        return to_backend(pickle.loads(data), self.xp)
+        """Refused, naming the field, if written for another problem."""
+        return checkpoint_from_bytes(data, self.checkpoint_fingerprint(), self.xp)
+
+    def checkpoint_fingerprint(self) -> dict:
+        march = self._march
+        return dict(stepper=type(self).__name__, solver=type(self.solver).__name__,
+                    grid=tuple(int(n) for n in self.solver.grid.shape),
+                    groups=len(march.flux()) if march is not None else None,
+                    families=int(self.solver.kinetics.n_families),
+                    scheme=march.scheme().name if march is not None else None,
+                    adaptive=self.adaptive, backend=backend_name(self.xp))
 
     def result(self):
         """The :class:`~garnet.transient.TransientResult` of the march so far."""

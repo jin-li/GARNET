@@ -1126,11 +1126,30 @@ reproduces the reference k only with its boundary factors:
 ## Coupling hosts: steppers, preCICE, MOOSE
 
 `model.stepper(t_end, dt, materials_at=..., method=...)` is `transient()` as
-a checkpointable, step-wise solver (diffusion, SP_N/SDP_N except `sdp1`,
-S_N): `advance(width)`, `save_state()` / `restore_state()`,
-`state_to_bytes()` / `state_from_bytes()` (a restart into a fresh stepper),
-`result()`. With `with_inputs=True`, `materials_at(t, inputs)` sees the
-coupled fields set by `set_input`. `model.precice_participant(participant,
+a checkpointable, step-wise solver for every method (diffusion, SP_N/SDP_N
+with `sdp1`, S_N, `sn-2d1d`): `advance(width)`, `save_state()` /
+`restore_state()`, `state_to_bytes()` / `state_from_bytes()` (a restart into
+a fresh stepper), `result()`. Every stepper takes the schemes of
+`time=TimeControl(...)`, adaptive BDF (`advance(width)` is then a coupling
+window, the controller's steps inside it, the BDF history restarted at each
+window start) and `initial_steady` (checked as for `transient()`). With
+`with_inputs=True`, `materials_at(t, inputs)` sees the coupled fields set by
+`set_input`.
+
+A checkpoint is self-contained (2026-12-10): besides the march state it holds
+what `initialize()` derived and every step uses -- `k0`, the t = 0 eigenvalue
+the fission source is divided by, the coarse adjoint, the adaptive width
+limits -- so it restores onto a fresh stepper of the same problem initialized
+from other inputs (a disk restart whose replacement started at another
+temperature) and continues the saved march exactly. `state_to_bytes()`
+writes a header, the checkpoint format and a problem fingerprint (stepper,
+solver and order, grid, groups, precursor families, time scheme, adaptive
+or not, CPU or GPU); `state_from_bytes()` refuses another format or a
+mismatched fingerprint, naming the field. What the fingerprint cannot see
+stays the caller's: the same materials and kinetics data, the same solver
+options, the same GARNET version. A CPU checkpoint does not restore on the
+GPU or the reverse (refused). The t = 0 steady result in
+`result().steady` is the replacement's own. `model.precice_participant(participant,
 stepper, mesh=..., reads=...)` and `model.moose_app(stepper, ...)` wrap it
 for preCICE and MOOSE on the model's active cells (`model.field_map()`).
 See [coupling.md](coupling.md), section 8.
