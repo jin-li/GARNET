@@ -1,5 +1,7 @@
 """Independent CPU checks of the DF-off integrated common-mesh operators."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -24,7 +26,20 @@ def boxes(widths=(1., 2.), height=3., depth=4.):
     coords = np.array([(x,y,z) for x in edges for z in (0.,depth) for y in (0.,height)])
     cells = [(4*i,4*i+4,4*i+5,4*i+1,4*i+2,4*i+6,4*i+7,4*i+3)
              for i in range(len(widths))]
+    # Fork: the 3-D assembler records normal side distances and face geometry only on request
     return assemble_mesh_3d(coords,cells,[0]*len(cells),normal_distances=True)
+
+
+def side_distances(mesh):
+    """Normal centroid-to-face distances of both sides of every interior face."""
+    if mesh.face_distances is not None:
+        return np.asarray(mesh.face_distances)
+    owner = np.array([f[0] for f in mesh.faces], dtype=int)
+    neighbor = np.array([f[1] for f in mesh.faces], dtype=int)
+    normal = np.asarray(mesh.face_normal).reshape(len(mesh.faces), -1)
+    center = np.asarray(mesh.face_center).reshape(len(mesh.faces), -1)
+    return np.column_stack((np.sum(normal*(center-mesh.centroid[owner]), axis=1),
+                            np.sum(normal*(mesh.centroid[neighbor]-center), axis=1)))
 
 
 def materials():
@@ -66,7 +81,7 @@ def dense_pencil(mesh, mats, cm, family, specs):
                         F[ix(group,i,n),ix(source,j,n)] += V*c0[i,0]*mat.chi[group]*mat.nu_sigma_f[source]*c0[0,j]
                         if source != group:
                             A[ix(group,i,n),ix(source,j,n)] -= V*c0[i,0]*mat.sigma_s[source,group]*c0[0,j]
-        for face, distances in zip(mesh.faces, mesh.face_distances):
+        for face, distances in zip(mesh.faces, side_distances(mesh)):
             left, right, S, _ = face
             for i in range(M):
                 w = S/(distances[0]/D[i,left] + distances[1]/D[i,right])
@@ -228,10 +243,34 @@ def test_adjoint_and_invalid_geometry_rejected():
     moments = MeshSP3EigenSolver(rectangles(),materials(),[0,1],device="cpu")
     with pytest.raises(ValueError,match="adjoints"):
         moments.solve(adjoint=True)
-    mesh = rectangles()
-    mesh.face_distances[0,0] = 0
+    mesh = replace(rectangles(), face_distances=np.array([[0., 1.]]))
     with pytest.raises(ValueError,match="face_distances"):
         MeshGrid(mesh)
+
+
+@pytest.mark.parametrize("skewed", [False, True])
+def test_moment_block_transpose_is_dense_transpose_or_rejected(skewed):
+    # An orthogonal mesh keeps symmetric moment stencils, so the block
+    # transpose is exact. A skewed MeshGrid with the implicit correction makes
+    # them nonsymmetric; that transpose is not implemented and is refused.
+    mesh = (assemble_mesh([(0.,0.),(3.,0.),(3.,2.),(0.,2.)],[(0,1,2),(0,2,3)],[0,0])
+            if skewed else rectangles())
+    grid = MeshGrid(mesh,"vacuum")
+    assert grid.nonorthogonal == skewed
+    from garnet.spn import _SPN_C
+    op = SDPNGroupOperator(np,grid,np.full(grid.shape,.7),np.full(grid.shape,1.),
+                           np.full(grid.shape,.2),order=1,coeffs=_SPN_C,
+                           op_cls=MeshGroupOperator,bc=None)
+    shape = (2,)+grid.shape
+    if skewed:
+        assert not op.symmetric
+        with pytest.raises(ValueError,match="nonsymmetric spatial moment"):
+            op.apply_transpose(np.ones(shape))
+        return
+    basis = np.eye(int(np.prod(shape)))
+    A = np.column_stack([op.apply(e.reshape(shape)).ravel() for e in basis])
+    AT = np.column_stack([op.apply_transpose(e.reshape(shape)).ravel() for e in basis])
+    np.testing.assert_allclose(AT,A.T,atol=1e-14)
 
 
 def test_one_cell_independent_diffusion_solver_empty_faces():
@@ -239,24 +278,12 @@ def test_one_cell_independent_diffusion_solver_empty_faces():
     assert solver.solve(tol_k=1e-9,tol_source=1e-8).converged
 
 
-def test_three_dimensional_normal_distances_opt_in_preserves_legacy_default():
-    coords = np.array([[0,0,0],[2,0,0],[0,3,0],[0,0,4]],dtype=float)
-    old = assemble_mesh_3d(coords,[(0,1,2,3)],[0])
-    mesh = assemble_mesh_3d(coords,[(0,1,2,3)],[0],normal_distances=True)
-    assert old.face_distances is None
-    assert mesh.face_distances.shape == (0,2)
-    # Right tetrahedron centroid has normal distance .5 from x=0.
-    np.testing.assert_allclose(sorted(b[2] for b in mesh.bfaces),sorted([.5,.75,1.,3/np.sqrt(61)]))
-    op = MeshDiffusionEigenSolver(mesh,materials()[0],device="cpu")
-    assert op.solve(tol_k=1e-9,tol_source=1e-8).converged
-
-
 @pytest.mark.parametrize("family,solver_cls", [("diffusion",MeshDiffusionEigenSolver),
     ("spn",MeshSP3EigenSolver),("sdpn",MeshSDP1EigenSolver)])
 def test_unequal_three_dimensional_multigroup_pencil_and_scalar_flux(family,solver_cls):
     mesh, mats, cm = boxes(), materials(), [0,1]
     np.testing.assert_allclose(mesh.area,[12.,24.])
-    np.testing.assert_allclose(mesh.face_distances,[[.5,1.]])
+    np.testing.assert_allclose(side_distances(mesh),[[.5,1.]])
     # Each owner has five exposed faces with all three boundary classes.
     classes = ("reflective","vacuum","zero-flux")
     specs = [classes[i%3] for i in range(len(mesh.bfaces))]
@@ -294,3 +321,16 @@ def test_integer_like_float_boundary_owners_preserve_operator_action(solver_cls)
         shape=actual._initial_state()[0].shape
         probe=np.arange(np.prod(shape),dtype=float).reshape(shape)+1
         np.testing.assert_allclose(op.apply(probe),ref.apply(probe))
+
+
+def test_three_dimensional_normal_distances_opt_in_preserves_legacy_default():
+    # Fork only: assemble_mesh_3d keeps the centroid-distance contract unless normal_distances=True.
+    coords = np.array([[0,0,0],[2,0,0],[0,3,0],[0,0,4]],dtype=float)
+    old = assemble_mesh_3d(coords,[(0,1,2,3)],[0])
+    mesh = assemble_mesh_3d(coords,[(0,1,2,3)],[0],normal_distances=True)
+    assert old.face_distances is None
+    assert mesh.face_distances.shape == (0,2)
+    # Right tetrahedron centroid has normal distance .5 from x=0.
+    np.testing.assert_allclose(sorted(b[2] for b in mesh.bfaces),sorted([.5,.75,1.,3/np.sqrt(61)]))
+    op = MeshDiffusionEigenSolver(mesh,materials()[0],device="cpu")
+    assert op.solve(tol_k=1e-9,tol_source=1e-8).converged

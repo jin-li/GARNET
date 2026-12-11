@@ -48,7 +48,7 @@ class StepInfo:
 
 class KineticsStepper(StateCheckpointMixin):
     _BASE_KEYS = ("_t", "_n", "_t_anchor", "_n_anchor", "_dt_anchor", "inputs",
-                  "_times", "_power", "_step_its")
+                  "_times", "_power", "_step_its", "_step_orders")
     _MARCH_KEYS: tuple = ()
     _WIDTH_HINT = "this stepper accepts no width change"
 
@@ -58,6 +58,7 @@ class KineticsStepper(StateCheckpointMixin):
 
     def __init__(self, solver):
         self.solver = solver
+        self._step_orders = []        # the time order of every accepted step
         self.xp = solver.xp
         self.problem_at = solver.problem_at
         self._with_inputs = False
@@ -116,8 +117,11 @@ class KineticsStepper(StateCheckpointMixin):
         return True
 
     # ---- one step ---------------------------------------------------------------------
-    def advance(self, dt: float) -> StepInfo:
+    def advance(self, dt: float, *, to: float | None = None) -> StepInfo:
         """Advance one step of width ``dt`` to ``time + dt``.
+
+        ``to``: the exact end time instead (a step aligned to an event or to
+        the end of the run, which ``time + dt`` can miss by the last bit).
 
         On failure (the within-step fixed point does not converge) a
         RuntimeError is raised and the state is undefined: restore a
@@ -130,10 +134,25 @@ class KineticsStepper(StateCheckpointMixin):
         if self._dt_anchor is not None and dt != self._dt_anchor and not self._accepts_width(dt):
             raise ValueError(f"step width changed ({self._dt_anchor:g} -> {dt:g}): "
                              f"{self._WIDTH_HINT}")
-        t, reanchor = self._target_time(dt)
+        if to is None:
+            t, reanchor = self._target_time(dt)
+        else:
+            t, reanchor = float(to), True
         n = self._n + 1
         step_t0 = time.perf_counter()
+        if len(self._times) <= 1:                    # a fresh march
+            self._step_orders = []
+        # the order the step uses: the scheme's for step n, read BEFORE the
+        # step (a BDF order follows the history the step then extends), unless
+        # the stepper records its own (a theta restart step is backward Euler)
+        scheme = getattr(self, "scheme", None)
+        self._order_used = None
+        order = (None if scheme is None
+                 else int(getattr(scheme, "order_at", lambda _n: scheme.order)(n)))
         P, sweeps = self._step(t, n, dt)
+        if self._order_used is not None:
+            order = self._order_used
+        self._step_orders.append(order)
         if reanchor:
             self._t_anchor, self._n_anchor, self._dt_anchor = self._t, self._n, dt
         self._t, self._n = t, n
@@ -166,6 +185,31 @@ class KineticsStepper(StateCheckpointMixin):
             raise RuntimeError("call initialize() first")
         super().restore_state(snapshot)
         self._after_restore()
+
+    def _march_record(self) -> dict:
+        """The per-step record every method's TransientResult carries, as the
+        diffusion transient's (T7, 2026-12-11): the time scheme, the order and
+        the width of each accepted step. Before, a transport stepper's result
+        said "backward-euler" for any scheme and left both lists empty unless
+        garnet.time_march.march filled them afterwards."""
+        scheme = getattr(self, "scheme", None)
+        return dict(time_scheme=getattr(scheme, "name", "backward-euler"),
+                    time_orders=list(self._step_orders),
+                    step_widths=[float(w) for w in np.diff(np.asarray(self._times, float))])
+
+    def checkpoint_fingerprint(self) -> dict:
+        """What :meth:`state_from_bytes` requires to match: the stepper, the
+        grid, the groups, the precursor families, the time scheme and the
+        array backend (garnet.rollback.checkpoint_from_bytes)."""
+        from .rollback import backend_name
+        scheme = getattr(self, "scheme", None)
+        return dict(stepper=type(self).__name__, solver=type(self.solver).__name__,
+                    order=getattr(self.solver, "order", None),
+                    grid=tuple(int(n) for n in self.solver.grid.shape),
+                    groups=int(getattr(self, "G", 0) or 0),
+                    families=int(self.solver.kinetics.n_families),
+                    scheme=getattr(scheme, "name", None),
+                    backend=backend_name(self.xp))
 
     def _after_restore(self):
         pass

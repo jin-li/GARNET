@@ -39,6 +39,15 @@ import pytest
 from garnet import Grid, Kinetics, Material, TransientSNSolver
 from garnet.sn import SNTransportSolver
 
+
+def _typed(**options):
+    """The loose time keywords (time_scheme=, adaptive_bdf=, ...) as the
+    typed time=TimeControl(...) the transport solvers take (their loose ones
+    are deprecated, T7 2026-12-11); the other keywords as given."""
+    from garnet.options import LOOSE_TIME_KEYWORDS, TimeControl
+    loose = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
+    return dict(options, time=TimeControl.from_solve_options(loose)) if loose else options
+
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
 V, BETA, LAM = 2.2e5, 0.0065, 0.08
@@ -108,10 +117,82 @@ def test_reflective_transient_stays_steady_and_is_kinf():
     against an analytic eigenvalue."""
     grid = Grid(shape=(6, 6, 1), size=(30.0, 30.0, 1.0))
     res = TransientSNSolver(grid, lambda t: ([BASE], None), KIN,
-                            bc="reflective", **QUAD).solve(t_end=0.1, dt=0.02)
+                            bc="reflective", **QUAD).solve(**_typed(t_end=0.1, dt=0.02))
     k_inf = NU_SIGMA_F / SIGMA_A
     assert res.k0 == pytest.approx(k_inf, rel=1e-8), res.k0
     assert np.allclose(res.power, 1.0, atol=1e-5), res.power
+
+
+#: a quarter core: reflective on the symmetry faces x = 0 and y = 0
+MIXED_BC = (("reflective", "vacuum"), ("reflective", "vacuum"))
+
+
+@pytest.fixture
+def sweep_counter(monkeypatch):
+    """Counts the engine's transient sweeps (every solve variant goes through it)."""
+    count = {"sweeps": 0}
+    sweep = SNTransportSolver._sweep_transient
+
+    def counted(self, *a, **k):
+        count["sweeps"] += 1
+        return sweep(self, *a, **k)
+
+    monkeypatch.setattr(SNTransportSolver, "_sweep_transient", counted)
+    return count
+
+
+def test_reflective_krylov_group_solve_equals_the_nested_fixed_point(monkeypatch):
+    """Under reflection the within-group solve is GMRES on (scalar flux,
+    incoming boundary fluxes) (2026-12-10); the former solve -- the scattering
+    fixed point nested in the boundary fixed point, kept as
+    T_REFLECTIVE_SOLVE = "nested" -- is the reference: the same power trace
+    to the step tolerance on a quarter core where both are cheap."""
+    eps = 0.5 * BETA / (1.0 - 0.5 * BETA)
+    grid = Grid(shape=(8, 8, 1), size=(30.0, 30.0, 1.0))
+    # the switch selects the steady solve too: both initial states converged
+    # tightly (at the default tol_source 1e-7 the traces part by 3.4e-7)
+    kw = dict(t_end=0.06, dt=0.02, tol_step=1e-9,
+              steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
+    runs = {}
+    for mode in ("nested", "krylov"):
+        monkeypatch.setattr(SNTransportSolver, "T_REFLECTIVE_SOLVE", mode)
+        # BASE: scattering ratio 0.88 (total 1/(3D)); a production step at t > 0
+        runs[mode] = TransientSNSolver(grid, nsf_step(eps), KIN, bc=MIXED_BC,
+                                       **QUAD).solve(**_typed(**kw))
+    assert runs["krylov"].power[-1] > 1.01                # the step does something
+    np.testing.assert_allclose(runs["krylov"].power, runs["nested"].power, rtol=1e-7)
+
+
+# test_model_transient_methods' core: 10 cm cells, scattering ratio 0.88-0.98,
+# where the source iteration's DSA is unstable (it switched itself off in 96 %
+# of the solves; kept on, it diverged): the nested solve took 70,311 sweeps for
+# one step, the Krylov solve 881-922 (results/time-unify/experiment_sn_*.py).
+THICK_FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
+                      nu_sigma_f=[0.007, 0.135], sigma_s=[[0.0, 0.02], [0.0, 0.0]],
+                      total=[0.24, 0.83])
+THICK_REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
+                      nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]],
+                      total=[0.26, 1.11])
+THICK_KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+
+
+def test_reflective_solve_on_thick_scattering_cells_takes_few_sweeps(sweep_counter):
+    """One step on that core stays within 3,000 transient sweeps (the Krylov
+    solve: ~900; the nested solve it replaced: 70,311), and the power moves
+    as the hand-checked run did (P(dt) 1.97085062 at tol_step 1e-8)."""
+    grid = Grid(shape=(6, 6, 1), size=(60.0, 60.0, 1.0))
+    mmap = np.ones((6, 6), int)
+    mmap[:4, :4] = 0
+    hot = THICK_FUEL.replace(sigma_a=[0.010, 0.0795])
+
+    def problem(t):
+        return ([hot if t > 0 else THICK_FUEL, THICK_REFL], mmap)
+
+    res = TransientSNSolver(grid, problem, THICK_KIN, bc=MIXED_BC, n_polar=2,
+                            n_azi=4).solve(**_typed(t_end=0.01, dt=0.01, tol_step=1e-8,
+                                           steady_kwargs=dict(tol_k=1e-10, tol_source=1e-9)))
+    assert sweep_counter["sweeps"] < 3000, sweep_counter["sweeps"]
+    assert res.power[-1] == pytest.approx(1.97085062, rel=1e-7)
 
 
 def test_cmfd_step_acceleration_matches_plain_iteration():
@@ -125,7 +206,7 @@ def test_cmfd_step_acceleration_matches_plain_iteration():
     runs = {}
     for acc in ("none", "cmfd"):
         runs[acc] = TransientSNSolver(grid, nsf_step(eps), KIN, bc="vacuum",
-                                      step_acceleration=acc, **QUAD).solve(**kw)
+                                      step_acceleration=acc, **QUAD).solve(**_typed(**kw))
     assert np.allclose(runs["cmfd"].power, runs["none"].power, rtol=0, atol=1e-5), \
         np.max(np.abs(runs["cmfd"].power - runs["none"].power))
     its_c = np.mean(runs["cmfd"].step_iterations)
@@ -185,7 +266,7 @@ def test_tri_transient_periodic_is_kinf_and_stays_steady(scheme, is3d):
     *corner-resolved* time source -- theta*psi_old enters each corner sub-volume's
     own balance, and only the correct layout cancels the theta shift exactly."""
     res = tri_solver(tri_grid(is3d), lambda t: ([TRI_MAT], None),
-                     scheme).solve(t_end=0.06, dt=0.02)
+                     scheme).solve(**_typed(t_end=0.06, dt=0.02))
     k_inf = NU_SIGMA_F / SIGMA_A
     assert res.k0 == pytest.approx(k_inf, abs=1e-9), res.k0
     assert np.allclose(res.power, 1.0, atol=1e-12), np.max(np.abs(res.power - 1))
@@ -221,7 +302,7 @@ def test_tri_transient_matches_point_kinetics_at_scheme_order(
     errs = []
     for dt in (4e-4, 2e-4, 1e-4):
         res = tri_solver(grid, tri_nsf_step(eps), scheme).solve(
-            t_end=0.02, dt=dt, tol_step=1e-9, time_scheme=time_scheme)
+            **_typed(t_end=0.02, dt=dt, tol_step=1e-9, time_scheme=time_scheme))
         a = NU_SIGMA_F / res.k0
         ap = a * (1.0 + eps)
         rhs = lambda t, y: [V * (((1.0 - BETA) * ap - a) * y[0] + LAM * y[1]),
@@ -245,7 +326,7 @@ def test_tri_transient_vacuum_leaks_and_stays_steady():
     res = TransientSNSolver(TriGrid(shape=(8, 8, 2), side=3.0),
                             lambda t: ([TRI_MAT], None), KIN, bc="vacuum",
                             engine_cls=TriSNTransportSolver,
-                            **TRI_QUAD).solve(t_end=0.1, dt=0.02)
+                            **TRI_QUAD).solve(**_typed(t_end=0.1, dt=0.02))
     assert res.k0 < 0.8 * NU_SIGMA_F / SIGMA_A          # real leakage
     assert np.allclose(res.power, 1.0, atol=1e-8), np.max(np.abs(res.power - 1))
 
@@ -284,7 +365,7 @@ def test_tri_sigma_t_shift_shifts_only_total_xs():
 
 def test_sn_unperturbed_transient_stays_steady():
     res = TransientSNSolver(SLAB, lambda t: ([BASE], None), KIN, bc="vacuum",
-                            **QUAD).solve(t_end=0.2, dt=0.02)
+                            **QUAD).solve(**_typed(t_end=0.2, dt=0.02))
     assert np.allclose(res.power, 1.0, atol=1e-5), res.power
 
 
@@ -303,7 +384,7 @@ def test_sn_transient_tracks_point_kinetics(time_scheme, max_err):
     from scipy.integrate import solve_ivp
 
     k0 = TransientSNSolver(SLAB, lambda t: ([BASE], None), KIN, bc="vacuum",
-                           **QUAD).solve(t_end=1e-3, dt=1e-3).k0
+                           **QUAD).solve(**_typed(t_end=1e-3, dt=1e-3)).k0
     a = NU_SIGMA_F / k0
     rho_dollars = 0.5
     # nu*Sigma_f -> (1 + eps): k -> k0 (1 + eps), so rho$ = (eps/(1+eps))/beta.
@@ -311,8 +392,8 @@ def test_sn_transient_tracks_point_kinetics(time_scheme, max_err):
 
     t_end, dt = 0.08, 1e-4
     res = TransientSNSolver(SLAB, nsf_step(eps), KIN, bc="vacuum",
-                            **QUAD).solve(t_end=t_end, dt=dt, tol_step=1e-8,
-                                          time_scheme=time_scheme)
+                            **QUAD).solve(**_typed(t_end=t_end, dt=dt, tol_step=1e-8,
+                                          time_scheme=time_scheme))
 
     # Exact point kinetics for the production step: prompt production
     # (1-beta) a (1+eps), loss a (unchanged operator), delayed lam C, with the

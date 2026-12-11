@@ -7,14 +7,24 @@ purpose -- the ingredient the example demonstrates removed -- and must then
 miss the record by far more than the tolerance.
 """
 
+import dataclasses
 import importlib.util
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
+
+import garnet
 
 ROOT = Path(__file__).resolve().parents[2]
 VV = ROOT / "vv"
+# Fork: the records of the examples added on 2026-12-09 hold k of upstream's eigen iteration. The fork settles
+# the multigroup fixed source before every eigenvalue update and ends within 1.1e-8 of them on the diffusion and
+# SP_N rows (C5G7 SP3 6.5e-9, diffusion limit 2.0e-9, TWIGL 1.1e-8, ANL-7416 3.4e-9; the S_N rows are bit-equal),
+# the same before and after the upstream merge of 2026-12-11. Pristine upstream reproduces the records to 1e-9 on
+# the same machine. The broken-on-purpose margins of these tests are 1e-5 or more.
+FORK_K_ABS = 3e-8
 
 
 def _example(name):
@@ -81,3 +91,151 @@ def test_hpmr_drum_worth_example_reproduces_its_record(monkeypatch):
     monkeypatch.setattr(ex, "build_hpmr2d", lambda **kw: real(**{**kw, "absorber": "raster"}))
     broken = ex.run(4, angles=(0.0,))
     assert abs(broken["k"][0.0] - curve["k"][0]) > 1e-4
+
+
+def _carreno_run(name):
+    return _record(f"validation/carreno2024-sdpn/data/runs/{name}.json")["runs"][0]
+
+
+def test_c5g7_homogenized_example_reproduces_its_record(monkeypatch):
+    # The record's 1-cell-per-pin rows (volume-homogenized pin cells, Marshak
+    # vacuum); SDP3 at 4 cells per pin takes ~7 min on one core (record: 414 s).
+    rows = {m: _carreno_run(f"c5g7-hom-{m.upper()}-marshak-s1") for m in ("sp3", "sdp3")}
+    ex = _example("c5g7_sp3_sdp3")
+    out = ex.run(1, pin_resolved=False)
+    for m, row in rows.items():
+        assert out["k"][m] == pytest.approx(row["k"], abs=FORK_K_ABS)
+    # MCNP 1.18655: SP3 -42.8 pcm, SDP3 -6.7 pcm at this mesh (record,
+    # tables/c5g7_homogenized.tex: -44 / -8 with zero flux; a cancellation, the
+    # mesh limits are +196 / +223 pcm).
+    assert out["k_mcnp"] == 1.18655
+    assert abs(out["gap_pcm"]["sdp3"]) < abs(out["gap_pcm"]["sp3"]) < 60.0
+    # Broken on purpose: the per-moment Robin vacuum instead of Marshak
+    # (marshak_vacuum=False): -0.19 pcm (SP3), -0.27 pcm (SDP3).
+    real = garnet.Model.steady
+
+    def robin(self, *a, solver_kwargs=None, **kw):
+        return real(self, *a, solver_kwargs={**(solver_kwargs or {}), "marshak_vacuum": False}, **kw)
+
+    monkeypatch.setattr(garnet.Model, "steady", robin)
+    broken = ex.run(1, pin_resolved=False)
+    for m, row in rows.items():
+        assert abs(broken["k"][m] - row["k"]) > 1e-6
+
+
+@pytest.mark.slow
+def test_c5g7_pin_resolved_sp3_example_reproduces_its_record():
+    # ~45 s on one core.
+    row = _carreno_run("c5g7-pin-SP3-marshak-s4")
+    ladder = _record("validation/carreno2024-sdpn/data/summary.json")["c5g7"]["ladder"]["SP3"]
+    out = _example("c5g7_sp3_sdp3").run(4, methods=("sp3",))
+    assert out["k"]["sp3"] == pytest.approx(row["k"], abs=1e-9)
+    # MCNP: SP3 sits 279 pcm below it at 4 cells per pin and 399 pcm below in
+    # the record's mesh limit (k falls as the pins are refined).
+    limit_gap = (ladder["kinf"] - out["k_mcnp"]) * 1e5
+    assert limit_gap - 10.0 < out["gap_pcm"]["sp3"] < 0.0
+    assert -450.0 < limit_gap < -350.0
+
+
+@pytest.mark.slow
+def test_c5g7_pin_resolved_example_needs_the_volume_mix(monkeypatch):
+    # Broken on purpose: to_model() without the volume mix, so cut cells are
+    # water (~27 s on one core at tol_k 1e-5): k 1.14667, -3707 pcm from the
+    # record's 1.18376.
+    row = _carreno_run("c5g7-pin-SP3-marshak-s4")
+    ex = _example("c5g7_sp3_sdp3")
+    real = ex.build_c5g7_2d
+    monkeypatch.setattr(ex, "build_c5g7_2d", lambda *a, **kw: dataclasses.replace(
+        real(*a, **kw), mix_material=None, mix_weight=None))
+    broken = ex.run(4, methods=("sp3",), tol_k=1e-5)
+    assert abs(broken["k"]["sp3"] - row["k"]) > 1e-2
+
+
+def test_sn_absorber_block_example_reproduces_its_record(monkeypatch):
+    rec = _record("verification/analytic/sn-transport/data/physics.json")
+    ex = _example("sn_absorber_block")
+    out = ex.run()
+    for case in ("absorber_block", "diffusion_limit"):
+        for name, k in out[case].items():
+            assert k == pytest.approx(rec[case][name], abs=FORK_K_ABS)
+    # Diffusion limit: in a thick homogeneous square S_N 3x12 is -18.6 pcm
+    # from diffusion. Next to the absorber diffusion is -3553 pcm below S_N
+    # 2x8, SP3 +194 pcm above S_N 4x16.
+    lim, blk = out["diffusion_limit"], out["absorber_block"]
+    assert abs(lim["k_sn"] - lim["k_diffusion"]) < 25e-5
+    assert blk["SN 2x8"] - blk["diffusion"] > 3000e-5
+    assert abs(blk["SP3"] - blk["SN 4x16"]) < 300e-5
+    # Broken on purpose (1): the quadrature dropped (SN() defaults, 3x12):
+    # +198 pcm (2x8), -51 pcm (4x16).
+    real_sn = ex.SN
+    monkeypatch.setattr(ex, "SN", lambda **kw: real_sn())
+    broken = ex.run()["absorber_block"]
+    for name in ("SN 2x8", "SN 4x16"):
+        assert abs(broken[name] - rec["absorber_block"][name]) > 1e-4
+    # (2): S_N replaced by diffusion: -3553 pcm (2x8), -3803 pcm (4x16).
+    monkeypatch.setattr(ex, "SN", real_sn)
+    real = garnet.Model.steady
+
+    def diffusion(self, method="diffusion", *a, transport=None, **kw):
+        return real(self, "diffusion" if method == "sn" else method, *a, **kw)
+
+    monkeypatch.setattr(garnet.Model, "steady", diffusion)
+    broken = ex.run()["absorber_block"]
+    for name in ("SN 2x8", "SN 4x16"):
+        assert abs(broken[name] - rec["absorber_block"][name]) > 1e-2
+
+
+def test_twigl_ramp_example_reproduces_its_record(monkeypatch):
+    data = _record("verification/code-to-code/twigl-langenbuch/data/twigl.json")
+    rec = next(r for r in data["model_api"] if r["perturbation"] == "ramp")
+    ex = _example("twigl_ramp")
+    out = ex.run(4)
+    assert out["k0"] == pytest.approx(rec["k0"], abs=FORK_K_ABS)
+    # Measured against the record (2026-12-04): -1.0e-6 at 0.1 s, +2.2e-6 at 0.5 s.
+    assert out["power"][0.1] == pytest.approx(rec["P01"], abs=1e-5)
+    assert out["power"][0.5] == pytest.approx(rec["P05"], abs=1e-5)
+    # Published (Hageman and Yasinsky): k -11 pcm; P 1.31 and 2.11, two decimals.
+    assert abs(out["k0"] - data["k_ref"]) < 15e-5
+    for t in (0.1, 0.5):
+        assert out["power"][t] == pytest.approx(data["p_ref"]["ramp"][str(t)], abs=0.005)
+    # Broken on purpose (1): the full insertion at once (a step): P(0.1 s) 2.0607, +0.75.
+    final = ex.absorption_factor(0.2)
+    monkeypatch.setattr(ex, "absorption_factor", lambda t: final if t > 0 else 1.0)
+    assert abs(ex.run(4, t_end=0.1)["power"][0.1] - rec["P01"]) > 0.1
+    # (2): half the delayed-neutron fraction: P(0.1 s) 1.7399, +0.43.
+    monkeypatch.undo()
+    k = ex.KINETICS
+    monkeypatch.setattr(ex, "KINETICS", garnet.Kinetics(velocities=k.velocities,
+                                                        beta=0.5 * np.asarray(k.beta), decay=k.decay))
+    assert abs(ex.run(4, t_end=0.1)["power"][0.1] - rec["P01"]) > 0.1
+
+
+def test_anl7416_8a1_example_reproduces_its_record(monkeypatch):
+    data = _record("verification/code-to-code/anl7416-8a1/data/transient.json")
+    rec = next(r for r in data["runs"]
+               if r["refine"] == 2 and r["dt"] == 0.04 and r["scheme"] == "bdf2")
+    static = next(r for r in _record("verification/code-to-code/anl7416-8a1/data/static.json")["rows"]
+                  if r["refine"] == 2)
+    ex = _example("anl7416_8a1")
+    out = ex.run(2, 0.04)
+    assert out["k0"] == pytest.approx(rec["k0"], abs=FORK_K_ABS)
+    # Measured against the record (2026-12-04): |dP| <= 4.3e-5 (at 3 s).
+    for t, p in out["power"].items():
+        assert p == pytest.approx(rec["at_ref"][str(t)], abs=1e-4)
+    # The book: k0 +44 pcm from 0.866901; P +0.23 % from Exhibit A at 0.2 s,
+    # +11.9 % at 4 s (record: +8.6 % mesh-converged, the reference codes'
+    # vertex-centred scheme).
+    assert (out["k0"] - out["k_ref"]) * 1e5 == pytest.approx(static["err_pcm"], abs=0.1)
+    assert out["power"][0.2] == pytest.approx(data["p_ref"]["0.2"], rel=5e-3)
+    assert 0.05 < out["power"][4.0] / data["p_ref"]["4.0"] - 1 < 0.15
+    # Broken on purpose (1): backward Euler instead of BDF2 (same dt): +1.09e-2 at 1 s.
+    real_tc = ex.TimeControl
+    monkeypatch.setattr(ex, "TimeControl", lambda **kw: real_tc())
+    broken = ex.run(2, 0.04, t_end=1.0)["power"]
+    assert max(abs(p - rec["at_ref"][str(t)]) for t, p in broken.items()) > 5e-3
+    # (2): the cross sections frozen at t = 0 (no ramp): P stays 1, -0.66 at 1 s.
+    monkeypatch.undo()
+    real = ex.build_anl8a1
+    monkeypatch.setattr(ex, "build_anl8a1", lambda refine: real(refine=refine, perturbed=False))
+    broken = ex.run(2, 0.04, t_end=1.0)["power"]
+    assert abs(broken[1.0] - rec["at_ref"]["1.0"]) > 0.1

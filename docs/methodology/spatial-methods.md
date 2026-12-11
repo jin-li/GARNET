@@ -44,7 +44,7 @@ meshes. `MeshGrid` operators and specialized moment receivers have separate
 contracts; supplying normal geometry does not automatically give them the
 unstructured diffusion solver's deferred correction.
 
-`build_rectilinear_mesh_3d` constructs a vertex-free common finite-volume mesh from strictly increasing x/y/z edges and a boolean mask. The input arrays are `(nz, ny, nx)`; active cell IDs follow C order. Centroids and widths are in x/y/z order. Mask exposures and outer-box exposures are distinct metadata, and callers choose their boundary conditions. This mesh has no vertex representation for vertex-based export.
+`build_rectilinear_mesh_3d` constructs a vertex-free common finite-volume mesh from strictly increasing x/y/z edges and a boolean mask. The input arrays are `(nx, ny, nz)`, as `Grid.shape`; active cell IDs follow C order. Side IDs are x−, x+, y−, y+, z−, z+, as `garnet.adf` (the NEM modules keep their own x−, y−, x+, y+ order; `garnet.face_conventions` converts). Centroids and widths are in x/y/z order. Mask exposures and outer-box exposures are distinct metadata, and callers choose their boundary conditions. This mesh has no vertex representation for vertex-based export.
 
 For fitted meshes, the experimental fixed linear corrected scalar and
 order-1 moment operators provide separate reconstruction contracts. The native

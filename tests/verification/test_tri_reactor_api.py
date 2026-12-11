@@ -10,6 +10,7 @@ import pytest
 
 from garnet import (FeedbackSpec, HexLattice, Kinetics, Material,
                    ThermalMaterial, TriReactor, hex_disk, hex_ring)
+from garnet import QuasiStatic, TimeControl
 
 
 FUEL = Material(
@@ -126,7 +127,8 @@ def test_custom_reactor_runs_coupled_transient_without_benchmark_helpers():
     assert np.all(np.isfinite(result.temperature))
 
     qs = reactor.coupled_transient(
-        t_end=0.10, dt=0.05, dt_thermal=0.10, quasistatic=True, shape_dt=0.10,
+        t_end=0.10, dt=0.05, dt_thermal=0.10,
+        time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.10)),
         device="cpu", profile=True)
     np.testing.assert_allclose(qs.power, 1.0, atol=2e-8)
     assert qs.counters["shape_updates"] == 1

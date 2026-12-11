@@ -1057,6 +1057,8 @@ class SNTransportSolver:
         scattering rate (near 1 in thermal media), so it is Anderson-accelerated
         over the flattened face fluxes. Vacuum has no incoming flux -- one solve.
         """
+        if self._reflective and self.T_REFLECTIVE_SOLVE == "krylov":
+            return self._krylov_group_steady(qext, ss_g, st_g, phi0, inc, tol, g)
         phi = self._scatter_solve(qext, ss_g, st_g, phi0, inc, tol, g)
         if not self._reflective:
             return phi, inc
@@ -1067,6 +1069,54 @@ class SNTransportSolver:
             return self._flat_inc(self._reflect(out)), ph, float(self.xp.max(ph))
 
         return self._boundary_fixed_point(inc, tol, gstep, phi)
+
+    def _krylov_group_steady(self, qext, ss_g, st_g, phi0, inc, tol, g):
+        """The steady counterpart of :meth:`_krylov_group_transient`: GMRES on
+        (scalar flux, incoming boundary fluxes) of x = T x + b, T = one sweep
+        of the scattering source with the outgoing fluxes reflected back in.
+        Replaces the scattering solve nested in the reflective-boundary fixed
+        point (same reason: on thick, strongly scattering cells the DSA source
+        iteration falls back to plain iteration, and the boundary iteration
+        multiplies it). DSA, with ``acceleration`` "dsa" or "dsa-gmres", is
+        the right preconditioner on the flux block. Tolerance capped at 1e-4
+        as the other steady within-group solves. Returns (phi, incoming)."""
+        xp = self.xp
+        nx, ny = self.nx, self.ny
+        n_phi = nx * ny
+        q0 = xp.asarray(qext)
+        tol = min(tol, 1e-4)
+
+        def split(v):
+            return v[:n_phi].reshape(nx, ny), self._unflat_inc(asnumpy(v[n_phi:]))
+
+        def join(phi, inc_d):
+            return xp.concatenate([xp.asarray(phi).reshape(-1),
+                                   xp.asarray(self._flat_inc(inc_d))])
+
+        p_b, out_b = self._sweep(q0, st_g, self._zero_inc())
+        b = join(p_b, self._reflect(out_b))
+
+        def op(v):
+            phi, inc_d = split(v)
+            p, out = self._sweep(ss_g * phi, st_g, inc_d)
+            return v - join(p, self._reflect(out))
+
+        if self.acceleration in ("dsa", "dsa-gmres"):
+            def precond(r):
+                corr = xp.asarray(self._dsa_apply(
+                    g, ss_g * r[:n_phi].reshape(nx, ny))).reshape(-1)
+                out = r.copy()
+                out[:n_phi] = out[:n_phi] + corr
+                return out
+        else:
+            def precond(r):
+                return r
+        x0 = join(xp.asarray(asnumpy(phi0)), inc)
+        # Inexact is fine: the outer iteration revisits the group (as the
+        # frozen-boundary GMRES solve, _gmres_solve).
+        x, _ = gmres_dev(op, b, x0, None, xp, rtol=tol, atol=0.0, maxiter=2000,
+                         restart=40, precond=precond, raise_on_fail=False)
+        return split(x)
 
     # ---- reflective boundary fixed point (shared steady/transient) ---------
     def _flat_inc(self, d):
@@ -1224,13 +1274,88 @@ class SNTransportSolver:
         _, out, psi = self._sweep_transient(ss_g * phi + q0, st_shift, inc, q_ang)
         return phi, out, psi
 
+    #: Within-group solve under reflection, steady and transient: "krylov"
+    #: (default, :meth:`_krylov_group_steady` / :meth:`_krylov_group_transient`)
+    #: or "nested" (the scattering solve inside the boundary fixed point; kept
+    #: as the reference it is checked against).
+    T_REFLECTIVE_SOLVE = "krylov"
+
+    def _krylov_group_transient(self, qext, ss_g, st_shift, inc, q_ang, dsa_fac,
+                                tol, phi0=None):
+        """GMRES on the joint unknown (scalar flux, incoming boundary fluxes)
+        of x = T x + b, T = one sweep of the scattering source with the
+        outgoing fluxes reflected back in, b = the sweep of the external and
+        time sources from a vacuum boundary. One Krylov solve replaces the
+        scattering fixed point nested in the boundary fixed point.
+
+        Why (2026-12-10, results/time-unify/experiment_sn_*.py): on optically
+        thick, strongly scattering cells (10 cm, scattering ratio 0.88-0.98)
+        the DSA of the source iteration is unstable -- it switched itself off
+        in 96 % of the solves, and kept on it diverged -- so every solve fell
+        back to plain source iteration (~150 sweeps), ~19 times per group solve
+        in the boundary fixed point: 70,311 sweeps for one step. This solve
+        took 881-922 for the same step (3 steps: 1.4 s against 168 s), the
+        power within 4e-9 at tol_step 1e-8. DSA, when configured, is the right
+        preconditioner on the flux block: GMRES needs it linear, not
+        convergent. The boundary fluxes live on the host (as in the
+        engine's sweeps); the Krylov vector on the backend."""
+        xp = self.xp
+        nx, ny = self.nx, self.ny
+        n_phi = nx * ny
+        q0 = xp.asarray(qext)
+        zero_src = xp.zeros((nx, ny))
+
+        def split(v):
+            return v[:n_phi].reshape(nx, ny), self._unflat_inc(asnumpy(v[n_phi:]))
+
+        def join(phi, inc_d):
+            return xp.concatenate([xp.asarray(phi).reshape(-1),
+                                   xp.asarray(self._flat_inc(inc_d))])
+
+        def sweep(phi, inc_d, src, qa):
+            p, out, psi = self._sweep_transient(ss_g * phi + src, st_shift, inc_d, qa)
+            return xp.asarray(p), out, psi
+
+        p_b, out_b, _ = sweep(zero_src, self._zero_inc(), q0, q_ang)
+        b = join(p_b, self._reflect(out_b))
+
+        def op(v):
+            phi, inc_d = split(v)
+            p, out, _ = sweep(phi, inc_d, zero_src, None)
+            return v - join(p, self._reflect(out))
+
+        if dsa_fac is not None:
+            def precond(r):
+                corr = xp.asarray(self._apply_diff_solver(
+                    dsa_fac, ss_g * r[:n_phi].reshape(nx, ny))).reshape(-1)
+                out = r.copy()
+                out[:n_phi] = out[:n_phi] + corr
+                return out
+        else:
+            def precond(r):
+                return r
+        x0 = join(xp.zeros((nx, ny)) if phi0 is None else xp.asarray(phi0), inc)
+        # Inexact is fine (as the steady GMRES solve): the step's outer
+        # iteration revisits the group, so a capped solve costs outer rate.
+        x, _ = gmres_dev(op, b, x0, None, xp, rtol=tol, atol=0.0, maxiter=2000,
+                         restart=40, precond=precond, raise_on_fail=False)
+        phi, inc_new = split(x)
+        # psi (the next step's psi_old) consistent with the solution
+        _, _, psi = sweep(phi, inc_new, q0, q_ang)
+        return phi, psi, inc_new
+
     def _solve_group_transient(self, qext, ss_g, st_shift, inc, q_ang, dsa_fac,
                                tol, g, phi0=None):
-        """Within-group solve for one backward-Euler step: the scattering solve
-        above nested in the reflective-boundary fixed point (one solve for
-        vacuum). Returns the scalar flux, the angular flux ``psi`` (the next
+        """Within-group solve for one backward-Euler step: one scattering solve
+        for vacuum; under reflection the joint Krylov solve
+        (:meth:`_krylov_group_transient`), or with ``T_REFLECTIVE_SOLVE =
+        "nested"`` the scattering solve nested in the reflective-boundary fixed
+        point. Returns the scalar flux, the angular flux ``psi`` (the next
         step's psi_old) and the converged incoming edge fluxes, which the caller
         warm-starts the next sweep/step from."""
+        if self._reflective and self.T_REFLECTIVE_SOLVE == "krylov":
+            return self._krylov_group_transient(qext, ss_g, st_shift, inc, q_ang,
+                                                dsa_fac, tol, phi0)
         phi, out, psi = self._scatter_solve_transient(
             qext, ss_g, st_shift, inc, q_ang, dsa_fac, tol, phi0)
         if not self._reflective:
@@ -1289,6 +1414,11 @@ class SNTransportSolver:
                     break
         _, _, psi = self._sweep_transient(src, st_g, state, None)
         return psi, state
+
+    def t_cell_to_psi(self, field):
+        """A cell field broadcast to the angular-flux layout (M, nx, ny): the
+        per-ordinate value of an isotropic cell quantity."""
+        return self.xp.asarray(field).reshape(self.nx, self.ny)[None]
 
     def t_solve_group(self, g, qext, psi_old, tol, phi0, state):
         """One within-group backward-Euler solve: forms the per-ordinate time

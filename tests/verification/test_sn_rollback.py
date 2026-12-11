@@ -712,7 +712,10 @@ def test_controller_windows_and_protocol():
 def test_gpu_rollback_and_serialized_restart():
     """The same identities on the GPU: device-array checkpoints (deep copies
     on the device) and host-serialized bytes restored onto the device."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -744,7 +747,10 @@ def test_gpu_moose_coupling_with_cut_back():
     byte backups restored onto the device, a failed step cut back. The cut-back
     run must equal a clean GPU run with the cut widths, and the coupled answer
     must equal the CPU one to the fixed-point tolerance."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:

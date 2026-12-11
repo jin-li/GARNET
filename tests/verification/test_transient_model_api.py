@@ -7,6 +7,7 @@ from garnet import (CylindricalModel, Grid, HexLattice, Kinetics, Material,
                     Model, ReactorResult, ThermalMaterial, TransientModelResult,
                     power_density)
 from garnet import AdaptiveBDF, TimeControl
+from garnet import QuasiStatic
 
 
 FUEL = Material(name="fuel", diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035],
@@ -74,7 +75,8 @@ def test_events_split_fixed_steps_and_restart_bdf(build):
 def test_adaptive_bdf_observer_omits_rejections_and_hits_events(build):
     perturbed = FUEL.replace(sigma_a=FUEL.sigma_a - 0.00005)
     accepted = []
-    result = build().transient(0.02, 0.008, device="cpu", time=TimeControl(scheme="bdf3", adaptive=AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01)),
+    result = build().transient(0.02, 0.008, device="cpu",
+                               time=TimeControl(scheme="bdf3", adaptive=AdaptiveBDF(rtol=1e-3, min_dt=1e-7, max_dt=0.01)),
         materials_at=lambda t: {} if t == 0 else {"fuel": perturbed},
         event_times=[0.013], on_step=lambda t, _flux, _p: accepted.append(t))
     assert result.step_method == "monolithic"
@@ -213,7 +215,9 @@ def test_cylindrical_adaptive_coupling_and_quasistatics_preserve_hot_equilibrium
     assert np.any(np.isclose(result.times, 0.023))
     assert np.any(np.isclose(result.times, 0.046))
     np.testing.assert_allclose(result.power, 1.0, atol=1e-7)
-    qs = core.coupled_transient(0.04, 0.02, quasistatic=True, shape_dt=0.04, dt_thermal=0.04,
+    qs = core.coupled_transient(0.04, 0.02,
+                                time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.04)),
+                                dt_thermal=0.04,
                                 device="cpu", materials_at=lambda _t: {})
     np.testing.assert_allclose(qs.power, 1.0, atol=1e-7)
 

@@ -2,9 +2,12 @@
 
 This module observes a solver's existing scalar state and operators; it never
 builds or changes an operator or runs a solve. Currents are integrated and
-outward from the first owner. Sides are W,S,E,N,bottom,top. Vertex-free mesh
-geometry requires explicit cuboid widths and face sides (e.g. metadata from
-``build_rectilinear_mesh_3d``); no centroid midpoint is substituted for a face.
+outward from the first owner. Sides are W,S,E,N,bottom,top (the NEM order) in
+everything this module returns. Vertex-free mesh geometry requires explicit
+cuboid widths and face sides (e.g. metadata from ``build_rectilinear_mesh_3d``);
+no centroid midpoint is substituted for a face. Metadata that carries its own
+``side_normals`` (the builder's, x-, x+, y-, y+, z-, z+ since 2026-12-11) is
+converted to this module's order; metadata without them is taken to be in it.
 """
 from __future__ import annotations
 
@@ -61,6 +64,21 @@ def _structured_geometry(grid, bc):
         specs=specs,operator_form='density',legacy=False)
 
 
+def _side_lookup(geometry):
+    """Side IDs of the metadata -> this module's W,S,E,N,bottom,top IDs, from
+    the outward normals the metadata names; None when it names none."""
+    normals = geometry.get('side_normals')
+    if normals is None:
+        return None
+    normals = np.asarray(normals)
+    if normals.shape != (6,3):
+        raise ValueError('Mesh geometry side_normals must be six axis-aligned outward unit normals')
+    matches = (normals[:,None,:] == _NORMALS[None,:,:]).all(axis=2)
+    if not np.all(matches.sum(axis=1) == 1) or not np.all(matches.sum(axis=0) == 1):
+        raise ValueError('Mesh geometry side_normals must be six axis-aligned outward unit normals')
+    return matches.argmax(axis=1)
+
+
 def _mesh_geometry(grid, geometry, bc):
     if not isinstance(geometry,dict):
         raise ValueError('Mesh geometry requires widths, face_sides and boundary_sides metadata')
@@ -73,7 +91,8 @@ def _mesh_geometry(grid, geometry, bc):
         sides=geometry['face_sides'],bsides=geometry['boundary_sides'],
         distances=(np.asarray(mesh.face_distances) if mesh.face_distances is not None else
                    np.asarray([[f[3]/2]*2 for f in mesh.faces]).reshape(-1,2)),
-        specs=specs,operator_form='integrated',legacy=mesh.face_distances is None)
+        specs=specs,operator_form='integrated',legacy=mesh.face_distances is None,
+        side_lookup=_side_lookup(geometry))
 
 
 def _validate_geometry(data, n, rtol):
@@ -87,6 +106,8 @@ def _validate_geometry(data, n, rtol):
     bowners=_indices(boundaries[:,0],(nb,),n,'boundary owners')
     sides=_indices(data['sides'],(nf,2),6,'interior sides')
     bsides=_indices(data['bsides'],(nb,),6,'boundary sides')
+    if data.get('side_lookup') is not None:
+        sides,bsides=data['side_lookup'][sides],data['side_lookup'][bsides]
     distances=_finite(data['distances'],(nf,2),'normal distances',True)
     areas=_finite(faces[:,2],(nf,),'interior areas',True)
     _finite(faces[:,3],(nf,),'centroid distances',True)

@@ -24,7 +24,10 @@ Measured 2026-12-03 (CPU, SP3 Cartesian; results/kinetics-stepper/
 spn_rollback_margins.py): the identities hold at exactly 0 on all six
 solver / geometry cases. Broken, one entry not restored: precursors 2.6e-2,
 moment state U 2.4, clock 2.0e-2; the fission source S is only the next
-step's warm start (9.6e-9: exactness lost, not accuracy). Operators compared
+step's warm start (9.6e-9: exactness lost, not accuracy). Since the time
+schemes (2026-12-09) the step's history lives in the scheme (the carried U):
+not restoring it misses by 2.4, while ``_U`` itself is now only the warm
+start, like S (2.5e-9). Operators compared
 with the restored problem instead of what they hold: 8.2. Coupled steps:
 the first iteration's inputs instead of the accepted ones 0.46; precursors
 not restored 0.42. Variable widths: error ratio 2.13 on halving (first
@@ -136,7 +139,7 @@ def _restore_but(*keys):
     return restore
 
 
-@pytest.mark.parametrize("keys,margin", [(("_C",), 1e-6), (("_U",), 1e-6),
+@pytest.mark.parametrize("keys,margin", [(("_C_hist",), 1e-6), (("_scheme",), 1e-6),
                                          (("_t", "_n"), 1e-3)])
 def test_broken_restore_of_one_state_entry_misses(keys, margin):
     rolled = _march_with_rollback(_stepper("sp3", "cartesian", _step_problem),
@@ -150,9 +153,9 @@ def test_broken_operator_resync_keeps_the_discarded_materials(monkeypatch):
     hold: after the rollback they keep the discarded branch's materials."""
     orig = SDPNTransientStepper._sync
 
-    def stale(self, prob, dt):
+    def stale(self, prob, dt, n, scheme):
         self._ops_prob = prob if "wrong" not in self.inputs else self._ops_prob
-        return orig(self, prob, dt)
+        return orig(self, prob, dt, n, scheme)
     monkeypatch.setattr(SDPNTransientStepper, "_sync", stale)
     rolled = _march_with_rollback(_stepper("sp3", "cartesian", _step_problem))
     monkeypatch.setattr(SDPNTransientStepper, "_sync", orig)
@@ -216,7 +219,7 @@ def test_implicit_coupling_in_every_step_equals_a_plain_march(solver, geometry):
 
 
 def test_broken_restore_in_the_coupled_steps_misses():
-    coupled, accepted = _coupled("sp3", "cartesian", restore=_restore_but("_C"))
+    coupled, accepted = _coupled("sp3", "cartesian", restore=_restore_but("_C_hist"))
     assert _distance(coupled, _plain_with("sp3", "cartesian", accepted)) > 1e-8
 
 
@@ -235,7 +238,7 @@ def test_serialized_checkpoint_restarts_a_fresh_stepper(solver, geometry):
 def test_broken_serialization_without_precursors_misses():
     first = _march(_stepper("sp3", "cartesian", _step_problem), 2)
     snap = first.save_state()
-    snap["_C"] = [c * 0.0 for c in snap["_C"]]
+    snap["_C_hist"] = [[c * 0.0 for c in snap["_C_hist"][0]]] + snap["_C_hist"][1:]
     data = first.state_to_bytes(snap)
     first.advance(DT)
     fresh = _stepper("sp3", "cartesian", _step_problem)
@@ -254,8 +257,9 @@ def _final_power(widths, rebuild_on_width=True, monkeypatch=None):
     if not rebuild_on_width:
         orig = SDPNTransientStepper._sync
 
-        def frozen(self, prob, dt):
-            return orig(self, prob, self._ops_dt if self._ops_dt is not None else dt)
+        def frozen(self, prob, dt, n, scheme):
+            held = self._ops_key[0] if self._ops_key is not None else dt
+            return orig(self, prob, held, n, scheme)
         monkeypatch.setattr(SDPNTransientStepper, "_sync", frozen)
     st.initialize(widths[0])
     for w in widths:

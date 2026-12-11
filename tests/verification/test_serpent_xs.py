@@ -165,7 +165,9 @@ def test_repeated_counter_blocks_require_explicit_selection(tmp_path):
     ("MACRO_E", "[ 0 1 20 ]"), ("MACRO_E", "[ 20 0 ]"),
     ("INF_RABSXS", None), ("INF_SP0", "[ 0.4 0.01 ]"),
     ("INF_NSF", "[ 0.1 0.01 0.2 ]"),
-    ("INF_RABSXS", "[ -0.01 0.1 0.10 0.02 ]"),
+    # a negative reduced absorption is accepted while the removal stays
+    # positive (-0.01 here converts); -0.06 makes group 1's removal negative
+    ("INF_RABSXS", "[ -0.06 0.1 0.10 0.02 ]"),
     ("INF_SP0", "[ 0.44 0.01 -0.05 0.02 0.001 0.03 0.899 0.04 ]"),
     ("INF_NSF", "[ NaN 0.1 0.15 0.02 ]"),
     ("INF_TOT", "[ Inf 0.1 1.0 0.02 ]"),
@@ -229,11 +231,11 @@ def test_nonfissile_chi_and_zero_power(tmp_path, chi):
 
 def test_missing_fissile_chi_and_invalid_nonfissile_chi_rejected(tmp_path):
     with pytest.raises(ValueError, match="INF_CHIT"):
-        read_serpent_xs(_write(tmp_path, overrides={"INF_CHIT": None}))
+        read_serpent_xs(_write(tmp_path, overrides={"INF_CHIT": None})).to_diffusion_material()
     with pytest.raises(ValueError, match="INF_CHIT"):
         read_serpent_xs(_write(tmp_path, overrides={
             "INF_NSF": "[ 0 0 0 0 ]", "INF_CHIT": "[ .5 0 0 0 ]",
-        }))
+        })).to_diffusion_material()
 
 
 def test_power_mapping_preserves_paired_statistics(tmp_path):
@@ -266,7 +268,7 @@ def test_incomplete_or_malformed_power_fields_rejected(tmp_path, field, value):
         read_serpent_xs(_write(tmp_path, overrides={
             "INF_FISS": "[ .002 .03 .06 .04 ]",
             "INF_KAPPA": "[ 205 .005 200 .006 ]", field: value,
-        }))
+        })).to_diffusion_material()
 
 
 def test_local_assembly_nonfissile_regions():
@@ -346,3 +348,128 @@ def test_local_point_reactor_results(groups):
     reference_flux = reference_flux / reference_flux.sum()
     assert np.max(np.abs(flux - reference_flux)) <= 1e-4
     assert np.linalg.norm(flux - reference_flux) / np.linalg.norm(reference_flux) <= 5e-4
+
+
+# ---- review fixes on the staging branch integrate/prs-2026-12 (2026-12-11) ----
+def _two_universes(tmp_path, bad):
+    """A file whose second universe has bad values (a reflector-like record)."""
+    good = _block()
+    other = _block(dict(bad, GC_UNIVERSE_NAME="'reflector'"))
+    path = tmp_path / "two_res.m"
+    path.write_text(good + other)
+    return path
+
+
+@pytest.mark.parametrize("bad", [
+    {"CMM_DIFFCOEF": "[ -0.3 0.01 0.25 0.02 ]"},
+    {"INF_TOT": "[ 0 0.01 1.00 0.02 ]"},
+    {"INF_NSF": "[ NaN 0.02 0.15 0.03 ]"},
+])
+def test_one_bad_universe_does_not_block_the_others(tmp_path, bad):
+    """Values are checked when a record is used, not when the file is read:
+    a universe with, e.g., a negative CMM_DIFFCOEF (reflectors often have
+    one) leaves the file and its other universes usable, and is refused,
+    named, when it is converted. Before, reading any universe of such a file
+    failed on the bad one."""
+    path = _two_universes(tmp_path, bad)
+    fuel = read_serpent_xs(path, universe="fuel").to_diffusion_material()
+    assert fuel.n_groups == 2
+    reflector = read_serpent_xs(path, universe="reflector")
+    with pytest.raises(ValueError, match="record 1, " + next(iter(bad))):
+        reflector.to_diffusion_material()
+
+
+def test_an_unselected_diffusion_coefficient_is_not_checked(tmp_path):
+    """Only the selected diffusion coefficient is used, so only it is checked:
+    a negative CMM_DIFFCOEF does not refuse diffusion='inf'."""
+    record = read_serpent_xs(_write(tmp_path, overrides={
+        "CMM_DIFFCOEF": "[ -0.3 0.01 0.25 0.02 ]"}))
+    np.testing.assert_allclose(record.to_diffusion_material(diffusion="inf").diffusion, [1.5, 0.3])
+    with pytest.raises(ValueError, match="CMM_DIFFCOEF"):
+        record.to_diffusion_material()
+
+
+def test_scattering_orientation_is_checked_against_the_out_scatter_sums(tmp_path):
+    """INF_S0/INF_SP0 are read as [from, to]. Serpent's INF_SCATT0/INF_SCATTP0
+    are the per-group out-scattering sums, i.e. the row sums: a record
+    consistent with them converts; one whose sums are the column sums (a
+    transposed layout) is refused instead of silently transposed."""
+    # fixture matrices: [[.44, .05], [.001, .899]] -> rows [.49, .9], columns [.441, .949]
+    rows = {"INF_SCATT0": "[ 0.49 0.01 0.9 0.02 ]", "INF_SCATTP0": "[ 0.49 0.01 0.9 0.02 ]"}
+    material = read_serpent_xs(_write(tmp_path, overrides=rows)).to_diffusion_material()
+    np.testing.assert_allclose(material.sigma_s, [[.44, .05], [.001, .899]])
+    columns = {"INF_SCATT0": "[ 0.441 0.0001 0.949 0.0001 ]"}
+    with pytest.raises(ValueError, match="INF_S0/INF_SCATT0"):
+        read_serpent_xs(_write(tmp_path, overrides=columns)).to_diffusion_material()
+
+
+def test_depletion_steps_are_selected_by_burn_step(tmp_path):
+    """A depletion _res.m repeats each universe per step: the records carry
+    BURN_STEP/BURNUP/BURN_DAYS, burn_step= selects one, and an ambiguous
+    selection lists the steps."""
+    steps = "".join(_block({"BURN_STEP": "[ %d ]" % n, "BURNUP": "[ %g 0 ]" % (5.0 * n),
+                            "BURN_DAYS": "[ %g ]" % (100.0 * n)}) for n in range(3))
+    path = tmp_path / "dep_res.m"
+    path.write_text(steps)
+    record = read_serpent_xs(path, universe="fuel", burn_step=2)
+    assert (record.record_index, record.burn_step, record.burnup, record.burn_days) == (2, 2, 10.0, 200.0)
+    with pytest.raises(ValueError, match=r"available \[\(0, 'fuel', 0\), \(1, 'fuel', 1\), \(2, 'fuel', 2\)\]"):
+        read_serpent_xs(path, universe="fuel")
+    assert read_serpent_xs(_write(tmp_path)).burn_step is None
+
+
+def test_a_record_error_names_the_file_once(tmp_path):
+    path = _write(tmp_path, overrides={"MACRO_NG": "0"})
+    with pytest.raises(ValueError) as exc:
+        read_serpent_xs(path)
+    assert str(exc.value).count(path.name) == 1
+
+
+# ---- follow-ups of the PR #3 review (maintainer decisions, 2026-12-11) ----
+def test_the_material_is_flagged_diffusion_only(tmp_path):
+    """It carries the true total with P0 scattering and no transport
+    correction, so its name says it is for diffusion only."""
+    material = read_serpent_xs(_write(tmp_path)).to_diffusion_material()
+    assert "diffusion only" in material.name
+
+
+def test_kappa_fission_energy_unit(tmp_path):
+    """INF_KAPPA is printed in MeV: kappa_fission in MeV/cm by default, in
+    J/cm with energy_unit="J" (as garnet.femffusion builds it)."""
+    record = read_serpent_xs(_write(tmp_path, overrides={
+        "INF_FISS": "[ .002 .03 .06 .04 ]", "INF_KAPPA": "[ 205 .005 200 .006 ]"}))
+    mev = record.to_diffusion_material().kappa_fission
+    np.testing.assert_allclose(mev, [.002 * 205, .06 * 200])
+    joule = record.to_diffusion_material(energy_unit="J").kappa_fission
+    np.testing.assert_allclose(joule, mev * 1.602176634e-13, rtol=1e-15)
+    with pytest.raises(ValueError, match="energy_unit"):
+        record.to_diffusion_material(energy_unit="eV")
+
+
+@pytest.mark.parametrize("statement", [
+    "EXTRA_FIELD (idx, [1: 2]) = [ 1 2 ];\nEXTRA_FIELD (idx, [1: 2]) = [ 3 4 ];\n",  # duplicate
+    "EXTRA_FIELD (idx, [1: 3]) = [ 1 2 ];\n",                                         # length
+])
+def test_an_unrecognized_field_that_does_not_read_cleanly_is_ignored(tmp_path, statement):
+    """A duplicate or a declared-length mismatch in a field the reader does
+    not use is ignored (dropped), not an error; in a recognized field it
+    still is one."""
+    record = read_serpent_xs(_write(tmp_path, text=_block() + statement))
+    assert "EXTRA_FIELD" not in record.fields
+    assert record.to_diffusion_material().n_groups == 2
+    known = statement.replace("EXTRA_FIELD", "INF_FLX")
+    with pytest.raises(ValueError, match="INF_FLX"):
+        read_serpent_xs(_write(tmp_path, text=_block() + known))
+
+
+def test_adf_surface_name_and_symmetry_are_kept(tmp_path):
+    record = read_serpent_xs(_write(tmp_path, overrides={"DF_SURFACE": "'s1'", "DF_SYM": "[ 1 ]"}))
+    assert (record.adf_surface, record.adf_symmetry) == ("s1", 1)
+    plain = read_serpent_xs(_write(tmp_path))
+    assert (plain.adf_surface, plain.adf_symmetry) == (None, None)
+
+
+def test_the_reader_is_exported():
+    import garnet
+    assert garnet.read_serpent_xs is read_serpent_xs
+    assert garnet.read_serpent_results is read_serpent_results
