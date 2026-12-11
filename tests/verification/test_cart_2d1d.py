@@ -236,28 +236,45 @@ def test_auto_drift_relaxation_converges_the_void_channel():
     assert not plain.converged
 
 
+@pytest.mark.parametrize("blocks", ["direction", "quadrant"])
 @pytest.mark.parametrize("shape", [(6, 5, 3), (17, 40, 2)])
-def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape):
-    """GPU: the fused CUDA sweep (one block per direction and plane, the
-    anti-diagonals inside the kernel, atomic accumulation) equals the
-    vectorized wavefront sweep -- scalar flux and the four current families --
-    for random sources and plane-dependent materials, nx != ny."""
+def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape, blocks):
+    """GPU: both fused sweep kernels -- a block per (direction, plane) with
+    atomic accumulation, and a block per (quadrant, plane) writing partial
+    arrays without atomic adds -- equal the vectorized wavefront sweep, scalar
+    flux and the four current families, for random sources and plane-dependent
+    materials, nx != ny, over repeated sweeps (the quadrant kernel keeps its
+    scratch between sweeps). The default is "direction" on CUDA and "quadrant"
+    on ROCm, where the atomic adds of doubles stalled an AMD device on larger
+    grids, so "direction" is not run there.
+
+    Negative controls on the quadrant kernel (2026-12-11; relative misses,
+    the correct kernel agrees to 4e-16): last direction of each quadrant
+    dropped, flux 1e-1; weights of another direction, flux 4e-1 (currents
+    exact); edge scratch shared by the blocks of a plane, flux 3e+4; edge
+    fluxes not reset between sweeps, flux 4e-1 from the second sweep on (the
+    first is exact); x outflow face on the wrong side, currents 2 (flux
+    exact)."""
     cp = pytest.importorskip("cupy")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
         pytest.skip("no CUDA device")
+    from garnet.backend import is_rocm
     nx, ny, nz = shape
     rng = np.random.default_rng(7)
     st = rng.uniform(0.05, 2.0, (2, nz, nx, ny))
     zero = 0 * st
     kw = dict(n_polar=2, n_azi=16, device="gpu")
-    fused = CartesianPlanes((nx, ny, nz), 1.1, 0.7, st, zero, zero, zero,
-                            [[None, None], [None, None]], fused=True, **kw)
-    vect = CartesianPlanes((nx, ny, nz), 1.1, 0.7, st, zero, zero, zero,
-                           [[None, None], [None, None]], fused=False, **kw)
-    q = rng.uniform(0.0, 3.0, nx * ny * nz)
+    args = ((nx, ny, nz), 1.1, 0.7, st, zero, zero, zero, [[None, None], [None, None]])
+    assert CartesianPlanes(*args, **kw).fused_blocks == ("quadrant" if is_rocm(cp) else "direction")
+    if blocks == "direction" and is_rocm(cp):
+        pytest.skip("the atomic-add kernel can stall an AMD device")
+    fused = CartesianPlanes(*args, fused=True, fused_blocks=blocks, **kw)
+    vect = CartesianPlanes(*args, fused=False, **kw)
+    assert fused.fused_blocks == blocks and vect.fused_blocks is None
     for g in range(2):
+        q = rng.uniform(0.0, 3.0, nx * ny * nz)
         pf, Jf = fused._sweep_currents(g, q)
         pv, Jv = vect._sweep_currents(g, q)
         np.testing.assert_allclose(pf, pv, rtol=1e-12, atol=1e-14)

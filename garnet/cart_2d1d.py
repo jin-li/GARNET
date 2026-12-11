@@ -26,7 +26,7 @@ import types
 import numpy as np
 import scipy.sparse as sp
 
-from .backend import asnumpy, get_backend
+from .backend import asnumpy, get_backend, is_rocm
 from .grid import Grid
 from .sn import _QUADS, diffusion_matrix, quadrature_2d
 from .sn_2d1d import TriSN2D1DSolver
@@ -78,6 +78,69 @@ extern "C" __global__ void cart_sweep(
 }
 """
 
+# The same sweep without atomic adds: a block is (quadrant, plane) and advances
+# the M/4 directions of its quadrant together, so a cell is read once and
+# written once per block, into the block's own partial array (the caller sums
+# the four). Edge fluxes sit in global scratch, [row or column][direction].
+_CART_KERNEL_QUAD = r"""
+extern "C" __global__ void cart_sweep_quad(
+    const double* __restrict__ q, const double* __restrict__ st,
+    const double* __restrict__ ab, const double* __restrict__ wq,
+    const int* __restrict__ fwd, const int* __restrict__ qdir, const int mq,
+    const int nx, const int ny, const int nz, double* __restrict__ edge,
+    double* __restrict__ phi, double* __restrict__ Jx, double* __restrict__ Jy,
+    const int currents)
+{
+    /* block = (quadrant, plane); diamond difference, vacuum sides */
+    const int quad = blockIdx.x, k = blockIdx.y;
+    const int* dirs = qdir + quad * mq;
+    double* xe = edge + ((long)k * 4 + quad) * mq * (nx + ny);   /* [j * mq + l] */
+    double* ye = xe + (long)ny * mq;                             /* [i * mq + l] */
+    for (int t = threadIdx.x; t < mq * (nx + ny); t += blockDim.x) xe[t] = 0.0;
+    __syncthreads();
+    const int fx = fwd[2 * dirs[0]], fy = fwd[2 * dirs[0] + 1];
+    const long plane = (long)k * nx * ny;
+    double* pq = phi + (long)quad * nx * ny * nz;
+    double* jxq = Jx + (long)quad * nz * (nx + 1) * ny;
+    double* jyq = Jy + (long)quad * nz * nx * (ny + 1);
+    for (int d = 0; d < nx + ny - 1; ++d) {
+        const int imin = d - ny + 1 > 0 ? d - ny + 1 : 0;
+        const int imax = d < nx - 1 ? d : nx - 1;
+        for (int i = imin + threadIdx.x; i <= imax; i += blockDim.x) {
+            const int j = d - i;
+            const int I = fx ? i : nx - 1 - i;
+            const int J = fy ? j : ny - 1 - j;
+            const long c = plane + (long)I * ny + J;
+            const double qc = q[c], sc = st[c];
+            double* xr = xe + (long)j * mq;
+            double* yr = ye + (long)i * mq;
+            double s = 0.0, sx = 0.0, sy = 0.0;
+            for (int l = 0; l < mq; ++l) {
+                const int m = dirs[l];
+                const double a = ab[2 * m], b = ab[2 * m + 1];
+                const double xin = xr[l], yin = yr[l];
+                const double psi = (qc + a * xin + b * yin) / (sc + a + b);
+                const double xo = 2.0 * psi - xin, yo = 2.0 * psi - yin;
+                xr[l] = xo;
+                yr[l] = yo;
+                s += wq[3 * m] * psi;
+                sx += wq[3 * m + 1] * xo;
+                sy += wq[3 * m + 2] * yo;
+            }
+            pq[c] = s;
+            if (currents) {
+                /* each face is the outflow face of one cell of the quadrant;
+                   its inflow boundary faces are never written and stay zero */
+                const int fi = fx ? I + 1 : I, fj = fy ? J + 1 : J;
+                jxq[((long)k * (nx + 1) + fi) * ny + J] = sx;
+                jyq[((long)k * nx + I) * (ny + 1) + fj] = sy;
+            }
+        }
+        __syncthreads();
+    }
+}
+"""
+
 
 def cartesian_families(nx, ny, nz, hx, hy):
     """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
@@ -109,7 +172,8 @@ class CartesianPlanes:
 
     def __init__(self, shape, hx, hy, st, ss_self, nsf, chi, scatter, *, n_polar=3,
                  n_azi=12, device="cpu", acceleration="dsa", max_inner=800,
-                 cmfd_solver="lu", dsa_rtol=1e-4, dsa_maxiter=100, fused=None):
+                 cmfd_solver="lu", dsa_rtol=1e-4, dsa_maxiter=100, fused=None,
+                 fused_blocks=None):
         nx, ny, nz = shape
         self.nx, self.ny, self.nz = nx, ny, nz
         self.hx, self.hy = float(hx), float(hy)
@@ -149,14 +213,32 @@ class CartesianPlanes:
                                 xp.asarray(fph)))
         self._st_dev = [xp.asarray(st[g].reshape(nz, nx * ny)) for g in range(self.G)]
         self._sweep_count = 0
-        # fused CUDA sweep (default on the GPU): one kernel per sweep, a block
-        # per (direction, plane) walking the anti-diagonals with a barrier
-        # between them; the vectorized wavefront stays the CPU path
+        # fused sweep (default on the GPU): one kernel per sweep, walking the
+        # anti-diagonals with a barrier between them; the vectorized wavefront
+        # stays the CPU path. Two kernels (fused_blocks): "direction", a block
+        # per (direction, plane) with atomic adds into the flux, the default on
+        # CUDA; "quadrant", a block per (quadrant, plane) without atomic adds,
+        # the default on ROCm, where the atomic adds of doubles (compare-and-
+        # swap loops in HIP) stalled an AMD device into a driver reset whenever
+        # the kernel started on an idle GPU (Radeon 8060S, ROCm 7.2, 2026-12).
         self.fused = (xp is not np) if fused is None else bool(fused)
         if self.fused and xp is np:
             raise ValueError("the fused Cartesian sweep needs CuPy (device='gpu')")
+        if fused_blocks not in (None, "direction", "quadrant"):
+            raise ValueError(f"fused_blocks must be 'direction' or 'quadrant', not {fused_blocks!r}")
+        self.fused_blocks = None
         if self.fused:
+            self.fused_blocks = fused_blocks or ("quadrant" if is_rocm(xp) else "direction")
+        if self.fused_blocks == "quadrant":
+            self._kernel = xp.RawModule(code=_CART_KERNEL_QUAD).get_function("cart_sweep_quad")
+            self._k_qdir = xp.asarray(np.stack(self._qsel).astype(np.int32).ravel())
+            self._k_edge = xp.zeros(4 * nz * (self.M // 4) * (nx + ny))
+            self._k_phi4 = xp.zeros((4, self.N))
+            self._k_J4 = None               # current partials, on the first current sweep
+            self._k_none = xp.zeros(1)
+        elif self.fused:
             self._kernel = xp.RawModule(code=_CART_KERNEL).get_function("cart_sweep")
+        if self.fused:
             self._k_ab = xp.asarray(np.stack([2.0 * np.abs(self.mu) / self.hx,
                                               2.0 * np.abs(self.eta) / self.hy], 1).ravel())
             self._k_wq = xp.asarray(np.stack([self.w, self.w * self.mu,
@@ -217,6 +299,18 @@ class CartesianPlanes:
     def _sweep_fused(self, g, q, currents):
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
         qd = xp.ascontiguousarray(xp.asarray(q, dtype=xp.float64).reshape(-1))
+        if self.fused_blocks == "quadrant":
+            if currents and self._k_J4 is None:
+                self._k_J4 = (xp.zeros((4, nz, nx + 1, ny)), xp.zeros((4, nz, nx, ny + 1)))
+            Jx4, Jy4 = self._k_J4 if currents else (self._k_none, self._k_none)
+            self._kernel((4, nz), (self._k_threads,),
+                         (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd, self._k_qdir,
+                          np.int32(self.M // 4), np.int32(nx), np.int32(ny), np.int32(nz),
+                          self._k_edge, self._k_phi4, Jx4, Jy4, np.int32(1 if currents else 0)))
+            phi = self._k_phi4.sum(axis=0)
+            if currents:
+                return phi, (Jx4.sum(axis=0), Jy4.sum(axis=0))
+            return phi
         phi = xp.zeros(self.N)
         Jx = xp.zeros((nz, nx + 1, ny)) if currents else xp.zeros(1)
         Jy = xp.zeros((nz, nx, ny + 1)) if currents else xp.zeros(1)
@@ -291,8 +385,9 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     Same parameters as :class:`~garnet.sn_2d1d.TriSN2D1DSolver`, except: the
     planes use diamond differencing (``scheme`` is ignored), isotropic
     scattering only, implicit axial coupling only, the levels-style sweep on
-    NumPy or CuPy; on the GPU a fused CUDA sweep (``sweep="wavefront"``
-    keeps the vectorized one; ``engine``, ``lu_cache``, ``graphs`` ignored).
+    NumPy or CuPy; on the GPU a fused sweep kernel, with atomic adds on CUDA
+    and without on ROCm (``sweep="wavefront"`` keeps the vectorized one;
+    ``engine``, ``lu_cache``, ``graphs`` ignored).
     Radial boundaries are vacuum; ``active`` must cover the whole lattice.
 
     ``cmfd_coarsening`` r (default 1): the CMFD on blocks of r x r cells per

@@ -247,11 +247,19 @@ class StackedCMFD:
                 spm = sp
             else:
                 import cupyx.scipy.sparse as spm
+
+            def canonical(M):
+                # sorted, duplicate-free rows from the host: cupyx otherwise
+                # sorts on the device at the first product (thrust lexsort),
+                # which crashes on ROCm
+                M = sp.csr_matrix(M)
+                M.sum_duplicates()
+                return M
             levels = []
             for L in ml.levels[:-1]:
-                La = L.A.tocsr()
+                La = canonical(L.A)
                 levels.append((spm.csr_matrix(La), xp.asarray(1.0 / La.diagonal()),
-                               spm.csr_matrix(L.P.tocsr()), spm.csr_matrix(L.R.tocsr())))
+                               spm.csr_matrix(canonical(L.P)), spm.csr_matrix(canonical(L.R))))
             coarse = xp.asarray(np.linalg.inv(ml.levels[-1].A.toarray()))
             self._amg[g] = (levels, coarse)
         return self._amg[g]
