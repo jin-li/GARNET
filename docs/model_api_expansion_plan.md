@@ -774,7 +774,8 @@ in this round.
      own full transient (SP3 2.7e-9, SDP3 1.2e-8, S_N tri 5.7e-11, Cartesian
      4.7e-10, moving blend 9.5e-11). The S_N weight is the scalar adjoint
      (exact first order for isotropic perturbations: ratio 3.94/3.97); the
-     transport shapes have no thermal feedback yet. GPU run pending;
+     transport shapes have no thermal feedback yet. GPU: passes in the full
+     GH200 regressions (2026-12-11, results/time-unify-gpu23 and -gpu30);
   3. T6 extended: GPU, the nodal axial solvers, Cartesian and triangular
      grids, checked against a proper reference. DONE on CPU
      (garnet/sn2d1d_stepper.py, tests/verification/test_sn2d1d_transient.py,
@@ -783,7 +784,8 @@ in this round.
      per step); tri and Cartesian planes. Reference: the 3-D prism S_N
      transient on the same mesh, max |dP/P| 3.7e-4 (FD, 60 layers). Open: a
      transient 3-D CMFD (the step iteration is slow near criticality),
-     anisotropic scattering, a 3-D Cartesian reference. GPU run pending;
+     anisotropic scattering, a 3-D Cartesian reference. GPU: passes in the
+     full GH200 regressions (2026-12-11, results/time-unify-gpu23 and -gpu30);
   4. the smaller per-method differences (sdp1 schemes, the theta restart
      convention, on_step / initial_steady for the transport methods, the
      fixed-march result fields). Decided 2026-12-09: the theta restart is
@@ -1003,6 +1005,67 @@ Verification for every method/scheme pair:
 - SP1 on the driver against diffusion on its loop;
 - broken-on-purpose variants (wrong history weight, missing precursor term,
   no restart at an event).
+
+#### Contributor PRs 1-4: integration (added 2026-12-11)
+
+Four GitHub PRs (jin-li), reviewed 2026-12-11, are integrated on the staging
+branch `integrate/prs-2026-12`. Each is merged with a merge commit, so GitHub
+shows it as merged. The fixes are separate commits, and `main` is
+fast-forwarded once the staging branch passes.
+- PR 2, `region_side_traces` without masked faces: merged as is.
+- PR 1, AMD GPUs via CuPy's ROCm build: merged as is. Not testable on our
+  NVIDIA clusters; the contributor validated it on a Radeon 8060S. We check
+  that CUDA still works.
+- PR 3, Serpent 2 `_res.m` reader. Required fixes:
+  - validate a record when it is used, not at read time (one bad universe
+    blocked the whole file);
+  - accept negative `INF_RABSXS` (`Material` and `net_absorption` allow it;
+    Be and HP-MR need it);
+  - check the scattering orientation against Serpent's own `INF_SCATT0`
+    row sums;
+  - add a burnup/step selector for depletion files.
+  To do later:
+  - transport-corrected moments (`INF_SP1..`) or a diffusion-only flag;
+  - kappa units (MeV/cm against FEMFFUSION's J);
+  - unknown-field strictness;
+  - `estimate()` for kinetics fields;
+  - six-face ADF ambiguity;
+  - parser speed;
+  - exports in `garnet/__init__`.
+- PR 4, mesh face DFs and mesh SP_N/SDP_N. Required fixes:
+  - a bare `Mesh` keeps main's non-orthogonal correction (the PR's default
+    was plain TPFA: -1813 pcm on a skewed mesh);
+  - guard the frozen `reference/diffusion_loop.py` `bc` on mesh grids;
+  - face DFs in transients: carry them through or refuse them, and fix the
+    doc;
+  - mesh SP_N/SDP_N default to Marshak vacuum as the Cartesian solvers do;
+  - per-face `inf`;
+  - `boundary_df` allowed wherever `bcf` is;
+  - GMRES for nonsymmetric operators.
+  To do later: the docs on flux normalization and the V&V row wording.
+
+**Future: SPH/DF integration of PRs 3 and 4** (maintainer, 2026-12-11:
+recorded, not part of the merge). By value:
+1. A mesh `region_side_traces` (face traces/currents on `MeshGroupOperator`)
+   and a generator of `face_df`/`boundary_df` from a fine or S_N reference.
+   Today the factors must be supplied by hand. The review's equivalence check
+   is the template: a 2-group, 5-region slab reproduces k to 1.5e-8 pcm with
+   DFs, 1544 pcm off without (scratch c4.py, to be turned into a test).
+2. Serpent `DF_*` into GARNET's ADF path: map Serpent's native face order to
+   x-/x+/y-/y+/z-/z+ for `expand_region_side_factors`/`assembly_face_factors`.
+   Fed in natively, asymmetric assemblies would get swapped faces. Verify on
+   a two-assembly colorset.
+3. Serpent per-universe constants straight into `sph_correct` (already flux
+   weighted; `INF_FLX` divided by the volume), and `DF_SURF_OUT_CURR` as the
+   reference outgoing current for `sph_bcf_correct` (Serpent's net current
+   is inward minus outward).
+4. Unify `bcf` and `boundary_df` (`bcf` is the per-owner-cell special case),
+   and one side order and array layout for the nodal mesh and `adf.py`.
+5. Interior face DFs in the SPH-DF drum workflow: `SphDfNode`, `SphDfTable`
+   and `problem_at` carry only `bcf`. Needs face DFs with the non-orthogonal
+   correction (gradients from the corrected traces).
+6. Serpent kinetics (`INF_INVV`, beta/lambda, `INF_CHID`), `INF_SP1..` into
+   `sigma_s_moments`, and pin power form factors.
 
 #### Future: moving precursors for liquid-fuelled reactors (added 2026-12-10)
 
