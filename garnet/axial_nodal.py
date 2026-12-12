@@ -497,15 +497,31 @@ class AxialNodalSolver:
         return (J[..., 1:] - J[..., :-1]) / (self._widths_dev if _array_module(J) is not np else self.widths)
 
 
-def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
-    """Axial drift (D-hat) bands with which a two-point operator whose face
-    currents are ``J_fd`` reproduces ``J_target`` for the flux ``phi``
+def drift_faces(phi, low=0.0, out=None):
+    """Faces of the columns ``phi`` ``(ncol, nz)`` that can carry a drift,
+    ``(ncol, nz+1)``: those whose cells (one at the ends) all have a flux
+    above ``low`` and are not in ``out`` (cells ``(ncol, nz)`` left out
+    whatever their flux)."""
+    f = np.asarray(phi, float)
+    ok = f > low
+    if out is not None:
+        ok &= ~np.asarray(out, bool)
+    live = np.empty((f.shape[0], f.shape[1] + 1), bool)
+    live[:, 0], live[:, -1] = ok[:, 0], ok[:, -1]
+    live[:, 1:-1] = ok[:, :-1] & ok[:, 1:]
+    return live
+
+
+def drift_coefficients(J_target, J_fd, phi, conductance=None, tiny=1e-300, low=0.0):
+    """Axial drift (D-hat) of the faces with which a two-point operator whose
+    face currents are ``J_fd`` reproduces ``J_target`` for the flux ``phi``
     ``(ncol, nz)`` (currents ``(ncol, nz+1)``, positive in +z):
 
         J_face = J_fd + Dhat (phi_below + phi_above),   J_end = J_fd + Dhat phi_cell.
 
-    Returns (diag, lower, upper) per-column arrays added to the leakage
-    operator's three bands (lower[:, i] couples row i+1 to column i).
+    Returns (a, b, first, last): the drift adds a phi_below - b phi_above to
+    the current of an interior face (``(ncol, nz-1)``; a = Dhat, b = -Dhat)
+    and first phi_first, last phi_last to the two end currents (``(ncol,)``).
 
     ``conductance``: the interior face conductances D~ of the two-point
     operator, ``(ncol, nz-1)`` (J_fd = D~ (phi_below - phi_above)). When
@@ -513,18 +529,20 @@ def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
     J = (D~ + Dhat) phi_below - (D~ - Dhat) phi_above has a positive
     off-diagonal -- are replaced by the one-sided form with the same current,
     J = (J / phi_below) phi_below for J > 0, J = -(-J / phi_above) phi_above
-    for J < 0, so the operator keeps nonpositive off-diagonals (M-matrix)."""
+    for J < 0, so the operator keeps nonpositive off-diagonals (M-matrix).
+
+    ``low``: faces with a cell flux at or below it (``drift_faces``) get no
+    drift, that is the plain two-point current: a drift is a current over a
+    flux, and where the flux is not positive (the far reflector of a large
+    core) the quotient is meaningless and, with the ``tiny`` floor, of order
+    1e290."""
     f = np.asarray(phi, float)
     dJ = np.asarray(J_target, float) - np.asarray(J_fd, float)
-    w = np.asarray(widths, float)
-    diag = np.zeros_like(f)
-    lower = np.zeros((f.shape[0], f.shape[1] - 1))
-    upper = np.zeros_like(lower)
+    faces = drift_faces(f, low)
+    a = b = np.zeros((f.shape[0], f.shape[1] - 1))
     if f.shape[1] > 1:
-        dh = dJ[:, 1:-1] / np.maximum(f[:, :-1] + f[:, 1:], tiny)
-        # face i+1/2 current leaves cell i (+) and enters cell i+1 (-):
-        # coefficients of phi_below (a) and phi_above (-b) in J, as changes
-        # to the two-point operator's
+        live = faces[:, 1:-1]
+        dh = np.where(live, dJ[:, 1:-1] / np.maximum(f[:, :-1] + f[:, 1:], tiny), 0.0)
         a, b = dh, -dh
         if conductance is not None:
             c = np.asarray(conductance, float)
@@ -535,10 +553,44 @@ def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
             a = np.where(up, J / np.maximum(f[:, :-1], tiny) - c,
                          np.where(down, -c, a))
             b = np.where(up, -c, np.where(down, -J / np.maximum(f[:, 1:], tiny) - c, b))
-        diag[:, :-1] += a / w[:-1]
-        upper -= b / w[:-1]
-        diag[:, 1:] += b / w[1:]
-        lower -= a / w[1:]
-    diag[:, 0] -= dJ[:, 0] / np.maximum(f[:, 0], tiny) / w[0]
-    diag[:, -1] += dJ[:, -1] / np.maximum(f[:, -1], tiny) / w[-1]
+    first = np.where(faces[:, 0], dJ[:, 0] / np.maximum(f[:, 0], tiny), 0.0)
+    last = np.where(faces[:, -1], dJ[:, -1] / np.maximum(f[:, -1], tiny), 0.0)
+    return a, b, first, last
+
+
+def drift_currents(coefficients, phi):
+    """What the drift ``coefficients`` (:func:`drift_coefficients`) add to
+    the face currents of the two-point operator for the flux ``phi``
+    ``(ncol, nz)``: ``(ncol, nz+1)``."""
+    a, b, first, last = coefficients
+    f = np.asarray(phi, float)
+    out = np.empty((f.shape[0], f.shape[1] + 1))
+    out[:, 0], out[:, -1] = first * f[:, 0], last * f[:, -1]
+    out[:, 1:-1] = a * f[:, :-1] - b * f[:, 1:]
+    return out
+
+
+def drift_operator(coefficients, widths):
+    """(diag, lower, upper) per-column arrays the drift ``coefficients``
+    (:func:`drift_coefficients`) add to the three bands of the leakage
+    operator (lower[:, i] couples row i+1 to column i): the divergence of
+    :func:`drift_currents`."""
+    a, b, first, last = coefficients
+    w = np.asarray(widths, float)
+    diag = np.zeros((a.shape[0], a.shape[1] + 1))
+    # face i+1/2 current leaves cell i (+) and enters cell i+1 (-)
+    diag[:, :-1] += a / w[:-1]
+    upper = -b / w[:-1]
+    diag[:, 1:] += b / w[1:]
+    lower = -a / w[1:]
+    diag[:, 0] -= first / w[0]
+    diag[:, -1] += last / w[-1]
     return diag, lower, upper
+
+
+def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300, low=0.0):
+    """The bands (:func:`drift_operator`) of the drift with which a two-point
+    operator whose face currents are ``J_fd`` reproduces ``J_target`` for the
+    flux ``phi`` (:func:`drift_coefficients`)."""
+    return drift_operator(drift_coefficients(J_target, J_fd, phi, conductance, tiny, low),
+                          widths)
