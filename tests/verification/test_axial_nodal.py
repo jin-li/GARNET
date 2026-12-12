@@ -336,3 +336,97 @@ def test_nem_two_group_rodded_column_converges_at_fourth_order(kind):
     assert abs(err[5.0]) < 15.0
     assert abs(err[10.0]) / abs(err[5.0]) > 8.0
     assert abs(_fd_k(_column(regions, 5.0), kind) - k_ref) * 1e5 > 300.0
+
+
+# ---- the small dense solves of the node responses --------------------------------
+
+class _NoDeviceLinalg:
+    """An array module whose own batched solves must not be used."""
+    asarray = staticmethod(np.asarray)
+    asnumpy = staticmethod(np.asarray)
+
+    class linalg:
+        @staticmethod
+        def solve(A, B):
+            raise AssertionError("device batched solve used")
+
+        @staticmethod
+        def inv(A):
+            raise AssertionError("device batched inverse used")
+
+
+def test_small_solves_run_on_the_host_on_rocm(monkeypatch):
+    """On ROCm (CuPy's runtime reports HIP) the node systems and the block
+    inverses go through NumPy; elsewhere through the array module.
+
+    Broken on purpose (2026-12-12): _small_solve or _small_inv calling the
+    array module whatever the runtime -> "device batched solve used"."""
+    import garnet.axial_nodal as an
+    rng = np.random.default_rng(3)
+    A = rng.normal(size=(7, 4, 4)) + 8.0 * np.eye(4)
+    B = rng.normal(size=(7, 4, 3))
+    monkeypatch.setattr(an, "_on_hip", lambda xp: True)
+    np.testing.assert_allclose(an._small_solve(_NoDeviceLinalg, A, B), np.linalg.solve(A, B),
+                               rtol=1e-13)
+    np.testing.assert_allclose(an._small_inv(_NoDeviceLinalg, A), np.linalg.inv(A), rtol=1e-13)
+    monkeypatch.setattr(an, "_on_hip", lambda xp: False)
+    with pytest.raises(AssertionError, match="device batched solve"):
+        an._small_solve(_NoDeviceLinalg, A, B)
+    with pytest.raises(AssertionError, match="device batched inverse"):
+        an._small_inv(_NoDeviceLinalg, A)
+    monkeypatch.undo()
+    assert an._on_hip(np) is False
+
+
+def _gpu():
+    cp = pytest.importorskip("cupy")
+    try:
+        if cp.cuda.runtime.getDeviceCount() < 1:
+            pytest.skip("no GPU")
+    except Exception:
+        pytest.skip("no GPU")
+    return cp
+
+
+def test_node_responses_of_many_nodes_on_the_gpu_equal_the_host():
+    """6,000 SP3 nodes (10 x 10 systems that need row exchanges) on the
+    device against NumPy, and the node solver of 2,000 columns x 3 nodes
+    (its 2 x 2 block inverses, its currents and averages).
+
+    Broken on purpose (2026-12-12, Radeon / ROCm; tolerance 1e-9, the host
+    route agrees to rounding): _small_solve calling cupy.linalg.solve -> the
+    responses are off by 6 (1.6e+3 relative): the batched LU of hipBLAS is
+    wrong above about a thousand such systems. _small_inv calling
+    cupy.linalg.inv passes here (2 x 2 blocks are inverted correctly); only
+    test_small_solves_run_on_the_host_on_rocm sees that route."""
+    cp = _gpu()
+    rng = np.random.default_rng(7)
+    n = 6000
+    D = rng.uniform(0.3, 1.5, (n, 2))
+    s0, s2 = rng.uniform(0.01, 0.3, n), rng.uniform(0.3, 1.5, n)
+    A = np.zeros((n, 2, 2))
+    A[:, 0, 0], A[:, 0, 1], A[:, 1, 0] = s0, -2.0 / 3.0 * s0, -2.0 / 3.0 * s0
+    A[:, 1, 1] = 4.0 / 9.0 * s0 + 5.0 / 9.0 * s2
+    h = rng.uniform(2.0, 25.0, n)
+    u = v = [1.0, -2.0 / 3.0]
+    host = node_response(D, A, h, u, v)
+    dev = cp.asnumpy(node_response(cp.asarray(D), cp.asarray(A), cp.asarray(h), u, v))
+    np.testing.assert_allclose(dev, host, rtol=1e-9, atol=1e-9 * np.abs(host).max())
+
+    ncol, nz = 2000, 3
+    d1 = rng.uniform(0.5, 1.5, (2, ncol, nz))
+    sr = rng.uniform(0.02, 0.2, (2, ncol, nz))
+    chi = np.zeros((2, ncol, nz))
+    chi[0] = 1.0
+    kw = dict(nsf=rng.uniform(0.0, 0.1, (2, ncol, nz)), chi=chi, closure="sp3",
+              sigma_l={2: sr + 0.3, 3: sr + 0.5})
+    phi = rng.uniform(0.5, 2.0, (2, ncol, nz))
+    tl = rng.uniform(-0.01, 0.02, (2, ncol, nz))
+    out = []
+    for xp in (np, cp):
+        nod = AxialNodalSolver(d1, sr, np.array([10.0, 20.0, 10.0]), "vacuum", xp=xp, **kw)
+        J = nod.currents(xp.asarray(phi), 1.0, xp.asarray(tl))
+        out.append((cp.asnumpy(cp.asarray(J)), cp.asnumpy(cp.asarray(nod.average))))
+    assert np.abs(out[0][0]).max() > 1e-3
+    for a, b in zip(out[1], out[0]):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9 * np.abs(b).max())
