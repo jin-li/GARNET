@@ -120,6 +120,19 @@ SN row sweeps and TriSN LU are CPU paths. External preCICE, large full-core
 transport, multi-GPU execution and long coupled transients require separate
 validation.
 
+## Batched dense solves
+
+`cupy.linalg.solve` on a stack of small matrices (hipBLAS batched LU) returned
+wrong, non-reproducible values on halo (2026-12-12, the environment above) for
+more than about a thousand 10 × 10 systems that need row exchanges, and a
+memory access fault at 4e5 of them; `cupy.linalg.inv` was wrong at 4e4 such
+matrices. 2 × 2 inverses were right up to 1.7e6. The node responses of the
+nodal axial solver (`garnet/axial_nodal.py`: SP3 nodes are 10 × 10 with zero
+diagonal entries) therefore run their small solves on the host on ROCm and
+copy the result back; on CUDA they stay on the device.
+`test_node_responses_of_many_nodes_on_the_gpu_equal_the_host` compares 6,000
+nodes with the host (device solve: off by 1.6e3 relative).
+
 ## Measured on halo, 2026-10-05
 
 The [reviewed report](https://github.com/jin-li/GARNET/blob/main/benchmark-results/amd-rocm-halo/README.md) records

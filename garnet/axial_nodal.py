@@ -112,6 +112,38 @@ def transverse_leakage_weights(widths):
     return W
 
 
+def _on_hip(xp):
+    """True for CuPy on ROCm."""
+    if xp is np:
+        return False
+    try:
+        import cupy
+        return bool(cupy.cuda.runtime.is_hip)
+    except Exception:
+        return False
+
+
+def _small_solve(xp, A, B):
+    """Batched small dense solves ``A X = B``. On ROCm the batched LU behind
+    ``cupy.linalg.solve`` returns wrong, non-reproducible values for batches
+    above about a thousand 10 x 10 systems that need row exchanges, and a
+    memory access fault at 4e5 of them (the node systems have zero diagonal
+    entries): there the solve runs on the host."""
+    if _on_hip(xp):
+        return xp.asarray(np.linalg.solve(xp.asnumpy(A), xp.asnumpy(B)))
+    return xp.linalg.solve(A, B)
+
+
+def _small_inv(xp, A):
+    """Batched small dense inverses; on the host on ROCm (see _small_solve):
+    the same batched LU gave wrong 10 x 10 inverses at 4e4 matrices. The
+    2 x 2 blocks of the diffusion and SP3 closures were right up to 1.7e6
+    matrices, so for them this is a precaution."""
+    if _on_hip(xp):
+        return xp.asarray(np.linalg.inv(xp.asnumpy(A)))
+    return xp.linalg.inv(A)
+
+
 def node_response(D, A, h, u, v):
     """Linear response of fixed-source NEM nodes in the U-form, any M.
 
@@ -159,7 +191,7 @@ def node_response(D, A, h, u, v):
         for n in range(3):
             C[..., 2 * M + n, k + n] = v[i]
         C[..., 2 * M + 3 + i, k] = 1.0
-    return C @ xp.linalg.solve(Am, B)
+    return C @ _small_solve(xp, Am, B)
 
 
 class AxialNodalSolver:
@@ -303,9 +335,9 @@ class AxialNodalSolver:
         D[nz] = RRR[:, nz - 1] - self._ends[1]
         # block LU: D'_f = D_f - L_f D'^-1_{f-1} U_{f-1}
         Dinv = xp.empty_like(D)
-        Dinv[0] = xp.linalg.inv(D[0])
+        Dinv[0] = _small_inv(xp, D[0])
         for f in range(1, nz + 1):
-            Dinv[f] = xp.linalg.inv(D[f] - L[f] @ Dinv[f - 1] @ U[f - 1])
+            Dinv[f] = _small_inv(xp, D[f] - L[f] @ Dinv[f - 1] @ U[f - 1])
         out = dict(R=R, L=L, U=U, Dinv=Dinv, iL=iL, iR=iR)
         if absorption is None:
             self._groups[g] = out
