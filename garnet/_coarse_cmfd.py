@@ -109,11 +109,17 @@ class CoarseMeshCMFD:
         # ---- coarse faces from the fine face families ---------------------------
         A_l, B_l, e_l, w_l, f_l = [], [], [], [], []
         off = 0
-        for f, (src, src_act, nbr, nbr_act, Lv, _beta, _hd, _dist) in enumerate(families):
+        closed = []          # families whose boundary faces carry no Marshak current
+        for f, (src, src_act, nbr, nbr_act, Lv, _beta, _hd, dist) in enumerate(families):
             src, nbr = np.asarray(src).ravel(), np.asarray(nbr).ravel()
             sa, na = np.asarray(src_act).ravel(), np.asarray(nbr_act).ravel()
             Lv = np.broadcast_to(np.asarray(Lv, float), sa.shape)
             n = sa.size
+            # an infinite centroid-to-face distance marks a reflective boundary
+            # (garnet.cart_2d1d.cartesian_families); a family is one side of
+            # the lattice there, so all its boundary faces agree
+            outer = np.broadcast_to(np.asarray(dist, float), sa.shape)[sa & ~na]
+            closed.append(bool(outer.size and np.all(np.isinf(outer))))
             e = np.flatnonzero(sa & (fmap[src] >= 0))
             A = fmap[src[e]]
             inner = na[e]
@@ -158,9 +164,11 @@ class CoarseMeshCMFD:
             d = np.ones(Nc)
             d[a] = 0.5 * (Vc[a] + Vc[b]) / Sk
             cfam.append((cells, on, nb, on, Lv, 1.0 / d, d, 0.5 * d))
-        for Sf in Sb:
+        for f, Sf in zip(bfam, Sb):
             hasb = Sf > 0
             db = np.where(hasb, 0.5 * Vc / np.where(hasb, Sf, 1.0), 1.0)
+            if closed[f]:
+                db = np.where(hasb, np.inf, db)
             cfam.append((cells, hasb, cells, np.zeros(Nc, bool), Sf / Vc, np.zeros(Nc),
                          2.0 * db, db))
         self.nslot, self.nbnd = nslot, bfam.size

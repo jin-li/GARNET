@@ -16,7 +16,18 @@ is one array update over (4 quadrants) x (M/4 directions) x (all planes) x
 
 Layout: cell (i, j, k) of the (nx, ny, nz) grid is flat index
 k nx ny + i ny + j (plane-major, no separator cells). Radial boundaries are
-vacuum; scattering isotropic (P0); the axial coupling implicit.
+vacuum or reflective, side by side (``radial_bc``); scattering isotropic (P0);
+the axial coupling implicit.
+
+Reflective sides. A quadrant of directions that enters through a reflective
+side takes there the flux that its mirror quadrant carried out, direction by
+direction. The quadrants are swept in that order (:func:`reflection_plan`), so
+with at most one reflective side per axis one sweep applies the condition
+exactly and stays a linear map of the source. With both sides of an axis
+reflective the dependence is circular: the entering flux at the upper side is
+then an unknown of the within-group Krylov solve next to the scalar flux
+(``CartesianPlanes.n_boundary`` values, ``CartSN2D1DSolver._solve_group_krylov``).
+The CMFD and the DSA operator carry no current through a reflective side.
 """
 
 from __future__ import annotations
@@ -81,7 +92,11 @@ extern "C" __global__ void cart_sweep(
 # The same sweep without atomic adds: a block is (quadrant, plane) and advances
 # the M/4 directions of its quadrant together, so a cell is read once and
 # written once per block, into the block's own partial array (the caller sums
-# the four). Edge fluxes sit in global scratch, [row or column][direction].
+# the four). Edge fluxes sit in global scratch, [row or column][direction]: the
+# caller sets them to the entering flux before the launch (zero on a vacuum
+# side) and finds the leaving flux in them afterwards, which is what a
+# reflective side hands to the mirror quadrant. ``qlist`` names the quadrants
+# of this launch.
 _CART_KERNEL_QUAD = r"""
 extern "C" __global__ void cart_sweep_quad(
     const double* __restrict__ q, const double* __restrict__ st,
@@ -89,20 +104,32 @@ extern "C" __global__ void cart_sweep_quad(
     const int* __restrict__ fwd, const int* __restrict__ qdir, const int mq,
     const int nx, const int ny, const int nz, double* __restrict__ edge,
     double* __restrict__ phi, double* __restrict__ Jx, double* __restrict__ Jy,
-    const int currents)
+    const int currents, const int* __restrict__ qlist)
 {
-    /* block = (quadrant, plane); diamond difference, vacuum sides */
-    const int quad = blockIdx.x, k = blockIdx.y;
+    /* block = (quadrant, plane); diamond difference */
+    const int quad = qlist[blockIdx.x], k = blockIdx.y;
     const int* dirs = qdir + quad * mq;
     double* xe = edge + ((long)k * 4 + quad) * mq * (nx + ny);   /* [j * mq + l] */
     double* ye = xe + (long)ny * mq;                             /* [i * mq + l] */
-    for (int t = threadIdx.x; t < mq * (nx + ny); t += blockDim.x) xe[t] = 0.0;
-    __syncthreads();
     const int fx = fwd[2 * dirs[0]], fy = fwd[2 * dirs[0] + 1];
     const long plane = (long)k * nx * ny;
     double* pq = phi + (long)quad * nx * ny * nz;
     double* jxq = Jx + (long)quad * nz * (nx + 1) * ny;
     double* jyq = Jy + (long)quad * nz * nx * (ny + 1);
+    if (currents) {
+        /* the entering current on the two inflow sides */
+        for (int j = threadIdx.x; j < ny; j += blockDim.x) {
+            double s = 0.0;
+            for (int l = 0; l < mq; ++l) s += wq[3 * dirs[l] + 1] * xe[(long)j * mq + l];
+            jxq[((long)k * (nx + 1) + (fx ? 0 : nx)) * ny + (fy ? j : ny - 1 - j)] = s;
+        }
+        for (int i = threadIdx.x; i < nx; i += blockDim.x) {
+            double s = 0.0;
+            for (int l = 0; l < mq; ++l) s += wq[3 * dirs[l] + 2] * ye[(long)i * mq + l];
+            jyq[((long)k * nx + (fx ? i : nx - 1 - i)) * (ny + 1) + (fy ? 0 : ny)] = s;
+        }
+        __syncthreads();
+    }
     for (int d = 0; d < nx + ny - 1; ++d) {
         const int imin = d - ny + 1 > 0 ? d - ny + 1 : 0;
         const int imax = d < nx - 1 ? d : nx - 1;
@@ -129,8 +156,6 @@ extern "C" __global__ void cart_sweep_quad(
             }
             pq[c] = s;
             if (currents) {
-                /* each face is the outflow face of one cell of the quadrant;
-                   its inflow boundary faces are never written and stay zero */
                 const int fi = fx ? I + 1 : I, fj = fy ? J + 1 : J;
                 jxq[((long)k * (nx + 1) + fi) * ny + J] = sx;
                 jyq[((long)k * nx + I) * (ny + 1) + fj] = sy;
@@ -142,9 +167,66 @@ extern "C" __global__ void cart_sweep_quad(
 """
 
 
-def cartesian_families(nx, ny, nz, hx, hy):
+def radial_boundaries(bc):
+    """((x0, x1), (y0, y1)) of "vacuum" / "reflective" from ``bc``: one word
+    for all four sides or the pairs themselves."""
+    if isinstance(bc, str):
+        bc = ((bc, bc), (bc, bc))
+    try:
+        (x0, x1), (y0, y1) = bc
+    except (TypeError, ValueError):
+        raise ValueError("radial_bc must be 'vacuum', 'reflective' or "
+                         "((x0, x1), (y0, y1))") from None
+    for side in (x0, x1, y0, y1):
+        if side not in ("vacuum", "reflective"):
+            raise ValueError(f"radial_bc sides must be 'vacuum' or 'reflective', not {side!r}")
+    return ((x0, x1), (y0, y1))
+
+
+def reflection_plan(bc):
+    """Sweep order of the four quadrants of :data:`garnet.sn._QUADS` under the
+    radial boundaries ``bc`` (:func:`radial_boundaries`).
+
+    Returns ``(stages, inflow, cuts)``. ``stages``: lists of quadrants, each
+    stage after the quadrants it takes entering fluxes from. ``inflow[q]``:
+    for the x and the y inflow side of quadrant q, None (vacuum), ("mirror",
+    q') -- the flux quadrant q' carried out through that side -- or ("cut",
+    n): the n-th stored boundary vector. ``cuts[n]`` = (axis, q, q'): that
+    vector is the flux entering quadrant q along ``axis`` (0: x, 1: y), and a
+    sweep returns in its place what q' carried out. A cut appears on the
+    upper side of an axis whose two sides both reflect."""
+    quads = list(_QUADS)
+    inflow = [[None, None] for _ in quads]
+    cuts = []
+    for axis in (0, 1):
+        lo, hi = (side == "reflective" for side in bc[axis])
+        for q, fwd in enumerate(quads):
+            mirror = quads.index(tuple(not f if a == axis else f for a, f in enumerate(fwd)))
+            if fwd[axis] and lo:                 # enters at the lower side
+                inflow[q][axis] = ("mirror", mirror)
+            elif not fwd[axis] and hi:           # enters at the upper side
+                if lo:
+                    inflow[q][axis] = ("cut", len(cuts))
+                    cuts.append((axis, q, mirror))
+                else:
+                    inflow[q][axis] = ("mirror", mirror)
+    stages, done = [], set()
+    while len(done) < len(quads):
+        stage = [q for q in range(len(quads)) if q not in done and all(
+            src is None or src[0] == "cut" or src[1] in done for src in inflow[q])]
+        if not stage:
+            raise RuntimeError("circular reflection plan: a cut is missing")
+        stages.append(stage)
+        done.update(stage)
+    return stages, inflow, cuts
+
+
+def cartesian_families(nx, ny, nz, hx, hy, bc="vacuum"):
     """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
-    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j."""
+    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j.
+    A reflective side (``bc``, :func:`radial_boundaries`) has an infinite
+    centroid-to-face distance: no Marshak current in the diffusion start."""
+    bc = radial_boundaries(bc)
     idx = np.arange(nx * ny * nz).reshape(nz, nx, ny)
     ii = np.broadcast_to(np.arange(nx)[None, :, None], idx.shape)
     jj = np.broadcast_to(np.arange(ny)[None, None, :], idx.shape)
@@ -154,18 +236,25 @@ def cartesian_families(nx, ny, nz, hx, hy):
         pos = ii if axis == 1 else jj
         nbr_act = (pos + step >= 0) & (pos + step < n_axis)
         nbr = np.roll(idx, -step, axis=axis)
+        side = bc[axis - 1][1 if step > 0 else 0]
         out.append((idx, np.ones(idx.shape, bool), nbr, nbr_act, 1.0 / h,
-                    (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h, 0.5 * h))
+                    (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h,
+                    np.inf if side == "reflective" else 0.5 * h))
     return out
 
 
 class CartesianPlanes:
     """The planar transport solver of :class:`CartSN2D1DSolver`: nz
-    independent (nx, ny) planes, isotropic sources, vacuum sides, diamond
-    differencing, swept together. Exposes the interface the 2D/1D solver uses
-    of a planar solver (sweeps, current sweeps as CMFD face families, the
-    planar DSA operator, diffusion and CMFD solver factories, cross-section
-    fields on the flat layout)."""
+    independent (nx, ny) planes, isotropic sources, vacuum or reflective
+    sides (``bc``, :func:`radial_boundaries`), diamond differencing, swept
+    together. Exposes the interface the 2D/1D solver uses of a planar solver
+    (sweeps, current sweeps as CMFD face families, the planar DSA operator,
+    diffusion and CMFD solver factories, cross-section fields on the flat
+    layout).
+
+    ``n_boundary``: number of entering-flux values the sweep takes as an
+    argument next to the source (:meth:`_sweep_boundary`); non-zero only when
+    both sides of an axis reflect. ``_b[g]`` holds the last ones of group g."""
 
     engine = "levels"           # device-resident sweeps (NumPy or CuPy)
     _aniso = False
@@ -173,7 +262,7 @@ class CartesianPlanes:
     def __init__(self, shape, hx, hy, st, ss_self, nsf, chi, scatter, *, n_polar=3,
                  n_azi=12, device="cpu", acceleration="dsa", max_inner=800,
                  cmfd_solver="lu", dsa_rtol=1e-4, dsa_maxiter=100, fused=None,
-                 fused_blocks=None):
+                 fused_blocks=None, bc="vacuum"):
         nx, ny, nz = shape
         self.nx, self.ny, self.nz = nx, ny, nz
         self.hx, self.hy = float(hx), float(hy)
@@ -186,14 +275,38 @@ class CartesianPlanes:
         self.acceleration, self.max_inner = acceleration, int(max_inner)
         self.cmfd_solver = cmfd_solver
         self.dsa_rtol, self.dsa_maxiter = dsa_rtol, dsa_maxiter
+        self.bc = radial_boundaries(bc)
+        self.reflective = any(side == "reflective" for pair in self.bc for side in pair)
         self.mu, self.eta, self.w = quadrature_2d(n_polar, n_azi)
         self.M = self.mu.size
         if self.M % 4:
             raise ValueError("the quadrature needs M/4 directions per quadrant")
         fx, fy = self.mu > 0.0, self.eta > 0.0
-        self._qsel = [np.where((fx == a) & (fy == b))[0] for a, b in _QUADS]
+        # the directions of a quadrant in the order of their mirror images in
+        # the other three: position l is the same (|mu|, |eta|) everywhere, so
+        # a reflective side pairs the directions position by position
+        self._qsel = []
+        for a, b in _QUADS:
+            sel = np.where((fx == a) & (fy == b))[0]
+            self._qsel.append(sel[np.lexsort((np.round(np.abs(self.eta[sel]), 12),
+                                              np.round(np.abs(self.mu[sel]), 12)))])
         if any(s.size != self.M // 4 for s in self._qsel):
             raise ValueError("the quadrature is not quadrant-symmetric")
+        for v in (np.abs(self.mu), np.abs(self.eta), self.w):
+            if any(not np.allclose(v[s], v[self._qsel[0]], rtol=1e-12, atol=0.0)
+                   for s in self._qsel[1:]):
+                raise ValueError("the quadrature is not mirror-symmetric")
+        Mq = self.M // 4
+        stages, self._inflow, self._cuts = reflection_plan(self.bc)
+        self._stages = [np.asarray(stage) for stage in stages]
+        # boundary vector: one segment per cut, (nz, edge cells, Mq) each
+        self._cut_slices, off = [], 0
+        for axis, _q, _mirror in self._cuts:
+            n = nz * (ny if axis == 0 else nx) * Mq
+            self._cut_slices.append(slice(off, off + n))
+            off += n
+        self.n_boundary = off
+        self._b = [xp.zeros(off) for _ in range(self.G)]
 
         def per_quad(v):
             return xp.asarray(np.stack([v[s] for s in self._qsel])[:, :, None, None])
@@ -217,25 +330,32 @@ class CartesianPlanes:
         # anti-diagonals with a barrier between them; the vectorized wavefront
         # stays the CPU path. Two kernels (fused_blocks): "direction", a block
         # per (direction, plane) with atomic adds into the flux, the default on
-        # CUDA; "quadrant", a block per (quadrant, plane) without atomic adds,
-        # the default on ROCm, where the atomic adds of doubles (compare-and-
-        # swap loops in HIP) stalled an AMD device into a driver reset whenever
-        # the kernel started on an idle GPU (Radeon 8060S, ROCm 7.2, 2026-12).
+        # CUDA with vacuum sides; "quadrant", a block per (quadrant, plane)
+        # without atomic adds, the default on ROCm, where the atomic adds of
+        # doubles (compare-and-swap loops in HIP) stalled an AMD device into a
+        # driver reset whenever the kernel started on an idle GPU (Radeon
+        # 8060S, ROCm 7.2, 2026-12). Reflective sides need the "quadrant"
+        # kernel on both: it is launched once per stage of the reflection
+        # plan and keeps the edge fluxes between the launches.
         self.fused = (xp is not np) if fused is None else bool(fused)
         if self.fused and xp is np:
             raise ValueError("the fused Cartesian sweep needs CuPy (device='gpu')")
         if fused_blocks not in (None, "direction", "quadrant"):
             raise ValueError(f"fused_blocks must be 'direction' or 'quadrant', not {fused_blocks!r}")
+        if self.fused and self.reflective and fused_blocks == "direction":
+            raise ValueError("reflective sides need fused_blocks='quadrant'")
         self.fused_blocks = None
         if self.fused:
-            self.fused_blocks = fused_blocks or ("quadrant" if is_rocm(xp) else "direction")
+            self.fused_blocks = fused_blocks or (
+                "quadrant" if is_rocm(xp) or self.reflective else "direction")
         if self.fused_blocks == "quadrant":
             self._kernel = xp.RawModule(code=_CART_KERNEL_QUAD).get_function("cart_sweep_quad")
             self._k_qdir = xp.asarray(np.stack(self._qsel).astype(np.int32).ravel())
-            self._k_edge = xp.zeros(4 * nz * (self.M // 4) * (nx + ny))
+            self._k_edge = xp.zeros((nz, 4, Mq * (nx + ny)))
             self._k_phi4 = xp.zeros((4, self.N))
             self._k_J4 = None               # current partials, on the first current sweep
             self._k_none = xp.zeros(1)
+            self._k_stages = [xp.asarray(stage.astype(np.int32)) for stage in self._stages]
         elif self.fused:
             self._kernel = xp.RawModule(code=_CART_KERNEL).get_function("cart_sweep")
         if self.fused:
@@ -245,42 +365,85 @@ class CartesianPlanes:
                                               self.w * self.eta], 1).ravel())
             self._k_fwd = xp.asarray(np.stack([fx, fy], 1).astype(np.int32).ravel())
             self._k_threads = int(min(256, max(32, 32 * -(-min(nx, ny) // 32))))
-        self.families = cartesian_families(nx, ny, nz, self.hx, self.hy)
+        self.families = cartesian_families(nx, ny, nz, self.hx, self.hy, self.bc)
         self._host_cmfd = None
 
     # ---- sweeps ------------------------------------------------------------------
     def _sweep_planes(self, g, q, currents=False):
         """Diamond-difference sweep of the isotropic source ``q`` (N,) in all
-        planes, vacuum sides. Returns phi (N,) and, with ``currents``, the
-        net face currents Jx (nz, nx+1, ny), Jy (nz, nx, ny+1) (+x, +y)."""
-        xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
+        planes, with the stored entering flux ``_b[g]`` where the plan has a
+        cut. Returns phi (N,) and, with ``currents``, the net face currents
+        Jx (nz, nx+1, ny), Jy (nz, nx, ny+1) (+x, +y)."""
+        phi, J, _ = self._sweep_all(g, q, currents, self._b[g])
+        return (phi, J) if currents else phi
+
+    def _sweep_boundary(self, g, q, b):
+        """The sweep as a map of the source and the entering flux at the cuts:
+        ``(q, b) -> (phi, b')``, linear in the pair; ``b'`` is what the mirror
+        quadrants carried out, i.e. the entering flux of the next pass."""
+        phi, _, b_out = self._sweep_all(g, q, False, b)
+        return phi, b_out
+
+    def _sweep_all(self, g, q, currents, b):
         self._sweep_count += 1
         if self.fused:
-            return self._sweep_fused(g, q, currents)
+            return self._sweep_fused(g, q, currents, b)
+        return self._sweep_wavefront(g, q, currents, b)
+
+    def _sweep_wavefront(self, g, q, currents, b):
+        xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
         Mq = self.M // 4
         src = xp.asarray(q).reshape(nz, nx * ny)
         stg = self._st_dev[g]
         phi_sw = xp.zeros((4, nz, nx * ny))
         xe = xp.zeros((4, Mq, nz, ny))           # x-edge flux entering each row
         ye = xp.zeros((4, Mq, nz, nx))
-        a, b, w = self._aq, self._bq, self._wq
         if currents:
             jx = xp.zeros((4, nz, nx + 1, ny))
             jy = xp.zeros((4, nz, nx, ny + 1))
-        for isw, jsw, swf, fph in self._diags:
-            s = src[:, fph].transpose(1, 0, 2)[:, None]           # (4, 1, nz, nd)
-            t = stg[:, fph].transpose(1, 0, 2)[:, None]
-            xin = xe[:, :, :, jsw]
-            yin = ye[:, :, :, isw]
-            psi = (s + a * xin + b * yin) / (t + a + b)          # (4, Mq, nz, nd)
-            xo = 2.0 * psi - xin
-            yo = 2.0 * psi - yin
-            xe[:, :, :, jsw] = xo
-            ye[:, :, :, isw] = yo
-            phi_sw[:, :, swf] = (w * psi).sum(axis=1)
+        for stage in self._stages:
+            # one stage: its quadrants together; the whole set without a copy
+            whole = stage.size == 4
+            qs = slice(None) if whole else stage
+            if self.reflective:
+                for qd in stage:
+                    for axis, edge in ((0, xe), (1, ye)):
+                        source = self._inflow[qd][axis]
+                        if source is None:
+                            continue
+                        if source[0] == "mirror":
+                            edge[qd] = edge[source[1]]
+                        else:                    # (nz, edge cells, Mq) -> (Mq, nz, edge cells)
+                            edge[qd] = xp.asarray(b)[self._cut_slices[source[1]]].reshape(
+                                nz, -1, Mq).transpose(2, 0, 1)
+            xs, ys = (xe, ye) if whole else (xe[qs], ye[qs])
+            ps = phi_sw if whole else xp.zeros((stage.size, nz, nx * ny))
+            a, bq, w = self._aq[qs], self._bq[qs], self._wq[qs]
             if currents:
-                jx[:, :, isw + 1, jsw] = (self._wmuq * xo).sum(axis=1)
-                jy[:, :, isw, jsw + 1] = (self._wetaq * yo).sum(axis=1)
+                jxs, jys = (jx, jy) if whole else (jx[qs], jy[qs])
+                wmu, weta = self._wmuq[qs], self._wetaq[qs]
+                if self.reflective:              # the entering current on the inflow sides
+                    jxs[:, :, 0, :] = (wmu * xs).sum(axis=1)
+                    jys[:, :, :, 0] = (weta * ys).sum(axis=1)
+            for isw, jsw, swf, fph in self._diags:
+                fq = fph[qs]
+                s = src[:, fq].transpose(1, 0, 2)[:, None]            # (nq, 1, nz, nd)
+                t = stg[:, fq].transpose(1, 0, 2)[:, None]
+                xin = xs[:, :, :, jsw]
+                yin = ys[:, :, :, isw]
+                psi = (s + a * xin + bq * yin) / (t + a + bq)         # (nq, Mq, nz, nd)
+                xo = 2.0 * psi - xin
+                yo = 2.0 * psi - yin
+                xs[:, :, :, jsw] = xo
+                ys[:, :, :, isw] = yo
+                ps[:, :, swf] = (w * psi).sum(axis=1)
+                if currents:
+                    jxs[:, :, isw + 1, jsw] = (wmu * xo).sum(axis=1)
+                    jys[:, :, isw, jsw + 1] = (weta * yo).sum(axis=1)
+            if not whole:
+                xe[qs], ye[qs], phi_sw[qs] = xs, ys, ps
+                if currents:
+                    jx[qs], jy[qs] = jxs, jys
         phi = xp.zeros((nz, nx, ny))
         pq = phi_sw.reshape(4, nz, nx, ny)
         if currents:
@@ -292,25 +455,47 @@ class CartesianPlanes:
             if currents:
                 Jx = Jx + jx[qd][:, ::sx, ::sy]
                 Jy = Jy + jy[qd][:, ::sx, ::sy]
-        if currents:
-            return phi.reshape(-1), (Jx, Jy)
-        return phi.reshape(-1)
+        b_out = b
+        if self.n_boundary:
+            b_out = xp.concatenate([
+                (xe if axis == 0 else ye)[mirror].transpose(1, 2, 0).ravel()
+                for axis, _q, mirror in self._cuts])
+        return phi.reshape(-1), ((Jx, Jy) if currents else None), b_out
 
-    def _sweep_fused(self, g, q, currents):
+    def _sweep_fused(self, g, q, currents, b):
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
         qd = xp.ascontiguousarray(xp.asarray(q, dtype=xp.float64).reshape(-1))
         if self.fused_blocks == "quadrant":
+            Mq = self.M // 4
             if currents and self._k_J4 is None:
                 self._k_J4 = (xp.zeros((4, nz, nx + 1, ny)), xp.zeros((4, nz, nx, ny + 1)))
             Jx4, Jy4 = self._k_J4 if currents else (self._k_none, self._k_none)
-            self._kernel((4, nz), (self._k_threads,),
-                         (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd, self._k_qdir,
-                          np.int32(self.M // 4), np.int32(nx), np.int32(ny), np.int32(nz),
-                          self._k_edge, self._k_phi4, Jx4, Jy4, np.int32(1 if currents else 0)))
+            E = self._k_edge                     # (nz, 4, [x: ny Mq | y: nx Mq])
+            part = (slice(0, ny * Mq), slice(ny * Mq, None))
+            E.fill(0.0)
+            for stage, qlist in zip(self._stages, self._k_stages):
+                if self.reflective:
+                    for quad in stage:
+                        for axis in (0, 1):
+                            source = self._inflow[quad][axis]
+                            if source is None:
+                                continue
+                            if source[0] == "mirror":
+                                E[:, quad, part[axis]] = E[:, source[1], part[axis]]
+                            else:
+                                E[:, quad, part[axis]] = xp.asarray(b)[
+                                    self._cut_slices[source[1]]].reshape(nz, -1)
+                self._kernel((int(stage.size), nz), (self._k_threads,),
+                             (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd,
+                              self._k_qdir, np.int32(Mq), np.int32(nx), np.int32(ny),
+                              np.int32(nz), E, self._k_phi4, Jx4, Jy4,
+                              np.int32(1 if currents else 0), qlist))
             phi = self._k_phi4.sum(axis=0)
-            if currents:
-                return phi, (Jx4.sum(axis=0), Jy4.sum(axis=0))
-            return phi
+            b_out = b
+            if self.n_boundary:
+                b_out = xp.concatenate([E[:, mirror, part[axis]].ravel()
+                                        for axis, _q, mirror in self._cuts])
+            return phi, ((Jx4.sum(axis=0), Jy4.sum(axis=0)) if currents else None), b_out
         phi = xp.zeros(self.N)
         Jx = xp.zeros((nz, nx + 1, ny)) if currents else xp.zeros(1)
         Jy = xp.zeros((nz, nx, ny + 1)) if currents else xp.zeros(1)
@@ -318,9 +503,7 @@ class CartesianPlanes:
                      (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd,
                       np.int32(nx), np.int32(ny), phi, Jx, Jy, np.int32(1 if currents else 0)),
                      shared_mem=8 * (nx + ny))
-        if currents:
-            return phi, (Jx, Jy)
-        return phi
+        return phi, ((Jx, Jy) if currents else None), b
 
     def _sweep_dev(self, g, src):
         """Backend in, backend out (the 2D/1D Krylov operator)."""
@@ -331,8 +514,10 @@ class CartesianPlanes:
 
     def _sweep_currents(self, g, src):
         """Host scalar flux and the outward net currents of every cell, one
-        array (nz, nx, ny) per face family (+x, -x, +y, -y)."""
-        phi, (Jx, Jy) = self._sweep_planes(g, src, currents=True)
+        array (nz, nx, ny) per face family (+x, -x, +y, -y). Where the plan
+        has a cut, the sweep uses the stored entering flux and stores the one
+        of the next pass."""
+        phi, (Jx, Jy), self._b[g] = self._sweep_all(g, src, True, self._b[g])
         return asnumpy(phi), [Jx[:, 1:, :], -Jx[:, :-1, :], Jy[:, :, 1:], -Jy[:, :, :-1]]
 
     def _sync(self):
@@ -342,13 +527,13 @@ class CartesianPlanes:
     # ---- diffusion operators -------------------------------------------------------
     def _dsa_matrix(self, g):
         """Planar DSA operator: per-plane finite-volume diffusion, harmonic
-        D = 1/(3 Sigma_t), removal Sigma_t - Sigma_s,gg, Marshak-vacuum sides
-        (garnet.sn's diffusion_matrix), block diagonal over the planes."""
+        D = 1/(3 Sigma_t), removal Sigma_t - Sigma_s,gg, Marshak-vacuum or
+        reflective sides (garnet.sn's diffusion_matrix), block diagonal over
+        the planes."""
         st = np.maximum(self.st[g], 1e-12)
         rem = np.maximum(st - self.ss_self[g], 1e-12)
-        bc = (("vacuum", "vacuum"), ("vacuum", "vacuum"))
-        return sp.block_diag([diffusion_matrix(1.0 / (3.0 * st[k]), rem[k], self.hx, self.hy, bc)
-                              for k in range(self.nz)], format="csr")
+        return sp.block_diag([diffusion_matrix(1.0 / (3.0 * st[k]), rem[k], self.hx, self.hy,
+                                               self.bc) for k in range(self.nz)], format="csr")
 
     _make_diff_solver = TriSNTransportSolver._make_diff_solver
     _make_cmfd_solver = TriSNTransportSolver._make_cmfd_solver
@@ -369,8 +554,8 @@ class CartesianPlanes:
                                       [asnumpy(j) for j in J])
 
     def marshak_currents(self, g):
-        """Face currents of a flat unit flux with Marshak vacuum sides (the
-        no-drift diffusion start)."""
+        """Face currents of a flat unit flux with Marshak vacuum sides and
+        none through reflective ones (the no-drift diffusion start)."""
         D = 1.0 / (3.0 * np.maximum(self.st[g], 1e-12))
         out = []
         for (_s, _sa, _n, nbr_act, _Lv, _b, _hd, dist) in self.families:
@@ -386,9 +571,14 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     planes use diamond differencing (``scheme`` is ignored), isotropic
     scattering only, implicit axial coupling only, the levels-style sweep on
     NumPy or CuPy; on the GPU a fused sweep kernel, with atomic adds on CUDA
-    and without on ROCm (``sweep="wavefront"`` keeps the vectorized one;
-    ``engine``, ``lu_cache``, ``graphs`` ignored).
-    Radial boundaries are vacuum; ``active`` must cover the whole lattice.
+    and without on ROCm or with reflective sides (``sweep="wavefront"`` keeps
+    the vectorized one; ``engine``, ``lu_cache``, ``graphs`` ignored).
+    ``active`` must cover the whole lattice.
+
+    ``radial_bc``: "vacuum" (default), "reflective", or ((x0, x1), (y0, y1))
+    of the two, e.g. (("reflective", "vacuum"), ("reflective", "vacuum")) for
+    the quarter of a core with its centre at the origin. See the module
+    docstring for how the sweep applies a reflective side.
 
     ``cmfd_coarsening`` r (default 1): the CMFD on blocks of r x r cells per
     plane instead of every transport cell (MPACT's pin-cell CMFD under its
@@ -396,8 +586,53 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     the lattice edge are partial when r does not divide it.
     """
 
-    def __init__(self, grid, materials, material_map=None, **kw):
+    def __init__(self, grid, materials, material_map=None, *, radial_bc="vacuum", **kw):
+        self.radial_bc = radial_boundaries(radial_bc)
         super().__init__(grid, materials, material_map, **kw)
+
+    def _solve_group_krylov(self, g, q, S_ext, phi0, mom0, tol):
+        """The within-group solve; where both sides of an axis reflect, with
+        the entering flux b at the cuts as further unknowns:
+
+            (phi, b) - T (S phi, b) = T (q, 0),
+
+        T the sweep as a map of source and entering flux to the scalar flux
+        and the flux the mirror quadrants carry out
+        (:meth:`CartesianPlanes._sweep_boundary`), S = Sigma_s,gg - L_z. The
+        DSA preconditioner acts on the scalar flux only."""
+        p = self.planar
+        if not p.n_boundary:
+            return super()._solve_group_krylov(g, q, S_ext, phi0, mom0, tol)
+        from .linalg import fgmres
+        xp, N = p.xp, p.N
+        c0 = xp.asarray(p.ss_self[g].reshape(-1))
+        fac = (self._dsa3d_factor(g) if p.acceleration in ("dsa", "dsa-gmres")
+               else None)
+        tol = min(tol, 1e-4)
+        couple = self._neighbour_coupling(g, xp)
+
+        def sweep(src, b):
+            phi, b_out = p._sweep_boundary(g, src, b)
+            return xp.concatenate([phi, b_out])
+
+        def apply(x):
+            phi = x[:N]
+            return x - sweep(c0 * phi + couple(phi), x[N:])
+
+        def precond(v):
+            if fac is None:
+                return v
+            out = v.copy()
+            out[:N] += fac(c0 * v[:N] + couple(v[:N]))
+            return out
+
+        rhs = sweep(xp.asarray(q), xp.zeros(p.n_boundary))
+        x0 = xp.concatenate([xp.asarray(np.asarray(phi0, float)), p._b[g]])
+        x, its = fgmres(apply, rhs, x0, None, xp, rtol=tol, maxiter=p.max_inner,
+                        precond=precond, restart=30, raise_on_fail=False)
+        self.inner_iterations += its
+        p._b[g] = x[N:].copy()
+        return asnumpy(x[:N]), None
 
     def _coarse_aggregation(self, r):
         """Coarse column of every radial column: r x r blocks of cells."""
@@ -457,7 +692,7 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
             n_polar=kw["n_polar"], n_azi=kw["n_azi"], device=kw["device"],
             acceleration=kw["acceleration"], max_inner=kw["max_inner"],
             cmfd_solver=kw["cmfd_solver"], dsa_rtol=kw["dsa_rtol"],
-            dsa_maxiter=kw["dsa_maxiter"],
+            dsa_maxiter=kw["dsa_maxiter"], bc=self.radial_bc,
             fused=None if kw["device"] != "cpu" and kw["sweep"] != "wavefront" else False)
 
     def _face_families(self):

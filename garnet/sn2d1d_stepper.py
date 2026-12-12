@@ -477,6 +477,16 @@ class TransientSN2D1DSolver:
             raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
         self.grid = grid
         self.cartesian = isinstance(grid, Grid)
+        if self.cartesian:
+            # The transient sweeps the Cartesian planes itself (_cartesian_sweep:
+            # diamond difference, zero incoming flux on the four sides), not with
+            # the steady solver's sweep. A reflective side would hold in the
+            # initial steady state only, so it is refused.
+            from .cart_2d1d import radial_boundaries
+            sides = radial_boundaries(solver_kwargs.get("radial_bc", "vacuum"))
+            if any(side != "vacuum" for pair in sides for side in pair):
+                raise NotImplementedError("the Cartesian 2D/1D transient has vacuum radial sides "
+                                          f"only; radial_bc is {sides}")
         self.problem_at = problem_at
         self.kinetics = kinetics
         self._index = None

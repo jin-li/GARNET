@@ -12,8 +12,8 @@
 * ``CouplingContext.warm_state`` / ``restore_warm_state`` replace the private
   fields the preCICE example used.
 * ``steady(method="sn-2d1d", transport=SN2D1D(...))`` on an extruded
-  TriReactor and a 3-D Model equals the hand-built 2D/1D solvers; laws they
-  cannot represent raise.
+  TriReactor and a 3-D Model equals the hand-built 2D/1D solvers (Cartesian:
+  vacuum or reflective radial faces); laws they cannot represent raise.
 
 The S_N and 2D/1D cases run on GARNET_TEST_DEVICE (a GH200 job sets "gpu").
 On a GPU the model and the hand-built call are the same solver on the same
@@ -563,11 +563,49 @@ def test_cartesian_2d1d_is_the_hand_built_solver():
     assert abs(1 / k_reflected - 1 / raw.k_eff) * 1e5 > 1000
 
 
+def test_cartesian_2d1d_passes_reflective_radial_faces():
+    """A model with reflective x-low and y faces is the hand-built solver with
+    the same ``radial_bc``. Broken on purpose (2026-12-11): the model's radial
+    faces not passed on (vacuum) -> k off by 0.013 (2 %)."""
+    sides = dict(x=("reflective", "vacuum"), y="reflective", z="vacuum")
+    model = _cartesian3d().set_boundary(**sides)
+    result = model.steady("sn-2d1d", device=DEVICE, transport=QUAD, **TOL)
+    raw = CartSN2D1DSolver(model.grid, model.materials, model._map,
+                           axial_bc=("vacuum", "vacuum"), n_polar=2, n_azi=4, device=DEVICE,
+                           radial_bc=(("reflective", "vacuum"), ("reflective", "reflective"))
+                           ).solve(**TOL)
+    _same(result.k_eff, raw.k_eff)
+    _same(result.flux, np.asarray(asnumpy(raw.flux)).reshape(result.flux.shape))
+    vacuum = _cartesian3d().steady("sn-2d1d", device=DEVICE, transport=QUAD, **TOL).k_eff
+    assert abs(1 / vacuum - 1 / raw.k_eff) * 1e5 > 1000
+
+
+def test_cartesian_2d1d_transient_refuses_what_its_sweep_lacks():
+    """The 2D/1D transient sweeps the Cartesian planes itself, with zero
+    incoming flux (sn2d1d_stepper._cartesian_sweep): a reflective radial face
+    is refused when the solver is built, from the model and by hand; vacuum
+    sides build. Broken on purpose (2026-12-11): without the guard neither
+    refusal raises (the march would start from the reflective steady state
+    and then leak through the sides)."""
+    from garnet.sn2d1d_stepper import TransientSN2D1DSolver
+    model = _cartesian3d().set_kinetics(KIN)
+    problem_at = lambda t: (model.materials, model._map)        # noqa: E731
+    with pytest.raises(NotImplementedError, match="vacuum radial sides only"):
+        model.set_boundary(x=("reflective", "vacuum"), y="vacuum", z="vacuum").transient(
+            2e-3, 1e-3, method="sn-2d1d", transport=QUAD, device=DEVICE)
+    with pytest.raises(NotImplementedError, match="vacuum radial sides only"):
+        TransientSN2D1DSolver(model.grid, problem_at, KIN, device=DEVICE,
+                              radial_bc=(("vacuum", "vacuum"), ("vacuum", "reflective")))
+    TransientSN2D1DSolver(model.grid, problem_at, KIN, device=DEVICE, radial_bc="vacuum")
+
+
 @pytest.mark.parametrize("make,kw,error,match", [
     (lambda: _cartesian3d(), dict(transport=SN(n_polar=2, n_azi=4)), TypeError, "SN2D1D"),
     (lambda: _cartesian3d(), dict(adjoint=True), NotImplementedError, "adjoint"),
-    (lambda: _cartesian3d().set_boundary(x="reflective", y="vacuum", z="vacuum"), {},
-     ValueError, "vacuum radial"),
+    (lambda: _cartesian3d().set_boundary(x="zero-flux", y="vacuum", z="vacuum"), {},
+     ValueError, "radial faces"),
+    (lambda: _cartesian3d().set_boundary(x="vacuum", y=("vacuum", 0.3), z="vacuum"), {},
+     ValueError, "radial faces"),
     (lambda: _cartesian3d(), dict(transport=SN2D1D(scattering_order=1)), NotImplementedError,
      "isotropic"),
     (lambda: _cartesian3d(), dict(transport=SN2D1D(scheme="scb")), ValueError, "diamond"),

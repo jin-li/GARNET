@@ -851,13 +851,33 @@ closure, Wielandt 3D CMFD, drift fits) and replaces only the geometry --
 over all planes (one array update per anti-diagonal over 4 quadrants ×
 M/4 directions × planes × diagonal cells, NumPy or CuPy); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, vacuum sides, implicit coupling; no new kernel.
+Isotropic scattering, implicit coupling.
+
+**Radial sides** (`radial_bc`, default `"vacuum"`): each of the four sides is
+`"vacuum"` or `"reflective"`, given as one word or `((x0, x1), (y0, y1))`.
+On a reflective side a quadrant enters with the leaving edge flux of its
+mirror quadrant, direction by direction, so the quadrants are swept in order
+of dependence (`reflection_plan`). With at most one reflective side per axis
+(a quarter core, a half assembly) one sweep is exact and the solve is
+unchanged. With both sides of an axis reflective (a pin cell, an assembly in
+an infinite lattice) the dependence is circular: the entering flux at the
+upper side becomes an unknown of the within-group Krylov solve, next to the
+scalar flux (`CartesianPlanes.n_boundary` values a group). The CMFD keeps its
+J/φ boundary form (the net current of a reflective side is zero), the
+diffusion start and the DSA operator have no leakage through such a side.
+The fused GPU sweep handles reflective sides with the quadrant kernel only
+(`fused_blocks="quadrant"`, the default when any side reflects), launched
+once per stage; this path has been run on ROCm, not yet on CUDA. On a 3-D
+`Model`, `steady("sn-2d1d")` passes the model's x and y laws. Steady state
+only: the 2D/1D transient (`TransientSN2D1DSolver`, `transient("sn-2d1d")`)
+sweeps the Cartesian planes itself with vacuum sides, and refuses a
+reflective radial side when it is built.
 
 Rectangular cores are represented exactly: on Takeda every region boundary
 lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),
 where the triangles need area-blended cells and zigzag faces.
 
-Verification (`tests/verification/test_cart_2d1d.py`, 6 cases):
+Verification (`tests/verification/test_cart_2d1d.py`):
 
 | Check | Reference | Result |
 |---|---|---|
@@ -866,10 +886,23 @@ Verification (`tests/verification/test_cart_2d1d.py`, 6 cases):
 | Nodal SP3 / diffusion at 2.5 cm layers, leaky small core | FD to 128 layers, Richardson | +9.1 / +7.1 pcm (FD at 2.5 cm −194 / −245) |
 | Auto drift relaxation, Takeda void channel, SP5 | fixed relaxation 0.65 | same k; unrelaxed: no convergence |
 | GPU against CPU | CPU | (GH200) |
+| Reflective sides, one per axis: sweep of the quarter / half | the mirrored whole with vacuum sides | flux 6e-16, zero net current through the reflective sides |
+| Both sides of an axis reflective: fixed point of the sweep with its boundary vector | `garnet.sn` sweep with `_reflect`, 400 passes | flux and currents to 1e-10 |
+| Eigenvalue of a reflective quarter | the whole with vacuum sides, same solver | 2e-9 in k |
+| Homogeneous block, all six sides reflective: diffusion start and transport | analytic k∞ | 1e-7 relative, fine and coarse CMFD |
+| Fused quadrant kernel with reflective sides, 16 side combinations (ROCm) | CPU wavefront sweep | 8e-16 |
 
 Negative controls: the y streaming term replaced by the x one (sweep test
 off by 0.65), the −x current sign flipped (2.7), group transfer dropped
-(78,000 pcm), nodal drift zeroed (the FD answer, −194 pcm).
+(78,000 pcm), nodal drift zeroed (the FD answer, −194 pcm). Reflective
+sides: directions of a quadrant not in mirror order (refused by the
+constructor; with the guard off, flux off by up to 0.1 and k by 207 pcm), all
+quadrants swept in one stage (flux off by up to 0.6, k by 0.245), the
+entering current left out (net current 0.3 on a reflective side, no
+convergence), the boundary vector taken from the wrong quadrant (flux off by
+up to 0.2), Marshak leakage kept on a reflective side (start k 0.17 for
+k∞ = 2.07), vacuum sides in the DSA operator (up to 21 times the removal on
+the side cells).
 
 Takeda (above): at 1.25 cm cells the Cartesian solve is within 13 pcm of its
 mesh limit in 7–9 s on one GH200 (20 s on 16 CPU threads of the login node),

@@ -288,3 +288,299 @@ def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape, blocks):
             np.testing.assert_allclose(cp.asnumpy(a), cp.asnumpy(b), rtol=1e-11, atol=1e-13)
         np.testing.assert_allclose(cp.asnumpy(fused._sweep_dev(g, cp.asarray(q))[0]), pv,
                                    rtol=1e-12, atol=1e-14)
+
+
+# ---- reflective radial sides ---------------------------------------------------
+R, V = "reflective", "vacuum"
+
+
+def _mirrored(a, x, y):
+    """``a`` (..., nx, ny) and its mirror images about x = 0 and/or y = 0 (the
+    given part sits at positive x and y)."""
+    if x:
+        a = np.concatenate([a[..., ::-1, :], a], axis=-2)
+    if y:
+        a = np.concatenate([a[..., ::-1], a], axis=-1)
+    return a
+
+
+def test_reflection_plan_orders_every_quadrant_after_its_mirror():
+    """Every combination of sides: a quadrant is swept after the quadrants
+    whose leaving flux it takes; an axis has cuts (two, one per quadrant
+    entering at its upper side) exactly when both of its sides reflect."""
+    from itertools import product
+
+    from garnet.cart_2d1d import reflection_plan
+    for x0, x1, y0, y1 in product((V, R), repeat=4):
+        stages, inflow, cuts = reflection_plan(((x0, x1), (y0, y1)))
+        assert sorted(q for stage in stages for q in stage) == [0, 1, 2, 3]
+        level = {q: n for n, stage in enumerate(stages) for q in stage}
+        for q, sources in enumerate(inflow):
+            for src in sources:
+                if src is not None and src[0] == "mirror":
+                    assert level[src[1]] < level[q]
+        assert sorted(axis for axis, _q, _m in cuts) == (
+            [0, 0] * (x0 == x1 == R) + [1, 1] * (y0 == y1 == R))
+        n_reflective = [x0, x1, y0, y1].count(R)
+        assert sum(src is not None for s in inflow for src in s) == 2 * n_reflective
+
+
+@pytest.mark.parametrize("sides", ["x0 y0", "x0", "y0", "x1 y1", "x1 y0"])
+def test_reflective_sweep_equals_the_mirrored_whole_with_vacuum_sides(sides):
+    """One reflective side per axis: the sweep of a part with reflective
+    sides equals, cell by cell and face by face, the sweep of the whole made
+    of the part and its mirror images, with vacuum sides and the mirrored
+    source. The whole never enters the reflective code. Random cross
+    sections and sources, plane-dependent.
+
+    Broken on purpose (scratch negctl_refl.sh, 2026-12-11; tolerance 1e-12;
+    the correct sweep agrees to 6e-16): the directions of a quadrant in index
+    order instead of mirror order -> the constructor refuses the quadrature,
+    and with that guard off the flux misses by 8e-3 to 1e-1; the entering
+    flux taken from the quadrant mirrored in the other axis -> the plan is
+    circular and is refused; all four quadrants swept in one stage (the
+    mirror not yet swept) -> 2e-1 to 6e-1; no entering current on the inflow
+    sides -> flux exact, net current through the reflective sides 0.3 to 0.4
+    where it must vanish."""
+    rng = np.random.default_rng(1)
+    nx, ny, nz, hx, hy = 5, 4, 2, 1.3, 0.9
+    st = rng.uniform(0.1, 2.0, (2, nz, nx, ny))
+    q = rng.uniform(0.2, 2.0, (nz, nx, ny))
+    none = [[None, None], [None, None]]
+    ux, uy = "x" in sides, "y" in sides
+    # an upper reflective side is the lower one of the problem turned around
+    fx, fy = (-1 if "x1" in sides else 1), (-1 if "y1" in sides else 1)
+    bc = ((R if "x0" in sides else V, R if "x1" in sides else V),
+          (R if "y0" in sides else V, R if "y1" in sides else V))
+    part = CartesianPlanes((nx, ny, nz), hx, hy, st, 0 * st, 0 * st, 0 * st, none,
+                           n_polar=2, n_azi=8, bc=bc)
+    assert part.n_boundary == 0
+    st_w = _mirrored(st[..., ::fx, ::fy], ux, uy)
+    q_w = _mirrored(q[..., ::fx, ::fy], ux, uy)
+    whole = CartesianPlanes(st_w.shape[2:] + (nz,), hx, hy, st_w, 0 * st_w, 0 * st_w,
+                            0 * st_w, none, n_polar=2, n_azi=8)
+    sl = (slice(None), slice(nx if ux else 0, None), slice(ny if uy else 0, None))
+    for g in range(2):
+        phi, J = part._sweep_currents(g, q.ravel())
+        phi_w, J_w = whole._sweep_currents(g, q_w.ravel())
+        np.testing.assert_allclose(phi.reshape(q.shape)[..., ::fx, ::fy],
+                                   phi_w.reshape(q_w.shape)[sl], rtol=1e-12)
+        # families (+x, -x, +y, -y): a turned axis swaps its two families
+        order = ([1, 0] if fx < 0 else [0, 1]) + ([3, 2] if fy < 0 else [2, 3])
+        for k, kw_ in enumerate(order):
+            ref = np.asarray(J_w[kw_])[sl]
+            np.testing.assert_allclose(np.asarray(J[k])[..., ::fx, ::fy], ref,
+                                       rtol=1e-12, atol=1e-13 * np.abs(ref).max())
+    # no net current through a reflective side
+    Jx, Jy = part._sweep_planes(0, q.ravel(), currents=True)[1]
+    scale = np.abs(Jx).max()
+    for side, face in (("x0", Jx[:, 0]), ("x1", Jx[:, -1]), ("y0", Jy[:, :, 0]),
+                       ("y1", Jy[:, :, -1])):
+        if side in sides:
+            assert np.abs(face).max() < 1e-13 * scale
+
+
+@pytest.mark.parametrize("bc", [R, ((R, R), (V, V)), ((V, R), (R, R)), ((R, R), (R, V))])
+def test_doubly_reflective_sweep_fixed_point_matches_garnet_sn(bc):
+    """Both sides of an axis reflective: the entering flux at the cut is an
+    argument of the sweep (``_sweep_boundary``). Passing back what it returns
+    until nothing changes gives the reflected solution of a fixed source;
+    that fixed point (flux, currents) equals the one of garnet.sn's sweep
+    with its own reflection of all four sides, plane by plane.
+
+    Broken on purpose (2026-12-11; tolerance 1e-10): the returned boundary
+    vector taken from the quadrant that enters at the cut instead of its
+    mirror -> flux 3e-2 to 2e-1; its (edge cell, direction) axes transposed ->
+    6e-2 to 1e-1. The cross sections are four times the materials' so that
+    400 passes settle to 1e-12."""
+    mats = _materials()
+    nx, ny, nz, h = 6, 5, 2, 1.3
+    rng = np.random.default_rng(6)
+    maps = [_lattice(nx, ny), np.roll(_lattice(nx, ny), 1, axis=0)]
+    thick = 4.0                 # absorbing enough for the passes to settle in a few hundred
+    st = thick * np.stack([np.stack([np.array([m.total[g] for m in mats])[mm] for mm in maps])
+                           for g in range(2)])
+    planes = CartesianPlanes((nx, ny, nz), h, h, st, 0 * st, 0 * st, 0 * st,
+                             [[None, None], [None, None]], n_polar=2, n_azi=8, bc=bc)
+    assert planes.n_boundary > 0
+    q = rng.uniform(0.5, 2.0, (nz, nx, ny))
+    for g in range(2):
+        b = np.zeros(planes.n_boundary)
+        for _ in range(400):
+            _, b = planes._sweep_boundary(g, q.ravel(), b)
+        planes._b[g] = b
+        phi, J = planes._sweep_currents(g, q.ravel())
+        np.testing.assert_allclose(planes._b[g], b, rtol=1e-12, atol=1e-13)   # a fixed point
+        phi = phi.reshape(nz, nx, ny)
+        for k in range(nz):
+            ref = SNTransportSolver(Grid((nx, ny, 1), (nx * h, ny * h, 1.0)), mats,
+                                    maps[k].reshape(nx, ny, 1), n_polar=2, n_azi=8,
+                                    require_fissile=False, bc=bc)
+            inc = ref._zero_inc()
+            for _ in range(400):
+                inc = ref._reflect(ref._sweep(q[k], thick * ref.st[g], inc)[1])
+            p_ref, _, (Jx, Jy) = ref._sweep(q[k], thick * ref.st[g], inc, currents=True)
+            np.testing.assert_allclose(phi[k], np.asarray(p_ref), rtol=1e-10)
+            scale = max(np.abs(np.asarray(Jx)).max(), np.abs(np.asarray(Jy)).max())
+            for fam, ref_J in zip(J, (Jx[1:], -Jx[:-1], Jy[:, 1:], -Jy[:, :-1])):
+                np.testing.assert_allclose(np.asarray(fam)[k], np.asarray(ref_J),
+                                           rtol=1e-10, atol=1e-11 * scale)
+
+
+@pytest.mark.parametrize("coarse", [1, 2])
+def test_reflective_quarter_eigenvalue_equals_the_whole(coarse):
+    """A quarter with reflective inner sides against the whole lattice with
+    vacuum sides (which never enters the reflective code): same k and the
+    same flux in the quarter, 3D with axial leakage and SP3, with the CMFD on
+    the transport mesh and on 2 x 2 blocks.
+
+    Broken on purpose (2026-12-11; tolerance on k 2e-9): all four quadrants
+    swept in one stage -> k off by 0.245; the directions in index order ->
+    k off by 207 pcm; no entering current on the inflow sides -> the CMFD
+    balance is wrong and the solve does not converge. Marshak leakage kept
+    on the reflective sides of the diffusion start, or vacuum sides in the
+    DSA operator, change the path and not the answer; the first is checked
+    by test_reflective_diffusion_start_has_no_leakage, the second by
+    test_reflective_dsa_operator_has_no_leakage_through_reflective_sides."""
+    mats = _materials()
+    mm = np.ones((6, 6), int)
+    mm[:4, :3] = 0
+    mm[4, 1] = 2
+    whole_map = _mirrored(mm, True, True)
+    nz, h, dz = 3, 2.0, 4.0
+    kw = dict(axial_bc="vacuum", n_polar=2, n_azi=8, axial_solver="sp3",
+              cmfd_coarsening=coarse)
+    tol = dict(tol_k=1e-10, tol_source=1e-9, max_outer=200)
+    whole = CartSN2D1DSolver(Grid((12, 12, nz), (12 * h, 12 * h, nz * dz)), mats,
+                             np.repeat(whole_map[:, :, None], nz, axis=2), **kw)
+    rw = whole.solve(**tol)
+    part = CartSN2D1DSolver(Grid((6, 6, nz), (6 * h, 6 * h, nz * dz)), mats,
+                            np.repeat(mm[:, :, None], nz, axis=2),
+                            radial_bc=((R, V), (R, V)), **kw)
+    rp = part.solve(**tol)
+    assert rw.converged and rp.converged and rp.cmfd_failures == 0
+    assert abs(rp.k_eff - rw.k_eff) < 2e-9
+    fw = rw.flux[:, 6:, 6:]
+    np.testing.assert_allclose(rp.flux / rp.flux.sum(), fw / fw.sum(), rtol=2e-7)
+
+
+@pytest.mark.parametrize("coarse", [1, 2])
+def test_reflective_diffusion_start_has_no_leakage(coarse):
+    """All sides reflective, one material: the diffusion start is the
+    infinite medium, k = k_inf and a flat flux, on the transport mesh and on
+    the coarse CMFD mesh; so is the converged transport solution.
+
+    Broken on purpose (2026-12-11; tolerance 1e-7 k_inf, k_inf = 2.072): the
+    Marshak current kept on the reflective sides -> start k 0.171 on the
+    transport mesh; kept on the coarse mesh's own boundary families only ->
+    0.192 with 2 x 2 blocks (the transport-mesh case passes). The boundary
+    vector not kept after the within-group solve -> the transport solve does
+    not converge."""
+    m = _materials()[0]
+    st, ss, nsf = np.asarray(m.total), np.asarray(m.sigma_s), np.asarray(m.nu_sigma_f)
+    # two groups, fission neutrons born in group 1, no upscatter
+    r1, r2 = st[0] - ss[0, 0], st[1] - ss[1, 1]
+    k_inf = nsf[0] / r1 + nsf[1] * ss[0, 1] / (r1 * r2)
+    s = CartSN2D1DSolver(Grid((6, 4, 2), (9.0, 6.0, 4.0)), [m], np.zeros((6, 4, 2), int),
+                         axial_bc="reflective", radial_bc=R, n_polar=2, n_azi=8,
+                         cmfd_coarsening=coarse)
+    phi, k = s._diffusion_start()
+    assert abs(k - k_inf) < 1e-7 * k_inf
+    for x in phi:
+        assert np.ptp(x) < 1e-6 * np.abs(x).max()
+    r = s.solve(tol_k=1e-10, tol_source=1e-9)
+    assert r.converged and abs(r.k_eff - k_inf) < 1e-8 * k_inf
+
+
+def test_gpu_reflective_sweep_matches_the_wavefront_sweep():
+    """The fused quadrant kernel, launched stage by stage, against the
+    vectorized sweep on the host for all sixteen combinations of sides:
+    scalar flux, the four current families and the boundary vector, from
+    random sources and random entering fluxes.
+
+    Broken on purpose (2026-12-11; tolerance 1e-11; the correct kernel
+    agrees to 8e-16): the kernel's entering current dropped -> flux exact,
+    net current through the reflective sides 0.3; the mirror's edge fluxes
+    not copied -> flux 4e-1; the kernel ignoring the quadrant list of its
+    stage -> 8e-1; the boundary vector read from the quadrant that enters at
+    the cut -> that vector off by a factor 2e+2."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no CUDA device")
+    from itertools import product
+    rng = np.random.default_rng(2)
+    for nx, ny, nz in ((6, 5, 3), (17, 40, 2)):
+        st = rng.uniform(0.05, 2.0, (2, nz, nx, ny))
+        zero = 0 * st
+        args = ((nx, ny, nz), 1.1, 0.7, st, zero, zero, zero, [[None, None], [None, None]])
+        for x0, x1, y0, y1 in product((V, R), repeat=4):
+            bc = ((x0, x1), (y0, y1))
+            host = CartesianPlanes(*args, n_polar=2, n_azi=16, bc=bc)
+            dev = CartesianPlanes(*args, n_polar=2, n_azi=16, bc=bc, device="gpu",
+                                  fused_blocks="quadrant")
+            assert dev.fused and dev.n_boundary == host.n_boundary
+            for g in range(2):
+                q = rng.uniform(0.0, 3.0, nx * ny * nz)
+                b = rng.uniform(0.0, 2.0, host.n_boundary)
+                host._b[g], dev._b[g] = b.copy(), cp.asarray(b)
+                ph, Jh = host._sweep_currents(g, q)
+                pd, Jd = dev._sweep_currents(g, q)
+                def same(a, c):
+                    c = np.asarray(c)
+                    np.testing.assert_allclose(cp.asnumpy(cp.asarray(a)), c, rtol=1e-11,
+                                               atol=1e-12 * np.abs(c).max() if c.size else 0)
+                same(pd, ph)
+                for a, c in zip(Jd, Jh):
+                    same(a, c)
+                same(dev._b[g], host._b[g])
+                p2, b2 = dev._sweep_boundary(g, cp.asarray(q), cp.asarray(b))
+                p3, b3 = host._sweep_boundary(g, q, b)
+                same(p2, p3)
+                same(b2, b3)
+    with pytest.raises(ValueError, match="quadrant"):
+        CartesianPlanes(*args, n_polar=2, n_azi=16, bc=R, device="gpu", fused_blocks="direction")
+
+
+def test_reflective_dsa_operator_has_no_leakage_through_reflective_sides():
+    """The planar DSA operator of a group applied to a flat flux gives the
+    removal alone on every cell that touches no vacuum side, and more on the
+    cells of a vacuum side. The DSA only speeds the within-group solve up, so
+    no eigenvalue test sees its boundary law.
+
+    Broken on purpose (2026-12-11; tolerance 1e-12 of the removal): vacuum
+    sides passed to the operator whatever the solver's sides are -> the cells
+    of the reflective sides are off by up to 21 times the removal."""
+    mats = _materials()
+    nx, ny, nz, h = 6, 5, 2, 1.3
+    st = np.stack([np.full((nz, nx, ny), m) for m in mats[0].total])
+    ss = np.stack([np.full((nz, nx, ny), mats[0].sigma_s[g, g]) for g in range(2)])
+    for bc in ("reflective", (("reflective", "vacuum"), ("vacuum", "reflective"))):
+        planes = CartesianPlanes((nx, ny, nz), h, h, st, ss, 0 * st, 0 * st,
+                                 [[None, None], [None, None]], n_polar=2, n_azi=8, bc=bc)
+        (x0, x1), (y0, y1) = planes.bc
+        open_cell = np.zeros((nz, nx, ny), bool)
+        if x0 == "vacuum":
+            open_cell[:, 0, :] = True
+        if x1 == "vacuum":
+            open_cell[:, -1, :] = True
+        if y0 == "vacuum":
+            open_cell[:, :, 0] = True
+        if y1 == "vacuum":
+            open_cell[:, :, -1] = True
+        for g in range(2):
+            rem = (st[g] - ss[g]) * h * h
+            out = (planes._dsa_matrix(g) @ np.ones(planes.N)).reshape(nz, nx, ny)
+            scale = out[0, 2, 2] / rem[0, 2, 2]          # the operator's own normalisation
+            assert abs(scale - 1.0) < 1e-12 or abs(scale - 1.0 / (h * h)) < 1e-12
+            np.testing.assert_allclose(out[~open_cell], scale * rem[~open_cell], rtol=1e-12)
+            if open_cell.any():
+                assert (out[open_cell] > (1.0 + 1e-3) * scale * rem[open_cell]).all()
+
+
+def test_radial_bc_is_validated():
+    grid = Grid((4, 4, 2), (4.0, 4.0, 2.0))
+    for bad in ("periodic", ((R, V),), ((R, V), (R, "albedo"))):
+        with pytest.raises(ValueError, match="radial_bc"):
+            CartSN2D1DSolver(grid, _materials(), np.zeros((4, 4, 2), int), radial_bc=bad)

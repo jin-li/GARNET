@@ -1101,10 +1101,11 @@ r = core3d.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8, scheme="scb",
 `SN2D1D` holds the planar S_N fields of `SN` plus `axial` (`"diffusion"`,
 `"sp3"`, `"sp5"`, `"sdp1"`, `"sdp2"`), `axial_discretization` (`"fd"`,
 `"nodal"`) and `axial_diffusion`; CMFD and inner-iteration settings go in
-`solver_kwargs`. The radial boundary is vacuum (the stacked-plane layout
-needs it) and the axial faces take the model's z law; anything else raises,
-as do an adjoint and, on a Cartesian model, a non-diamond scheme or
-anisotropic scattering.
+`solver_kwargs`. The radial boundary of a `TriReactor` is vacuum (the
+stacked-plane layout needs it); the x and y faces of a Cartesian model are
+vacuum or reflective, face by face. The axial faces take the model's z law;
+anything else raises, as do an adjoint and, on a Cartesian model, a
+non-diamond scheme or anisotropic scattering.
 
 ## Analysis on results and models
 

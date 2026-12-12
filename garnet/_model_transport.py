@@ -268,12 +268,14 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
     kw.pop("scheme", None)
     faces = normalize_bc(model._full_bc())
     for axis, pair in zip("xy", faces[:2]):
-        if any(face != "vacuum" for face in pair):
-            raise ValueError(f"2D/1D has vacuum radial faces only; this model's {axis} "
-                             f"faces are {pair}")
+        if any(face not in ("vacuum", "reflective") for face in pair):
+            raise ValueError("Cartesian 2D/1D has vacuum or reflective radial faces only; "
+                             f"this model's {axis} faces are {pair}")
     mix = ({} if model._mix_material is None else
            dict(mix_material=model._mix_material, mix_weight=model._mix_weight))
-    options = solver_options(dict(kw, axial_bc=tuple(faces[2]), **mix), solver_kwargs)
+    options = solver_options(dict(kw, axial_bc=tuple(faces[2]),
+                                  radial_bc=(tuple(faces[0]), tuple(faces[1])), **mix),
+                             solver_kwargs)
     return CartSN2D1DSolver, options
 
 
