@@ -1117,6 +1117,17 @@ but slow.
   instead of 0.05 ×. They stop on a residual relative to the whole group, so
   in a cell at 1e-3 of the peak their relative error is 1000 times larger,
   and the CMFD takes the flux and currents of such cells at face value.
+- With the nodal axial solver the axial drift of a face is a nodal current
+  over nodal fluxes, so it needs the same care. A cell whose nodal average
+  is not positive, or below `exclude_below` of its group's largest, gets no
+  drift on its faces (they keep the two-point current) and stays out for the
+  rest of the solve. In a column with such cells the coarse mesh restricts
+  the transport flux and the currents the planes' axial operator gives it,
+  in place of the nodal pair: the two differ there also at the fixed point.
+  Without the exclusion only the cells with a non-positive nodal average are
+  left out, outer by outer; fitting a drift to them gave coefficients of
+  order 1e290 and singular within-group operators
+  (`test_nodal_drift_leaves_out_the_cells_without_a_usable_flux`).
 
 Fuel block in the reflective corner of a thick reflector, vacuum beyond (two
 groups, 2 × 2 blocks unless noted; `tol_k=1e-9`, `tol_source=1e-7`; the same

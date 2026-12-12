@@ -34,7 +34,7 @@ from numpy.polynomial import polynomial as P
 from scipy.optimize import brentq
 
 from garnet.axial_diffusion import AxialDiffusionOperator
-from garnet.axial_nodal import (AxialNodalSolver, drift_bands, node_response,
+from garnet.axial_nodal import (AxialNodalSolver, drift_bands, drift_faces, node_response,
                                 transverse_leakage_weights)
 from garnet.axial_sp3 import AxialSP3Operator
 
@@ -336,6 +336,66 @@ def test_nem_two_group_rodded_column_converges_at_fourth_order(kind):
     assert abs(err[5.0]) < 15.0
     assert abs(err[10.0]) / abs(err[5.0]) > 8.0
     assert abs(_fd_k(_column(regions, 5.0), kind) - k_ref) * 1e5 > 300.0
+
+
+# ---- drift bands where the flux is not usable ------------------------------------
+
+@pytest.mark.parametrize("positive", [False, True])
+@pytest.mark.parametrize("low", [0.0, 0.6])
+def test_drift_bands_give_no_drift_on_the_faces_of_cells_without_a_usable_flux(positive, low):
+    """The bands applied to the flux give the divergence of the current
+    correction J_target - J_fd of the faces whose cells all have a flux above
+    ``low``, and nothing from the other faces; they stay of the size of a
+    current over a usable flux. Columns with a small negative cell (the sum
+    with its neighbour positive), a zero end cell, two negative cells in a
+    row and a negative end cell; with ``positive`` also faces in the
+    one-sided form.
+
+    Broken on purpose (2026-12-12; tolerance 1e-12, the correct bands close
+    to 1e-16): no guard at all -> the balance is off by 2e+299 (low = 0) and
+    4e+298 (low = 0.6); the ends unguarded -> 2e+298; the interior faces
+    unguarded -> 2e+299 and 4e+298; the level ignored (cells at or below
+    zero only) -> 8e-2 for low = 0.6; the cells in ``out`` not left out ->
+    their faces stay in."""
+    rng = np.random.default_rng(5)
+    ncol, nz = 5, 6
+    w = rng.uniform(1.0, 3.0, nz)
+    phi = rng.uniform(0.7, 2.0, (ncol, nz))
+    phi[0, 1] = 0.3                                   # usable only for low = 0
+    phi[1, 2] = -1e-3
+    phi[2, 0] = 0.0
+    phi[3, 3:5] = -0.4, -0.1
+    phi[4, -1] = -0.2
+    cond = rng.uniform(0.02, 0.2, (ncol, nz - 1))
+    Jfd = rng.normal(0.0, 0.1, (ncol, nz + 1))
+    Jfd[:, 1:-1] = cond * (phi[:, :-1] - phi[:, 1:])
+    Jt = Jfd + rng.normal(0.0, 0.3, Jfd.shape)
+    live = drift_faces(phi, low)
+    usable = phi > low
+    assert live.shape == (ncol, nz + 1)
+    assert np.array_equal(live[:, 1:-1], usable[:, :-1] & usable[:, 1:])
+    assert np.array_equal(live[:, 0], usable[:, 0]) and np.array_equal(live[:, -1], usable[:, -1])
+    assert (~live).sum() == (9 if low == 0.0 else 11)
+    out = rng.random(phi.shape) < 0.2                 # cells left out whatever their flux
+    left = drift_faces(phi, low, out)
+    usable_left = usable & ~out
+    assert np.array_equal(left[:, 1:-1], usable_left[:, :-1] & usable_left[:, 1:])
+    assert np.array_equal(left[:, 0], usable_left[:, 0])
+    assert np.array_equal(left[:, -1], usable_left[:, -1]) and (live & ~left).sum() >= 5
+    d, lo, up = drift_bands(Jt, Jfd, phi, w, cond if positive else None, low=low)
+    if positive:                                      # the one-sided form is in use
+        dh = (Jt - Jfd)[:, 1:-1] / (phi[:, :-1] + phi[:, 1:])
+        assert (live[:, 1:-1] & (np.abs(dh) > cond)).sum() >= 5
+        # with the two-point bands -D~ / w: no positive off-diagonal
+        assert ((lo - cond / w[1:])[live[:, 1:-1]] <= 1e-15).all()
+        assert ((up - cond / w[:-1])[live[:, 1:-1]] <= 1e-15).all()
+    applied = d * phi
+    applied[:, 1:] += lo * phi[:, :-1]
+    applied[:, :-1] += up * phi[:, 1:]
+    dJ = np.where(live, Jt - Jfd, 0.0)
+    np.testing.assert_allclose(applied, (dJ[:, 1:] - dJ[:, :-1]) / w, rtol=0, atol=1e-12)
+    largest = max(np.abs(d).max(), np.abs(lo).max(), np.abs(up).max())
+    assert largest < 4.0 * np.abs(Jt - Jfd).max() / phi[usable].min() / w.min()
 
 
 # ---- the small dense solves of the node responses --------------------------------

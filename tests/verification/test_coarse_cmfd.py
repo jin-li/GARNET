@@ -432,7 +432,7 @@ def test_standalone_coarse_cmfd_rejects_unsupported_settings():
 
 
 # ---- cells taken out of the coarse operator (negative_flux="exclude") --------------
-def _exclusion_solver(device="cpu", below=0.01, limit=1.0, **kw):
+def _exclusion_solver(device="cpu", below=0.01, limit=1.0, disc="fd", **kw):
     """6 x 6 x 3 Cartesian lattice, 2 x 2 blocks (9 coarse columns, 27 coarse
     cells), FD diffusion axially, the coarse CMFD told to exclude cells."""
     mats = cart_materials()
@@ -444,7 +444,7 @@ def _exclusion_solver(device="cpu", below=0.01, limit=1.0, **kw):
         return CartSN2D1DSolver(Grid((6, 6, 3), (30.0, 30.0, 15.0)), mats,
                                 np.repeat(mm[:, :, None], 3, axis=2), axial_bc="vacuum",
                                 n_polar=2, n_azi=8, device=device, axial_solver="diffusion",
-                                axial_discretization="fd", cmfd_coarsening=2,
+                                axial_discretization=disc, cmfd_coarsening=2,
                                 cmfd_options=dict(negative_flux="exclude", exclude_below=below,
                                                   exclude_limit=limit),
                                 **backend, **kw)
@@ -712,6 +712,112 @@ def test_excluding_cells_tightens_the_within_group_solves(capsys):
         assert tols == pytest.approx(want, rel=0.01)
         if options:
             assert max(t / a for t, a in zip(tols[2:], former[2:])) < 0.1
+
+
+def test_nodal_drift_leaves_out_the_cells_without_a_usable_flux():
+    """Nodal axial solve with the coarse CMFD told to exclude cells, for
+    transport fluxes with a column that is negative in every group and plane
+    and a column at 1e-4 of the rest: the nodal averages of those columns
+    are not positive, or below the exclusion level of their group.
+
+    The drift bands applied to the nodal averages give the divergence of the
+    nodal-minus-two-point currents of the faces between usable cells only.
+    The (current, flux) pairs kept for the coarse CMFD are the nodal ones in
+    the columns without such cells; in the others the transport flux and the
+    currents the planes' axial operator gives it (two-point, plus the drift
+    on the faces that have one). The cells stay out when their flux comes
+    back (second call, all fluxes of order one), until a new solve.
+
+    Broken on purpose (2026-12-12; tolerance 1e-12, the correct code closes
+    to 1e-16): the code before the guard (every face fitted) -> the balance
+    is off by 9e+291, a current over a flux floored at 1e-300 (in a large
+    core this made the within-group operators singular at the second
+    outer); the level left at zero in _nodal_drifts -> the balance off by
+    1.3e-3; the drift fitted on the faces left out -> off by 1.3e-3; the
+    nodal pairs kept in the columns with cells left out -> kept fluxes off
+    by 2.0; the kept currents without the drift part -> their divergence
+    off by 2e-6; cells coming back when their flux does -> the balance off
+    by 3e-2 at the second call; no reset at the start of a solve -> the
+    first nodal solve of solve() starts with the cells of the last call
+    left out."""
+    from garnet.axial_nodal import drift_faces
+    below = 0.01
+    s = _exclusion_solver(disc="nodal", below=below)
+    G = s.G
+    rng = np.random.default_rng(4)
+    phi = [rng.uniform(0.5, 2.0, (3, 6, 6)) for _ in range(G)]
+    back = [x.copy() for x in phi]
+    for g in range(G):
+        phi[g][:, 5, 5] *= -0.3
+        phi[g][:, 0, 5] *= 1e-4
+    faces = [(rng.uniform(-0.01, 0.01, (3, 7, 6)), rng.uniform(-0.01, 0.01, (3, 6, 7)))
+             for _ in range(G)]
+    w = s.axial.widths
+
+    def fit(fluxes):
+        """Drift bands, kept currents and fluxes, nodal currents and averages,
+        transport fluxes by column."""
+        drift = s._nodal_drifts([x.ravel() for x in fluxes],
+                                [c[1] for c in _cmfd_inputs(faces)], 1.0)
+        return (drift,) + tuple(s._last_nodal) + (
+            np.asarray(s.axial_nodal.last_currents), np.array(s.axial_nodal.average),
+            np.stack([x.ravel()[s._cols] for x in fluxes]))
+
+    def applied(bands, flux):
+        d, lo, up = bands
+        out = d * flux
+        out[:, 1:] += lo * flux[:, :-1]
+        out[:, :-1] += up * flux[:, 1:]
+        return out
+
+    def check(g, out, drift, kept_J, kept_flux, nodal_J, nodal_flux, transport):
+        live = drift_faces(nodal_flux[g], out=out)
+        mixed = ~live.all(axis=1)
+        dJ = np.where(live, nodal_J[g] - s.axial.currents(nodal_flux)[g], 0.0)
+        np.testing.assert_allclose(applied(drift[g], nodal_flux[g]),
+                                   (dJ[:, 1:] - dJ[:, :-1]) / w, rtol=0, atol=1e-12)
+        np.testing.assert_array_equal(kept_flux[g][~mixed], nodal_flux[g][~mixed])
+        np.testing.assert_array_equal(kept_J[g][~mixed], nodal_J[g][~mixed])
+        np.testing.assert_array_equal(kept_flux[g][mixed], transport[g][mixed])
+        added = (kept_J[g] - s.axial.currents(transport)[g])[mixed]
+        assert np.abs(added[~live[mixed]]).max() == 0.0     # two-point on the faces left out
+        np.testing.assert_allclose((added[:, 1:] - added[:, :-1]) / w,
+                                   applied(drift[g], transport[g])[mixed], rtol=0, atol=1e-12)
+        return live, mixed, added
+
+    first = fit(phi)
+    out, with_drift = [], 0.0
+    for g in range(G):
+        avg = first[4][g]
+        low = below * avg.max()
+        out.append(avg <= low)
+        assert (avg <= 0.0).sum() >= 2 and ((avg > 0.0) & (avg <= low)).sum() >= 2
+        live, mixed, added = check(g, out[g], *first)
+        assert (~live).sum() >= 6 and live.sum() >= 30 and 2 <= mixed.sum() < 36
+        nodal_minus = first[3][g] - s.axial.currents(first[4])[g]
+        assert np.abs(nodal_minus[~live]).max() > 1e-4          # there was a drift to drop
+        assert np.abs((first[4][g] - first[5][g])[mixed]).max() > 1e-2
+        with_drift = max(with_drift, float(np.abs(added).max()))
+    assert with_drift > 1e-6          # a column with cells left out and a face with a drift
+    second = fit(back)
+    returned = 0
+    for g in range(G):
+        avg = second[4][g]
+        returned += int((avg[out[g]] > below * avg.max()).sum())
+        check(g, out[g], *second)
+    assert returned >= 3                                # cells whose flux came back
+
+    seen, plain = [], s._nodal_drifts
+
+    def recorded(*a, **k):
+        seen.append([None if m is None else m.copy() for m in s._nodal_out])
+        return plain(*a, **k)
+    s._nodal_drifts = recorded
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s.solve(max_outer=2)
+    assert len(seen) >= 2 and all(m is None for m in seen[0])
+    assert all(m is not None for m in seen[1])
 
 
 def test_negative_flux_option_is_validated():
