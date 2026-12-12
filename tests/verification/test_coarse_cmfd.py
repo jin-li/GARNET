@@ -429,3 +429,296 @@ def test_standalone_coarse_cmfd_rejects_unsupported_settings():
     with pytest.raises(ValueError):                      # z blocks need prisms
         TriSNTransportSolver(g2, m, cmfd_eigen="wielandt", cmfd_coarsening_z=2)
     TriSNTransportSolver(g3, m, cmfd_eigen="wielandt", cmfd_coarsening=2, cmfd_coarsening_z=2)
+
+
+# ---- cells taken out of the coarse operator (negative_flux="exclude") --------------
+def _exclusion_solver(device="cpu", below=0.01, limit=1.0, **kw):
+    """6 x 6 x 3 Cartesian lattice, 2 x 2 blocks (9 coarse columns, 27 coarse
+    cells), FD diffusion axially, the coarse CMFD told to exclude cells."""
+    mats = cart_materials()
+    mm = np.ones((6, 6), int)
+    mm[1:4, 1:4] = 0
+    backend = {} if device == "cpu" else dict(cmfd_solver="mg", cmfd_coarse_backend="device")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return CartSN2D1DSolver(Grid((6, 6, 3), (30.0, 30.0, 15.0)), mats,
+                                np.repeat(mm[:, :, None], 3, axis=2), axial_bc="vacuum",
+                                n_polar=2, n_azi=8, device=device, axial_solver="diffusion",
+                                axial_discretization="fd", cmfd_coarsening=2,
+                                cmfd_options=dict(negative_flux="exclude", exclude_below=below,
+                                                  exclude_limit=limit),
+                                **backend, **kw)
+
+
+def _block(i, j, k):
+    """Coarse cell of block (i, j) in plane k of the 3 x 3 block lattice."""
+    return k * 9 + i * 3 + j
+
+
+def _exclusion_state(G, seed=11):
+    """Random fine fluxes (G arrays (nz, nx, ny)) and face currents (per group
+    Jx (nz, nx+1, ny), Jy (nz, nx, ny+1), positive in +x, +y; mostly outwards,
+    as out of a core in the corner at the origin). Group 0: the corner column
+    of blocks (2, 2) negative in every plane. Group 1: block (0, 1) of the
+    middle plane negative, block (2, 0) of the top plane positive at 1e-3 of
+    the rest."""
+    rng = np.random.default_rng(seed)
+    phi = [rng.uniform(0.5, 2.0, (3, 6, 6)) for _ in range(G)]
+    phi[0][:, 4:, 4:] *= -0.2
+    phi[1][1, 0:2, 2:4] *= -0.5
+    phi[1][2, 4:6, 0:2] *= 1e-3
+    faces = [(rng.uniform(-0.1, 1.0, (3, 7, 6)), rng.uniform(-0.1, 1.0, (3, 6, 7)))
+             for _ in range(G)]
+    out = [np.zeros(27, bool) for _ in range(G)]
+    out[0][[_block(2, 2, k) for k in range(3)]] = True
+    out[1][[_block(0, 1, 1), _block(2, 0, 2)]] = True
+    return phi, faces, out
+
+
+def _cmfd_inputs(faces):
+    return [(None, [Jx[:, 1:], -Jx[:, :-1], Jy[:, :, 1:], -Jy[:, :, :-1]], None)
+            for Jx, Jy in faces]
+
+
+def _assembled(s, phi, faces):
+    """The coarse operators ``update`` assembles for the fine fluxes ``phi``
+    and face currents ``faces``, without the eigensolve: (matrices, coarse
+    fluxes, excluded cells per group)."""
+    c, seen = s._coarse, {}
+
+    def capture(mats, phi_, phic, safe, phi_h, k, tol, shift):
+        seen.update(mats=mats, phic=phic)
+        return phi_h, k, False
+    c._solve_and_prolong = capture
+    c.update([x.ravel() for x in phi], _cmfd_inputs(faces), 1.0, 1e-6, 0.03)
+    dead = c._excluded
+    if dead is None:
+        dead = [np.zeros(c.Nc, bool) for _ in phi]
+    return ([sp.csr_matrix(m.get() if hasattr(m, "get") else m) for m in seen["mats"]],
+            seen["phic"], dead)
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_excluded_cells_leave_the_rows_of_the_other_cells_in_balance(device):
+    """negative_flux="exclude": the cells whose coarse flux is not positive
+    or below exclude_below (here 0.01) of the group's largest are excluded,
+    those and no others (set derived by hand, :func:`_exclusion_state`: one
+    column in group 0; in group 1 a cell with excluded neighbours above and
+    below and a positive cell under the level next to the top boundary).
+    With the excluded cells at zero, every other row of the coarse operator,
+    minus its in-scatter, equals the block average of removal + radial
+    leakage + axial leakage - in-scatter of the fine state, computed here
+    from the fine fluxes and face currents alone (no coarse faces, no
+    drift). That is the property that keeps the transport fixed point: the
+    transport solution still solves the CMFD it produces. The excluded rows
+    hold a positive diagonal only, take no fission or scattering source, and
+    no other row has an entry in their columns.
+
+    Agreement 1e-15 of the largest term (CPU and ROCm). Broken on purpose
+    (2026-12-12), largest miss of a row on the same scale: the face to an
+    excluded cell left in its two-point form, 0.30; the axial one-sided
+    current with the wrong sign, 0.13; the scattering out of an excluded
+    group not moved to the receiving row, 0.045; the axial drift kept on the
+    faces of excluded cells, 3.6e-3. Caught by the other assertions: no cell
+    excluded in the matrix, or the columns of excluded cells kept (6 entries
+    of other rows in those columns); the boundary face of an excluded cell
+    kept (diagonal -2.8e28); its axial faces not treated (7 entries in 3
+    excluded rows); its flux-weighted removal kept (negative diagonals); its
+    fission, production or scattering source kept; exclude_below ignored
+    (the cell under the level stays in).
+
+    The scattering moved to the receiving row's own flux is exact at the
+    fixed point but not a good model away from it when it carries most of
+    that row's removal; see the note on exclude_below in StackedCMFD."""
+    if device == "gpu":
+        cp = pytest.importorskip("cupy")
+        try:
+            cp.cuda.runtime.getDeviceCount()
+        except Exception:
+            pytest.skip("no CUDA device")
+    s = _exclusion_solver(device)
+    p, c, G = s.planar, s._coarse, s.G
+    phi, faces, out = _exclusion_state(G)
+    mats, phic, dead = _assembled(s, phi, faces)
+    assert [(pc <= 0.0).sum() for pc in phic] == [3, 1]
+    for g in range(G):
+        assert np.array_equal(dead[g], out[g]), (g, np.flatnonzero(dead[g]))
+    assert (dead[0] & ~dead[1]).sum() == 3          # rows that take scattering from an excluded group
+    x = [np.where(d, 0.0, pc) for d, pc in zip(dead, phic)]
+    flat = [f.ravel() for f in phi]
+    avg = np.stack([f[s._cols] for f in flat])                      # (G, ncol, nz)
+    Jz = s.axial.currents(avg)
+    miss = []
+    for g in range(G):
+        Jx, Jy = faces[g]
+        radial = ((Jx[:, 1:] - Jx[:, :-1]) / p.hx + (Jy[:, :, 1:] - Jy[:, :, :-1]) / p.hy).ravel()
+        axial = np.zeros(p.N)
+        axial[s._cols] = np.diff(Jz[g], axis=-1) / s.axial.widths
+        removal = np.asarray(asnumpy(p.st[g] - p.ss_self[g])).reshape(-1) * flat[g]
+        fine = removal + radial + axial
+        row = mats[g] @ x[g]
+        for h in range(G):
+            if h != g and p.scatter[h][g] is not None:
+                fine = fine - np.asarray(asnumpy(p.scatter[h][g])).reshape(-1) * flat[h]
+                row = row - np.asarray(asnumpy(c.cmfd.scat[h][g])) * x[h]
+                assert not np.any(np.asarray(asnumpy(c.cmfd.scat[h][g]))[dead[g]])
+        want = c.restrict(fine)
+        live = ~dead[g]
+        scale = float(np.abs(c.restrict(np.abs(removal) + np.abs(radial))).max())
+        miss.append(float(np.abs(row - want)[live].max()) / scale)
+        A = mats[g].toarray()
+        assert np.count_nonzero(A[np.ix_(live, dead[g])]) == 0
+        assert np.count_nonzero(A[np.ix_(dead[g], live)]) == 0
+        assert np.all(np.diag(A)[dead[g]] > 0.0)
+        assert np.count_nonzero(A[dead[g]]) == dead[g].sum()
+        assert not np.any(np.asarray(asnumpy(c.cmfd.chi[g]))[dead[g]])
+        assert not np.any(np.asarray(asnumpy(c.cmfd.nsf[g]))[dead[g]])
+    assert max(miss) < 1e-12, miss
+
+
+def test_a_nonpositive_cmfd_flux_is_not_prolonged():
+    """negative_flux="exclude": a cell where the coarse eigensolve returns a
+    flux that is not positive keeps its transport fluxes (prolongation factor
+    1, as an excluded cell; the factor would turn the sign of every fine flux
+    of the block) and is excluded for the rest of the solve; ``start`` ends
+    that. Hand-made eigensolve: 1.1 x the coarse flux everywhere, -1.1 x in
+    the centre block of the middle plane, group 1.
+    Broken on purpose (2026-12-12): without the guard the fine fluxes of the
+    block come back with the opposite sign (and those of the excluded cells
+    scaled, if the factor 1 of excluded cells is dropped); with the cell not
+    stored, or the stored cells not applied, the next operator has it."""
+    s = _exclusion_solver()
+    c, G = s._coarse, s.G
+    phi, faces, out = _exclusion_state(G)
+    cell = _block(1, 1, 1)
+
+    def eigensolve(mats, phic, k, tol, shift):
+        new = [1.1 * np.asarray(x, float) for x in phic]
+        new[1][cell] *= -1.0
+        return [c.cmfd.xp.asarray(x) for x in new], k, True, None
+    c.cmfd.eigensolve = eigensolve
+    new, _, ok = c.update([x.ravel() for x in phi], _cmfd_inputs(faces), 1.0, 1e-6, 0.03)
+    assert ok
+    fmap = c.fmap.reshape(-1)
+    for g in range(G):
+        kept = out[g].copy()
+        if g == 1:
+            kept[cell] = True
+        want = np.where(kept[fmap], 1.0, 1.1) * phi[g].ravel()
+        assert np.allclose(np.asarray(new[g]).ravel(), want, rtol=1e-13, atol=0.0)
+    # the next operator leaves the cell out, although its coarse flux is as before
+    _, _, dead = _assembled(s, phi, faces)
+    assert dead[1][cell] and dead[1].sum() == out[1].sum() + 1
+    assert np.array_equal(dead[0], out[0])
+    c._kept_out = None                      # what start() does for a new solve
+    _, _, dead = _assembled(s, phi, faces)
+    assert np.array_equal(dead[1], out[1])
+
+
+def _corner_solver(n=24, fuel=12, h=4.0, **options):
+    """A fuel block in the reflective corner of a thick reflector with vacuum
+    beyond: diamond differencing leaves negative fluxes towards the vacuum
+    corner, and the coarse flux of the outermost columns is not positive.
+    ``options``: cmfd_options."""
+    mm = np.ones((n, n), int)
+    mm[:fuel, :fuel] = 0
+    kw = dict(cmfd_options=options) if options else {}
+    R, V = "reflective", "vacuum"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return CartSN2D1DSolver(Grid((n, n, 4), (n * h, n * h, 20.0)), cart_materials(),
+                                np.repeat(mm[:, :, None], 4, axis=2), axial_bc="vacuum",
+                                radial_bc=((R, V), (R, V)), n_polar=2, n_azi=8,
+                                cmfd_coarsening=2, **kw)
+
+
+def _corner_core(**options):
+    s = _corner_solver(**options)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return s, s.solve(tol_k=1e-9, tol_source=1e-7, max_outer=400)
+
+
+def test_excluding_cells_keeps_the_acceleration_and_the_fixed_point():
+    """A core whose reflector ends in a vacuum corner: with the default every
+    CMFD step is rejected for the few coarse cells without a positive flux
+    (81 outers); with negative_flux="exclude" no step is rejected and the
+    solve takes 17 outers to the same eigenvalue (4e-9) and flux (1e-7 of
+    the peak, the tolerance of the solves), with 516 of the 1152 (cell,
+    group) pairs excluded, which hold 0.05 % of a group's flux. With
+    exclude_below = 0 (72 pairs) it does the same. An exclude_limit below
+    the excluded share rejects every step again.
+    Broken on purpose (2026-12-12), each with exclusion on: the prolongation
+    scaling the excluded cells too -> no convergence in 400 outers; cells
+    free to return to the operator in a later outer -> none with
+    exclude_below = 0 (k 2e-7 off after 400); exclude_below ignored -> excluded
+    share 2.4e-7; the limit ignored -> no step rejected."""
+    s0, ref = _corner_core()
+    assert ref.converged and s0.cmfd_undefined_drift == ref.outer_iterations
+    coarse = np.asarray(ref.flux).reshape(2, 12, 2, 12, 2, 4).mean(axis=(2, 4))
+    assert 0 < (coarse <= 0.0).sum() < 0.05 * coarse.size
+    s, r = _corner_core(negative_flux="exclude")
+    assert r.converged and s.cmfd_undefined_drift == 0
+    assert s.cmfd_excluded_cells > (coarse <= 0.0).sum()
+    assert 1e-4 < s.cmfd_excluded_share < 1e-3
+    assert r.outer_iterations < 0.4 * ref.outer_iterations
+    assert r.k_eff == pytest.approx(ref.k_eff, abs=2e-8)
+    a, b = np.asarray(r.flux), np.asarray(ref.flux)
+    assert np.abs(a / a.sum() - b / b.sum()).max() < 2e-6 * (b / b.sum()).max()
+    s2, r2 = _corner_core(negative_flux="exclude", exclude_below=0.0)
+    assert r2.converged and r2.outer_iterations < 0.4 * ref.outer_iterations
+    assert 0 < s2.cmfd_excluded_cells < 0.5 * s.cmfd_excluded_cells
+    assert r2.k_eff == pytest.approx(ref.k_eff, abs=2e-8)
+    s1, r1 = _corner_core(negative_flux="exclude", exclude_limit=1e-4)
+    assert s1.cmfd_undefined_drift == r1.outer_iterations > 0.9 * ref.outer_iterations
+    assert r1.k_eff == pytest.approx(ref.k_eff, abs=2e-8)
+
+
+def test_excluding_cells_tightens_the_within_group_solves(capsys):
+    """negative_flux="exclude" keeps the cells down to exclude_below of a
+    group's largest flux in the CMFD, so the within-group solves, which stop
+    on a residual relative to the whole group, are held to exclude_below x
+    the outer residual instead of 0.05 x (floor 1e-10, cap 1e-3 as before).
+    The tolerance handed to each outer's solves is compared with the rule
+    applied to the residuals the solver prints (max(rel, dk) of the outer
+    before); without the option the tolerances are the former ones.
+    On the 7-group quarter core that motivated it (2026-12-12) the outer
+    iteration stopped converging at 1e-5 and then doubled its residual every
+    outer with the former tolerance; with this one it converges by a factor
+    8 per outer. No small case reproduces that, so this checks the rule.
+    Broken on purpose (2026-12-12): without the rule 7 of the 8 tolerances
+    are 14 to 25 times the expected ones; with 0.01 for exclude_below, 5
+    times."""
+    import re
+    level = 2e-3
+    for options in ({}, dict(negative_flux="exclude", exclude_below=level)):
+        s = _corner_solver(**options)
+        inner, tols = s._solve_group_krylov, []
+
+        def recorded(g, q, S, phi0, mom0, tol):
+            if g == 0:
+                tols.append(tol)
+            return inner(g, q, S, phi0, mom0, tol)
+        s._solve_group_krylov = recorded
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            s.solve(tol_k=1e-9, tol_source=1e-7, max_outer=8, verbose=True)
+        seen = [max(float(m[1]), float(m[2])) for m in re.finditer(
+            r"outer +\d+ +k = \S+ +dk = (\S+) +rel = (\S+)", capsys.readouterr().out)]
+        assert len(tols) == len(seen) == 8
+        former = [min(1e-3, max(0.05 * x, 1e-10)) for x in [1.0] + seen[:-1]]
+        want = former if not options else [
+            min(a, max(level * x, 1e-10)) for a, x in zip(former, [1.0] + seen[:-1])]
+        assert tols == pytest.approx(want, rel=0.01)
+        if options:
+            assert max(t / a for t, a in zip(tols[2:], former[2:])) < 0.1
+
+
+def test_negative_flux_option_is_validated():
+    with pytest.raises(ValueError, match="negative_flux"):
+        _cart_solver(2, "diffusion", "fd", cmfd_options=dict(negative_flux="clip"))
+    with pytest.raises(ValueError, match="exclude_below"):
+        _cart_solver(2, "diffusion", "fd", cmfd_options=dict(exclude_below=1.0))
+    with pytest.raises(ValueError, match="cmfd_coarsening"):
+        _cart_solver(1, "diffusion", "fd", cmfd_options=dict(negative_flux="exclude"))
+    assert _cart_solver(2, "diffusion", "fd")._coarse.cmfd.negative_flux == "reject"

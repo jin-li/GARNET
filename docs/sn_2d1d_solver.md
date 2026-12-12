@@ -1082,6 +1082,84 @@ rest of the run at the first stalled shifted solve
 SP3 112 s; HP-MR back to its tuned times (one stall at refine 8, so its
 memory is that of the larger space). The Cartesian Takeda runs never stall.
 
+### Cells without a usable flux (`negative_flux="exclude"`)
+
+The drift coefficient of a face, (J + β(φ_n − φ_s)) / (φ_s + φ_n), needs a
+positive flux sum. Diamond differencing leaves small negative fluxes far from
+the sources (a reflector that ends in a vacuum corner), a few coarse cells end
+up with a non-positive average, and the default (`negative_flux="reject"`)
+gives up the CMFD step: the outer iteration then runs unaccelerated, correct
+but slow.
+
+`cmfd_options=dict(negative_flux="exclude")` (coarse-mesh CMFD only,
+`cmfd_coarsening > 1`) takes those cells out of the operator instead:
+
+- A (cell, group) pair is excluded when its coarse flux is not positive or
+  below `exclude_below` (default 1e-3) of the group's largest. Once excluded
+  it stays so for the rest of the solve; a flux hovering at the level
+  otherwise enters and leaves from outer to outer and the iteration cycles.
+- An excluded row keeps its removal diagonal and gets no source, so its CMFD
+  flux is zero, and its fine fluxes are left as the transport sweep gave them
+  (prolongation factor 1). So is a cell where the CMFD flux itself comes
+  back non-positive.
+- A face between a cell that stays and an excluded one carries the transport
+  current through the staying cell's own flux, J / φ, as a boundary face
+  does, radially and axially. What an excluded group scatters into a group
+  that stays in the same cell is carried the same way, as a reduction of the
+  receiving row's removal.
+- Every row that stays therefore still balances for the transport flux: the
+  fixed point of the transport–CMFD iteration is unchanged
+  (`test_excluded_cells_leave_the_rows_of_the_other_cells_in_balance`,
+  1e-15).
+- A step is rejected, as before, when the excluded cells hold more than
+  `exclude_limit` (default 0.5 %) of a group's flux.
+- The within-group solves are held to `exclude_below` × the outer residual
+  instead of 0.05 ×. They stop on a residual relative to the whole group, so
+  in a cell at 1e-3 of the peak their relative error is 1000 times larger,
+  and the CMFD takes the flux and currents of such cells at face value.
+
+Fuel block in the reflective corner of a thick reflector, vacuum beyond (two
+groups, 2 × 2 blocks unless noted; `tol_k=1e-9`, `tol_source=1e-7`; the same
+k within 4e-9 and the same normalized flux within 1e-7 of its peak in every
+row):
+
+| cells × planes, fuel, pitch | outers, reject | of them rejected | outers, exclude | excluded flux |
+|---|---|---|---|---|
+| 12² × 4, 4², 5 cm | 29 | 29 | 18 | 0.15 % |
+| 16² × 4, 4², 5 cm | 29 | 29 | 18 | 0.16 % |
+| 16² × 4, 8², 5 cm | 65 | 65 | 22 | 0.06 % |
+| 20² × 6, 12², 5 cm | 27 | 1 | 21 | 0.05 % |
+| 24² × 4, 12², 4 cm | 81 | 81 | 18 | 0.05 % |
+| 24² × 4, 12², 4 cm, 3 × 3 blocks | 84 | 84 | 26 | 0.05 % |
+| 32² × 4, 16², 2.5 cm | 40 | 0 | 12 | 0.07 % |
+
+The last row has no non-positive coarse cell, and the CMFD is still better
+without its low-flux cells.
+
+The level matters in both directions (7-group quarter core with a thick
+reflector, 424,128 cells, 2 × 2 blocks, one GPU, 2026-12-12; unaccelerated:
+194 outers):
+
+| `exclude_below` | excluded flux | result |
+|---|---|---|
+| 0 (non-positive cells only) | 10 cells | every coarse eigensolve stalls, steps rejected |
+| 1e-4 | 0.008 % | 6 outers |
+| 1e-3 | 0.12 % | 6 outers, residual down by 8 per outer |
+| 1e-2 | 1.0 % | settles away from the solution, residual 4e-4, not converged |
+
+Too low, and the cells whose flux is noise against the group's residual make
+the coarse operator unsolvable. Too high, and the excluded region carries
+real physics (half of the thermal-group cells of that core): the scattering
+it feeds into the groups that stay is modelled as proportional to the
+receiving flux, which is exact at the fixed point but a poor model away from
+it. `exclude_limit` rejects such a step (the 1e-2 row needs a limit above
+1 % to run at all). With the former within-group tolerance the 1e-3 row
+stopped converging at 1e-5 and then doubled its residual every outer.
+
+Excluded cells are not accelerated: they converge at the rate of the
+unaccelerated iteration, driven by the accelerated cells around them (the
+quarter core slows from 8 to 1.8 per outer below a residual of 1e-6).
+
 ### Against full 3D on the same prisms (refine 8, nz = 20)
 
 With the [fused sweep](fused_sweep.md) and the step currents folded on the
@@ -1189,6 +1267,9 @@ cases.
 - The transport–CMFD residual floor seen at n = 20, dz = 5 on Takeda (FD,
   ~4e-6) was the CMFD's shifted solves stalling at their iteration cap
   ([Thick planes](#thick-planes-stalled-shifted-solves)); fixed.
+- `negative_flux="exclude"` removes cells from the CMFD, not negative
+  fluxes from the solution: the diamond-difference fluxes stay as they are
+  ([Cells without a usable flux](#cells-without-a-usable-flux-negative_fluxexclude)).
 - Steady state only, forward only. The transient (`t_*`) and adjoint paths of
   the planar solver are not wired through.
 - With anisotropic scattering the within-group Krylov vector holds all flux

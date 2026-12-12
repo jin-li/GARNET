@@ -67,9 +67,30 @@ class StackedCMFD:
 
     def __init__(self, planar, axial, nsf, chi, scat, *, precond="lu",
                  inner_rtol=0.1, inner_maxiter=50, restart=20, maxiter=200,
-                 group_solve="vcycle", sweeps=1, families=None, restart_max=60):
+                 group_solve="vcycle", sweeps=1, families=None, restart_max=60,
+                 negative_flux="reject", exclude_below=1e-3, exclude_limit=5e-3):
         p = planar
         self.p = p
+        if negative_flux not in ("reject", "exclude"):
+            raise ValueError("negative_flux must be 'reject' or 'exclude'")
+        # what a cell without a positive flux does to the CMFD step (see
+        # drift_defined). With "exclude": exclude_below, the cells whose flux
+        # is below this fraction of the group's largest leave the operator
+        # too; exclude_limit, the largest share of a group's flux in excluded
+        # cells that still gives a step. A 7-group quarter core with a thick
+        # reflector, 106,032 coarse cells (2026-12-12): exclude_below 0
+        # (non-positive cells only), every eigensolve stalled; 1e-4 and 1e-3
+        # (0.008 % and 0.12 % of a group's flux excluded), converged in 6
+        # outers; 1e-2 (1.0 %, half of the cells of the thermal groups), the
+        # outer iteration settled away from the solution with a residual of
+        # 4e-4 and did not converge: what an excluded group scatters into a
+        # group that stays is carried by the receiving flux (_coarse_cmfd),
+        # which is exact at the fixed point only. Hence the low default
+        # limit; a rejected step costs time, not accuracy.
+        self.negative_flux, self.exclude_limit = negative_flux, float(exclude_limit)
+        self.exclude_below = float(exclude_below)
+        if not 0.0 <= self.exclude_below < 1.0:
+            raise ValueError("exclude_below must be in [0, 1)")
         self.xp = xp = p.xp
         self.G, self.N = p.G, p.N
         self.precond = precond
@@ -170,11 +191,20 @@ class StackedCMFD:
         CMFD of the transport iterate. Diamond differencing gives such
         fluxes in vacuum corners (C5G7 full core at one cell per pin,
         2026-12-02): the matrix overflowed to NaN and FGMRES raised
-        LinAlgError. Callers reject the CMFD step instead."""
+        LinAlgError. Callers reject the CMFD step instead.
+
+        ``negative_flux="exclude"`` (coarse-mesh CMFD,
+        :mod:`garnet._coarse_cmfd`): the cells of a group whose flux is not
+        positive, or below ``exclude_below`` of the group's largest, are
+        taken out of that group's operator instead
+        (``matrix(excluded=...)``), and the step is kept while they hold at
+        most ``exclude_limit`` of the group's flux. A core whose reflector
+        ends in a vacuum corner otherwise loses every CMFD step to a few
+        cells where the flux is 1e-7 of its peak."""
         return not any(self._undefined.values())
 
     # ---- assembly -------------------------------------------------------------
-    def matrix(self, g, p_flux, J6, axial=None, diag=None):
+    def matrix(self, g, p_flux, J6, axial=None, diag=None, excluded=None):
         """Group-g CMFD matrix (backend CSR) for the transport flux ``p_flux``
         (N,) and the face currents ``J6``, one array per face family (2-D:
         ``(6, nr, nc)``, equal to ``planar._cmfd_matrix(g, p_flux, J6) +
@@ -182,21 +212,44 @@ class StackedCMFD:
         ``_cmfd_matrix_3d``). ``axial``: replacement values of the axial
         matrix in its CSR data order (same pattern), e.g. drift-corrected.
         ``diag``: replacement removal diagonal (Sigma_t - Sigma_s,gg) per
-        cell, e.g. flux-weighted on a coarse mesh."""
+        cell, e.g. flux-weighted on a coarse mesh.
+
+        ``excluded``: bool (N,), cells taken out of the operator. Their rows
+        keep the no-drift removal diagonal and nothing else (the caller gives
+        them no source, so their flux is zero), and a neighbour's face to
+        such a cell carries its transport current through the neighbour's own
+        flux, J / phi_s, as a boundary face does. The rows of the other cells
+        still balance for the transport flux, so the fixed point of the
+        transport-CMFD iteration is unchanged. The caller zeroes the axial
+        values of the excluded rows and columns (``axial``)."""
         xp = self.xp
         tiny = 1e-30
         p = xp.asarray(p_flux).ravel()
-        vals = [self._diag0[g] if diag is None else xp.asarray(diag)]
+        d0 = self._diag0[g] if diag is None else xp.asarray(diag)
+        dead = None
+        if excluded is not None:
+            dead = xp.asarray(excluded, dtype=bool).ravel()
+            d0 = xp.where(dead, self._diag0[g], d0)
+        vals = [d0]
         bad = []
         for k, ((jb, s_, n_), (jd, sb)) in enumerate(zip(self._dev, self._dev_bnd)):
             J = xp.asarray(J6[k]).ravel()
             Lb, Ld = self._Lv[k]
             beta = self._beta[g][k]
             den = p[s_] + p[n_]
-            bad += [xp.any(den <= 0.0), xp.any(p[sb] <= 0.0)]
             gh = (J[jb] + beta * (p[n_] - p[s_])) / xp.maximum(den, tiny)
             gb = J[jd] / xp.maximum(p[sb], tiny)
-            vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
+            if dead is None:
+                bad += [xp.any(den <= 0.0), xp.any(p[sb] <= 0.0)]
+                vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
+                continue
+            ds, dn, db = dead[s_], dead[n_], dead[sb]
+            cut = ds | dn
+            bad += [xp.any((den <= 0.0) & ~cut), xp.any((p[sb] <= 0.0) & ~db)]
+            one_sided = J[jb] / xp.maximum(p[s_], tiny)
+            vals += [Lb * xp.where(ds, 0.0, xp.where(dn, one_sided, beta + gh)),
+                     Lb * xp.where(cut, 0.0, -beta + gh),
+                     Ld * xp.where(db, 0.0, gb)]
         # a face whose flux sum (or boundary flux) is not positive has no
         # drift that reproduces its current: the matrix is meaningless there
         self._undefined[g] = bool(xp.any(xp.stack(bad))) if bad else False   # one sync

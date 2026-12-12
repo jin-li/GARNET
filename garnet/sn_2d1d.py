@@ -859,6 +859,9 @@ class TriSN2D1DSolver:
             from ._coarse_cmfd import AggregatedCMFD
             self._coarse = AggregatedCMFD(self, self._coarse_aggregation(r),
                                           backend=cmfd_coarse_backend)
+        elif self.cmfd_options.get("negative_flux", "reject") != "reject":
+            raise ValueError("cmfd_options['negative_flux'] needs the coarse-mesh CMFD "
+                             "(cmfd_coarsening > 1)")
 
     # ---- geometry hooks (triangular here; garnet.cart_2d1d for Cartesian) -----
     @staticmethod
@@ -1375,6 +1378,18 @@ class TriSN2D1DSolver:
         fiss = sum(nsf[g] * phi[g] for g in range(G))
         total = fiss.sum()
         prev_rel = 1.0
+        # negative_flux="exclude": the CMFD keeps the cells down to
+        # exclude_below of a group's largest flux, and takes the transport
+        # flux and currents there at face value. The within-group solves stop
+        # on a residual relative to the whole group, so their error in such a
+        # cell is 1 / exclude_below larger in relative terms; at the usual
+        # tolerance (0.05 of the outer residual) the CMFD amplifies it, and
+        # the outer iteration stops converging at 1e-5 and then grows
+        # (quarter core, 7 groups, 2026-12-12). They are solved to
+        # exclude_below of the outer residual instead.
+        cm = None if self._coarse is None else self._coarse.cmfd
+        low = (cm.exclude_below if cm is not None and cm.negative_flux == "exclude"
+               and cm.exclude_below > 0.0 else None)
         k_hist = []
         converged = False
         failures = 0
@@ -1388,6 +1403,8 @@ class TriSN2D1DSolver:
         for outer in range(1, max_outer + 1):
             fs = fiss / k
             tol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-10))
+            if low is not None:
+                tol = min(tol, max(low * prev_rel, 1e-10))
             ta = time.perf_counter()
             phi_L = [x.copy() for x in phi] if outer == 1 else [
                 a + relaxation * (b - a) for a, b in zip(phi_L, phi)]
