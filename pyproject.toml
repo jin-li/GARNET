@@ -11,7 +11,9 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "Mario Poncet" }]
 keywords = ["neutron diffusion", "reactor physics", "GPU", "CUDA", "criticality", "k-eigenvalue"]
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# pyamg: the multigrid preconditioner of the CMFD solves (cmfd_precond="auto");
+# without it they fall back to a host sparse LU, ~16x slower on a 3D core.
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pyamg>=5"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
