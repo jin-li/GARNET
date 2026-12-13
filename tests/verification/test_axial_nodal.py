@@ -398,6 +398,118 @@ def test_drift_bands_give_no_drift_on_the_faces_of_cells_without_a_usable_flux(p
     assert largest < 4.0 * np.abs(Jt - Jfd).max() / phi[usable].min() / w.min()
 
 
+# ---- column blocks -------------------------------------------------------------
+
+def _random_columns(xp=np, ncol=30, nz=5, G=3, seed=11, **kw):
+    """An SP3 problem of ``ncol`` random heterogeneous columns: G groups with
+    down- and up-scatter, fission in group 0, non-uniform nodes; fluxes and a
+    radial transverse leakage of both signs."""
+    rng = np.random.default_rng(seed)
+    sh = (G, ncol, nz)
+    d1 = rng.uniform(0.5, 1.5, sh)
+    sr = rng.uniform(0.02, 0.2, sh)
+    chi = np.zeros(sh)
+    chi[0] = 1.0
+    scatter = [[None if gf == gt else rng.uniform(0.0, 0.05 if gt > gf else 0.005, (ncol, nz))
+                for gt in range(G)] for gf in range(G)]
+    nod = AxialNodalSolver(d1, sr, rng.uniform(4.0, 20.0, nz), ("vacuum", "reflective"),
+                           nsf=rng.uniform(0.0, 0.1, sh), chi=chi, scatter=scatter,
+                           closure="sp3", sigma_l={2: sr + 0.3, 3: sr + 0.5}, xp=xp, **kw)
+    calls = [(rng.uniform(0.5, 2.0, sh), rng.uniform(-0.01, 0.02, sh)) for _ in range(3)]
+    return nod, calls
+
+
+def _run_calls(nod, calls, xp=np, leakage=True, **kw):
+    """J, averages, moments, U averages and surface values after each call."""
+    out = []
+    for phi, tl in calls:
+        J = nod.currents(xp.asarray(phi), 1.1, xp.asarray(tl) if leakage else None, sweeps=2,
+                         **kw)
+        out.append([np.array(xp.asnumpy(a) if xp is not np else a) for a in
+                    (J, nod.average, nod.moments, nod.moment_average, nod.surface)])
+    return out
+
+
+@pytest.mark.parametrize("leakage, kw", [
+    (True, dict()), (True, dict(tl_shape="flux")), (True, dict(split=False)), (False, dict())],
+    ids=["split-quadratic", "split-flux", "unsplit", "no-leakage"])
+def test_column_blocks_give_the_unblocked_solve(leakage, kw):
+    """The nodal problem of every column is independent, so solving blocks of
+    columns must give the solve of all columns at once, bit for bit on the
+    host: three calls in a row (the lagged phi0 moments carry over), every
+    path of the transverse leakage, 30 columns in blocks of 7 (the last one
+    of 2).
+
+    Broken on purpose (2026-12-13, scratch nodalmem/negctl.py): the block's
+    lagged moments taken one column to the right -> J off by up to 1.8e-2 in
+    all four paths; the block's currents written to a copy of J -> 96-100 %
+    of J left as uninitialized memory; the surface values of the last block
+    only -> shape (2, 6, 2) against (30, 6, 2); lam (the implicit leakage)
+    not cut to the block -> broadcast error in split-quadratic, the path
+    that uses it; the blocks sharing the solver's factor cache -> broadcast
+    error in the unsplit and no-leakage paths, the ones that cache (blocks
+    of equal size would get another block's factors silently; the short
+    last block makes it loud)."""
+    ref, calls = _random_columns(block_bytes=None)
+    blocked, _ = _random_columns()
+    blocked.block_bytes = 7.5 * blocked.column_bytes()
+    assert [c1 - c0 for c0, c1 in blocked._blocks()] == [7, 7, 7, 7, 2]
+    want = _run_calls(ref, calls, leakage=leakage, **kw)
+    got = _run_calls(blocked, calls, leakage=leakage, **kw)
+    assert np.abs(want[-1][0]).max() > 1e-3 and np.abs(want[-1][2]).max() > 1e-4
+    for w, g in zip(want, got):
+        for a, b in zip(g, w):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_column_blocks_bound_the_working_memory():
+    """The point of the blocks: the arrays a call allocates (traced by
+    tracemalloc, which sees NumPy's buffers) stay near ``block_bytes`` plus
+    the call's full-size arrays (currents, leakage and its moments), where
+    all columns at once take about :meth:`column_bytes` per column (31.4 MB
+    traced against 44.8 MB estimated: the estimate also counts the copies
+    inside the batched solve, which tracemalloc does not see on the host and
+    which CuPy makes on the device).
+
+    Broken on purpose (2026-12-13, scratch nodalmem/negctl.py): _blocks
+    returning one block whatever block_bytes -> peak 31.4 MB against the
+    bound of 4.8 MB (2.6 MB with the blocks)."""
+    import tracemalloc
+    ncol, nz, G = 1000, 6, 4
+    peaks = []
+    for block_bytes in (None, 2 << 20):
+        nod, calls = _random_columns(ncol=ncol, nz=nz, G=G, block_bytes=block_bytes)
+        phi, tl = calls[0]
+        tracemalloc.start()
+        nod.currents(phi, 1.0, tl, sweeps=2)
+        peaks.append(tracemalloc.get_traced_memory()[1])
+        tracemalloc.stop()
+    full, blocked = peaks
+    call_arrays = 12 * G * ncol * (nz + 1) * 8
+    assert 0.5 * nod.column_bytes() * ncol < full < 1.3 * nod.column_bytes() * ncol + call_arrays
+    assert blocked < (2 << 20) + call_arrays
+
+
+def test_column_blocks_on_the_gpu_give_the_unblocked_solve():
+    """Blocks on the device: the same as all columns at once on the device
+    to rounding (the batched device kernels may round differently for
+    another batch size), and as the host to the tolerance of the host test
+    above."""
+    cp = _gpu()
+    ref, calls = _random_columns(cp, ncol=600, block_bytes=None)
+    blocked, _ = _random_columns(cp, ncol=600)
+    blocked.block_bytes = 64.5 * blocked.column_bytes()
+    host, _ = _random_columns(ncol=600, block_bytes=None)
+    assert len(blocked._blocks()) == 10
+    want = _run_calls(ref, calls, cp)
+    got = _run_calls(blocked, calls, cp)
+    on_host = _run_calls(host, calls)
+    for w, g, h in zip(want, got, on_host):
+        for a, b, c in zip(g, w, h):
+            np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12 * np.abs(b).max())
+            np.testing.assert_allclose(a, c, rtol=1e-9, atol=1e-9 * np.abs(c).max())
+
+
 # ---- the small dense solves of the node responses --------------------------------
 
 class _NoDeviceLinalg:

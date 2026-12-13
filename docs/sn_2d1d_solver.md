@@ -697,6 +697,18 @@ small core at 5 cm, diffusion; 23 → 14 with SP3; same k to 10 digits).
 / 13 outers with 3 passes): not the default, since each pass costs a CMFD
 eigensolve.
 
+**Memory.** The node responses of all groups are kept over the sweeps of a
+call, and the batched solves that build them need several times their size in
+temporaries: about 0.11 MB per pin column for 7 groups, 12 nodes and SP3
+(`AxialNodalSolver.column_bytes`). The columns are independent, so a call
+solves them in blocks whose working arrays stay within `block_bytes`
+(default 1 GiB; `solver.axial_nodal.block_bytes`, None for one block). A
+7-group quarter core of 1,696,512 cells (376 × 376 × 12, SP3) ran out of a
+16 GB GPU while building the responses; in 15 blocks it peaks at 7.3 GB (RTX
+5070 Ti, 181 s), with k equal to 1e-13 and fluxes to 1e-9 against the
+unblocked solve, and on the AMD GPU, where the small solves run on the host,
+the nodal time fell from 471 to 397 s and the host peak from 8.8 to 6.1 GiB.
+
 ### Verification
 
 `tests/verification/test_axial_nodal.py` and the nodal tests of

@@ -54,9 +54,19 @@ quadratic over the node and its neighbours).
 
 Arrays are NumPy or CuPy (``xp``): shapes ``(G, ncol, nz)`` for cell data,
 faces ``(..., nz + 1)``; currents are positive in +z.
+
+Memory. The columns are independent, and :meth:`AxialNodalSolver.currents`
+solves them in blocks: the node responses of all groups (kept over the
+Gauss-Seidel sweeps) and the temporaries of the small dense solves take
+about 0.11 MB per column for 7 groups, 12 nodes and SP3, so 16 GB for
+150,000 pin columns. Blocks bound that to
+``block_bytes`` (:data:`BLOCK_BYTES`); the result does not depend on the
+blocking.
 """
 
 from __future__ import annotations
+
+import copy
 
 import numpy as np
 
@@ -72,6 +82,9 @@ CLOSURES = {
     "sdp1": (_SDPN_C[1], _SDPN_G[1], 1),
     "sdp2": (_SDPN_C[2], _SDPN_G[2], 2),
 }
+
+# default bound on the per-call working arrays of AxialNodalSolver.currents
+BLOCK_BYTES = 1 << 30
 
 
 def _array_module(a):
@@ -213,10 +226,17 @@ class AxialNodalSolver:
     :attr:`average` holds the nodal phi0 averages, :attr:`moment_average`
     the U averages ``(G, M, ncol, nz)``, :attr:`surface` the last group's
     surface U values ``(ncol, nz + 1, M)``.
+
+    ``block_bytes``: :meth:`currents` solves blocks of columns whose working
+    arrays (:meth:`column_bytes` per column) stay within about this many
+    bytes; None: all columns at once. One block keeps the per-group cache
+    of the data-only factors (no transverse leakage, or ``split=False``)
+    between calls; several blocks rebuild them in every call.
     """
 
     def __init__(self, d1, sigma0, widths, bc="vacuum", *, nsf=None, chi=None,
-                 scatter=None, closure="diffusion", sigma_l=None, xp=np):
+                 scatter=None, closure="diffusion", sigma_l=None, xp=np,
+                 block_bytes=BLOCK_BYTES):
         d1 = np.asarray(d1, float)
         if d1.ndim != 3 or not d1.size:
             raise ValueError("d1 must have shape (G, ncol, nz)")
@@ -232,6 +252,9 @@ class AxialNodalSolver:
             raise ValueError("sigma0 must be finite")
         if closure not in CLOSURES:
             raise ValueError(f"closure must be one of {sorted(CLOSURES)}")
+        if block_bytes is not None and not block_bytes > 0:
+            raise ValueError("block_bytes must be positive or None")
+        self.block_bytes = block_bytes
         self.closure = closure
         tables, g_end, order = CLOSURES[closure]
         self.M = M = order + 1
@@ -298,6 +321,42 @@ class AxialNodalSolver:
     def reset(self):
         """Forget the lagged source moments."""
         self.moments[:] = 0.0
+
+    # ---- column blocks --------------------------------------------------------
+    def column_bytes(self):
+        """Approximate working bytes per column of :meth:`currents`: the node
+        responses and block factors of all groups, kept over the sweeps, and
+        the temporaries of one group's node responses (systems, right-hand
+        sides, solutions, products)."""
+        m, nz = self.M, self.nz
+        nu, ni, no = 5 * m, 2 * m + 3, 3 * m + 3
+        kept = self.G * (nz * no * ni + 3 * (nz + 1) * m * m)
+        temporary = nz * (2 * nu * nu + 3 * nu * ni + no * nu + 2 * no * ni)
+        return 8 * (kept + temporary)
+
+    def _blocks(self):
+        """Column ranges (c0, c1) of :meth:`currents`."""
+        if self.block_bytes is None:
+            return [(0, self.ncol)]
+        n = max(1, int(self.block_bytes // self.column_bytes()))
+        return [(c0, min(c0 + n, self.ncol)) for c0 in range(0, self.ncol, n)]
+
+    def _columns(self, c0, c1):
+        """This solver restricted to columns c0:c1: a shallow copy whose cell
+        arrays are views (its results land in this solver's arrays) and whose
+        per-group factor cache is its own."""
+        b = copy.copy(self)
+        sl = slice(c0, c1)
+        b.ncol = c1 - c0
+        b.shape = (self.G, b.ncol, self.nz)
+        for name in ("d1", "sigma0", "nsf", "chi", "average", "_D", "_A"):
+            a = getattr(self, name)
+            setattr(b, name, None if a is None else a[:, sl])
+        b.moments = self.moments[:, :, sl]
+        b.moment_average = self.moment_average[:, :, sl]
+        b.scatter = [[None if s is None else s[sl] for s in row] for row in self.scatter]
+        b._groups = [None] * self.G
+        return b
 
     # ---- per-group setup ------------------------------------------------------
     def _group(self, g, absorption=None):
@@ -481,15 +540,36 @@ class AxialNodalSolver:
             tl_mom = self.transverse_moments(tl)
             if split and tl_shape == "quadratic":
                 tl_mom = (full_mom, lam)      # corrected per sweep (lagged moments)
+        J = xp.empty((self.G, self.ncol, self.nz + 1))
+        blocks = self._blocks()
+        if len(blocks) == 1:
+            self._sweep(J, phi0, k, tl, tl_mom, absorption, sweeps)
+        else:
+            # independent columns, block by block (views: results land in J
+            # and in this solver's averages and moments)
+            surface = xp.empty((self.ncol, self.nz + 1, self.M))
+            for c0, c1 in blocks:
+                sl = slice(c0, c1)
+                if isinstance(tl_mom, tuple):
+                    mom = (tl_mom[0][:, :, sl], tl_mom[1][:, sl])
+                else:
+                    mom = None if tl_mom is None else tl_mom[:, :, sl]
+                b = self._columns(c0, c1)
+                b._sweep(J[:, sl], phi0[:, sl], k, None if tl is None else tl[:, sl], mom,
+                         [None if a is None else a[sl] for a in absorption], sweeps)
+                surface[sl] = b.surface
+            self.surface = surface
+        self.last_currents = J
+        return J
+
+    def _sweep(self, J, phi0, k, tl, tl_mom, absorption, sweeps):
+        """The Gauss-Seidel group sweeps of :meth:`currents` into ``J``."""
         factors = [self._group(g, absorption[g]) if absorption[g] is not None else None
                    for g in range(self.G)]
-        J = xp.empty((self.G, self.ncol, self.nz + 1))
         for _ in range(max(1, int(sweeps))):
             for g in range(self.G):
                 J[g] = self.solve_group(g, self._source(g, phi0, k, tl, tl_mom),
                                         factors[g])
-        self.last_currents = J
-        return J
 
     def leakage(self, J):
         """Axial leakage per unit volume from face currents ``(..., nz+1)``."""
