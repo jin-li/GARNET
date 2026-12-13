@@ -715,6 +715,16 @@ small core at 5 cm, diffusion; 23 → 14 with SP3; same k to 10 digits).
 / 13 outers with 3 passes): not the default, since each pass costs a CMFD
 eigensolve.
 
+**Memory.** The node responses of all groups are kept over the sweeps of a
+call, and the batched solves that build them need several times their size in
+temporaries: about 0.11 MB per pin column for 7 groups, 12 nodes and SP3
+(`AxialNodalSolver.column_bytes`). The columns are independent, so a call
+solves them in blocks whose working arrays stay within `block_bytes`
+(default 1 GiB; `solver.axial_nodal.block_bytes`, None for one block).
+100,000 such columns would need 11 GB at once. The result does not depend on
+the blocking (`test_column_blocks_give_the_unblocked_solve`, bit for bit on
+the host).
+
 ### Verification
 
 `tests/verification/test_axial_nodal.py` and the nodal tests of
