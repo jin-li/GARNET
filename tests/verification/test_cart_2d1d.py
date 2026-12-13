@@ -18,7 +18,7 @@ import pytest
 
 from garnet import Grid, Material
 from garnet.cart_2d1d import CartSN2D1DSolver, CartesianPlanes
-from garnet.sn import SNTransportSolver
+from garnet.sn import SNTransportSolver, quadrature_2d
 
 
 def _materials():
@@ -584,3 +584,178 @@ def test_radial_bc_is_validated():
     for bad in ("periodic", ((R, V),), ((R, V), (R, "albedo"))):
         with pytest.raises(ValueError, match="radial_bc"):
             CartSN2D1DSolver(grid, _materials(), np.zeros((4, 4, 2), int), radial_bc=bad)
+
+
+# ---- anisotropic (P1) scattering ------------------------------------------------
+
+def _p1_materials(p1=True):
+    """_materials with upscatter and P1 moments (mean cosine per from-group
+    times the P0 row, so group-to-group P1 too); the true total."""
+    def mat(st, ss, nsf, mubar):
+        st, ss = np.array(st), np.array(ss)
+        mom = np.stack([ss, np.array(mubar)[:, None] * ss]) if p1 else None
+        return Material(diffusion=1 / (3 * st), sigma_a=st - ss.sum(axis=1),
+                        nu_sigma_f=np.array(nsf), sigma_s=ss, total=st,
+                        chi=np.array([1.0, 0.0]), sigma_s_moments=mom)
+    return [mat([0.22, 1.0], [[0.19, 0.022], [0.002, 0.88]], [0.009, 0.29], [0.5, 0.2]),
+            mat([0.25, 1.6], [[0.19, 0.056], [0.01, 1.57]], [0.0, 0.0], [0.6, 0.3]),
+            mat([0.085, 0.22], [[0.068, 6e-5], [0.0, 0.035]], [0.0, 0.0], [0.3, 0.1])]
+
+
+def _slab_p1_reference(mats, slab, h, sides, n_polar, n_azi, tol=1e-13):
+    """k and scalar flux (G, n) of a slab by 1D diamond-difference S_N over
+    the direction cosines mu of the 2D product set (weights as there), with
+    the P1 source 3 mu sum_g' Sigma_s1(g' -> g) J_g' written out; power
+    iteration, within-group source iteration, groups Gauss-Seidel."""
+    mu, eta, w = (np.asarray(v) for v in quadrature_2d(n_polar, n_azi))
+    G, n, M = 2, len(slab), len(mu)
+    st = np.array([mats[i].total for i in slab]).T
+    s0 = np.array([mats[i].sigma_s_moments[0] for i in slab])
+    s1 = np.array([mats[i].sigma_s_moments[1] for i in slab])
+    nsf = np.array([mats[i].nu_sigma_f for i in slab]).T
+    mirror = np.array([np.argmin(np.abs(mu + mu[m]) + np.abs(eta - eta[m])) for m in range(M)])
+    pos, neg = mu > 0, mu < 0
+    a = 2 * np.abs(mu) / h
+
+    def sweep(g, q):
+        psi = np.zeros((M, n))
+
+        def run(sel, cells, e):
+            for c in cells:
+                psi[sel, c] = (q[sel, c] + a[sel] * e) / (st[g, c] + a[sel])
+                e = 2 * psi[sel, c] - e
+            return e
+        out = np.zeros(M)
+        if sides[0] == R:        # leave through the reflective low side first
+            out[neg] = run(neg, range(n - 1, -1, -1), np.zeros(neg.sum()))
+            run(pos, range(n), out[mirror][pos])
+        else:
+            out[pos] = run(pos, range(n), np.zeros(pos.sum()))
+            run(neg, range(n - 1, -1, -1),
+                out[mirror][neg] if sides[1] == R else np.zeros(neg.sum()))
+        return psi
+    phi, J, k = np.ones((G, n)), np.zeros((G, n)), 1.0
+    for _ in range(2000):
+        F, phi_old, k_old = (nsf * phi).sum(axis=0), phi.copy(), k
+        for g in range(G):
+            for _ in range(5000):
+                q0 = (g == 0) * F / k + sum(s0[:, gf, g] * phi[gf] for gf in range(G))
+                q1 = sum(s1[:, gf, g] * J[gf] for gf in range(G))
+                psi = sweep(g, q0[None, :] + 3 * mu[:, None] * q1[None, :])
+                new, Jn = w @ psi, (w * mu) @ psi
+                d = max(np.abs(new - phi[g]).max(), np.abs(Jn - J[g]).max())
+                phi[g], J[g] = new, Jn
+                if d < tol * np.abs(new).max():
+                    break
+        k = k * (nsf * phi).sum() / F.sum()
+        if abs(k - k_old) < tol and np.abs(phi - phi_old).max() < 10 * tol * np.abs(phi).max():
+            return k, phi
+    raise RuntimeError("the slab reference did not converge")
+
+
+@pytest.mark.parametrize("sides", [(R, V), (V, V)])
+@pytest.mark.parametrize("axis", [0, 1])
+def test_p1_slab_matches_a_one_dimensional_sn_reference(axis, sides):
+    """P1 scattering (two groups, upscatter, group-to-group P1) on a slab
+    that varies along ``axis``, both sides of the other axis reflective, one
+    plane with reflective ends: the diamond-difference solution is then the
+    1D one over the same direction cosines, the reference of
+    _slab_p1_reference (independent of the sweep, the harmonic basis and the
+    Krylov solve). Both sides of the uniform axis reflective puts the
+    entering flux among the Krylov unknowns next to the flux moments.
+
+    The P1 terms change k by 5,000 (vacuum sides) and 13,000 pcm here.
+    Broken on purpose (2026-12-12; tolerance on k 1e-10, the correct code
+    agrees to 1e-12): the angular source without the (2l+1) factor -> k off
+    by 0.035 to 0.095; no angular source -> 0.05 to 0.13; flux moments not
+    mapped back from the swept order -> 0.053; moments with |mu|, |eta| ->
+    0.028 to 0.61; the angular source taken at the wrong cells in three
+    quadrants, or the reflective-cut Krylov solve without the within-group
+    P1 scattering -> no convergence. The DSA with D = 1/(3 Sigma_t) instead
+    of 1/(3 (Sigma_t - Sigma_s1,gg)) changes the path, not the answer."""
+    mats = _p1_materials()
+    slab = [0, 0, 1, 2, 0, 1, 1, 0]
+    n, h, width, npol, naz = len(slab), 1.5, 3, 2, 8
+    mm = np.repeat(np.array(slab)[:, None], width, axis=1)
+    shape, bc = (n, width), (sides, (R, R))
+    if axis == 1:
+        mm, shape, bc = mm.T, (width, n), ((R, R), sides)
+    grid = Grid(shape + (1,), (shape[0] * h, shape[1] * h, 5.0))
+    kw = dict(axial_bc="reflective", n_polar=npol, n_azi=naz, radial_bc=bc)
+    tol = dict(tol_k=1e-12, tol_source=1e-11, max_outer=300)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = CartSN2D1DSolver(grid, mats, mm[:, :, None], scattering_order=1, **kw).solve(**tol)
+        iso = CartSN2D1DSolver(grid, _p1_materials(False), mm[:, :, None], **kw).solve(**tol)
+    k_ref, phi_ref = _slab_p1_reference(mats, slab, h, sides, npol, naz)
+    assert res.converged and iso.converged
+    assert abs(iso.k_eff - k_ref) > 0.04                     # the P1 terms matter
+    assert abs(res.k_eff - k_ref) < 1e-10
+    f = res.flux[..., 0]
+    line = f[:, :, 0] if axis == 0 else f[:, 0, :]
+    np.testing.assert_allclose(f, np.expand_dims(line, 2 - axis) * np.ones_like(f),
+                               rtol=1e-8)                       # uniform across the slab
+    np.testing.assert_allclose(line / line.sum(), phi_ref / phi_ref.sum(), rtol=1e-8)
+
+
+def test_p1_reflective_quarter_equals_the_whole():
+    """P1 scattering, 3D with axial leakage and SP3: a quarter with reflective
+    inner sides against the whole lattice with vacuum sides (same k and flux),
+    and with zero P1 moments the anisotropic solve is the isotropic one.
+
+    Broken on purpose (2026-12-12; tolerances 2e-9 on k, 1e-10 for the
+    identity): flux moments not mapped back from the swept order -> k off
+    by 0.034; moments with |mu|, |eta| -> 0.28; the angular source at the
+    wrong cells -> no convergence. A defect that is the same in every
+    quadrant (no (2l+1) factor, no angular source) keeps the symmetry; the
+    slab test catches those."""
+    def solve(mats, mm, n, **extra):
+        return CartSN2D1DSolver(Grid((n, n, nz), (n * h, n * h, nz * dz)), mats,
+                                np.repeat(mm[:, :, None], nz, axis=2), **kw, **extra).solve(**tol)
+    mm = np.ones((6, 6), int)
+    mm[:4, :3] = 0
+    mm[4, 1] = 2
+    nz, h, dz = 3, 2.0, 4.0
+    kw = dict(axial_bc="vacuum", n_polar=2, n_azi=8, axial_solver="sp3")
+    tol = dict(tol_k=1e-10, tol_source=1e-9, max_outer=200)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        part = solve(_p1_materials(), mm, 6, radial_bc=((R, V), (R, V)), scattering_order=1)
+        whole = solve(_p1_materials(), _mirrored(mm, True, True), 12, scattering_order=1)
+        zero = [solve([m.replace(sigma_s_moments=np.stack([m.sigma_s, 0 * m.sigma_s]))
+                       for m in _p1_materials()], mm, 6, radial_bc=((R, V), (R, V)),
+                      scattering_order=1),
+                solve(_p1_materials(False), mm, 6, radial_bc=((R, V), (R, V)))]
+    assert part.converged and whole.converged and part.cmfd_failures == 0
+    assert abs(part.k_eff - whole.k_eff) < 2e-9
+    fw = whole.flux[:, 6:, 6:]
+    np.testing.assert_allclose(part.flux / part.flux.sum(), fw / fw.sum(), rtol=2e-7)
+    assert abs(part.k_eff - zero[1].k_eff) > 0.05             # the P1 terms matter
+    assert abs(zero[0].k_eff - zero[1].k_eff) < 1e-10
+
+
+def test_gpu_p1_matches_cpu():
+    """P1 scattering on the GPU (the vectorized sweep on CuPy) against the CPU,
+    reflective quarter with SP3 nodal axial solver."""
+    try:
+        import cupy as cp
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("CuPy or a GPU is unavailable")
+    mm = np.ones((6, 6), int)
+    mm[:4, :3] = 0
+    mm[4, 1] = 2
+    nz = 4
+    grid = Grid((6, 6, nz), (12.0, 12.0, 20.0))
+    kw = dict(axial_bc="vacuum", n_polar=2, n_azi=8, axial_solver="sp3",
+              axial_discretization="nodal", radial_bc=((R, V), (R, V)), scattering_order=1)
+    maps = np.repeat(mm[:, :, None], nz, axis=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cpu = CartSN2D1DSolver(grid, _p1_materials(), maps, **kw).solve(tol_k=1e-11, tol_source=1e-9)
+        gpu = CartSN2D1DSolver(grid, _p1_materials(), maps, device="gpu", cmfd_solver="mg",
+                               **kw).solve(tol_k=1e-11, tol_source=1e-9)
+    assert cpu.converged and gpu.converged
+    assert gpu.k_eff == pytest.approx(cpu.k_eff, abs=2e-8)
+    np.testing.assert_allclose(gpu.flux / gpu.flux.max(), cpu.flux / cpu.flux.max(),
+                               rtol=1e-6, atol=1e-10)

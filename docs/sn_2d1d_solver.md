@@ -851,7 +851,20 @@ closure, Wielandt 3D CMFD, drift fits) and replaces only the geometry --
 over all planes (one array update per anti-diagonal over 4 quadrants ×
 M/4 directions × planes × diagonal cells, NumPy or CuPy); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, implicit coupling.
+Implicit coupling.
+
+**Anisotropic scattering** (`scattering_order` L > 0; materials with
+`sigma_s_moments` and the true total, as for the triangular solver): the
+harmonic basis, the per-cell Legendre tables (mixed cells blended linearly)
+and the moment source are the triangular solver's. The vectorized sweep forms
+the angular source of each direction from the J moment sources of the cell,
+q_m = sum_j (2 l_j + 1) R_j(O_m) S_j, on the anti-diagonal it is sweeping,
+and accumulates the flux moments there; nothing of size M × N is stored (in
+2D, P1 has J = 2 moments). The within-group Krylov unknown stacks the
+scalar flux, the moments and, with both sides of an axis reflective, the
+entering flux at the cuts; the DSA uses D = 1/(3 (Σt − Σs1,gg)). The fused
+GPU kernels take isotropic sources only, so an anisotropic solve runs the
+vectorized sweep, also on the GPU (CuPy).
 
 **Radial sides** (`radial_bc`, default `"vacuum"`): each of the four sides is
 `"vacuum"` or `"reflective"`, given as one word or `((x0, x1), (y0, y1))`.
@@ -891,6 +904,9 @@ Verification (`tests/verification/test_cart_2d1d.py`):
 | Eigenvalue of a reflective quarter | the whole with vacuum sides, same solver | 2e-9 in k |
 | Homogeneous block, all six sides reflective: diffusion start and transport | analytic k∞ | 1e-7 relative, fine and coarse CMFD |
 | Fused quadrant kernel with reflective sides, 16 side combinations (ROCm) | CPU wavefront sweep | 8e-16 |
+| P1, two groups with upscatter and group-to-group P1: slab along x or y, both sides of the other axis reflective, vacuum or reflective ends | 1D diamond-difference S_N over the same cosines with the source 3 μ Σs1 J written out | k to 1e-12 (P1 moves k by 5,000 to 13,000 pcm), flux 1e-11 |
+| P1, 3D with SP3: reflective quarter; zero P1 moments | the whole with vacuum sides; the isotropic solve | 2e-14 in k; 5e-12 |
+| P1 on the GPU (vectorized sweep, nodal SP3) | CPU | 2e-8 in k, flux 1e-6 |
 
 Negative controls: the y streaming term replaced by the x one (sweep test
 off by 0.65), the −x current sign flipped (2.7), group transfer dropped
@@ -903,6 +919,12 @@ convergence), the boundary vector taken from the wrong quadrant (flux off by
 up to 0.2), Marshak leakage kept on a reflective side (start k 0.17 for
 k∞ = 2.07), vacuum sides in the DSA operator (up to 21 times the removal on
 the side cells).
+P1 (2026-12-12): the angular source without the (2l+1) factor (slab k off
+by 0.035 to 0.095), no angular source (0.05 to 0.13), flux moments not mapped
+back from the swept order (0.053; the quarter 0.034), moments with |μ|, |η|
+(up to 0.61), the angular source at the wrong cells in three quadrants or the
+reflective-cut Krylov solve without the within-group P1 scattering (no
+convergence). The DSA with 1/(3 Σt) changes the path, not the answer.
 
 Takeda (above): at 1.25 cm cells the Cartesian solve is within 13 pcm of its
 mesh limit in 7–9 s on one GH200 (20 s on 16 CPU threads of the login node),

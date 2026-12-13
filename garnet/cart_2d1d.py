@@ -16,8 +16,10 @@ is one array update over (4 quadrants) x (M/4 directions) x (all planes) x
 
 Layout: cell (i, j, k) of the (nx, ny, nz) grid is flat index
 k nx ny + i ny + j (plane-major, no separator cells). Radial boundaries are
-vacuum or reflective, side by side (``radial_bc``); scattering isotropic (P0);
-the axial coupling implicit.
+vacuum or reflective, side by side (``radial_bc``); scattering isotropic, or
+anisotropic (``scattering_order``, the vectorized wavefront sweep only: the
+angular source is formed from its moments direction by direction); the axial
+coupling implicit.
 
 Reflective sides. A quadrant of directions that enters through a reflective
 side takes there the flux that its mirror quadrant carried out, direction by
@@ -243,11 +245,20 @@ def cartesian_families(nx, ny, nz, hx, hy, bc="vacuum"):
     return out
 
 
+class _MomentSource(types.SimpleNamespace):
+    """An angular source given by its moment sources ``S`` (J, N)
+    (:meth:`CartesianPlanes._expand`)."""
+
+    def __init__(self, S):
+        super().__init__(S=S)
+
+
 class CartesianPlanes:
     """The planar transport solver of :class:`CartSN2D1DSolver`: nz
-    independent (nx, ny) planes, isotropic sources, vacuum or reflective
-    sides (``bc``, :func:`radial_boundaries`), diamond differencing, swept
-    together. Exposes the interface the 2D/1D solver uses of a planar solver
+    independent (nx, ny) planes, isotropic or anisotropic scattering
+    (``scattering_order``, as :class:`~garnet.tri_sn.TriSNTransportSolver`;
+    the wavefront sweep only), vacuum or reflective sides (``bc``,
+    :func:`radial_boundaries`), diamond differencing, swept together. Exposes the interface the 2D/1D solver uses of a planar solver
     (sweeps, current sweeps as CMFD face families, the planar DSA operator,
     diffusion and CMFD solver factories, cross-section fields on the flat
     layout).
@@ -262,7 +273,9 @@ class CartesianPlanes:
     def __init__(self, shape, hx, hy, st, ss_self, nsf, chi, scatter, *, n_polar=3,
                  n_azi=12, device="cpu", acceleration="dsa", max_inner=800,
                  cmfd_solver="lu", dsa_rtol=1e-4, dsa_maxiter=100, fused=None,
-                 fused_blocks=None, bc="vacuum"):
+                 fused_blocks=None, bc="vacuum", scattering_order=0, materials=None,
+                 material_map=None, mix_material=None, mix_weight=None,
+                 quadrature_check="raise"):
         nx, ny, nz = shape
         self.nx, self.ny, self.nz = nx, ny, nz
         self.hx, self.hy = float(hx), float(hy)
@@ -367,6 +380,33 @@ class CartesianPlanes:
             self._k_threads = int(min(256, max(32, 32 * -(-min(nx, ny) // 32))))
         self.families = cartesian_families(nx, ny, nz, self.hx, self.hy, self.bc)
         self._host_cmfd = None
+        # anisotropic scattering: the harmonic basis on the quadrature and the
+        # per-cell Legendre tables of the triangular solver, on this layout
+        self.quadrature_check = quadrature_check
+        self._setup_anisotropy(int(scattering_order), materials, material_map,
+                               mix_material, mix_weight)
+        if self._aniso:
+            if self.fused:
+                raise ValueError("anisotropic scattering needs the wavefront sweep "
+                                 "(fused=False)")
+            self._Rwq = xp.asarray(np.stack([self._Rw[:, s] for s in self._qsel]))   # (4, J, Mq)
+            self._Rcq = xp.asarray(np.stack([self._Rc[s] for s in self._qsel]))      # (4, Mq, J)
+
+    # ---- anisotropic scattering (garnet.tri_sn's tables and moment source) --------
+    is3d = False
+    _setup_anisotropy = TriSNTransportSolver._setup_anisotropy
+    _set_aniso_tables = TriSNTransportSolver._set_aniso_tables
+    _moment_source = TriSNTransportSolver._moment_source
+
+    def _act_flat_init(self):
+        return self._act_flat
+
+    def _expand(self, S):
+        """The angular scattering source of the moment sources ``S`` (J, N),
+        q_m = sum_j (2 l_j + 1) R_j(O_m) S_j. Kept as the moments: the sweep
+        forms q_m cell by cell (M / J times less memory than the (M, N)
+        array of the triangular solver)."""
+        return _MomentSource(S)
 
     # ---- sweeps ------------------------------------------------------------------
     def _sweep_planes(self, g, q, currents=False):
@@ -374,26 +414,42 @@ class CartesianPlanes:
         planes, with the stored entering flux ``_b[g]`` where the plan has a
         cut. Returns phi (N,) and, with ``currents``, the net face currents
         Jx (nz, nx+1, ny), Jy (nz, nx, ny+1) (+x, +y)."""
-        phi, J, _ = self._sweep_all(g, q, currents, self._b[g])
+        phi, J, _, _ = self._sweep_all(g, q, currents, self._b[g])
         return (phi, J) if currents else phi
 
     def _sweep_boundary(self, g, q, b):
         """The sweep as a map of the source and the entering flux at the cuts:
         ``(q, b) -> (phi, b')``, linear in the pair; ``b'`` is what the mirror
         quadrants carried out, i.e. the entering flux of the next pass."""
-        phi, _, b_out = self._sweep_all(g, q, False, b)
+        phi, _, b_out, _ = self._sweep_all(g, q, False, b)
         return phi, b_out
 
-    def _sweep_all(self, g, q, currents, b):
+    def _sweep_boundary_aniso(self, g, q, ang, b):
+        """:meth:`_sweep_boundary` with the angular source ``ang``
+        (:meth:`_expand`): ``(q, ang, b) -> (phi, moments, b')``."""
+        phi, _, b_out, mom = self._sweep_all(g, q, False, b, ang)
+        return phi, mom, b_out
+
+    def _sweep_all(self, g, q, currents, b, ang=None):
+        """(phi, (Jx, Jy) or None, b', moments (J, N) or None); ``ang`` the
+        angular source of an anisotropic solve (:meth:`_expand`) or None."""
         self._sweep_count += 1
         if self.fused:
-            return self._sweep_fused(g, q, currents, b)
-        return self._sweep_wavefront(g, q, currents, b)
+            return self._sweep_fused(g, q, currents, b) + (None,)
+        return self._sweep_wavefront(g, q, currents, b, ang)
 
-    def _sweep_wavefront(self, g, q, currents, b):
+    def _sweep_wavefront(self, g, q, currents, b, ang=None):
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
         Mq = self.M // 4
         src = xp.asarray(q).reshape(nz, nx * ny)
+        # anisotropic scattering: the angular source from its moments, direction
+        # by direction (q_m = sum_j Rc[m, j] S_j), and the flux moments
+        # (sum_m Rw[j, m] psi_m), both per diagonal
+        aniso = self._aniso
+        if aniso:
+            nJ = len(self._mom_l)
+            S = None if ang is None else xp.asarray(ang.S).reshape(nJ, nz, nx * ny)
+            mom_sw = xp.zeros((4, nJ, nz, nx * ny))
         stg = self._st_dev[g]
         phi_sw = xp.zeros((4, nz, nx * ny))
         xe = xp.zeros((4, Mq, nz, ny))           # x-edge flux entering each row
@@ -419,6 +475,10 @@ class CartesianPlanes:
             xs, ys = (xe, ye) if whole else (xe[qs], ye[qs])
             ps = phi_sw if whole else xp.zeros((stage.size, nz, nx * ny))
             a, bq, w = self._aq[qs], self._bq[qs], self._wq[qs]
+            if aniso:
+                ms = mom_sw if whole else xp.zeros((stage.size, nJ, nz, nx * ny))
+                Rw, Rc = self._Rwq[qs], self._Rcq[qs]
+                nq = Rw.shape[0]
             if currents:
                 jxs, jys = (jx, jy) if whole else (jx[qs], jy[qs])
                 wmu, weta = self._wmuq[qs], self._wetaq[qs]
@@ -428,6 +488,9 @@ class CartesianPlanes:
             for isw, jsw, swf, fph in self._diags:
                 fq = fph[qs]
                 s = src[:, fq].transpose(1, 0, 2)[:, None]            # (nq, 1, nz, nd)
+                if aniso and S is not None:                           # (nq, Mq, nz, nd)
+                    Sd = S[:, :, fq].transpose(2, 0, 1, 3).reshape(nq, nJ, -1)
+                    s = s + (Rc @ Sd).reshape(nq, Mq, nz, -1)
                 t = stg[:, fq].transpose(1, 0, 2)[:, None]
                 xin = xs[:, :, :, jsw]
                 yin = ys[:, :, :, isw]
@@ -437,21 +500,31 @@ class CartesianPlanes:
                 xs[:, :, :, jsw] = xo
                 ys[:, :, :, isw] = yo
                 ps[:, :, swf] = (w * psi).sum(axis=1)
+                if aniso:
+                    ms[:, :, :, swf] = (Rw @ psi.reshape(nq, Mq, -1)).reshape(nq, nJ, nz, -1)
                 if currents:
                     jxs[:, :, isw + 1, jsw] = (wmu * xo).sum(axis=1)
                     jys[:, :, isw, jsw + 1] = (weta * yo).sum(axis=1)
             if not whole:
                 xe[qs], ye[qs], phi_sw[qs] = xs, ys, ps
+                if aniso:
+                    mom_sw[qs] = ms
                 if currents:
                     jx[qs], jy[qs] = jxs, jys
         phi = xp.zeros((nz, nx, ny))
         pq = phi_sw.reshape(4, nz, nx, ny)
+        mom = None
+        if aniso:
+            mom = xp.zeros((nJ, nz, nx, ny))
+            mq4 = mom_sw.reshape(4, nJ, nz, nx, ny)
         if currents:
             Jx = xp.zeros((nz, nx + 1, ny))
             Jy = xp.zeros((nz, nx, ny + 1))
         for qd, (fx, fy) in enumerate(_QUADS):
             sx, sy = (1 if fx else -1), (1 if fy else -1)
             phi = phi + pq[qd][:, ::sx, ::sy]
+            if aniso:
+                mom = mom + mq4[qd][:, :, ::sx, ::sy]
             if currents:
                 Jx = Jx + jx[qd][:, ::sx, ::sy]
                 Jy = Jy + jy[qd][:, ::sx, ::sy]
@@ -460,7 +533,8 @@ class CartesianPlanes:
             b_out = xp.concatenate([
                 (xe if axis == 0 else ye)[mirror].transpose(1, 2, 0).ravel()
                 for axis, _q, mirror in self._cuts])
-        return phi.reshape(-1), ((Jx, Jy) if currents else None), b_out
+        return (phi.reshape(-1), ((Jx, Jy) if currents else None), b_out,
+                None if mom is None else mom.reshape(nJ, -1))
 
     def _sweep_fused(self, g, q, currents, b):
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
@@ -517,22 +591,45 @@ class CartesianPlanes:
         array (nz, nx, ny) per face family (+x, -x, +y, -y). Where the plan
         has a cut, the sweep uses the stored entering flux and stores the one
         of the next pass."""
-        phi, (Jx, Jy), self._b[g] = self._sweep_all(g, src, True, self._b[g])
+        phi, (Jx, Jy), self._b[g], _ = self._sweep_all(g, src, True, self._b[g])
         return asnumpy(phi), [Jx[:, 1:, :], -Jx[:, :-1, :], Jy[:, :, 1:], -Jy[:, :, :-1]]
+
+    def _sweep_aniso_dev(self, g, src, ang):
+        """Sweep with the angular source ``ang`` (:meth:`_expand`, or None)
+        next to the isotropic ``src`` (N,): (phi (N,), moments (J, N)),
+        backend arrays, with the stored entering flux at the cuts."""
+        phi, _, _, mom = self._sweep_all(g, src, False, self._b[g], ang)
+        return phi, mom
+
+    def _sweep_currents_aniso(self, g, src, ang):
+        """:meth:`_sweep_currents` with an angular source: (phi, J faces,
+        moments), phi and moments on the host."""
+        phi, (Jx, Jy), self._b[g], mom = self._sweep_all(g, src, True, self._b[g], ang)
+        return (asnumpy(phi), [Jx[:, 1:, :], -Jx[:, :-1, :], Jy[:, :, 1:], -Jy[:, :, :-1]],
+                asnumpy(mom))
 
     def _sync(self):
         if self.xp is not np:
             self.xp.cuda.Stream.null.synchronize()
 
     # ---- diffusion operators -------------------------------------------------------
+    def _diffusion_sigma(self, g):
+        """Sigma of the diffusion coefficient 1/(3 Sigma) of the planar DSA
+        and the diffusion start, (nz, nx, ny): Sigma_t, or with anisotropic
+        scattering Sigma_t - Sigma_s1,gg (as the triangular solver)."""
+        if self._aniso:
+            return self._dsa_sigma[g].reshape(self.nz, self.nx, self.ny)
+        return np.maximum(self.st[g], 1e-12)
+
     def _dsa_matrix(self, g):
         """Planar DSA operator: per-plane finite-volume diffusion, harmonic
-        D = 1/(3 Sigma_t), removal Sigma_t - Sigma_s,gg, Marshak-vacuum or
-        reflective sides (garnet.sn's diffusion_matrix), block diagonal over
-        the planes."""
+        D = 1/(3 Sigma) (:meth:`_diffusion_sigma`), removal Sigma_t -
+        Sigma_s,gg, Marshak-vacuum or reflective sides (garnet.sn's
+        diffusion_matrix), block diagonal over the planes."""
         st = np.maximum(self.st[g], 1e-12)
+        sd = self._diffusion_sigma(g)
         rem = np.maximum(st - self.ss_self[g], 1e-12)
-        return sp.block_diag([diffusion_matrix(1.0 / (3.0 * st[k]), rem[k], self.hx, self.hy,
+        return sp.block_diag([diffusion_matrix(1.0 / (3.0 * sd[k]), rem[k], self.hx, self.hy,
                                                self.bc) for k in range(self.nz)], format="csr")
 
     _make_diff_solver = TriSNTransportSolver._make_diff_solver
@@ -556,7 +653,7 @@ class CartesianPlanes:
     def marshak_currents(self, g):
         """Face currents of a flat unit flux with Marshak vacuum sides and
         none through reflective ones (the no-drift diffusion start)."""
-        D = 1.0 / (3.0 * np.maximum(self.st[g], 1e-12))
+        D = 1.0 / (3.0 * self._diffusion_sigma(g))
         out = []
         for (_s, _sa, _n, nbr_act, _Lv, _b, _hd, dist) in self.families:
             out.append(np.where(nbr_act, 0.0, 1.0 / (2.0 + dist / D)))
@@ -568,11 +665,14 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     a Cartesian :class:`~garnet.grid.Grid` of shape (nx, ny, nz).
 
     Same parameters as :class:`~garnet.sn_2d1d.TriSN2D1DSolver`, except: the
-    planes use diamond differencing (``scheme`` is ignored), isotropic
-    scattering only, implicit axial coupling only, the levels-style sweep on
-    NumPy or CuPy; on the GPU a fused sweep kernel, with atomic adds on CUDA
-    and without on ROCm or with reflective sides (``sweep="wavefront"`` keeps
-    the vectorized one; ``engine``, ``lu_cache``, ``graphs`` ignored).
+    planes use diamond differencing (``scheme`` is ignored), implicit axial
+    coupling only, the levels-style sweep on NumPy or CuPy; on the GPU a fused
+    sweep kernel, with atomic adds on CUDA and without on ROCm or with
+    reflective sides (``sweep="wavefront"`` keeps the vectorized one;
+    ``engine``, ``lu_cache``, ``graphs`` ignored). Anisotropic scattering
+    (``scattering_order`` L > 0, the materials' Legendre moments with the true
+    total, as the triangular solver) runs the vectorized sweep, also on the
+    GPU: the fused kernels take isotropic sources only.
     ``active`` must cover the whole lattice.
 
     ``radial_bc``: "vacuum" (default), "reflective", or ((x0, x1), (y0, y1))
@@ -594,12 +694,13 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
         """The within-group solve; where both sides of an axis reflect, with
         the entering flux b at the cuts as further unknowns:
 
-            (phi, b) - T (S phi, b) = T (q, 0),
+            (phi, m, b) - T (S phi, S1 m, b) = T (q, S_ext, 0),
 
-        T the sweep as a map of source and entering flux to the scalar flux
-        and the flux the mirror quadrants carry out
-        (:meth:`CartesianPlanes._sweep_boundary`), S = Sigma_s,gg - L_z. The
-        DSA preconditioner acts on the scalar flux only."""
+        T the sweep as a map of source and entering flux to the scalar flux,
+        the flux moments m (anisotropic scattering) and the flux the mirror
+        quadrants carry out (:meth:`CartesianPlanes._sweep_boundary`),
+        S = Sigma_s,gg - L_z, S1 the within-group scattering of the moments.
+        The DSA preconditioner acts on the scalar flux only."""
         p = self.planar
         if not p.n_boundary:
             return super()._solve_group_krylov(g, q, S_ext, phi0, mom0, tol)
@@ -610,14 +711,27 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
                else None)
         tol = min(tol, 1e-4)
         couple = self._neighbour_coupling(g, xp)
+        nJ = len(p._mom_l) if p._aniso else 0
+        nm = N * (1 + nJ)                        # scalar flux and moments
+        selfl = ([(j, xp.asarray(p._scat_l[l - 1][g][g])) for j, l in enumerate(p._mom_l)
+                  if p._scat_l[l - 1][g][g] is not None] if nJ else [])
 
-        def sweep(src, b):
-            phi, b_out = p._sweep_boundary(g, src, b)
-            return xp.concatenate([phi, b_out])
+        def sweep(src, S, b):
+            if not nJ:
+                phi, b_out = p._sweep_boundary(g, src, b)
+                return xp.concatenate([phi, b_out])
+            phi, mom, b_out = p._sweep_boundary_aniso(g, src, p._expand(S), b)
+            return xp.concatenate([phi, mom.ravel(), b_out])
 
         def apply(x):
             phi = x[:N]
-            return x - sweep(c0 * phi + couple(phi), x[N:])
+            S = None
+            if nJ:
+                mom = x[N:nm].reshape(nJ, N)
+                S = xp.zeros((nJ, N))
+                for j, c in selfl:
+                    S[j] = c * mom[j]
+            return x - sweep(c0 * phi + couple(phi), S, x[nm:])
 
         def precond(v):
             if fac is None:
@@ -626,13 +740,18 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
             out[:N] += fac(c0 * v[:N] + couple(v[:N]))
             return out
 
-        rhs = sweep(xp.asarray(q), xp.zeros(p.n_boundary))
-        x0 = xp.concatenate([xp.asarray(np.asarray(phi0, float)), p._b[g]])
+        rhs = sweep(xp.asarray(q), None if not nJ else xp.asarray(S_ext),
+                    xp.zeros(p.n_boundary))
+        parts = [xp.asarray(np.asarray(phi0, float))]
+        if nJ:
+            parts.append(xp.asarray(np.asarray(mom0, float)).ravel())
+        x0 = xp.concatenate(parts + [p._b[g]])
         x, its = fgmres(apply, rhs, x0, None, xp, rtol=tol, maxiter=p.max_inner,
                         precond=precond, restart=30, raise_on_fail=False)
         self.inner_iterations += its
-        p._b[g] = x[N:].copy()
-        return asnumpy(x[:N]), None
+        p._b[g] = x[nm:].copy()
+        x = asnumpy(x)
+        return x[:N].copy(), (x[N:nm].reshape(nJ, N).copy() if nJ else None)
 
     def _coarse_aggregation(self, r):
         """Coarse column of every radial column: r x r blocks of cells."""
@@ -657,8 +776,6 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
         return (nz, nx, ny), index
 
     def _make_planar(self, mats, s_map, s_active, s_mix, s_weight, kw):
-        if kw.get("scattering_order", 0):
-            raise ValueError("CartSN2D1DSolver supports isotropic scattering only")
         if self.axial_coupling != "implicit":
             raise ValueError("CartSN2D1DSolver supports axial_coupling='implicit' only")
         if not np.all(s_active):
@@ -693,7 +810,12 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
             acceleration=kw["acceleration"], max_inner=kw["max_inner"],
             cmfd_solver=kw["cmfd_solver"], dsa_rtol=kw["dsa_rtol"],
             dsa_maxiter=kw["dsa_maxiter"], bc=self.radial_bc,
-            fused=None if kw["device"] != "cpu" and kw["sweep"] != "wavefront" else False)
+            # the fused kernels sweep isotropic sources only
+            fused=(None if kw["device"] != "cpu" and kw["sweep"] != "wavefront"
+                   and not kw["scattering_order"] else False),
+            scattering_order=kw["scattering_order"], materials=mats,
+            material_map=np.asarray(s_map).reshape(-1), mix_material=s_mix,
+            mix_weight=s_weight, quadrature_check=kw["quadrature_check"])
 
     def _face_families(self):
         return list(self.planar.families)
