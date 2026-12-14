@@ -51,7 +51,7 @@ from .grid import Grid
 from .hexraster import hex_site_xy, rasterize_hex_sites
 from .materials import Kinetics, Material
 from .mesh import UnstructuredDiffusionSolver, read_gmsh
-from .stencil import face_alpha, normalize_bc
+from .stencil import face_alpha, normalize_bc, normalize_tri_bc
 from .solver import (DiffusionEigenSolver, SDP1EigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver, SP3EigenSolver,
                      SP5EigenSolver, SP7EigenSolver)
@@ -766,7 +766,8 @@ class _CoupledModel:
         if result.adjoint or result.method != method or not result.converged:
             raise ValueError(f"initial_steady must be a converged forward {method} result")
         geometry = self._coupling_geometry()
-        boundary = (normalize_bc(geometry["bc"]), geometry.get("mask_bc"))
+        normalize = normalize_tri_bc if isinstance(self.grid, TriGrid) else normalize_bc
+        boundary = (normalize(geometry["bc"]), geometry.get("mask_bc"))
         if result.grid != self.grid or result.boundary_conditions != boundary:
             raise ValueError("initial_steady has incompatible grid or boundary conditions")
         materials, material_indices, mixed_material, mixed_weight = problem
@@ -920,6 +921,8 @@ class _CoupledModel:
         and its constructor options."""
         from .tri import TriGroupOperator
 
+        if isinstance(self.grid, TriGrid):
+            _transport.refuse_periodic(self, "diffusion")
         geometry = self._coupling_geometry()
         eig_solver = geometry.pop("solver_cls", TriDiffusionEigenSolver)
         constructor_options = dict(geometry, device=device, eig_solver=eig_solver,
@@ -1180,6 +1183,8 @@ class _CoupledModel:
         steady = options.pop("initial_steady", None)
         if steady is not None:
             options["initial_coupled"] = self._initial_steady(steady, initial[:4])
+        if isinstance(self.grid, TriGrid):
+            _transport.refuse_periodic(self, "quasi-static")
         ctx = CouplingContext(materials=self.materials, kinetics=kinetics, device=device,
                               thermal_materials=None, feedback=None, total_power=None,
                               **self._coupling_geometry())
@@ -2160,6 +2165,15 @@ class TriReactor(_CoupledModel):
     ``total_power`` configured through :meth:`configure_thermal` is the power in
     this modeled domain. For a 2-D slice, supply the slice power (W per modeled
     thickness), not the full 3-D plant rating.
+
+    ``bc`` is the lattice law (a face spec, or per-axis entries; the z entry
+    sets the faces of prisms) and ``mask_bc`` the core edge, the faces to
+    excised cells. ``"periodic"`` wraps the lattice to a torus for
+    ``method="sn"`` only (CPU, ``engine="lu"``): ``bc="periodic"`` wraps it
+    in-plane and axially, ``bc=("periodic", "periodic", "vacuum")`` in-plane
+    only, ``set_boundary(z="periodic")`` axially only. Both faces of a
+    periodic axis must be periodic, and triangular S_N wraps the two in-plane
+    directions together. Other methods refuse it.
     """
 
     def __init__(self, grid, materials, material_map, *, active=None,
@@ -2216,7 +2230,7 @@ class TriReactor(_CoupledModel):
         if z is not None:
             if not self.is_3d:
                 raise ValueError("z faces exist only on a 3-D (prism) TriReactor")
-            normalize_bc(z)
+            normalize_tri_bc(("vacuum", "vacuum", z))     # one law or a (bottom, top) pair
             radial = (tuple(self.bc[:2]) if isinstance(self.bc, (tuple, list))
                       and len(self.bc) == 3 else (self.bc, self.bc))
             self.bc = (*radial, z)
@@ -2247,7 +2261,7 @@ class TriReactor(_CoupledModel):
             cell_volume=self.grid.cell_volume, active=self.active, adjoint=adjoint,
             geometry_line=self._geometry, boundary_line=self._boundary_line(),
             mix_material=mix, mix_weight=weight, grid=self.grid,
-            boundary_conditions=(normalize_bc(self.bc), self.mask_bc))
+            boundary_conditions=(normalize_tri_bc(self.bc), self.mask_bc))
         out.model = self
         out.raw = result
         return out
@@ -2269,7 +2283,7 @@ class TriReactor(_CoupledModel):
             raise TypeError("state_at must return a TriReactor")
         if state.grid != self.grid:
             raise ValueError("state_at must preserve grid dimensions and physical size")
-        if (normalize_bc(state.bc) != normalize_bc(self.bc) or
+        if (normalize_tri_bc(state.bc) != normalize_tri_bc(self.bc) or
                 state.mask_bc != self.mask_bc or not np.array_equal(state.active, self.active)):
             raise ValueError("state_at must preserve boundary conditions and active cells")
         checked_materials(state.materials, count=len(self.materials),
@@ -2311,7 +2325,8 @@ class TriReactor(_CoupledModel):
         """Solve a steady k-eigenvalue problem on this reusable geometry.
 
         method : as :meth:`Model.steady`; ``"sn"`` runs the triangular S_N
-        engine (2-D and prismatic, forward and adjoint, vacuum core edge only)
+        engine (2-D and prismatic, forward and adjoint, vacuum core edge only;
+        a ``"periodic"`` lattice ``bc`` wraps it to a torus, CPU LU engine)
         and ``"hybrid-sn"`` S_N in ``transport_region`` (material names or a
         bool mask) with diffusion elsewhere (2-D). ``transport`` is a
         :class:`garnet.SN`. ``"sn-2d1d"`` is 2D/1D transport on an extruded
@@ -2347,6 +2362,7 @@ class TriReactor(_CoupledModel):
 
     def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
         """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        _transport.refuse_periodic(self, method)
         init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
                     mix_material=self.mix_material, mix_weight=self.mix_weight,
                     device=device)
