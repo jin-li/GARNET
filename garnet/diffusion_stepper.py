@@ -258,7 +258,10 @@ class DiffusionTransientStepper:
                     adaptive=self.adaptive, backend=backend_name(self.xp),
                     # adaptive BDF: the shared controller's state (2026-12-11),
                     # not the retired loop controller's -- refused by name
-                    **(dict(controller="time_march") if self._bdf_adaptive else {}))
+                    **(dict(controller="time_march") if self._bdf_adaptive else {}),
+                    # moving fuel: the checkpoint carries the loop's delay line
+                    **(dict(precursor_drift=True)
+                       if getattr(self.solver, "precursor_flow", None) is not None else {}))
 
     def result(self):
         """The :class:`~garnet.transient.TransientResult` of the march so far."""

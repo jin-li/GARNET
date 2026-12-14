@@ -366,6 +366,19 @@ See the
 [quasi-static plan](quasistatic_acceleration_plan.md#predictor-corrector-iqs-2026-10-29-audit-fix)
 for the algorithm and measured accuracy.
 
+## Moving precursors (liquid fuel)
+
+With `precursor_flow` (diffusion, SP_N/SDP_N, Cartesian S_N), the precursors
+are advected by a velocity field and returned through an external loop
+([precursor_drift.md](precursor_drift.md)).
+- **Time schemes:** backward Euler, BDF and the theta-method, with fixed,
+  variable or adaptive BDF steps. The FTM family is refused.
+- **Fixed-point steps:** the precursor transport is solved inside the
+  fission-source sweep, and the steps whose field moves are rebalanced by
+  default (`rebalance=None`).
+- **Monolithic steps:** the drift's linear part is eliminated into the FGMRES
+  operator.
+
 ## Low-level solvers and deprecated spellings
 
 The model API takes the time settings only through `time=TimeControl(...)`.

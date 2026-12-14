@@ -942,7 +942,8 @@ class _CoupledModel:
 
     def stepper(self, t_end, dt, materials_at=None, at=None, device="auto", *,
                 method="diffusion", transport=None, state_at=None, kinetics=None,
-                solver_kwargs=None, time=None, with_inputs=False, **solve_kwargs):
+                solver_kwargs=None, time=None, with_inputs=False, precursor_flow=None,
+                **solve_kwargs):
         """The transient of :meth:`transient` as a step-wise, checkpointable
         solver for a coupling host (:mod:`garnet.rollback`,
         :mod:`garnet.coupling_backends`), initialized at t = 0.
@@ -979,14 +980,28 @@ class _CoupledModel:
         temperature field the cross sections depend on. Return the SAME
         Material objects while nothing changed (operators are rebuilt on a
         new object).
+
+        ``precursor_flow``: moving fuel (diffusion, SP_N/SDP_N and the
+        Cartesian S_N; not 2D/1D), a
+        :class:`~garnet.precursor_drift.PrecursorFlow`, a callable
+        ``t -> PrecursorFlow`` or, with ``with_inputs=True``, ``(t, inputs)
+        -> PrecursorFlow`` (a velocity from the host code, e.g. MOOSE
+        variables mapped to inputs by ``moose_app(fields_in=...)``). Return
+        the SAME object while the field is unchanged. See
+        docs/precursor_drift.md.
         """
         method = _checked_transient_method(method)
         if with_inputs is not True and with_inputs is not False:
             raise TypeError("with_inputs must be True or False")
         holder = {}
         if with_inputs:
+            if materials_at is None and precursor_flow is not None and callable(precursor_flow):
+                # only the velocity is coupled: the materials stay as built
+                def materials_at(t, inputs):
+                    return {}
             if materials_at is None or at is not None or state_at is not None:
-                raise ValueError("with_inputs=True takes materials_at(t, inputs) only")
+                raise ValueError("with_inputs=True takes materials_at(t, inputs) only "
+                                 "(or only a coupled precursor_flow)")
             coupled_materials = materials_at
 
             def materials_at(t):
@@ -1000,6 +1015,20 @@ class _CoupledModel:
         problem_at = self._transient_problem(materials_at, state_at, at)
         if np.ndim(dt) != 0 or not float(dt) > 0.0:
             raise ValueError("dt must be one positive step width")
+        if precursor_flow is not None:
+            if method == _transport.SN2D1D_METHOD:
+                raise NotImplementedError("precursor_flow (moving fuel) is not yet available "
+                                          f"for the {method!r} stepper")
+            solver_kwargs = dict(solver_kwargs or {})
+            if "precursor_flow" in solver_kwargs:
+                raise ValueError("precursor_flow was supplied both directly and in "
+                                 "solver_kwargs")
+            if with_inputs and callable(precursor_flow):
+                coupled_flow = precursor_flow
+
+                def precursor_flow(t):
+                    return coupled_flow(t, holder["stepper"].inputs)
+            solver_kwargs["precursor_flow"] = precursor_flow
         if method == "diffusion":
             if transport is not None:
                 raise TypeError("transport= applies to method='sn', not 'diffusion'")

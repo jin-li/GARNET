@@ -4,6 +4,37 @@ User-visible changes: what a script or a coupling host may need to change.
 The work plan and its rationale are in
 [docs/model_api_expansion_plan.md](docs/model_api_expansion_plan.md).
 
+## Unreleased (branch `feature/precursor-drift`)
+
+### Added
+
+- **Moving precursors (liquid fuel):** `PrecursorFlow` and `ExternalLoop`
+  carry delayed-neutron precursors with a velocity field and return them
+  through a delay-line loop, in the diffusion steady state and transient
+  (`TransientSolver(precursor_flow=)`, `Model.stepper(precursor_flow=)`).
+  `coupled_flow` builds the field from MOOSE input fields.
+  - Methods: diffusion, SP_N/SDP_N and the Cartesian S_N transients and their
+    steppers.
+  - Time schemes: backward Euler, BDF and the theta-method; fixed-point and
+    monolithic steps, adaptive BDF, implicit feedback.
+  - Grids: Cartesian and r-z.
+  - Needs `kinetics.chi_delayed`. Zero velocity is today's solver bit for bit
+    ([docs/precursor_drift.md](docs/precursor_drift.md)).
+- `garnet.time_march`'s start-up predictor subtracts a stepper's
+  `precursor_transport_rates()` when it has one (moving fuel); the base
+  `KineticsStepper` returns None without a moving field.
+- Transient results carry `precursor_inlet` and `precursor_outlet` (empty
+  without flow).
+- `garnet.benchmarks.msfr_cavity`: the CNRS MSFR cavity benchmark (Tiberga et al.
+  2020), steady static and circulating fuel, with a calibrated stream-function copy
+  of the lid-driven flow and the benchmark's raw centerlines
+  ([report](vv/verification/code-to-code/msfr-cavity-drift/msfr-cavity-drift.pdf)).
+
+### Changed
+
+- `TransientSolver.solve(rebalance=)` defaults to `None`: off as before,
+  except for the steps of a moving precursor field.
+
 ## 2026-12-11
 
 ### Added
