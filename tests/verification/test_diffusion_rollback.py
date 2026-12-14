@@ -106,6 +106,38 @@ def test_the_stepper_is_solve(scheme):
     assert got.time_orders == ref.time_orders
 
 
+def _two_jumps(t, inputs, mmap):
+    """Materials jump at t = 0 and again at t = 2 dt (the discarded branch's
+    set, R._STEP[2], from then on)."""
+    return (R._STEP[0] if t <= 0 else R._STEP[1] if t <= 2 * DT + 1e-12 else R._STEP[2]), mmap
+
+
+@pytest.mark.parametrize("scheme", ["bdf2", "bdf3"])
+def test_restart_is_a_bdf_restart_time_of_solve(scheme):
+    """DiffusionTransientStepper.restart() before the step leaving the jump
+    at 2 dt equals solve(bdf_restart_times=[2 dt]) bit for bit; without it
+    the march differs (the history spans the jump)."""
+    def march(restart):
+        st = _stepper(scheme, problem=_two_jumps)
+        st.initialize(DT)
+        for i in range(5):
+            if restart and i == 2:
+                st.restart()
+            st.advance(DT)
+        return st.result()
+
+    s, mmap = _solver()
+    s.problem_at = lambda t: _two_jumps(t, {}, mmap)
+    ref = s.solve(t_end=5 * DT, dt=DT, bdf_restart_times=[2 * DT], **OPTS, **SCHEMES[scheme])
+    got = march(restart=True)
+    assert np.array_equal(got.power, ref.power)
+    assert np.array_equal(asnumpy(got.flux), asnumpy(ref.flux))
+    assert got.time_orders == ref.time_orders and got.time_orders[2] == 1
+    plain = march(restart=False)
+    assert plain.time_orders[2] > 1
+    assert np.max(np.abs(plain.power - ref.power)) > 1e-9
+
+
 @pytest.mark.parametrize("scheme", sorted(SCHEMES))
 def test_rollback_reproduces_the_uninterrupted_march(scheme):
     rolled = _march_with_rollback(_stepper(scheme))

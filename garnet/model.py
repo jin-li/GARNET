@@ -977,7 +977,8 @@ class _CoupledModel:
         fission rate density and result in the grid layout, which the coupling
         maps index); adaptive transport steppers are wrapped in
         :class:`~garnet.time_march.AdaptiveWindowStepper`. Call
-        ``stepper.restart()`` before the step leaving a discontinuity. Other
+        ``stepper.restart()`` before the step leaving a discontinuity (every
+        stepper has it; the diffusion stepper since 2026-12-14). Other
         keywords as for :meth:`transient`; the stepper's own settings
         (``tol_step``, ...) are the ``solve()`` keywords (for ``"sn-2d1d"``,
         those of :meth:`~garnet.sn2d1d_stepper.TransientSN2D1DSolver.stepper`).

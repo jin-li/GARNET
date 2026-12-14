@@ -217,6 +217,20 @@ class DiffusionTransientStepper:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         return self.time
 
+    def restart(self) -> None:
+        """The next step leaves a discontinuity: restart the multistep history
+        there, as a ``bdf_restart_times`` event of :meth:`TransientSolver.solve`
+        (the other steppers' ``restart()``; Model.stepper's docstring has
+        promised it since T7, issue raised with PR #8). Fixed steps mark the
+        next step; adaptive BDF restarts its window controller now; adaptive
+        FTM (step doubling) carries no multistep history."""
+        if self._march is None:
+            raise RuntimeError("call initialize() first")
+        if self._bdf_adaptive:
+            self._window.restart()
+        elif not self.adaptive:
+            self._march.restart_next()
+
     # ---- checkpoints ------------------------------------------------------------------
     def save_state(self) -> dict:
         if self._march is None:
