@@ -125,6 +125,94 @@ def test_prismatic_tri_sn_and_its_axial_law():
         reflected.steady("sn", device=DEVICE, transport=SN(n_polar=2, n_azi=4), **TOL)
 
 
+# ------------------------------------------- TriReactor, periodic lattice
+# The low-level engine wraps the lattice to a torus (bc="periodic", CPU LU);
+# the Model API refused it until 2026-12-14 ("vacuum core edge only"). It now
+# passes the law through unchanged, in-plane and axially independently, and
+# every method that cannot represent it refuses it (the rule above). Diffusion
+# and SP_N/SDP_N wrap too (tests/verification/test_tri_periodic.py).
+PER_MAT = Material(name="medium", diffusion=[1.0, 0.4], sigma_a=[0.01, 0.08],
+                   nu_sigma_f=[0.005, 0.12], sigma_s=[[0.0, 0.02], [0.0, 0.0]])
+PER_KINF = (0.005 + 0.02 / 0.08 * 0.12) / (0.01 + 0.02)          # 7/6, exact
+PER_SN = SN(n_polar=2, n_azi=8, engine="lu")
+PER_ENGINE = dict(n_polar=2, n_azi=8, engine="lu", device="cpu")
+
+
+def _periodic(shape, **kw):
+    grid = garnet.TriGrid(shape=shape, side=3.0, **({"height": 6.0} if len(shape) == 4 else {}))
+    return garnet.TriReactor(grid, [PER_MAT], np.zeros(grid.shape, dtype=np.int64), **kw)
+
+
+def _engine(reactor, bc):
+    return TriSNTransportSolver(reactor.grid, reactor.materials, reactor.material_map,
+                                active=reactor.active, bc=bc, **PER_ENGINE).solve(**TOL)
+
+
+def test_periodic_lattice_is_the_hand_built_engine():
+    reactor = _periodic((6, 6, 2), bc="periodic")
+    result = reactor.steady("sn", device="cpu", transport=PER_SN, **TOL)
+    _same(result, _engine(reactor, "periodic"), reactor.grid.shape)
+    assert result.k_eff == pytest.approx(PER_KINF, abs=2e-6)     # the torus is k_inf
+    assert result.boundary_conditions[0][0] == ("periodic", "periodic")
+    # what the old refusal's only alternative (vacuum) would give: 0.294
+    vacuum = _periodic((6, 6, 2)).steady("sn", device="cpu", transport=PER_SN, **TOL)
+    assert vacuum.k_eff < 0.5
+
+
+@pytest.mark.parametrize("spec, engine_bc", [
+    (dict(bc="periodic"), "periodic"),
+    (dict(bc=("periodic", "periodic", "vacuum")), ("periodic", "vacuum")),
+    (dict(z="periodic"), ("vacuum", "periodic")),
+])
+def test_prismatic_periodic_laws_are_the_hand_built_engine(spec, engine_bc):
+    reactor = _periodic((4, 4, 2, 3), **{k: v for k, v in spec.items() if k == "bc"})
+    if "z" in spec:
+        reactor.set_boundary(z=spec["z"])
+    result = reactor.steady("sn", device="cpu", transport=PER_SN, **TOL)
+    _same(result, _engine(reactor, engine_bc), reactor.grid.shape)
+    if engine_bc == "periodic":
+        assert result.k_eff == pytest.approx(PER_KINF, abs=2e-6)
+    else:                                   # one direction leaks: below k_inf
+        assert result.k_eff < PER_KINF - 0.01
+
+
+@pytest.mark.parametrize("make, call, match", [
+    (lambda: _periodic((4, 4, 2), bc=("periodic", "vacuum", "vacuum")),
+     dict(method="sn"), "every in-plane face"),
+    (lambda: _periodic((4, 4, 2, 3), bc=("vacuum", "vacuum", ("periodic", "vacuum"))),
+     dict(method="sn"), "both z faces"),
+    (lambda: _periodic((4, 4, 2), bc="periodic", mask_bc="periodic"),
+     dict(method="sn"), "vacuum core edge only"),
+    (lambda: _periodic((4, 4, 2), bc="periodic"),
+     dict(method="hybrid-sn", transport_region=["medium"]), "periodic lattice is a boundary"),
+    (lambda: _periodic((4, 4, 2, 3), bc="periodic"),
+     dict(method="sn-2d1d", transport=garnet.SN2D1D()), "periodic lattice is a boundary"),
+    (lambda: _periodic((4, 4, 2), bc="periodic"),
+     dict(method="sn", transport=SN(n_polar=2, n_azi=8, engine="levels")), "needs vacuum bc"),
+])
+def test_periodic_lattice_refusals(make, call, match):
+    call = dict(call)
+    method = call.pop("method")
+    transport = call.pop("transport", PER_SN if method in ("sn", "hybrid-sn") else None)
+    with pytest.raises(ValueError, match=match):
+        make().steady(method, device="cpu", transport=transport, **call, **TOL)
+
+
+def test_set_boundary_takes_a_bottom_top_pair():
+    """The docstring's (bottom, top) pair raised before 2026-12-14."""
+    reactor = _periodic((4, 4, 2, 3)).set_boundary(z=("reflective", "vacuum"))
+    assert reactor.bc[2] == ("reflective", "vacuum")
+    assert reactor.steady(device="cpu", **TOL).converged
+
+
+def test_periodic_sn_transient_holds_power():
+    kinetics = garnet.Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
+    reactor = _periodic((4, 4, 2), bc="periodic").set_kinetics(kinetics)
+    result = reactor.transient(0.03, 0.01, method="sn", transport=PER_SN, device="cpu",
+                               tol_step=1e-10)
+    assert np.abs(np.asarray(result.power) - 1.0).max() < 1e-7
+
+
 # ------------------------------------------------------- TriReactor, hybrid
 def test_tri_hybrid_is_the_hand_built_engine(hpmr):
     p = hpmr

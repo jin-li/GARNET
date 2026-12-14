@@ -278,7 +278,7 @@ class AdaptiveMarch:
         self.diag = dict(time_orders=[], step_widths=[], local_errors=[],
                          order_candidate_errors=[], next_time_orders=[], rejected_errors=[],
                          rejected_times=[], rejected_step_widths=[], rejected_time_orders=[],
-                         rejected_step_iterations=[])
+                         rejected_step_iterations=[], rejected_feedback_iterations=[])
         self.restarted, self.streak, self.startup = set(), 0, None
         self.next_width = width
 
@@ -362,6 +362,13 @@ class AdaptiveMarch:
                           for g, u in enumerate(flux_hist[0])]
                          + [c + h * (self._beta[i] * source - self._lam[i] * c)
                             for i, c in enumerate(prec_hist[0])])
+            # moving fuel: the drift's share of dC/dt (steppers that carry it)
+            transport = getattr(stepper, "precursor_transport_rates", None)
+            rates = None if transport is None else transport()
+            if rates is not None:
+                n_flux = len(flux_hist[0])
+                predicted = predicted[:n_flux] + [
+                    c - h * r for c, r in zip(predicted[n_flux:], rates)]
         else:
             degree = q if self.automatic else None
             predicted = (scheme.predict_history(flux_hist, h, max_degree=degree)
@@ -396,6 +403,11 @@ class AdaptiveMarch:
             diag["rejected_step_widths"].append(h)
             diag["rejected_time_orders"].append(q)
             diag["rejected_step_iterations"].append(info.sweeps)
+            if info.feedback_iterations is not None:
+                # read before the restore below discards the trial's count
+                # (setdefault: a checkpoint written before the key existed)
+                diag.setdefault("rejected_feedback_iterations", []).append(
+                    info.feedback_iterations)
             self.streak += 1
             if self.streak > self.max_rejections:
                 raise RuntimeError(f"adaptive BDF exceeded {self.max_rejections} consecutive "
