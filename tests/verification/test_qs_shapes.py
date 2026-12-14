@@ -316,7 +316,9 @@ def _sn_iqs_error(engine, shape_dt_steps, problem=None, t_end=0.04, dt=0.01):
     from garnet.coupling import CouplingContext
     from garnet.quasistatic import quasistatic_coupled_transient
     grid, mmap, make, problem = _sn_case(engine, problem)
-    full = make().solve(t_end, dt, tol_step=1e-10, steady_kwargs=TS.STEADY)
+    # tol_step 1e-9: 1e-10 lies below the amplitude estimate's noise on these
+    # steps (W / Fx up to 244, noise 2.4e-9) and failed with NumPy 2.2 (issue #5)
+    full = make().solve(t_end, dt, tol_step=1e-9, steady_kwargs=TS.STEADY)
     spec0 = tuple(problem(0.0)) + (None, None)
     ctx = CouplingContext(grid=grid, materials=spec0[0], material_map=spec0[1],
                           thermal_materials=None, feedback=None, total_power=None, bc="vacuum",
@@ -325,7 +327,7 @@ def _sn_iqs_error(engine, shape_dt_steps, problem=None, t_end=0.04, dt=0.01):
     iqs = quasistatic_coupled_transient(
         ctx, t_end, dt, shape_dt=shape_dt_steps * dt, shape_method="iqs",
         problem_at=lambda t: (tuple(problem(t)) + (None, None))[:4],
-        shapes=SNShapeFamily(make(), dict(tol_step=1e-10)))
+        shapes=SNShapeFamily(make(), dict(tol_step=1e-9)))
     return float(np.max(np.abs(np.asarray(iqs.power) / np.asarray(full.power) - 1)))
 
 
@@ -369,9 +371,9 @@ def test_model_sn_quasistatic_is_the_sn_transient_at_shape_dt_dt():
     kw = dict(materials_at=lambda t: {"fuel": TS.FUEL_UP} if t > 0 else {}, device=DEVICE,
               method="sn", transport=SN(n_polar=2, n_azi=8),
               steady_kwargs=TS.STEADY)
-    full = model.transient(0.03, 0.01, tol_step=1e-10, **kw)
+    full = model.transient(0.03, 0.01, tol_step=1e-9, **kw)      # 1e-10: issue #5
     iqs = model.transient(0.03, 0.01, time=TimeControl(quasistatic=QuasiStatic(shape_dt=0.01)),
-                          iqs_kwargs={"tol_step": 1e-10}, **kw)
+                          iqs_kwargs={"tol_step": 1e-9}, **kw)
     assert full.power[-1] > 1.5
     np.testing.assert_allclose(iqs.power, full.power, rtol=5e-9)
 
@@ -436,3 +438,15 @@ def test_sn_shape_family_keeps_a_bounded_number_of_engines(monkeypatch):
     assert builds == builds_all                              # nothing dropped was needed again
     assert power[-1] > 1.01
     assert np.array_equal(power, power_all)
+
+
+def test_a_step_tolerance_below_the_estimate_noise_is_named():
+    """Issue #5: a step that runs out of sweeps because tol_step lies below
+    the amplitude estimate's noise level (W / Fx = 244: 2.4e-9) says so and
+    names the smallest tol_step that can be met; an ordinary failure does not."""
+    from garnet.transient import _step_not_converged
+    hinted = str(_step_not_converged(0.01, 200, 1.16e-12, 1.94e-10, 1e-10, 1e-10, 1.0, 244.0))
+    assert "did not converge (200 sweeps" in hinted
+    assert "tol_step=1e-10 cannot be resolved here, use tol_step >= 2.4e-09" in hinted
+    plain = str(_step_not_converged(0.01, 200, 1e-6, 1e-6, 1e-8, 1e-8, 1.0, 5.0))
+    assert "did not converge" in plain and "cannot be resolved" not in plain
