@@ -13,7 +13,7 @@ It is available for diffusion, SP_N/SDP_N and the Cartesian S_N transients
 and their steppers.
 
 - **Code:** `garnet/precursor_drift.py`.
-- **Plan:** [model_api_expansion_plan.md](model_api_expansion_plan.md),
+- **Plan:** [model_api_expansion_plan.md](https://github.com/jin-li/GARNET/blob/main/docs/model_api_expansion_plan.md),
   "Future: moving precursors for liquid-fuelled reactors". Status is at the
   end of this page.
 - **Tests:** `tests/verification/test_precursor_drift.py`.

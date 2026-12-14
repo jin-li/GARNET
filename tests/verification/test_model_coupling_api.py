@@ -57,14 +57,14 @@ def _same(a, b):
                                    atol=1e-12 * np.abs(b).max())
 
 
-def _same_tri(a, b):
+def _same_tri(a, b, rtol=1e-9):
     """_same for the triangular 2D/1D path, which is not deterministic on the
     CPU: two builds in one process differ by up to 4e-12 on an AMD Zen 5
     (issue #6) and 9e-10 on Grace; bit-equal on an Intel x86 and on the GPU.
     Compared to 1e-9 on every platform; the source is open
     (docs/model_api_expansion_plan.md, T7 notes)."""
     a, b = np.asarray(asnumpy(a)), np.asarray(asnumpy(b))
-    rtol = 1e-9 if DEVICE == "cpu" else TOL["tol_source"]     # the GPU: as _same
+    rtol = rtol if DEVICE == "cpu" else TOL["tol_source"]     # the GPU: as _same
     np.testing.assert_allclose(a, b, rtol=rtol, atol=1e-12 * np.abs(b).max())
 
 
@@ -548,7 +548,15 @@ def test_tri_2d1d_is_the_hand_built_solver():
     assert result.method == "sn-2d1d" and raw.n_sweeps > 0
     # the sweep count follows the iterates: not compared (issue #6)
     _same_tri(result.k_eff, raw.k_eff)
-    _same_tri(result.flux, np.asarray(asnumpy(raw.flux)).reshape(result.flux.shape))
+    # Fork: on an AMD Zen 5 two steady solves of this path differ by up to
+    # 4.0e-9 in the flux and 2e-14 in k (pristine upstream 485e8a9, one BLAS
+    # thread, 2026-12-14; two hand-built solves alike), so the 1e-9 comparison
+    # failed in 4 of 8 runs. The flux is compared at the solves' convergence
+    # tolerance, as on the GPU. Broken on purpose, against 1e-7: reflective
+    # axial faces miss by 3.7e-1, n_azi 8 by 1.5e-1, n_polar 1 by 3.1e-2, the
+    # SP3 closure by 1.2e-2.
+    _same_tri(result.flux, np.asarray(asnumpy(raw.flux)).reshape(result.flux.shape),
+              rtol=TOL["tol_source"])
     # Broken on purpose: reflective axial faces instead of the model's vacuum.
     reflected = _extruded("reflective").steady("sn-2d1d", device=DEVICE, transport=QUAD, **TOL)
     assert abs(1 / reflected.k_eff - 1 / raw.k_eff) * 1e5 > 1000
