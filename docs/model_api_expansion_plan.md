@@ -1020,7 +1020,10 @@ in this round.
       `garnet.linalg.smoothed_aggregation` now builds the hierarchy with
       the generator seeded and puts its state back (2D/1D CMFD and
       `cmfd_solver="mg"`): two builds are bit-equal on the CPU with pyamg
-      too, and agree to round-off on the GPU.
+      too, and agree to round-off on the GPU. Both tests, and the
+      triangular cases of the nodal checkpoint test, compare bit for bit
+      on the CPU again (`_same`, `_same_tri` removed): 10 of 10 runs pass
+      on the Zen 5 and 4 of 4 on the Intel machine. Not checked on Grace.
   - Removal of the deprecated spellings: a later round.
 
 Verification for every method/scheme pair:
