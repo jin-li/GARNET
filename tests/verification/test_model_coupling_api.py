@@ -677,9 +677,15 @@ def test_2d1d_nodal_checkpoint_continues_the_saved_march(make, axial):
     first.restore_state(snapshot)
     fresh = stepper()
     fresh.restore_state(fresh.state_from_bytes(data))
-    # Cartesian planes: bit for bit. Two builds of the triangular planes
-    # differ at round-off on some CPUs, so 1e-9 there.
-    rtol = 0.0 if make is _cartesian3d else 1e-9
+    # Cartesian planes: bit for bit on the CPU. Two builds of the triangular
+    # planes differ at round-off on some CPUs, so 1e-9 there. On the GPU two
+    # uninterrupted Cartesian marches already differ by 2.2e-9 from the first
+    # step (GH200, 2026-12-14), so the file's GPU tolerance; the missing
+    # checkpoint keys missed by 5.3e-3, 5e4 times that.
+    if DEVICE != "cpu":
+        rtol = TOL["tol_source"]
+    else:
+        rtol = 0.0 if make is _cartesian3d else 1e-9
     for name, march in (("rollback", first), ("fresh stepper", fresh)):
         for _ in range(3):
             march.advance(DT)
