@@ -54,11 +54,28 @@ status=0
 # trap only between commands, so with a foreground command Slurm's TERM at the
 # time limit was held until the command ended, Slurm's KILL came first, and no
 # .done file was written (job 749151, 2026-12-10). `wait` returns on the
-# signal; the trap passes TERM on to the command and exits 143 (recorded by
-# on_exit).
+# signal; the trap passes TERM on to the command, waits for it to stop -- it
+# may be flushing results -- and exits 143 (recorded by on_exit). The wait is
+# bounded by GARNET_TERM_GRACE seconds (default 20), below Slurm's KillWait
+# (30 s by default): past it Slurm would KILL this script too and no .done
+# file would be written at all. Until 2026-12-14 the trap exited at once, so
+# .done appeared while the command was still flushing (issue #7).
+term_grace="${GARNET_TERM_GRACE:-20}"
+on_term() {
+    kill -TERM "$child" 2>/dev/null || true
+    local ticks=0
+    while kill -0 "$child" 2>/dev/null && (( ticks < term_grace * 10 )); do
+        sleep 0.1
+        ticks=$((ticks + 1))
+    done
+    if kill -0 "$child" 2>/dev/null; then
+        printf '=== TERM: the command was still running after %s s ===\n' "$term_grace"
+    fi
+    exit 143
+}
 "$@" &
 child=$!
-trap 'kill -TERM "$child" 2>/dev/null; exit 143' TERM
+trap on_term TERM
 wait "$child" || status=$?
 printf '=== finished %s with status %d ===\n' "$(date -Is)" "$status"
 exit "$status"

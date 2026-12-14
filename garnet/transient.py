@@ -169,10 +169,34 @@ def _amplitude_tolerance(tol_step: float, fixed_total: float,
     if not (fixed_total > 0.0 and delayed_total > 0.0):
         return tol_step
     target = tol_step * min(1.0, delayed_total / fixed_total)
+    return max(target, min(tol_step, _amplitude_noise(fixed_total, emission_total, dtype)))
+
+
+def _amplitude_noise(fixed_total: float, emission_total: float, dtype=np.float64) -> float:
+    """Noise level of the amplitude estimate W(delta) / Fx (see
+    :func:`_amplitude_tolerance`): max(_AMPLITUDE_TOL_FLOOR,
+    _AMPLITUDE_ROUNDOFF_FACTOR * eps) * max(1, W / Fx)."""
     eps = float(np.finfo(np.dtype(dtype)).eps)
-    noise = (max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps)
-             * max(1.0, emission_total / fixed_total))
-    return max(target, min(tol_step, noise))
+    ratio = emission_total / fixed_total if fixed_total > 0.0 else 1.0
+    return max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps) * max(1.0, ratio)
+
+
+def _step_not_converged(t, sweeps, change, amplitude, amplitude_tol, tol_step,
+                        fixed_total, emission_total, dtype=np.float64) -> RuntimeError:
+    """The error of a within-step fixed point that ran out of sweeps. The
+    amplitude target is capped at tol_step, so a tol_step below the
+    estimate's noise level cannot be met by more sweeps (issue #5: W / Fx
+    = 132 to 244 put the noise at 1.3e-9 to 2.4e-9 under tol_step 1e-10);
+    the message then says so and names the smallest tol_step that can."""
+    message = (f"time step at t={t:g} s did not converge ({sweeps} sweeps, source change "
+               f"{change:.2e}, amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+    noise = _amplitude_noise(fixed_total, emission_total, dtype)
+    if fixed_total > 0.0 and noise > amplitude_tol:
+        message += (f"; the amplitude estimate's noise level on this step is {noise:.1e} "
+                    f"(W / Fx = {emission_total / fixed_total:.0f}), above the target: "
+                    f"tol_step={tol_step:g} cannot be resolved here, use tol_step >= "
+                    f"{noise:.1e}")
+    return RuntimeError(message)
 
 
 def _n_steps(t_end: float, dt: float) -> int:
@@ -332,6 +356,7 @@ class _DiffusionMarch:
     error_state: object = None       # flux + precursors (adaptive error fields)
     startup_rates: object = None     # startup_rates(h): explicit-Euler start rates
     step_iterations: object = None   # the accepted steps' iteration counts
+    feedback_iterations: object = None  # ... and their feedback iteration counts
     startup_prediction: object = None  # startup_prediction(h): flux + precursors
 
 
@@ -2438,10 +2463,9 @@ class TransientSolver:
                     fission_source = _anderson_mix(hist, fission_source, xp)
                     anderson_used = True
             else:
-                raise RuntimeError(
-                    f"time step at t={t:g} s did not converge "
-                    f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+                raise _step_not_converged(t, max_sweeps, change, amplitude, amplitude_tol,
+                                          tol_step, fixed_total, emission_total,
+                                          fission_source.dtype)
 
             accepted_widths.append(dt_step)
             if drift_now:
@@ -2533,6 +2557,11 @@ class TransientSolver:
                 frequency_log_defects=frequency_log_defects,
                 ftm_fallback_reasons=ftm_fallback_reasons,
                 precursor_productions=precursor_productions,
+                # the steps marked to restart the multistep history
+                # (restart_next, bdf_restart_times): step indices repeat
+                # after a restore, so a mark set by a discarded branch
+                # would fire on another step of the re-march
+                restart_steps=restart_steps,
                 # moving fuel: the delay line (the loop's outlet history)
                 drift=None if drift is None else drift.state()))
 
@@ -2573,6 +2602,8 @@ class TransientSolver:
             startup_cache.clear()
             startup_cache.update(snap.get('startup_cache', {}))
             restarted_events = snap['restarted_events']
+            restart_steps.clear()               # in place: the closures hold the set
+            restart_steps.update(snap['restart_steps'])
             ftm_history = snap['ftm_history']
             ftm_attempt = snap['ftm_attempt']
             next_adaptive_dt = snap['next_adaptive_dt']
@@ -2735,6 +2766,7 @@ class TransientSolver:
                                 startup_rates=march_startup_rates,
                                 startup_prediction=march_startup_prediction,
                                 step_iterations=lambda: step_its,
+                                feedback_iterations=lambda: feedback_its,
                                 step_count=lambda: n, time=lambda: times[-1],
                                 power=lambda: power[-1], flux=lambda: phi,
                                 fission_source=lambda: fission_source, scheme=lambda: scheme)

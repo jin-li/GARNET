@@ -997,6 +997,15 @@ in this round.
     GPU path. Follow-up: find the order-dependent reduction (a threaded
     library call that ignores the thread settings, or an iteration count
     that varies), or compare with a tolerance on aarch64 only.
+    - 2026-12-14 (issue #6, jin-li): also not deterministic on an AMD Zen 5
+      x86 (two builds in one process: 4e-12 in power, 1.1e-14 in k). Both
+      tests now compare the triangular case to rtol 1e-9 on every platform
+      (`_same_tri`). Not reproduced on an Intel i5-1145G7 (NumPy 1.26,
+      SciPy 1.13: three builds bit-equal). Excluded there: NumPy's SIMD
+      dispatch (bit-equal with NPY_DISABLE_CPU_FEATURES off to the
+      baseline), uninitialized buffers (bit-equal with every np.empty
+      filled with NaN), process-wide caches (none on the path). The source
+      is still open.
   - Removal of the deprecated spellings: a later round.
 
 Verification for every method/scheme pair:

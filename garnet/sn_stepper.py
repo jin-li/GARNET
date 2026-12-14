@@ -595,7 +595,7 @@ class SNTransientStepper(KineticsStepper):
                                    for sc in row] for row in scatter])
 
         from .transient import _ANDERSON_RESTART_GROWTH, _amplitude_error, _anderson_mix
-        from .transient import _amplitude_tolerance, _step_inner_floor
+        from .transient import _amplitude_tolerance, _step_inner_floor, _step_not_converged
         # Whole-core balance for the amplitude half of the stopping test
         # (see TransientSolver.solve; audit O13). Integrated over angle the
         # per-ordinate time source theta * Psi becomes theta * phi_old, as
@@ -721,10 +721,8 @@ class SNTransientStepper(KineticsStepper):
                 S = _anderson_mix(hist, S, xp)
                 anderson_used = True
         else:
-            raise RuntimeError(
-                f"time step at t={t:g} s did not converge "
-                f"({self.max_sweeps} sweeps, source change {change:.2e}, "
-                f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+            raise _step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
+                                      tol_step, fixed_total, emission_total, S.dtype)
 
         # Precursors first: they must see the same step index (hence the
         # same a0) the flux solve just used. Then advance the carried fields.

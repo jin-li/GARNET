@@ -460,6 +460,7 @@ class SDPNTransientStepper(KineticsStepper):
     # ---- one step ------------------------------------------------------------------
     def _step(self, t, n, dt):
         from .transient import (_amplitude_error, _amplitude_tolerance, _anderson_mix,
+                                _step_not_converged,
                                 _step_inner_floor)
         xp, kin, G, M = self.xp, self.solver.kinetics, self.G, self.M
         beta, lam = self.beta, self.lam
@@ -611,10 +612,8 @@ class SDPNTransientStepper(KineticsStepper):
                 S = _anderson_mix(hist, S, xp)
                 anderson_used = True
         else:
-            raise RuntimeError(
-                f"time step at t={t:g} s did not converge "
-                f"({self.max_sweeps} sweeps, source change {change:.2e}, "
-                f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+            raise _step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
+                                      tol_step, fixed_total, emission_total, S.dtype)
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.

@@ -106,6 +106,38 @@ def test_the_stepper_is_solve(scheme):
     assert got.time_orders == ref.time_orders
 
 
+def _two_jumps(t, inputs, mmap):
+    """Materials jump at t = 0 and again at t = 2 dt (the discarded branch's
+    set, R._STEP[2], from then on)."""
+    return (R._STEP[0] if t <= 0 else R._STEP[1] if t <= 2 * DT + 1e-12 else R._STEP[2]), mmap
+
+
+@pytest.mark.parametrize("scheme", ["bdf2", "bdf3"])
+def test_restart_is_a_bdf_restart_time_of_solve(scheme):
+    """DiffusionTransientStepper.restart() before the step leaving the jump
+    at 2 dt equals solve(bdf_restart_times=[2 dt]) bit for bit; without it
+    the march differs (the history spans the jump)."""
+    def march(restart):
+        st = _stepper(scheme, problem=_two_jumps)
+        st.initialize(DT)
+        for i in range(5):
+            if restart and i == 2:
+                st.restart()
+            st.advance(DT)
+        return st.result()
+
+    s, mmap = _solver()
+    s.problem_at = lambda t: _two_jumps(t, {}, mmap)
+    ref = s.solve(t_end=5 * DT, dt=DT, bdf_restart_times=[2 * DT], **OPTS, **SCHEMES[scheme])
+    got = march(restart=True)
+    assert np.array_equal(got.power, ref.power)
+    assert np.array_equal(asnumpy(got.flux), asnumpy(ref.flux))
+    assert got.time_orders == ref.time_orders and got.time_orders[2] == 1
+    plain = march(restart=False)
+    assert plain.time_orders[2] > 1
+    assert np.max(np.abs(plain.power - ref.power)) > 1e-9
+
+
 @pytest.mark.parametrize("scheme", sorted(SCHEMES))
 def test_rollback_reproduces_the_uninterrupted_march(scheme):
     rolled = _march_with_rollback(_stepper(scheme))
@@ -247,3 +279,51 @@ def test_schedule_driving_options_are_refused():
             DiffusionTransientStepper(s, **kw)
     with pytest.raises(ValueError, match="t_end"):          # adaptive: needs the horizon
         DiffusionTransientStepper(s, adaptive_bdf={})
+
+
+@pytest.mark.parametrize("scheme", ["bdf2", "bdf3"])
+def test_restart_marks_of_a_discarded_window_do_not_survive_the_rollback(scheme):
+    """Adaptive BDF restarts its history at every window start by marking the
+    index of the step to come. The marks are part of the checkpoint: step
+    indices repeat after a restore, and a mark left by a discarded iteration
+    fired on another step of the re-march, in the middle of a window. Host
+    pattern: a RollbackController sub-cycling a 20 ms coupling window in two
+    10 ms windows, iterated twice with two fuel temperatures; the iterated
+    march must be the one-pass march with the final temperature.
+
+    Before (2026-12-11; restart_steps not in capture()/restore()): the stale
+    mark restarted the BDF history under the controller, which had built its
+    predictor from the full history, and the next step raised "insufficient
+    accepted step-width history" (bdf2 and bdf3). BDF1 has no history to
+    lose and was unaffected."""
+    from garnet.rollback import RollbackController
+    width = 0.01
+
+    def host(temperatures):
+        solver, mmap = _solver()
+        stepper = DiffusionTransientStepper(
+            solver, t_end=0.08, tol_step=1e-10, steady_kwargs=R.STEADY, time_scheme=scheme,
+            step_solver="monolithic", adaptive_bdf=dict(rtol=1e-4, min_dt=1e-6))
+        stepper.set_problem(lambda t, inputs: R._feedback_problem(t, inputs, mmap),
+                            with_inputs=True)
+        stepper.initialize(width)
+        control = RollbackController(stepper, max_step=width)
+        control.begin_window(2 * width)
+        control.advance_window()
+        control.accept_window()
+        control.begin_window(2 * width)                 # the iterated window
+        for i, temperature in enumerate(temperatures):
+            if i:
+                control.retry_window()
+            stepper.set_input("tf", [temperature])
+            control.advance_window()
+        control.accept_window()
+        return stepper
+
+    once = host([R.T_FUEL0 + 60.0])
+    iterated = host([R.T_FUEL0 + 5.0, R.T_FUEL0 + 60.0])
+    assert iterated.step_count == once.step_count
+    assert _distance(iterated, once) == 0.0
+    # the two temperatures give different marches (the iteration discards one)
+    assert host([R.T_FUEL0 + 5.0]).step_count != once.step_count
+
