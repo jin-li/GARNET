@@ -24,6 +24,7 @@ model_api
 transient_api
 time_integration
 coupling
+precursor_drift
 mesh_solvers
 serpent_xs
 regional_xs
