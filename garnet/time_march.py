@@ -362,6 +362,13 @@ class AdaptiveMarch:
                           for g, u in enumerate(flux_hist[0])]
                          + [c + h * (self._beta[i] * source - self._lam[i] * c)
                             for i, c in enumerate(prec_hist[0])])
+            # moving fuel: the drift's share of dC/dt (steppers that carry it)
+            transport = getattr(stepper, "precursor_transport_rates", None)
+            rates = None if transport is None else transport()
+            if rates is not None:
+                n_flux = len(flux_hist[0])
+                predicted = predicted[:n_flux] + [
+                    c - h * r for c, r in zip(predicted[n_flux:], rates)]
         else:
             degree = q if self.automatic else None
             predicted = (scheme.predict_history(flux_hist, h, max_degree=degree)

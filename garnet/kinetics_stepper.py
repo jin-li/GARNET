@@ -186,6 +186,47 @@ class KineticsStepper(StateCheckpointMixin):
         super().restore_state(snapshot)
         self._after_restore()
 
+    # ---- moving fuel (garnet.precursor_drift) ----------------------------------------
+    _drift = None
+
+    def _make_drift(self, field_shape=None):
+        """The solver's ``precursor_flow`` as a DriftCoupling (None without
+        one); its delay line joins this instance's checkpoint."""
+        solver = self.solver
+        if getattr(solver, "precursor_flow", None) is None:
+            return
+        from .grid import Grid
+        from .precursor_drift import DriftCoupling
+        if solver.kinetics.chi_delayed is None:
+            raise ValueError("precursor drift needs kinetics.chi_delayed: precursors "
+                             "carried out of the fuel emit with it, not a material chi")
+        if not isinstance(solver.grid, Grid):
+            raise NotImplementedError("precursor drift: structured grids only")
+        self._drift = DriftCoupling(solver.precursor_flow, solver.grid,
+                                    getattr(solver, "active", None), solver.kinetics,
+                                    self.xp, solver.dtype, field_shape=field_shape)
+        self._STATE_KEYS = type(self)._STATE_KEYS + ("_drift_snapshot",)
+
+    @property
+    def _drift_snapshot(self):
+        return self._drift.state()
+
+    @_drift_snapshot.setter
+    def _drift_snapshot(self, state):
+        self._drift.set_state(state)
+
+    def precursor_transport_rates(self):
+        """Per family U C - b_in C_in now (garnet.time_march's start-up
+        predictor subtracts it); None without a moving field."""
+        if self._drift is None or not self._drift.moving(self._t):
+            return None
+        return self._drift.transport_rates(self._t, self._C_hist[0])
+
+    def _drift_traces(self) -> dict:
+        drift = self._drift
+        return dict(precursor_inlet=[] if drift is None else list(drift.inlet_trace),
+                    precursor_outlet=[] if drift is None else list(drift.outlet_trace))
+
     def _march_record(self) -> dict:
         """The per-step record every method's TransientResult carries, as the
         diffusion transient's (T7, 2026-12-11): the time scheme, the order and
@@ -209,7 +250,10 @@ class KineticsStepper(StateCheckpointMixin):
                     groups=int(getattr(self, "G", 0) or 0),
                     families=int(self.solver.kinetics.n_families),
                     scheme=getattr(scheme, "name", None),
-                    backend=backend_name(self.xp))
+                    backend=backend_name(self.xp),
+                    # moving fuel: the checkpoint carries the loop's delay line
+                    **(dict(precursor_drift=True)
+                       if getattr(self.solver, "precursor_flow", None) is not None else {}))
 
     def _after_restore(self):
         pass

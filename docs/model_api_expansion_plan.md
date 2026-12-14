@@ -1110,6 +1110,67 @@ Design reasoned from the step structure in transient.py, not prototyped.
   the flow direction reversed, the loop decay dropped, the drift left out of
   the initial steady state.
 
+**Status (2026-12-11, branch `feature/precursor-drift`): first increment.**
+User page: [precursor_drift.md](precursor_drift.md).
+- **Done: the module.** `garnet/precursor_drift.py`:
+  - `PrecursorFlow`, upwind finite volumes on face flows (Cartesian and r-z);
+  - a cycle-free field solved by one sweep over dependency levels computed
+    once; recirculation by sparse LU;
+  - `ExternalLoop` (transit time, or loop volume following the flow) and
+    `DelayLine`, checkpointed. The loop closes exactly by superposition,
+    with no iteration;
+  - `coupled_flow` for MOOSE input fields.
+- **Done: steady state.** The diffusion eigenproblem carries the drift
+  through the power iteration's emission. Its group solves stay symmetric
+  positive definite.
+- **Done: transient.** Diffusion `TransientSolver`, backward Euler and BDF,
+  fixed-point steps:
+  - D(S) = lambda C(S) - (beta - bcoef) S is solved at every sweep, with the
+    local part implicit as before (the plan's splitting);
+  - the rebalance carries the drift's linear part (an adjoint solve) and is on
+    by default for steps that move (`rebalance=None`).
+- **Done: API.** `TransientSolver(precursor_flow=)`, `Model.stepper(precursor_flow=)`.
+- **Done: bit for bit at rest.** Zero velocity takes today's path, so a pump
+  start from rest matches the solver without flow until the pump starts.
+- **Done: verification.** Every item in the list above except the MSRE case:
+  - the analytic profile and k-loss (204.8 pcm, 1e-3);
+  - a dense block model (k 1e-12, power 1e-9);
+  - BE 0.96 and BDF2 1.97 with flow;
+  - the plan's three breaks, each failing.
+- **Second increment (2026-12-11, same branch):** items 1-3 of the list
+  below are done.
+  - Monolithic steps keep the precursors eliminated: the FGMRES operator
+    subtracts the drift's emission linear in S, and the diffusion blocks
+    precondition. This brings adaptive BDF (windows too) and implicit
+    feedback.
+  - The theta-method form.
+  - The SP_N/SDP_N and Cartesian S_N steppers through `DriftCoupling`. The
+    S_N t = 0 eigenproblem runs as power iteration with a moving field, and
+    the step CMFD is off on moving steps.
+  - The start-up predictors carry the drift (`time_march`'s
+    `precursor_transport_rates` hook).
+  - **Review fixes (independent review, 2026-12-11):**
+    - the theta-method's old field is stored, so a rollback under coupled
+      inputs is exact;
+    - pump stop and restart in volume loops;
+    - the loop return is scaled for unbalanced fields;
+    - a theta step on which the flow stops keeps its old transport.
+    Each fix has a test, broken on purpose.
+- **Next, in order:**
+  1. ~~Monolithic steps with drift~~ (done).
+  2. ~~The theta-method form~~ (done).
+  3. ~~The SP_N/SDP_N and S_N steppers~~ (done; 2D/1D and triangular S_N
+     remain).
+  4. Face flows on triangular, hex and unstructured meshes; 2D/1D.
+  5. The adjoint (flow reversed), beta_eff and IQS with drift; CMFD (S_N
+     eigen and step) with the drift in its coarse problem.
+  6. A device-resident level sweep (today the solve runs on the host).
+  7. The MSRE pump start / coast-down validation; a limited higher-order
+     upwind.
+
+  FTM stays refused, since its analytic precursor integration assumes the
+  local ODE.
+
 ### Backwards compatibility
 
 - **Deprecate, then remove.** An old spelling (`run()`, `result.reactor`,

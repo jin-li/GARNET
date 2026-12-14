@@ -1442,6 +1442,12 @@ class SNTransportSolver:
         xp = self.xp
         G, nx, ny = self.G, self.nx, self.ny
         sweeps0 = self._sweep_count
+        # Moving fuel (garnet.precursor_drift): F -> per-group extra emission,
+        # set by the transient that owns the flow (as the diffusion solvers)
+        drift = getattr(self, "delayed_drift", None)
+        if drift is not None and self.outer_acceleration == "cmfd":
+            raise NotImplementedError("precursor drift in the S_N eigenproblem: plain "
+                                      "power iteration only (no CMFD outer acceleration)")
         st = [xp.asarray(self.st[g]) for g in range(G)]
         ss_self = [xp.asarray(self.ss_self[g]) for g in range(G)]
         nsf = [xp.asarray(self.nsf[g]) for g in range(G)]
@@ -1463,8 +1469,11 @@ class SNTransportSolver:
             # converged well below the target k accuracy or it leaks).
             rtol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-11))
             phi_new = [None] * G
+            extra = None if drift is None else drift(fs)
             for g in range(G):
                 qext = chi[g] * fs
+                if extra is not None and np.ndim(extra[g]):
+                    qext = qext + extra[g]
                 for gf in range(G):
                     s = scatter[gf][g]
                     if gf != g and s is not None:

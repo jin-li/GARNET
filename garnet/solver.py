@@ -727,6 +727,13 @@ class _PowerIterationSolver:
         on the largest GPU meshes calls for a shorter ``restart``.
         """
         xp, G = self.xp, self.n_groups
+        # Moving fuel (garnet.precursor_drift): a callable F -> per-group
+        # extra emission sum_i chi_d,i (lambda_i C_i(F) - beta_i F), with F
+        # the fission source over k, set by the transient that owns the flow.
+        drift = getattr(self, "delayed_drift", None)
+        if drift is not None and (adjoint or wielandt_shift is not None or cmfd is not None):
+            raise NotImplementedError("precursor drift in the eigenproblem: forward power "
+                                      "iteration only (no adjoint, Wielandt shift or CMFD yet)")
         if wielandt_mode not in WIELANDT_MODES:
             raise ValueError(f"wielandt_mode must be one of {WIELANDT_MODES}")
         if wielandt_shift is not None:
@@ -876,11 +883,14 @@ class _PowerIterationSolver:
                 total_new = integral(fsrc_new)
                 k_new = 1.0 / (lam_s + (lam - lam_s) * float(total / total_new))
             else:
+                extra = None if drift is None else drift(fsrc / k)
                 for g in range(G):
                     # Keep an FP32 solve genuinely FP32. Host kinetics/eigenvalue
                     # scalars may otherwise promote the seeded source before the
                     # fused group contraction sees it.
                     q0 = xp.asarray((emission_spectrum[g] / k) * fsrc, dtype=self.dtype)
+                    if extra is not None and np.ndim(extra[g]):
+                        q0 = q0 + xp.asarray(extra[g], dtype=self.dtype)
                     if batch is not None:
                         # One kernel for the whole in-scatter row. batch["phi"] is
                         # kept current group by group below, so this reads the

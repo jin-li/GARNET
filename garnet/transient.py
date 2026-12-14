@@ -46,6 +46,7 @@ from .linalg import (clip_roundoff_negatives, get_linear_solver,
                      mixed_precision_preconditioner, neumann_preconditioner,
                      pcg, pcg_workspaces, mix_source_history as _anderson_mix)
 from .materials import Kinetics
+from .precursor_drift import DRIFT_STEADY_TOLERANCE
 from ._kinetics import DelayedEmission
 from ._diffusion_step import (MonolithicDiffusionStep, map_kinetic_fields,
                               time_weights)
@@ -53,7 +54,7 @@ from .sn import SNTransportSolver
 from .sp3 import SP3GroupOperator
 from .spn import SDPNGroupOperator, _SDPN_G, _SPN_C, _SPN_G, _marshak_applies
 from .timescheme import (BDF, BDFStepController, ExponentialBDF2, ExponentialTheta,
-                         FrequencyTransform, ThetaMethod, graded_bdf_widths,
+                         FrequencyTransform, ThetaMethod, TimeScheme, graded_bdf_widths,
                          make_time_scheme, physical_state_errors,
                          physical_history_prediction)
 from .stencil import BC_VACUUM, BC_ZERO_FLUX, GroupOperator
@@ -511,6 +512,10 @@ class TransientResult:
     # linear-transformed, linear-physical, quadratic-physical or BE fallback.
     step_precursor_productions: list = field(default_factory=list)
     operator_rebuilds: int = 0
+    # Moving fuel (precursor_flow): per family, the inlet and the outlet
+    # (flow-weighted mean) concentrations at t = 0 and every accepted step.
+    precursor_inlet: list = field(default_factory=list)
+    precursor_outlet: list = field(default_factory=list)
 
     @property
     def flux_numpy(self) -> np.ndarray:
@@ -592,6 +597,16 @@ class TransientSolver:
                  non-symmetric linear_solver and the default group_operator).
                  A :class:`garnet.mesh.MeshGrid` carries its own boundary
                  classes, so ``bc`` is ignored on it.
+    precursor_flow : optional :class:`garnet.precursor_drift.PrecursorFlow`
+                 (or a callable t -> PrecursorFlow, the field at the end of
+                 each step) carrying the precursors with a liquid fuel. The
+                 t = 0 steady state then includes the drift (the eigenproblem
+                 emits chi_d lambda (lambda + U)^-1 beta nuSigma_f phi); each
+                 step solves the precursor transport inside the fission-source
+                 sweep (fixed point) or eliminates it into the FGMRES operator
+                 (monolithic). Backward Euler, BDF and the theta-method, fixed
+                 or adaptive steps, structured grids; not FTM. Needs
+                 ``kinetics.chi_delayed``. See docs/precursor_drift.md.
     """
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
@@ -605,9 +620,17 @@ class TransientSolver:
                  xs_update_at=None, on_step=None, feedback_iteration=None,
                  adaptive_error_state=None, adaptive_order_error_state=None,
                  adaptive_order_callback=None,
-                 phase_context=None):
+                 phase_context=None, precursor_flow=None):
         self.grid = grid
         self.problem_at = problem_at
+        # Moving fuel (garnet.precursor_drift): a PrecursorFlow, or a callable
+        # t -> PrecursorFlow returning the SAME object while it is unchanged.
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        self.precursor_flow = precursor_flow
         self.xs_update_at = xs_update_at
         self.on_step = on_step
         self.feedback_iteration = feedback_iteration
@@ -767,7 +790,7 @@ class TransientSolver:
               steady_kwargs: dict | None = None,
               initial_steady: Result | None = None,
               initial_precursors=None,
-              rebalance: bool = False,
+              rebalance: bool | None = None,
               linsolve_kwargs: dict | None = None,
               reuse_krylov_workspaces: bool = True,
               step_solver: str = "fixed-point",
@@ -835,7 +858,11 @@ class TransientSolver:
             near criticality: 4.5x fewer iterations than plain Picard at an
             answer that agrees to 1.2e-6. Does NOT combine with Anderson -- the
             correction is a rational function of S, so the map stops being
-            affine and Anderson's premise fails.
+            affine and Anderson's premise fails. Default (None): off, except
+            with ``precursor_flow``, where the drift's lagged transport slows
+            the amplitude mode and the rebalance (which carries the drift's
+            linear part in its emission weight) halved the sweeps (372
+            against 784 on the 1-D salt slab, 2026-12-11).
         linsolve_kwargs : extra keyword arguments forwarded to every inner
             linear solve. The one that matters on GPU is ``check_every``: PCG's
             convergence test is a device->host reduction, i.e. a full pipeline
@@ -1048,6 +1075,29 @@ class TransientSolver:
         step_solver = str(step_solver).lower()
         if step_solver not in ("fixed-point", "monolithic"):
             raise ValueError("step_solver must be 'fixed-point' or 'monolithic'")
+        drift = None
+        if getattr(self, "precursor_flow", None) is not None:
+            # Moving fuel (garnet.precursor_drift; plan: "Future: moving
+            # precursors"): the BDF-form and theta-method precursor
+            # recursions, inside the fixed-point sweep or eliminated into the
+            # monolithic operator. FTM integrates a local precursor ODE.
+            if not (type(scheme) is TimeScheme
+                    or isinstance(scheme, (BDF, ThetaMethod))):
+                raise NotImplementedError(
+                    f"precursor drift supports backward Euler, BDF and the theta-method, "
+                    f"not {scheme.name!r}")
+            if adaptive_ftm is not None:
+                raise NotImplementedError("precursor drift does not support adaptive_ftm")
+            if kin.chi_delayed is None:
+                raise ValueError("precursor drift needs kinetics.chi_delayed: precursors "
+                                 "carried out of the fuel emit with it, not a material chi")
+            if not isinstance(self.grid, Grid):
+                raise NotImplementedError("precursor drift: structured grids only")
+            from .precursor_drift import DriftCoupling
+            drift = DriftCoupling(self.precursor_flow, self.grid, self.active, kin,
+                                  xp, self.dtype)
+        # None: rebalance the steps whose field moves (precursor drift) only
+        rebalance = None if rebalance is None else bool(rebalance)
         if is_ftm and scheme.frequency_iterations:
             if step_solver != "monolithic":
                 raise ValueError("frequency refinement currently requires monolithic steps")
@@ -1275,9 +1325,16 @@ class TransientSolver:
                 if table.ndim == 2 and len(table) != n_mats:
                     raise ValueError(f"per-material kinetics.{name} must have one "
                                      f"row per entry of the materials list")
+            drift_at_start = drift is not None and drift.moving(0.0)
+            if drift_at_start:
+                # the eigenproblem emits the drifting families' decay
+                eig.delayed_drift = drift.eigen_hook(
+                    map_kinetic_fields(eig.fields, kin, dt_step, self.dtype)[0],
+                    eig.fields.chi, delayed_emission)
             if initial_steady is None:
                 steady = eig.solve(
-                    **(steady_kwargs or dict(tol_k=1e-8, tol_source=1e-7)))
+                    **(steady_kwargs or (DRIFT_STEADY_TOLERANCE if drift_at_start
+                                         else dict(tol_k=1e-8, tol_source=1e-7))))
             else:
                 if not isinstance(initial_steady, Result):
                     raise TypeError("initial_steady must be a solver Result")
@@ -1376,7 +1433,10 @@ class TransientSolver:
         for g in range(G):
             phi[g] *= scale
         fission_source = fission_source * scale
-        if initial_precursors is None:
+        if initial_precursors is None and drift is not None and drift.moving(0.0):
+            # the drifting equilibrium (lambda + U) C = beta S, loop closed
+            precursors = drift.initial(beta, fission_source)
+        elif initial_precursors is None:
             # Per-material beta is a mapped device field: a host scalar cast
             # would fail on CuPy (and a NumPy-scalar decay would promote FP32).
             precursors = [(beta[i] / float(lam[i]) if kin.beta.ndim == 2
@@ -1393,6 +1453,10 @@ class TransientSolver:
             if bool(xp.any(supplied < 0.0)):
                 raise ValueError("initial_precursors must be non-negative")
             precursors = [supplied[i].copy() for i in range(kin.n_families)]
+        if drift is not None and drift.delay is None and not drift.inlet_trace:
+            # supplied precursors, or a field at rest at t = 0 (the local
+            # equilibrium, bit for bit): the loop starts from their outlet
+            drift.start_from(precursors)
         if ftm_active is not None:
             for c in precursors:
                 c[~ftm_active] = 0.0
@@ -1527,7 +1591,31 @@ class TransientSolver:
                 c + step_width * (start["beta"][i] * start["source"]
                                   - float(lam[i]) * c)
                 for i, c in enumerate(start["precursors"])]
+            if drift is not None and drift.moving(start["time"]):
+                # the drift's share of dC/dt: -(U C - b_in C_in)
+                rates = drift.transport_rates(start["time"], start["precursors"])
+                predicted_precursors = [c - step_width * r
+                                        for c, r in zip(predicted_precursors, rates)]
             return predicted_flux, predicted_precursors
+
+        def drift_delayed_sources():
+            """Moving fuel: set the drift up for the step ending at t and
+            return its source-free delayed source D(0); the part linear in S
+            joins the sweep (fixed point) or the operator (monolithic)."""
+            if isinstance(scheme, ThetaMethod):
+                drift.prepare_step(t, None, dt_step, precursor_history[0], beta,
+                                   removed_delayed_fractions, rhs_weight, theta=scheme.w,
+                                   previous=(previous_fission_source, beta))
+            else:
+                drift.prepare_step(
+                    t, scheme.a0(n), dt_step,
+                    (scheme._history(precursor_history, n) if isinstance(scheme, BDF)
+                     else scheme._history(precursor_history)),
+                    beta, removed_delayed_fractions, rhs_weight)
+            return drift.delayed(None, fields.chi, delayed_emission)
+
+        def drift_linear(source):
+            return drift.linear(source, fields.chi, delayed_emission)
 
         seed_exponential_derivative()
         startup = None
@@ -1961,8 +2049,11 @@ class TransientSolver:
 
             # Carried flux is the scheme's weighted history, fixed during this solve.
             carried_flux = flux_scheme.carried(n)
-            # Delayed emission from decayed precursors, constant within the step.
-            delayed_sources = delayed_source_by_group(n, dt_step)
+            # Delayed emission from decayed precursors, constant within the step
+            # (moving fuel: the source-free part, see drift_delayed_sources).
+            drift_now = drift is not None and drift.needed(t, isinstance(scheme, ThetaMethod))
+            delayed_sources = (drift_delayed_sources() if drift_now
+                               else delayed_source_by_group(n, dt_step))
 
             if step_solver == "monolithic":
                 # The precursor substitution above makes the end-of-step
@@ -1972,11 +2063,15 @@ class TransientSolver:
                 coupled_it = 0
                 outer_total = 0
                 while True:
+                    if (monolithic_step is not None
+                            and (monolithic_step.drift is not None) != drift_now):
+                        monolithic_step = None       # the fuel started or stopped
                     if monolithic_step is None:
                         monolithic_step = MonolithicDiffusionStep(
                             ops, fields, fission_emission_weights, k0,
                             rhs_weight=rhs_weight, group_batch=batch,
-                            options=mg_kw, precond_degree=self.precond_degree)
+                            options=mg_kw, precond_degree=self.precond_degree,
+                            drift=drift_linear if drift_now else None)
                     phi_stack = batch["phi"] if batch is not None else xp.stack(phi)
                     endpoint = monolithic_step.solve(
                         phi_stack, carried_flux, time_history_weight, delayed_sources,
@@ -2030,13 +2125,15 @@ class TransientSolver:
                     load_fields(mats, mmap, mix_m, mix_w, upd)
                     map_kinetics()
                     rebuild_step_operators()
-                    delayed_sources = delayed_source_by_group(n, dt_step)
+                    delayed_sources = (drift_delayed_sources() if drift_now
+                                       else delayed_source_by_group(n, dt_step))
                     last_upd = upd
 
-                trial_precursors = [xp.asarray(c, dtype=self.dtype) for c in
-                           scheme.precursor_update(
-                               n, precursor_history, fission_source,
-                               previous_fission_source, beta, lam, dt_step)]
+                trial_precursors = (drift.update(fission_source) if drift_now else
+                                    [xp.asarray(c, dtype=self.dtype) for c in
+                                     scheme.precursor_update(
+                                         n, precursor_history, fission_source,
+                                         previous_fission_source, beta, lam, dt_step)])
                 if ftm_adaptive:
                     # The full step is discarded. The two half steps form a
                     # provisional fine trajectory, including its own fitted
@@ -2146,6 +2243,10 @@ class TransientSolver:
                     accepted_widths.append(dt_step)
 
                 commit_march(trial_precursors)
+                if drift_now:
+                    drift.commit(t)
+                elif drift is not None:        # a field at rest: the local path
+                    drift.commit_static(t, precursors)
                 commit_time_diagnostics()
                 if ftm_adaptive:
                     frequency_refinements[-1] = sum(
@@ -2165,6 +2266,13 @@ class TransientSolver:
             # whole-core balance has a unique solution for f. That balance
             # drives the rebalance and the amplitude half of the stopping test.
             rhs_scale = rhs_weight if rhs_weight is not None else 1.0
+            emission_weight_n = total_emission_weight
+            if drift_now:
+                # Moving fuel: the delayed source is D(S) = lambda C(S) -
+                # (beta - bcoef) S, re-evaluated every sweep. Its source-free
+                # part D(0) (above) is the step's fixed delayed source; its
+                # part linear in S joins the emission weight of the rebalance.
+                emission_weight_n = total_emission_weight + drift.emission_weight
             fixed_total = 0.0
             delayed_total = 0.0
             for g in range(G):
@@ -2172,7 +2280,7 @@ class TransientSolver:
                 fixed_total += float(xp.sum(term * rhs_scale))
                 if np.ndim(delayed_sources[g]):   # a group with no delayed emission is 0.0
                     delayed_total += float(xp.sum(delayed_sources[g] * rhs_scale))
-            emission_total = float(xp.sum(total_emission_weight * fission_source * rhs_scale))
+            emission_total = float(xp.sum(emission_weight_n * fission_source * rhs_scale))
             # The amplitude test is scaled to the delayed source, which holds
             # the power up; see _amplitude_tolerance (V&V 2026-12, item 1).
             amplitude_tol = _amplitude_tolerance(
@@ -2195,6 +2303,9 @@ class TransientSolver:
             anderson_used = False
             hist = []  # (S_j, G(S_j)) pairs, oldest first
             for sweep in range(1, max_sweeps + 1):
+                if drift_now:
+                    delayed_sources = drift.delayed(fission_source, fields.chi,
+                                                    delayed_emission)
                 # Solve well below both the current sweep change and the step
                 # tolerance, so CG noise never becomes the fixed point's floor.
                 # The first sweep has no change to scale by and must resolve
@@ -2278,10 +2389,11 @@ class TransientSolver:
                 # sweep and was accepted unchanged. The rebalance therefore
                 # runs on every sweep; switching it off below 10 tol_step left
                 # that last stretch to unaccelerated Picard.
-                w_delta = float(xp.sum(total_emission_weight * delta * rhs_scale))
+                w_delta = float(xp.sum(emission_weight_n * delta * rhs_scale))
                 denom = fixed_total - w_delta
                 amplitude = _amplitude_error(fixed_total, w_delta)
-                if rebalance and fixed_total > 0.0 and denom > 0.0:
+                if ((drift_now if rebalance is None else rebalance)
+                        and fixed_total > 0.0 and denom > 0.0):
                     # Far from 1 means the balance is being asked to
                     # extrapolate through the critical pole; clamp and let
                     # the sweeps carry the rest.
@@ -2332,10 +2444,16 @@ class TransientSolver:
                     f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
 
             accepted_widths.append(dt_step)
-            commit_march([xp.asarray(c, dtype=self.dtype) for c in
-                          scheme.precursor_update(
-                              n, precursor_history, fission_source,
-                              previous_fission_source, beta, lam, dt_step)])
+            if drift_now:
+                commit_march(drift.update(fission_source))
+                drift.commit(t)
+            else:
+                commit_march([xp.asarray(c, dtype=self.dtype) for c in
+                              scheme.precursor_update(
+                                  n, precursor_history, fission_source,
+                                  previous_fission_source, beta, lam, dt_step)])
+                if drift is not None:          # a field at rest: the local path
+                    drift.commit_static(t, precursors)
             commit_time_diagnostics()
             record_step(sweep, 1)
             if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
@@ -2414,7 +2532,9 @@ class TransientSolver:
                 frequency_refinements=frequency_refinements,
                 frequency_log_defects=frequency_log_defects,
                 ftm_fallback_reasons=ftm_fallback_reasons,
-                precursor_productions=precursor_productions))
+                precursor_productions=precursor_productions,
+                # moving fuel: the delay line (the loop's outlet history)
+                drift=None if drift is None else drift.state()))
 
         def restore(snapshot):
             """Return to a captured march state (the snapshot is not consumed).
@@ -2486,6 +2606,8 @@ class TransientSolver:
             frequency_log_defects = snap['frequency_log_defects']
             ftm_fallback_reasons = snap['ftm_fallback_reasons']
             precursor_productions = snap['precursor_productions']
+            if drift is not None:
+                drift.set_state(snap["drift"])
             flux_scheme = scheme                # the alias the flux recursion uses
             last_upd = snap["last_upd"]
             # rebuild fields + operators next step: the held ones may belong
@@ -2599,6 +2721,8 @@ class TransientSolver:
                 ftm_fallback_reasons=ftm_fallback_reasons,
                 step_precursor_productions=precursor_productions,
                 operator_rebuilds=operator_rebuilds,
+                precursor_inlet=[] if drift is None else list(drift.inlet_trace),
+                precursor_outlet=[] if drift is None else list(drift.outlet_trace),
                 solve_seconds=time.perf_counter() - t0,
                 device=self.device,
             )
@@ -2631,7 +2755,7 @@ class TransientSolver:
               steady_kwargs: dict | None = None,
               initial_steady: Result | None = None,
               initial_precursors=None,
-              rebalance: bool = False,
+              rebalance: bool | None = None,
               linsolve_kwargs: dict | None = None,
               reuse_krylov_workspaces: bool = True,
               step_solver: str = "fixed-point",
@@ -2661,6 +2785,10 @@ class TransientSolver:
                         adaptive_bdf=adaptive_bdf, adaptive_ftm=adaptive_ftm)
         if _march_only:                       # garnet.diffusion_stepper's entry
             return self._loop_solve(t_end, dt, _march_only=True, **options, **schedule)
+        if (getattr(self, "precursor_flow", None) is not None
+                and _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm)):
+            raise NotImplementedError("precursor drift does not support the FTM family "
+                                      "(its analytic precursor integration assumes a local ODE)")
         if _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm):
             # The FTM family is not on the shared driver: the frozen loop
             # (garnet.reference.diffusion_loop, transient.py at ddf4523) runs
@@ -2668,6 +2796,7 @@ class TransientSolver:
             from .reference.diffusion_loop import TransientSolver as _FrozenLoop
             frozen = _FrozenLoop.__new__(_FrozenLoop)
             frozen.__dict__ = self.__dict__
+            options["rebalance"] = bool(rebalance)    # None: off, as there
             return _FrozenLoop.solve(frozen, t_end, dt, **options, **schedule)
         from .diffusion_stepper import DiffusionDriverStepper
         from .time_march import adaptive_march, march
@@ -2728,11 +2857,19 @@ class TransientSDP1Solver:
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  bc=BC_ZERO_FLUX, device: str = "auto", dtype=np.float64,
-                 active=None, mask_bc=BC_VACUUM, precond_degree: int = 0, on_step=None):
+                 active=None, mask_bc=BC_VACUUM, precond_degree: int = 0, on_step=None,
+                 precursor_flow=None):
         _require_global_kinetics(kinetics, "TransientSDP1Solver",
                                  per_family_chi_delayed=True)
         if on_step is not None and not callable(on_step):
             raise TypeError("on_step must be callable")
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        # moving fuel (garnet.precursor_drift), carried by the stepper
+        self.precursor_flow = precursor_flow
         self.grid = grid
         self.problem_at = problem_at
         self.kinetics = kinetics
@@ -2837,11 +2974,19 @@ class TransientSDPNSolver:
                  order: int = 3, bc=BC_ZERO_FLUX, device: str = "auto",
                  dtype=np.float64, active=None, mask_bc=BC_VACUUM,
                  precond_degree: int = 0, symmetrize: bool | None = None,
-                 linear_solver=None, marshak_vacuum: bool | None = None, on_step=None):
+                 linear_solver=None, marshak_vacuum: bool | None = None, on_step=None,
+                 precursor_flow=None):
         _require_global_kinetics(kinetics, "TransientSDPNSolver",
                                  per_family_chi_delayed=True)
         if on_step is not None and not callable(on_step):
             raise TypeError("on_step must be callable")
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        # moving fuel (garnet.precursor_drift), carried by the stepper
+        self.precursor_flow = precursor_flow
         self.grid = grid
         self.problem_at = problem_at
         self.kinetics = kinetics
@@ -3037,8 +3182,16 @@ class TransientSNSolver:
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  engine_cls=SNTransportSolver, bc: str = "vacuum",
                  device: str = "cpu", dtype=np.float64,
-                 step_acceleration: str = "auto", on_step=None, **engine_kwargs):
+                 step_acceleration: str = "auto", on_step=None, precursor_flow=None,
+                 **engine_kwargs):
         _require_global_kinetics(kinetics, "TransientSNSolver")
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        # moving fuel (garnet.precursor_drift), carried by the stepper
+        self.precursor_flow = precursor_flow
         if step_acceleration not in self.STEP_ACCELERATIONS:
             raise ValueError(f"step_acceleration must be one of "
                              f"{self.STEP_ACCELERATIONS}")
