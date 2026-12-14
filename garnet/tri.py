@@ -35,7 +35,8 @@ from dataclasses import dataclass
 
 from .sp3 import SP3GroupOperator
 from .backend import asnumpy
-from .stencil import (BC_VACUUM, face_alpha, harmonic_mean, normalize_bc,
+from .stencil import (BC_PERIODIC, BC_VACUUM, face_alpha, harmonic_mean, normalize_bc,
+                      normalize_tri_bc,
                       robin_face_term)
 from .solver import (DiffusionEigenSolver, SDPNEigenSolver, SP3EigenSolver,
                      SPNEigenSolver)
@@ -94,9 +95,20 @@ class TriGroupOperator:
 
     def __init__(self, xp, grid: TriGrid, D, removal, bc=BC_VACUUM, active=None,
                  mask_bc=BC_VACUUM, df=None, bcf=None):
-        bc = normalize_bc(bc)  # only the z faces read bc; in-plane uses mask_bc
+        # z faces read bc's z axis; the lattice's outer in-plane edges (no mask)
+        # its rows / columns. "periodic" wraps an axis into a torus: rows
+        # (down row 0 <-> up row nr-1), columns (down col 0 <-> up col nc-1),
+        # layers (0 <-> nz-1); a wrap face is an interior face, no boundary term.
+        bc = normalize_tri_bc(bc)
         self.xp = xp
         self.shape = grid.shape
+        extruded = len(grid.shape) == 4
+        #: (rows, columns, layers) wrapped
+        self.periodic = (bc[0][0] == BC_PERIODIC, bc[1][0] == BC_PERIODIC,
+                         extruded and bc[2][0] == BC_PERIODIC and grid.shape[3] > 1)
+        if isinstance(df, tuple) and any(self.periodic):
+            raise NotImplementedError("per-face discontinuity factors have no wrap faces; "
+                                      "pass per-cell df with a periodic lattice")
         h, dz = grid.side, grid.dz
         kf = 4.0 / (h * h)
         alpha_edge = face_alpha(mask_bc)
@@ -154,6 +166,20 @@ class TriGroupOperator:
         a_hyp, b_hyp = pair(Dd, Du, fL_hyp, fR_hyp)
         a_v, b_v = pair(Dd[1:, :], Du[:-1, :], fL_v, fR_v)
         a_h, b_h = pair(Dd[:, 1:], Du[:, :-1], fL_h, fR_h)
+        # Wrap faces (periodic): down row 0's bottom edge meets up row nr-1,
+        # down column 0's left edge meets up column nc-1 -- the v and h
+        # families' missing faces, with the same pair weights.
+        nr_, nc_ = grid.shape[0], grid.shape[1]
+        dfc = None if df is None else xp.asarray(df)
+        a_vw = b_vw = a_hw = b_hw = None
+        if self.periodic[0]:
+            a_vw, b_vw = pair(Dd[0, :], Du[nr_ - 1, :],
+                              None if dfc is None else dfc[0, :, 0],
+                              None if dfc is None else dfc[nr_ - 1, :, 1])
+        if self.periodic[1]:
+            a_hw, b_hw = pair(Dd[:, 0], Du[:, nc_ - 1],
+                              None if dfc is None else dfc[:, 0, 0],
+                              None if dfc is None else dfc[:, nc_ - 1, 1])
         # Half-face transmissibilities t = 2 D kf and the per-face factors, kept
         # so tri_partial_currents can reconstruct the GET surface flux
         # phi_s^L = phi_L - J/t_L and Phi_s = f_L phi_s^L. (Check: 1/t_L + 1/t_R
@@ -185,6 +211,8 @@ class TriGroupOperator:
         w_hyp, w_v, w_h = a_hyp, a_v, a_h
         wz = (harmonic_mean(D[..., :-1], D[..., 1:]) / dz**2   # axial neighbour
               if len(grid.shape) == 4 and grid.shape[3] > 1 else None)
+        wzw = (harmonic_mean(D[..., 0], D[..., -1]) / dz**2    # axial wrap
+               if self.periodic[2] else None)
 
         act = None
         if active is not None:
@@ -203,6 +231,15 @@ class TriGroupOperator:
             w_hyp, w_v, w_h = a_hyp, a_v, a_h
             if wz is not None:
                 wz = xp.where(act[..., :-1] & act[..., 1:], wz, 0.0)
+            if a_vw is not None:
+                m = ad[0, :] & au[nr_ - 1, :]
+                a_vw, b_vw = xp.where(m, a_vw, 0.0), xp.where(m, b_vw, 0.0)
+            if a_hw is not None:
+                m = ad[:, 0] & au[:, nc_ - 1]
+                a_hw, b_hw = xp.where(m, a_hw, 0.0), xp.where(m, b_hw, 0.0)
+            if wzw is not None:
+                wzw = xp.where(act[..., 0] & act[..., -1], wzw, 0.0)
+        self.a_vw, self.b_vw, self.a_hw, self.b_hw, self.wzw = a_vw, b_vw, a_hw, b_hw, wzw
         self.w_hyp, self.w_v, self.w_h, self.wz = w_hyp, w_v, w_h, wz
         self.a_hyp, self.b_hyp = a_hyp, b_hyp
         self.a_v, self.b_v = a_v, b_v
@@ -218,6 +255,15 @@ class TriGroupOperator:
         if wz is not None:
             diag[..., :-1] += wz
             diag[..., 1:] += wz
+        if a_vw is not None:
+            diag[0, :, 0] += a_vw
+            diag[nr_ - 1, :, 1] += b_vw
+        if a_hw is not None:
+            diag[:, 0, 0] += a_hw
+            diag[:, nc_ - 1, 1] += b_hw
+        if wzw is not None:
+            diag[..., 0] += wzw
+            diag[..., -1] += wzw
 
         # In-plane Robin faces: an active cell whose neighbour across an edge is
         # inactive or off the array. With an active mask, every such exposed
@@ -231,11 +277,19 @@ class TriGroupOperator:
         # Partial-current reconstruction must use this same boundary law to
         # keep its leakage consistent with the operator.
         self.bcf_arr = bcf_arr
+        def law(face):
+            return 0.0 if face == BC_PERIODIC else face_alpha(face)
+
         if act is None:
-            edge_alpha = (face_alpha(bc[0][0]), face_alpha(bc[0][1]),
-                          face_alpha(bc[1][0]), face_alpha(bc[1][1]))
+            edge_alpha = (law(bc[0][0]), law(bc[0][1]), law(bc[1][0]), law(bc[1][1]))
         else:
             edge_alpha = (alpha_edge,) * 4
+        # a wrapped axis has no off-array edge: its exposed wrap faces (an
+        # active cell facing an inactive one across the wrap) take mask_bc
+        if self.periodic[0]:
+            edge_alpha = (0.0, 0.0) + edge_alpha[2:]
+        if self.periodic[1]:
+            edge_alpha = edge_alpha[:2] + (0.0, 0.0)
         #: alpha on the off-array edges: (row lo, row hi, col lo, col hi).
         self.edge_alpha = edge_alpha
         if alpha_edge != 0.0 or any(a != 0.0 for a in edge_alpha):
@@ -281,11 +335,26 @@ class TriGroupOperator:
             add((nr - 1, S, 1), au[nr - 1], Du[nr - 1], edge_alpha[1])
             add((S, 0, 0), ad[:, 0], Dd[:, 0], edge_alpha[2])
             add((S, nc - 1, 1), au[:, nc - 1], Du[:, nc - 1], edge_alpha[3])
+            if act is not None and self.periodic[0]:
+                add((0, S, 0), ad[0] & ~au[nr - 1], Dd[0], alpha_edge)
+                add((nr - 1, S, 1), au[nr - 1] & ~ad[0], Du[nr - 1], alpha_edge)
+            if act is not None and self.periodic[1]:
+                add((S, 0, 0), ad[:, 0] & ~au[:, nc - 1], Dd[:, 0], alpha_edge)
+                add((S, nc - 1, 1), au[:, nc - 1] & ~ad[:, 0], Du[:, nc - 1], alpha_edge)
 
         # z boundary faces (extruded grids) use the bc spec's z axis; an axial
         # face between an active and an inactive cell is a mask boundary and
         # takes mask_bc, like the in-plane ones (it used to act as a reflector).
-        if len(grid.shape) == 4:
+        if len(grid.shape) == 4 and bc[2][0] == BC_PERIODIC:
+            # wrapped layers (or one layer, whose wrap is a mirror): the end
+            # faces are interior; an active/inactive pair across the wrap
+            # takes mask_bc like any axial mask face
+            if act is not None and alpha_edge != 0.0 and grid.shape[3] > 1:
+                for a_sl, b_sl in (((Ellipsis, 0), (Ellipsis, -1)),
+                                   ((Ellipsis, -1), (Ellipsis, 0))):
+                    diag[a_sl] += xp.where(act[a_sl] & ~act[b_sl],
+                                           robin_face_term(xp, D[a_sl], dz, alpha_edge), 0.0)
+        elif len(grid.shape) == 4:
             for alpha, sl in ((face_alpha(bc[2][0]), (Ellipsis, 0)),
                               (face_alpha(bc[2][1]), (Ellipsis, -1))):
                 if alpha == 0.0:
@@ -380,6 +449,16 @@ class TriGroupOperator:
             wz = asnumpy(self.wz)
             add(idx[..., :-1], idx[..., 1:], -wz)
             add(idx[..., 1:], idx[..., :-1], -wz)
+        if self.a_vw is not None:                      # periodic wrap faces
+            add(idx[0, :, 0], idx[-1, :, 1], -asnumpy(self.b_vw))
+            add(idx[-1, :, 1], idx[0, :, 0], -asnumpy(self.a_vw))
+        if self.a_hw is not None:
+            add(idx[:, 0, 0], idx[:, -1, 1], -asnumpy(self.b_hw))
+            add(idx[:, -1, 1], idx[:, 0, 0], -asnumpy(self.a_hw))
+        if self.wzw is not None:
+            wzw = asnumpy(self.wzw)
+            add(idx[..., 0], idx[..., -1], -wzw)
+            add(idx[..., -1], idx[..., 0], -wzw)
         n = idx.size
         return _sp.csr_matrix((_np.concatenate(vals),
                                (_np.concatenate(rows), _np.concatenate(cols))),
@@ -418,8 +497,9 @@ class TriGroupOperator:
                 and self._fusable(phi.dtype)):
             dg, ah, bh, av, bv, ahh, bhh, wz, nx, ny, nz = \
                 self._fused_arrays(phi.dtype)
-            return kernels.tri_stencil_apply(self.xp, phi, dg, ah, bh, av, bv,
-                                             ahh, bhh, wz, nx, ny, nz, out=out)
+            out = kernels.tri_stencil_apply(self.xp, phi, dg, ah, bh, av, bv,
+                                            ahh, bhh, wz, nx, ny, nz, out=out)
+            return self._wrap_apply(phi, out, transpose=False)
         if out is None:
             out = self.diag * phi
         else:
@@ -433,8 +513,24 @@ class TriGroupOperator:
         if self.wz is not None:
             out[..., :-1] -= self.wz * phi[..., 1:]
             out[..., 1:] -= self.wz * phi[..., :-1]
-        return out
+        return self._wrap_apply(phi, out, transpose=False)
 
+    def _wrap_apply(self, phi, out, transpose):
+        """The periodic wrap faces' couplings (their diagonal is in ``diag``).
+        Same convention as the interior faces: the down (L) row takes -b, the
+        up (R) row -a; the transpose exchanges a and b."""
+        if self.a_vw is not None:
+            a, b = (self.b_vw, self.a_vw) if transpose else (self.a_vw, self.b_vw)
+            out[0, :, 0] -= b * phi[-1, :, 1]
+            out[-1, :, 1] -= a * phi[0, :, 0]
+        if self.a_hw is not None:
+            a, b = (self.b_hw, self.a_hw) if transpose else (self.a_hw, self.b_hw)
+            out[:, 0, 0] -= b * phi[:, -1, 1]
+            out[:, -1, 1] -= a * phi[:, 0, 0]
+        if self.wzw is not None:
+            out[..., 0] -= self.wzw * phi[..., -1]
+            out[..., -1] -= self.wzw * phi[..., 0]
+        return out
 
     def apply_transpose(self, phi):
         """Return A^T phi: the adjoint operator of the discontinuity-factor path.
@@ -450,8 +546,9 @@ class TriGroupOperator:
                 and self._fusable(phi.dtype)):
             dg, ah, bh, av, bv, ahh, bhh, wz, nx, ny, nz = \
                 self._fused_arrays(phi.dtype)
-            return kernels.tri_stencil_apply(self.xp, phi, dg, bh, ah, bv, av,
-                                             bhh, ahh, wz, nx, ny, nz)
+            out = kernels.tri_stencil_apply(self.xp, phi, dg, bh, ah, bv, av,
+                                            bhh, ahh, wz, nx, ny, nz)
+            return self._wrap_apply(phi, out, transpose=True)
         out = self.diag * phi
         out[:, :, 0] -= self.a_hyp * phi[:, :, 1]
         out[:, :, 1] -= self.b_hyp * phi[:, :, 0]
@@ -462,7 +559,7 @@ class TriGroupOperator:
         if self.wz is not None:
             out[..., :-1] -= self.wz * phi[..., 1:]
             out[..., 1:] -= self.wz * phi[..., :-1]
-        return out
+        return self._wrap_apply(phi, out, transpose=True)
 
 
 def face_df_from_pairs(region_map, df_by_pair, shape=None):
@@ -526,6 +623,9 @@ def tri_partial_currents(op, phi, region_map, active=None):
     TriSNTransportSolver.aggregate_partial_currents.
     """
     from .tri_sn import _EDGES
+    if any(op.periodic):
+        raise NotImplementedError("partial currents on a periodic triangular lattice "
+                                  "(wrap faces) are not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi)).reshape(nr, nc, 2)
@@ -628,6 +728,9 @@ def tri_boundary_leakage(op, phi, region_map, n_regions, active=None):
     discontinuity factors (Laboure et al. 2019, Eq. 36).
     """
     from .tri_sn import _EDGES
+    if any(op.periodic):
+        raise NotImplementedError("boundary leakage on a periodic triangular lattice "
+                                  "(wrap faces) is not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi), dtype=float).reshape(nr, nc, 2)

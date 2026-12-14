@@ -129,7 +129,8 @@ def test_prismatic_tri_sn_and_its_axial_law():
 # The low-level engine wraps the lattice to a torus (bc="periodic", CPU LU);
 # the Model API refused it until 2026-12-14 ("vacuum core edge only"). It now
 # passes the law through unchanged, in-plane and axially independently, and
-# every method that cannot represent it refuses it (the rule above).
+# every method that cannot represent it refuses it (the rule above). Diffusion
+# and SP_N/SDP_N wrap too (tests/verification/test_tri_periodic.py).
 PER_MAT = Material(name="medium", diffusion=[1.0, 0.4], sigma_a=[0.01, 0.08],
                    nu_sigma_f=[0.005, 0.12], sigma_s=[[0.0, 0.02], [0.0, 0.0]])
 PER_KINF = (0.005 + 0.02 / 0.08 * 0.12) / (0.01 + 0.02)          # 7/6, exact
@@ -182,14 +183,10 @@ def test_prismatic_periodic_laws_are_the_hand_built_engine(spec, engine_bc):
      dict(method="sn"), "both z faces"),
     (lambda: _periodic((4, 4, 2), bc="periodic", mask_bc="periodic"),
      dict(method="sn"), "vacuum core edge only"),
-    (lambda: _periodic((4, 4, 2), bc="periodic"), dict(method="diffusion"),
-     "triangular S_N boundary"),
-    (lambda: _periodic((4, 4, 2), bc="periodic"), dict(method="sp3"),
-     "triangular S_N boundary"),
     (lambda: _periodic((4, 4, 2), bc="periodic"),
-     dict(method="hybrid-sn", transport_region=["medium"]), "triangular S_N boundary"),
+     dict(method="hybrid-sn", transport_region=["medium"]), "periodic lattice is a boundary"),
     (lambda: _periodic((4, 4, 2, 3), bc="periodic"),
-     dict(method="sn-2d1d", transport=garnet.SN2D1D()), "triangular S_N boundary"),
+     dict(method="sn-2d1d", transport=garnet.SN2D1D()), "periodic lattice is a boundary"),
     (lambda: _periodic((4, 4, 2), bc="periodic"),
      dict(method="sn", transport=SN(n_polar=2, n_azi=8, engine="levels")), "needs vacuum bc"),
 ])

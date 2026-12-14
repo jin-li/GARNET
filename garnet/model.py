@@ -2169,11 +2169,12 @@ class TriReactor(_CoupledModel):
     ``bc`` is the lattice law (a face spec, or per-axis entries; the z entry
     sets the faces of prisms) and ``mask_bc`` the core edge, the faces to
     excised cells. ``"periodic"`` wraps the lattice to a torus for
-    ``method="sn"`` only (CPU, ``engine="lu"``): ``bc="periodic"`` wraps it
-    in-plane and axially, ``bc=("periodic", "periodic", "vacuum")`` in-plane
-    only, ``set_boundary(z="periodic")`` axially only. Both faces of a
-    periodic axis must be periodic, and triangular S_N wraps the two in-plane
-    directions together. Other methods refuse it.
+    diffusion, SP_N, SDP_N and ``method="sn"`` (CPU, ``engine="lu"``):
+    ``bc="periodic"`` wraps it in-plane and axially,
+    ``bc=("periodic", "periodic", "vacuum")`` in-plane only,
+    ``set_boundary(z="periodic")`` axially only. Both faces of a periodic axis
+    must be periodic; triangular S_N wraps the two in-plane directions
+    together. Hybrid, 2D/1D and quasi-static refuse it.
     """
 
     def __init__(self, grid, materials, material_map, *, active=None,

@@ -170,12 +170,19 @@ def _tri_sn_checks(reactor):
     return radial if radial == axial else (radial, axial)
 
 
+#: TriReactor methods whose operator wraps a periodic lattice: S_N (the
+#: engine's torus) and the TriGroupOperator family (diffusion, SP_N, SDP_N)
+PERIODIC_METHODS = ("sn", "diffusion", "sp1", "sp3", "sp5", "sp7", "sdp1", "sdp2", "sdp3")
+
+
 def refuse_periodic(reactor, method):
-    """The lattice wrap is a triangular S_N law: refuse it for other methods."""
+    """Refuse a periodic lattice for a method whose operator cannot wrap it."""
+    if method in PERIODIC_METHODS:
+        return
     if any(face == BC_PERIODIC for axis in normalize_tri_bc(reactor.bc) for face in axis):
-        raise ValueError(f"a periodic lattice is a triangular S_N boundary (method='sn'); "
-                         f"method={method!r} takes 'vacuum', 'reflective', 'zero-flux' "
-                         f"or an albedo, not {reactor.bc!r}")
+        raise ValueError(f"a periodic lattice is a boundary of method='sn', 'diffusion' "
+                         f"and the SP_N/SDP_N methods; method={method!r} takes 'vacuum', "
+                         f"'reflective', 'zero-flux' or an albedo, not {reactor.bc!r}")
 
 
 def _tri_sn_kw(sn, device):
