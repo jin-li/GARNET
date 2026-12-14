@@ -35,6 +35,8 @@ from .backend import asnumpy
 BC_ZERO_FLUX = "zero-flux"
 BC_REFLECTIVE = "reflective"
 BC_VACUUM = "vacuum"
+# the triangular S_N lattice wrap (a torus): TriReactor only, see normalize_tri_bc
+BC_PERIODIC = "periodic"
 
 # Robin coefficient alpha in the boundary law  J_net = alpha * phi_surface
 # (the leakage current out of the domain, per unit surface flux). The diffusion
@@ -83,6 +85,25 @@ def normalize_bc(bc):
     "zero-flux", "reflective", "vacuum", or a non-negative float albedo
     coefficient alpha (the boundary law J_net = alpha * phi_surface).
     """
+    faces = [_face_valid(f) for f in _expand_faces(bc)]
+    return ((faces[0], faces[1]), (faces[2], faces[3]), (faces[4], faces[5]))
+
+
+def normalize_tri_bc(bc):
+    """:func:`normalize_bc` for a TriReactor's lattice law, which may also be
+    "periodic" (triangular S_N wraps the lattice to a torus). A periodic face
+    needs its opposite face periodic: ``("periodic", "vacuum")`` is refused."""
+    faces = [f if isinstance(f, str) and f == BC_PERIODIC else _face_valid(f)
+             for f in _expand_faces(bc)]
+    for lo, hi, axis in zip(faces[0::2], faces[1::2], "xyz"):
+        if (lo == BC_PERIODIC) != (hi == BC_PERIODIC):
+            raise ValueError(f"a periodic {axis} boundary needs both {axis} faces periodic, "
+                             f"got ({lo!r}, {hi!r})")
+    return ((faces[0], faces[1]), (faces[2], faces[3]), (faces[4], faces[5]))
+
+
+def _expand_faces(bc):
+    """The six face specs of a bc spec, x_lo .. z_hi, not yet validated."""
     def is_scalar(x):
         return isinstance(x, (str, numbers.Real))
 
@@ -101,8 +122,7 @@ def normalize_bc(bc):
             faces = bc
         else:
             raise ValueError(f"bc must be a face spec, 3 per-axis entries, or 6 faces, got {bc!r}")
-    faces = [_face_valid(f) for f in faces]
-    return ((faces[0], faces[1]), (faces[2], faces[3]), (faces[4], faces[5]))
+    return faces
 
 
 def harmonic_mean(Da, Db):
