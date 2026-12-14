@@ -19,7 +19,7 @@ import numpy as np
 from . import kernels
 from .backend import asnumpy
 from .stencil import (BC_REFLECTIVE, BC_VACUUM, BC_ZERO_FLUX, GroupOperator,
-                      _face_valid, normalize_bc)
+                      _face_valid, normalize_bc, normalize_tri_bc)
 
 
 class CongruentSDPNOperator:
@@ -693,7 +693,9 @@ class SDPNGroupOperator:
         D_list = [D1 if i == 0 else 1.0 / ((4 * (i + 1) - 1) * sig_l(2 * i + 1))
                   for i in range(M)]
         mesh_boundary = getattr(grid, "moment_boundary_conditions", None)
-        bc_mom = (normalize_bc(bc) if mesh_boundary is None else
+        # normalize_tri_bc keeps "periodic" for the triangular moment operator
+        # (a Cartesian GroupOperator refuses it itself)
+        bc_mom = (normalize_tri_bc(bc) if mesh_boundary is None else
                   mesh_boundary(bc, strip_vacuum=boundary_g is not None))
         mask_bc_mom = mask_bc
         self.marshak = None

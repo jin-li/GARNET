@@ -837,6 +837,13 @@ class _PowerIterationSolver:
         def integral(field):
             return xp.sum(field if weights is None else weights * field)
         norm_measure = self.grid.n_cells if weights is None else xp.sum(weights)
+        # Moving fuel (garnet.precursor_drift): a callable F -> per-group
+        # extra emission sum_i chi_d,i (lambda_i C_i(F) - beta_i F), with F
+        # the fission source over k, set by the transient that owns the flow.
+        drift = getattr(self, "delayed_drift", None)
+        if drift is not None and (adjoint or wielandt_shift is not None or cmfd is not None):
+            raise NotImplementedError("precursor drift in the eigenproblem: forward power "
+                                      "iteration only (no adjoint, Wielandt shift or CMFD yet)")
         if wielandt_mode not in WIELANDT_MODES:
             raise ValueError(f"wielandt_mode must be one of {WIELANDT_MODES}")
         if wielandt_shift is not None:
@@ -898,8 +905,32 @@ class _PowerIterationSolver:
             out = xp.zeros_like(batch["phi"][0])
             return kernels.group_accumulate(xp, out, batch["production_weights"], batch["phi"])
 
-        def group_rhs(g, current_source, current_k):
+        drift_seen = [None, None, None]          # (source, k, emission) of the last evaluation
+
+        def drift_emission(current_source, current_k):
+            """Moving fuel: the drifting families' extra emission for the source
+            over k, per group (None without a flow). The hook solves every
+            family's transport, so one evaluation serves all groups and all
+            group sweeps of an outer: the source object is the same there."""
+            if drift is None:
+                return None
+            if drift_seen[0] is not current_source or drift_seen[1] != current_k:
+                drift_seen[:] = [current_source, current_k, drift(current_source / current_k)]
+            return drift_seen[2]
+
+        def emission(g, current_source, current_k):
+            """The group's fixed source without in-scatter: fission over k and,
+            with moving fuel, the drifting families' extra emission. Fork: the
+            drift is linear in the source, so it enters the settled fixed-source
+            solve (k = 1) and the balance checks alike."""
             q0 = xp.asarray((emission_spectrum[g] / current_k) * current_source, dtype=self.dtype)
+            extra = drift_emission(current_source, current_k)
+            if extra is not None and np.ndim(extra[g]):
+                q0 = q0 + xp.asarray(extra[g], dtype=self.dtype)
+            return q0
+
+        def group_rhs(g, current_source, current_k):
+            q0 = emission(g, current_source, current_k)
             if batch is not None:
                 kernels.group_accumulate(xp, q0, batch["scatter_to_from"][g], batch["phi"])
             else:
@@ -1098,7 +1129,7 @@ class _PowerIterationSolver:
                         # sweep and consumes the remaining declared sweep budget.
                         rows = []
                         for g in range(G):
-                            source = xp.asarray(emission_spectrum[g] * fsrc, dtype=self.dtype)
+                            source = emission(g, fsrc, 1.)
                             if self._src_weight is not None:
                                 source = source * self._src_weight
                             rows.append(self._rhs(g, source, adjoint))

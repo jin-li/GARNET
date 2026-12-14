@@ -217,6 +217,20 @@ class DiffusionTransientStepper:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         return self.time
 
+    def restart(self) -> None:
+        """The next step leaves a discontinuity: restart the multistep history
+        there, as a ``bdf_restart_times`` event of :meth:`TransientSolver.solve`
+        (the other steppers' ``restart()``; Model.stepper's docstring has
+        promised it since T7, issue raised with PR #8). Fixed steps mark the
+        next step; adaptive BDF restarts its window controller now; adaptive
+        FTM (step doubling) carries no multistep history."""
+        if self._march is None:
+            raise RuntimeError("call initialize() first")
+        if self._bdf_adaptive:
+            self._window.restart()
+        elif not self.adaptive:
+            self._march.restart_next()
+
     # ---- checkpoints ------------------------------------------------------------------
     def save_state(self) -> dict:
         if self._march is None:
@@ -258,7 +272,10 @@ class DiffusionTransientStepper:
                     adaptive=self.adaptive, backend=backend_name(self.xp),
                     # adaptive BDF: the shared controller's state (2026-12-11),
                     # not the retired loop controller's -- refused by name
-                    **(dict(controller="time_march") if self._bdf_adaptive else {}))
+                    **(dict(controller="time_march") if self._bdf_adaptive else {}),
+                    # moving fuel: the checkpoint carries the loop's delay line
+                    **(dict(precursor_drift=True)
+                       if getattr(self.solver, "precursor_flow", None) is not None else {}))
 
     def result(self):
         """The :class:`~garnet.transient.TransientResult` of the march so far."""
@@ -358,9 +375,11 @@ class DiffusionDriverStepper:
         if reanchor:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         its = self._march.step_iterations()
+        feedback = self._march.feedback_iterations()
         return StepInfo(time=self.time, dt=dt, power=self.power,
                         sweeps=int(its[-1]) if its else 0,
-                        seconds=_time.perf_counter() - t0)
+                        seconds=_time.perf_counter() - t0,
+                        feedback_iterations=int(feedback[-1]) if feedback else None)
 
     def restart(self) -> None:
         self._march.restart_next()

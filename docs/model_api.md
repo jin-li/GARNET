@@ -583,6 +583,22 @@ entries. Before 2026-10-29 those edges were silently reflective. Inactive
 cells carry no fission or scattering source, whatever material the map assigns
 there, in steady and transient solves alike.
 
+A periodic lattice (`bc="periodic"`) wraps the array into a torus: the down
+triangles of row 0 meet the up triangles of the last row, column 0 meets the
+last column, and on prisms the bottom layer meets the top one. The wrap faces
+are ordinary interior faces, so a homogeneous periodic lattice gives k_inf
+exactly. Each axis wraps on its own: `bc=("periodic", "periodic", "vacuum")`
+wraps in-plane only, and `set_boundary(z="periodic")` axially only. Both faces
+of a wrapped axis must be periodic, and the core edge (`mask_bc`) still applies
+to a cell that faces an inactive one across the wrap.
+
+- **Methods:** `diffusion`, `sp1/3/5/7`, `sdp1/2/3` and `sn` (the triangular
+  S_N engine, CPU with `engine="lu"`). S_N wraps the two in-plane directions
+  together, so it needs both periodic. Diffusion transients wrap too.
+- **Refused:** `hybrid-sn`, `sn-2d1d` and the quasi-static transient refuse a
+  periodic lattice, and so do the partial-current and boundary-leakage
+  helpers used for SPH-DF and boundary discontinuity factors.
+
 `garnet.pin_power.reconstruct_pin_powers` and `sample_power_shape` accept a
 3-D prismatic flux with `layer=`: `None` returns one in-plane shape per axial
 layer (trailing `nz` axis), an integer selects one layer, and `"integrate"`

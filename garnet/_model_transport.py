@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .options import checked_sn
-from .stencil import normalize_bc
+from .stencil import BC_PERIODIC, normalize_bc, normalize_tri_bc
 
 SN_METHODS = ("sn", "hybrid-sn")
 SN2D1D_METHOD = "sn-2d1d"
@@ -140,19 +140,49 @@ def _cartesian_sn_checks(model, sn, adjoint):
 
 
 def _tri_sn_checks(reactor):
-    """Refuse boundary laws triangular S_N cannot represent; its ``bc``."""
+    """Refuse boundary laws triangular S_N cannot represent; its ``bc``.
+
+    The core edge (``mask_bc``, faces to excised cells) is vacuum. The lattice
+    law ``reactor.bc`` gives the rest: "periodic" in-plane wraps the lattice to
+    a torus (both in-plane axes together), any other in-plane law leaves the
+    lattice edge vacuum, as before; the z faces of prisms are "vacuum" or
+    "periodic". Returns "vacuum", "periodic" or, on prisms whose two
+    directions differ, the solver's (radial, axial) pair."""
     if reactor.mask_bc != "vacuum":
         raise ValueError("triangular S_N has a vacuum core edge only; this reactor's "
                          f"edge law is {reactor.mask_bc!r}")
-    if len(reactor.grid.shape) == 4:
-        spec = reactor.bc
-        if not isinstance(spec, (str, float, int)) and len(spec) == 3:
-            spec = spec[2]                    # a per-axis spec: the z entry
-        axial = (spec, spec) if isinstance(spec, (str, float, int)) else tuple(spec)
-        if any(face != "vacuum" for face in axial):
-            raise ValueError("triangular S_N has vacuum (or periodic) axial faces only; "
-                             f"this reactor's z law is {reactor.bc!r}")
-    return "vacuum"
+    x, y, z = normalize_tri_bc(reactor.bc)
+    in_plane = [face == BC_PERIODIC for face in (*x, *y)]
+    if any(in_plane) and not all(in_plane):
+        raise ValueError("triangular S_N wraps both in-plane directions together: a "
+                         "periodic lattice needs every in-plane face periodic; this "
+                         f"reactor's law is {reactor.bc!r}")
+    radial = BC_PERIODIC if all(in_plane) else "vacuum"
+    if len(reactor.grid.shape) != 4:
+        return radial
+    if z == (BC_PERIODIC, BC_PERIODIC):
+        axial = BC_PERIODIC
+    elif z == ("vacuum", "vacuum"):
+        axial = "vacuum"
+    else:
+        raise ValueError("triangular S_N has vacuum or periodic axial faces only; "
+                         f"this reactor's z law is {reactor.bc!r}")
+    return radial if radial == axial else (radial, axial)
+
+
+#: TriReactor methods whose operator wraps a periodic lattice: S_N (the
+#: engine's torus) and the TriGroupOperator family (diffusion, SP_N, SDP_N)
+PERIODIC_METHODS = ("sn", "diffusion", "sp1", "sp3", "sp5", "sp7", "sdp1", "sdp2", "sdp3")
+
+
+def refuse_periodic(reactor, method):
+    """Refuse a periodic lattice for a method whose operator cannot wrap it."""
+    if method in PERIODIC_METHODS:
+        return
+    if any(face == BC_PERIODIC for axis in normalize_tri_bc(reactor.bc) for face in axis):
+        raise ValueError(f"a periodic lattice is a boundary of method='sn', 'diffusion' "
+                         f"and the SP_N/SDP_N methods; method={method!r} takes 'vacuum', "
+                         f"'reflective', 'zero-flux' or an albedo, not {reactor.bc!r}")
 
 
 def _tri_sn_kw(sn, device):
@@ -193,7 +223,8 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
                                       **mix), solver_kwargs)
         return TriSNTransportSolver(reactor.grid, reactor.materials, reactor.material_map,
                                     **options)
-    # hybrid
+    # hybrid: the S_N region sits inside a diffusion lattice, no wrap
+    refuse_periodic(reactor, method)
     if three_d:
         raise NotImplementedError("the triangular hybrid S_N/diffusion solver is 2-D")
     if adjoint:
@@ -245,6 +276,7 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
         from .sn_2d1d import TriSN2D1DSolver
         if len(model.grid.shape) != 4:
             raise ValueError("method='sn-2d1d' needs an extruded (3-D) TriReactor")
+        refuse_periodic(model, SN2D1D_METHOD)
         if model.mask_bc != "vacuum":
             raise ValueError("2D/1D has a vacuum radial (core-edge) boundary only; this "
                              f"reactor's edge law is {model.mask_bc!r}")

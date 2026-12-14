@@ -724,6 +724,15 @@ and on failure restore, cut dt and finish the original step with the
 remainder. It is the executable specification the wrapper's own tests should
 replay.
 
+**Liquid fuel.** A MOOSE flow solution can carry the delayed-neutron
+precursors. Map its velocity variables to stepper inputs with
+`fields_in={"vel_x": "velocity_x", ...}`, then build the stepper with
+`precursor_flow=coupled_flow(grid, ("velocity_x", "velocity_y", "velocity_z"),
+loop=ExternalLoop(...))` and `with_inputs=True` (diffusion with fixed or
+adaptive steps, SP_N/SDP_N, Cartesian S_N). The backup bytes include the
+loop's delay line. See
+[precursor_drift.md](precursor_drift.md).
+
 ### Steady state: pseudo-time steppers (`garnet.steady_steppers`)
 
 A steady coupled state is run in *pseudo time*: each "step" is one solve of
