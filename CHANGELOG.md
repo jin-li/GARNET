@@ -29,6 +29,12 @@ The work plan and its rationale are in
   2020), steady static and circulating fuel, with a calibrated stream-function copy
   of the lid-driven flow and the benchmark's raw centerlines
   ([report](vv/verification/code-to-code/msfr-cavity-drift/msfr-cavity-drift.pdf)).
+- **Periodic triangular lattices for diffusion, SP_N and SDP_N:**
+  `TriReactor(bc="periodic")` (and the low-level `TriDiffusionEigenSolver`,
+  `TriSP*`/`TriSDP*` solvers) wrap the lattice into a torus, rows, columns and
+  prism layers each on its own; diffusion transients too. A homogeneous torus
+  gives k_inf exactly. Hybrid, 2D/1D, quasi-static and the SPH-DF
+  partial-current helpers refuse it ([docs/model_api.md](docs/model_api.md)).
 
 ### Changed
 
