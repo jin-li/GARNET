@@ -4,7 +4,7 @@ User-visible changes: what a script or a coupling host may need to change.
 The work plan and its rationale are in
 [docs/model_api_expansion_plan.md](docs/model_api_expansion_plan.md).
 
-## Unreleased (branch `feature/precursor-drift`)
+## Unreleased
 
 ### Added
 
@@ -34,6 +34,18 @@ The work plan and its rationale are in
 
 - `TransientSolver.solve(rebalance=)` defaults to `None`: off as before,
   except for the steps of a moving precursor field.
+
+### Fixed
+
+- **Periodic triangular S_N through the Model API:** `TriReactor(bc="periodic")`
+  wraps the lattice to a torus for `method="sn"` (steady and transient, CPU LU
+  engine), as `TriSNTransportSolver(bc="periodic")` does. On prisms the two
+  directions are independent: `bc=("periodic", "periodic", "vacuum")` wraps
+  in-plane only, `set_boundary(z="periodic")` axially only. It was refused
+  ("vacuum core edge only"). Diffusion, SP_N, hybrid and 2D/1D refuse a
+  periodic lattice with a message naming `method="sn"`.
+- `TriReactor.set_boundary(z=(bottom, top))` takes the pair its docstring
+  promises; it raised.
 
 ## 2026-12-11
 
