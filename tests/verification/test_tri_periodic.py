@@ -21,11 +21,17 @@ Exact references:
 * the Model API's steady and transient diffusion/SP_N solves are the
   low-level solvers bit for bit.
 
+On a GPU (``GARNET_TEST_DEVICE=gpu``, the GH200 jobs) the fused stencil
+kernel does the interior faces and the wrap terms follow it: the device
+operator must equal the NumPy one, and a device solve the CPU solve.
+
 Broken on purpose (each fails here): the row wrap's coupling dropped, the
 column wrap coupled to the wrong column, the axial wrap's diagonal dropped,
 the wrap couplings left out of apply_transpose, a masked wrap face given no
-mask_bc term.
+mask_bc term; on the GPU, the wrap terms left out after the fused kernel.
 """
+
+import os
 
 import numpy as np
 import pytest
@@ -44,6 +50,8 @@ ABSORBER = Material(name="absorber", diffusion=[0.8, 0.3], sigma_a=[0.03, 0.4],
 MODERATOR = Material(name="moderator", diffusion=[1.3, 0.25], sigma_a=[0.001, 0.02],
                      nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.05], [0.0, 0.0]])
 TOL = dict(tol_k=1e-11, tol_source=1e-10)
+DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
+ON_GPU = pytest.mark.skipif(DEVICE != "gpu", reason="GPU run only (GARNET_TEST_DEVICE=gpu)")
 SOLVERS = {"diffusion": TriDiffusionEigenSolver, "sp3": TriSP3EigenSolver,
            "sdp1": TriSDP1EigenSolver, "sdp3": TriSDP3EigenSolver, "sp5": TriSP5EigenSolver}
 
@@ -193,3 +201,42 @@ def test_quasi_static_still_refuses_a_torus():
     with pytest.raises(ValueError, match="periodic lattice"):
         reactor.transient(0.04, 0.01, device="cpu",
                           time=garnet.TimeControl(quasistatic=garnet.QuasiStatic(shape_dt=0.02)))
+
+
+# ------------------------------------------------------------------ GPU
+@ON_GPU
+@pytest.mark.parametrize("shape", [(5, 4, 2), (3, 4, 2, 4)])
+def test_the_device_operator_is_the_numpy_operator(shape):
+    """The fused kernel plus the wrap terms (forward and transpose, with and
+    without discontinuity factors) against the NumPy slice path."""
+    import cupy as cp
+    from garnet import kernels
+    assert kernels.use_fused(cp, "stencil")          # the path under test runs
+    rng = np.random.default_rng(13)
+    g = _grid(shape)
+    D, removal = rng.uniform(0.5, 2.0, shape), rng.uniform(0.01, 0.1, shape)
+    x = rng.normal(size=shape)
+    for df in (None, rng.uniform(0.8, 1.25, shape)):
+        host = TriGroupOperator(np, g, D, removal, bc="periodic", df=df)
+        dev = TriGroupOperator(cp, g, cp.asarray(D), cp.asarray(removal), bc="periodic",
+                               df=None if df is None else cp.asarray(df))
+        xd = cp.asarray(x)
+        np.testing.assert_allclose(cp.asnumpy(dev.apply(xd)), host.apply(x), rtol=1e-12, atol=1e-13)
+        np.testing.assert_allclose(cp.asnumpy(dev.apply_transpose(xd)), host.apply_transpose(x),
+                                   rtol=1e-12, atol=1e-13)
+        out = cp.empty_like(xd)                      # the out= form the solvers use
+        dev.apply(xd, out=out)
+        np.testing.assert_allclose(cp.asnumpy(out), host.apply(x), rtol=1e-12, atol=1e-13)
+
+
+@ON_GPU
+@pytest.mark.parametrize("shape", [(6, 5, 2), (4, 4, 2, 5)])
+@pytest.mark.parametrize("method", ["diffusion", "sp3"])
+def test_a_device_solve_on_a_torus_is_the_cpu_solve(method, shape):
+    mmap = _lattice(shape)
+    cpu = _solve(method, shape, mmap)
+    gpu = SOLVERS[method](_grid(shape), [FUEL, ABSORBER, MODERATOR], mmap, bc="periodic",
+                          device="gpu").solve(**TOL)
+    assert gpu.k_eff == pytest.approx(cpu.k_eff, abs=1e-9)
+    np.testing.assert_allclose(np.asarray(gpu.flux_numpy), np.asarray(cpu.flux_numpy),
+                               rtol=1e-6, atol=1e-12)
