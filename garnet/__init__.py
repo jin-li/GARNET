@@ -11,6 +11,7 @@ from .adf import (assembly_face_factors, expand_region_side_factors,
 from .backend import asnumpy, device_name, get_backend
 from .femffusion import read_material_xml, read_xsec
 from .serpent_xs import SerpentXSRecord, read_serpent_results, read_serpent_xs
+from .precursor_drift import ExternalLoop, PrecursorFlow, coupled_flow
 from .griffin_xs import (read_library as read_griffin_library,
                         read_material as read_griffin_material,
                         volume_homogenize)
@@ -265,6 +266,9 @@ __all__ = [
     "read_serpent_results",
     "read_serpent_xs",
     "SerpentXSRecord",
+    "PrecursorFlow",
+    "ExternalLoop",
+    "coupled_flow",
     "read_xsec",
     "read_griffin_library",
     "read_griffin_material",

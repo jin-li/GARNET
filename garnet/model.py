@@ -51,7 +51,7 @@ from .grid import Grid
 from .hexraster import hex_site_xy, rasterize_hex_sites
 from .materials import Kinetics, Material
 from .mesh import UnstructuredDiffusionSolver, read_gmsh
-from .stencil import face_alpha, normalize_bc
+from .stencil import face_alpha, normalize_bc, normalize_tri_bc
 from .solver import (DiffusionEigenSolver, SDP1EigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver, SP3EigenSolver,
                      SP5EigenSolver, SP7EigenSolver)
@@ -172,6 +172,19 @@ def _quasistatic_choice(call, time, quasistatic, shape_dt, shape_method):
                   "time=TimeControl(quasistatic=QuasiStatic(shape_dt=..., method=...))",
                   DeprecationWarning, stacklevel=3)
     return QuasiStatic(shape_dt=shape_dt, method=shape_method)
+
+
+def _with_on_step(solver_kwargs, on_step):
+    """``solver_kwargs`` (a copy) with transient()'s ``on_step``: given once,
+    by either route, and callable."""
+    options = dict(solver_kwargs or {})
+    if on_step is not None:
+        if "on_step" in options:
+            raise ValueError("on_step was supplied both directly and in solver_kwargs")
+        options["on_step"] = on_step
+    if options.get("on_step") is not None and not callable(options["on_step"]):
+        raise TypeError("on_step must be callable")
+    return options
 
 
 _IQS_TIME_KEYWORDS = ("time_scheme", "bdf_startup")
@@ -766,7 +779,8 @@ class _CoupledModel:
         if result.adjoint or result.method != method or not result.converged:
             raise ValueError(f"initial_steady must be a converged forward {method} result")
         geometry = self._coupling_geometry()
-        boundary = (normalize_bc(geometry["bc"]), geometry.get("mask_bc"))
+        normalize = normalize_tri_bc if isinstance(self.grid, TriGrid) else normalize_bc
+        boundary = (normalize(geometry["bc"]), geometry.get("mask_bc"))
         if result.grid != self.grid or result.boundary_conditions != boundary:
             raise ValueError("initial_steady has incompatible grid or boundary conditions")
         materials, material_indices, mixed_material, mixed_weight = problem
@@ -882,9 +896,7 @@ class _CoupledModel:
                 dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
                 if not own_step_solver:        # a diffusion default, not a transport one
                     solve_kwargs.pop("step_solver", None)
-            options = dict(solver_kwargs or {})
-            if on_step is not None:
-                options["on_step"] = on_step
+            options = _with_on_step(solver_kwargs, on_step)
             solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
                                                  device, transport, options)
             # the transport solvers take their time controls typed (their loose
@@ -920,6 +932,8 @@ class _CoupledModel:
         and its constructor options."""
         from .tri import TriGroupOperator
 
+        if isinstance(self.grid, TriGrid):
+            _transport.refuse_periodic(self, "diffusion")
         geometry = self._coupling_geometry()
         eig_solver = geometry.pop("solver_cls", TriDiffusionEigenSolver)
         constructor_options = dict(geometry, device=device, eig_solver=eig_solver,
@@ -929,20 +943,15 @@ class _CoupledModel:
         constructor_options.pop("grid")
         if isinstance(self.grid, TriGrid):
             constructor_options["group_operator"] = TriGroupOperator
-        options = dict(solver_kwargs or {})
-        if on_step is not None:
-            if "on_step" in options:
-                raise ValueError("on_step was supplied both directly and in solver_kwargs")
-            options["on_step"] = on_step
-        if options.get("on_step") is not None and not callable(options["on_step"]):
-            raise TypeError("on_step must be callable")
+        options = _with_on_step(solver_kwargs, on_step)
         solver = TransientSolver(self.grid, problem_at, kinetics_data,
                                  **solver_options(constructor_options, options))
         return solver, options
 
     def stepper(self, t_end, dt, materials_at=None, at=None, device="auto", *,
                 method="diffusion", transport=None, state_at=None, kinetics=None,
-                solver_kwargs=None, time=None, with_inputs=False, **solve_kwargs):
+                solver_kwargs=None, time=None, with_inputs=False, precursor_flow=None,
+                **solve_kwargs):
         """The transient of :meth:`transient` as a step-wise, checkpointable
         solver for a coupling host (:mod:`garnet.rollback`,
         :mod:`garnet.coupling_backends`), initialized at t = 0.
@@ -968,7 +977,8 @@ class _CoupledModel:
         fission rate density and result in the grid layout, which the coupling
         maps index); adaptive transport steppers are wrapped in
         :class:`~garnet.time_march.AdaptiveWindowStepper`. Call
-        ``stepper.restart()`` before the step leaving a discontinuity. Other
+        ``stepper.restart()`` before the step leaving a discontinuity (every
+        stepper has it; the diffusion stepper since 2026-12-14). Other
         keywords as for :meth:`transient`; the stepper's own settings
         (``tol_step``, ...) are the ``solve()`` keywords (for ``"sn-2d1d"``,
         those of :meth:`~garnet.sn2d1d_stepper.TransientSN2D1DSolver.stepper`).
@@ -979,14 +989,28 @@ class _CoupledModel:
         temperature field the cross sections depend on. Return the SAME
         Material objects while nothing changed (operators are rebuilt on a
         new object).
+
+        ``precursor_flow``: moving fuel (diffusion, SP_N/SDP_N and the
+        Cartesian S_N; not 2D/1D), a
+        :class:`~garnet.precursor_drift.PrecursorFlow`, a callable
+        ``t -> PrecursorFlow`` or, with ``with_inputs=True``, ``(t, inputs)
+        -> PrecursorFlow`` (a velocity from the host code, e.g. MOOSE
+        variables mapped to inputs by ``moose_app(fields_in=...)``). Return
+        the SAME object while the field is unchanged. See
+        docs/precursor_drift.md.
         """
         method = _checked_transient_method(method)
         if with_inputs is not True and with_inputs is not False:
             raise TypeError("with_inputs must be True or False")
         holder = {}
         if with_inputs:
+            if materials_at is None and precursor_flow is not None and callable(precursor_flow):
+                # only the velocity is coupled: the materials stay as built
+                def materials_at(t, inputs):
+                    return {}
             if materials_at is None or at is not None or state_at is not None:
-                raise ValueError("with_inputs=True takes materials_at(t, inputs) only")
+                raise ValueError("with_inputs=True takes materials_at(t, inputs) only "
+                                 "(or only a coupled precursor_flow)")
             coupled_materials = materials_at
 
             def materials_at(t):
@@ -1000,6 +1024,20 @@ class _CoupledModel:
         problem_at = self._transient_problem(materials_at, state_at, at)
         if np.ndim(dt) != 0 or not float(dt) > 0.0:
             raise ValueError("dt must be one positive step width")
+        if precursor_flow is not None:
+            if method == _transport.SN2D1D_METHOD:
+                raise NotImplementedError("precursor_flow (moving fuel) is not yet available "
+                                          f"for the {method!r} stepper")
+            solver_kwargs = dict(solver_kwargs or {})
+            if "precursor_flow" in solver_kwargs:
+                raise ValueError("precursor_flow was supplied both directly and in "
+                                 "solver_kwargs")
+            if with_inputs and callable(precursor_flow):
+                coupled_flow = precursor_flow
+
+                def precursor_flow(t):
+                    return coupled_flow(t, holder["stepper"].inputs)
+            solver_kwargs["precursor_flow"] = precursor_flow
         if method == "diffusion":
             if transport is not None:
                 raise TypeError("transport= applies to method='sn', not 'diffusion'")
@@ -1180,6 +1218,8 @@ class _CoupledModel:
         steady = options.pop("initial_steady", None)
         if steady is not None:
             options["initial_coupled"] = self._initial_steady(steady, initial[:4])
+        if isinstance(self.grid, TriGrid):
+            _transport.refuse_periodic(self, "quasi-static")
         ctx = CouplingContext(materials=self.materials, kinetics=kinetics, device=device,
                               thermal_materials=None, feedback=None, total_power=None,
                               **self._coupling_geometry())
@@ -2091,9 +2131,7 @@ class MeshModel:
                 return cache[key], self._cellmat, self._mix_material, self._mix_weight
         elif not callable(at):
             raise TypeError("at must be callable")
-        options = dict(solver_kwargs or {})
-        if on_step is not None:
-            options["on_step"] = on_step
+        options = _with_on_step(solver_kwargs, on_step)
         solver = _Transient(self._mesh_grid(), at, self._kinetics,
                             **solver_options(dict(device=device, group_operator=MeshGroupOperator,
                                                   eig_solver=MeshDiffusionEigenSolver,
@@ -2160,6 +2198,16 @@ class TriReactor(_CoupledModel):
     ``total_power`` configured through :meth:`configure_thermal` is the power in
     this modeled domain. For a 2-D slice, supply the slice power (W per modeled
     thickness), not the full 3-D plant rating.
+
+    ``bc`` is the lattice law (a face spec, or per-axis entries; the z entry
+    sets the faces of prisms) and ``mask_bc`` the core edge, the faces to
+    excised cells. ``"periodic"`` wraps the lattice to a torus for
+    diffusion, SP_N, SDP_N and ``method="sn"`` (CPU, ``engine="lu"``):
+    ``bc="periodic"`` wraps it in-plane and axially,
+    ``bc=("periodic", "periodic", "vacuum")`` in-plane only,
+    ``set_boundary(z="periodic")`` axially only. Both faces of a periodic axis
+    must be periodic; triangular S_N wraps the two in-plane directions
+    together. Hybrid, 2D/1D and quasi-static refuse it.
     """
 
     def __init__(self, grid, materials, material_map, *, active=None,
@@ -2216,7 +2264,7 @@ class TriReactor(_CoupledModel):
         if z is not None:
             if not self.is_3d:
                 raise ValueError("z faces exist only on a 3-D (prism) TriReactor")
-            normalize_bc(z)
+            normalize_tri_bc(("vacuum", "vacuum", z))     # one law or a (bottom, top) pair
             radial = (tuple(self.bc[:2]) if isinstance(self.bc, (tuple, list))
                       and len(self.bc) == 3 else (self.bc, self.bc))
             self.bc = (*radial, z)
@@ -2247,7 +2295,7 @@ class TriReactor(_CoupledModel):
             cell_volume=self.grid.cell_volume, active=self.active, adjoint=adjoint,
             geometry_line=self._geometry, boundary_line=self._boundary_line(),
             mix_material=mix, mix_weight=weight, grid=self.grid,
-            boundary_conditions=(normalize_bc(self.bc), self.mask_bc))
+            boundary_conditions=(normalize_tri_bc(self.bc), self.mask_bc))
         out.model = self
         out.raw = result
         return out
@@ -2269,7 +2317,7 @@ class TriReactor(_CoupledModel):
             raise TypeError("state_at must return a TriReactor")
         if state.grid != self.grid:
             raise ValueError("state_at must preserve grid dimensions and physical size")
-        if (normalize_bc(state.bc) != normalize_bc(self.bc) or
+        if (normalize_tri_bc(state.bc) != normalize_tri_bc(self.bc) or
                 state.mask_bc != self.mask_bc or not np.array_equal(state.active, self.active)):
             raise ValueError("state_at must preserve boundary conditions and active cells")
         checked_materials(state.materials, count=len(self.materials),
@@ -2311,7 +2359,8 @@ class TriReactor(_CoupledModel):
         """Solve a steady k-eigenvalue problem on this reusable geometry.
 
         method : as :meth:`Model.steady`; ``"sn"`` runs the triangular S_N
-        engine (2-D and prismatic, forward and adjoint, vacuum core edge only)
+        engine (2-D and prismatic, forward and adjoint, vacuum core edge only;
+        a ``"periodic"`` lattice ``bc`` wraps it to a torus, CPU LU engine)
         and ``"hybrid-sn"`` S_N in ``transport_region`` (material names or a
         bool mask) with diffusion elsewhere (2-D). ``transport`` is a
         :class:`garnet.SN`. ``"sn-2d1d"`` is 2D/1D transport on an extruded
@@ -2347,6 +2396,7 @@ class TriReactor(_CoupledModel):
 
     def _eigen_solver(self, method="diffusion", device="auto", solver_kwargs=None):
         """The diffusion/SP_N/SDP_N eigen-solver :meth:`steady` uses, not yet solved."""
+        _transport.refuse_periodic(self, method)
         init = dict(active=self.active, mask_bc=self.mask_bc, bc=self.bc,
                     mix_material=self.mix_material, mix_weight=self.mix_weight,
                     device=device)

@@ -4,6 +4,85 @@ User-visible changes: what a script or a coupling host may need to change.
 The work plan and its rationale are in
 [docs/model_api_expansion_plan.md](docs/model_api_expansion_plan.md).
 
+## Unreleased
+
+### Added
+
+- **Moving precursors (liquid fuel):** `PrecursorFlow` and `ExternalLoop`
+  carry delayed-neutron precursors with a velocity field and return them
+  through a delay-line loop, in the diffusion steady state and transient
+  (`TransientSolver(precursor_flow=)`, `Model.stepper(precursor_flow=)`).
+  `coupled_flow` builds the field from MOOSE input fields.
+  - Methods: diffusion, SP_N/SDP_N and the Cartesian S_N transients and their
+    steppers.
+  - Time schemes: backward Euler, BDF and the theta-method; fixed-point and
+    monolithic steps, adaptive BDF, implicit feedback.
+  - Grids: Cartesian and r-z.
+  - Needs `kinetics.chi_delayed`. Zero velocity is today's solver bit for bit
+    ([docs/precursor_drift.md](docs/precursor_drift.md)).
+- `garnet.time_march`'s start-up predictor subtracts a stepper's
+  `precursor_transport_rates()` when it has one (moving fuel); the base
+  `KineticsStepper` returns None without a moving field.
+- Transient results carry `precursor_inlet` and `precursor_outlet` (empty
+  without flow).
+- `garnet.benchmarks.msfr_cavity`: the CNRS MSFR cavity benchmark (Tiberga et al.
+  2020), steady static and circulating fuel, with a calibrated stream-function copy
+  of the lid-driven flow and the benchmark's raw centerlines
+  ([report](vv/verification/code-to-code/msfr-cavity-drift/msfr-cavity-drift.pdf)).
+- **Periodic triangular lattices for diffusion, SP_N and SDP_N:**
+  `TriReactor(bc="periodic")` (and the low-level `TriDiffusionEigenSolver`,
+  `TriSP*`/`TriSDP*` solvers) wrap the lattice into a torus, rows, columns and
+  prism layers each on its own; diffusion transients too. A homogeneous torus
+  gives k_inf exactly. Hybrid, 2D/1D, quasi-static and the SPH-DF
+  partial-current helpers refuse it ([docs/model_api.md](docs/model_api.md)).
+
+### Changed
+
+- `TransientSolver.solve(rebalance=)` defaults to `None`: off as before,
+  except for the steps of a moving precursor field.
+
+### Fixed
+
+- **Periodic triangular S_N through the Model API:** `TriReactor(bc="periodic")`
+  wraps the lattice to a torus for `method="sn"` (steady and transient, CPU LU
+  engine), as `TriSNTransportSolver(bc="periodic")` does. On prisms the two
+  directions are independent: `bc=("periodic", "periodic", "vacuum")` wraps
+  in-plane only, `set_boundary(z="periodic")` axially only. It was refused
+  ("vacuum core edge only"). Diffusion, SP_N, hybrid and 2D/1D refuse a
+  periodic lattice with a message naming `method="sn"`.
+- `TriReactor.set_boundary(z=(bottom, top))` takes the pair its docstring
+  promises; it raised.
+- Inputs a transient cannot honour are refused where they are given:
+  - the 2D/1D transient refuses per-material kinetics and a per-family
+    `chi_delayed`, as `TransientSNSolver` does (it failed with a NumPy
+    conversion error);
+  - `transient(on_step=...)` given both directly and in `solver_kwargs` raises
+    on every path (the transport and mesh paths dropped the second one), and
+    a non-callable `on_step` raises before anything is solved;
+  - quasi-static SP_N/SDP_N/S_N shapes refuse `TimeControl(startup="graded")`
+    (it ran with the uniform start-up) and an unknown start-up name.
+- A per-face mesh boundary entry that is not a boundary law is named in a
+  `ValueError` again (`None` raised a NumPy `TypeError`), and a
+  `fractions.Fraction` coefficient is accepted again.
+- A 2D/1D stepper with a nodal axial closure continues the saved march
+  after a restore: its checkpoint now holds the closure's drift, source
+  moments and flux copy. A rollback over discarded steps, or a restore onto
+  a fresh stepper, used to refit the drift from the other march's closure
+  (power off by up to 9e-3 on the following steps).
+- An adaptive-BDF diffusion stepper no longer restarts its history on the
+  wrong step after a rollback: the steps marked for a restart (window
+  starts, events) are part of the checkpoint. A mark left by a discarded
+  iteration made BDF2 and higher raise "insufficient accepted step-width
+  history" when a host sub-cycled an iterated coupling window.
+- Both change the checkpoint content: the format is 2; regenerate stored
+  checkpoints.
+- An adaptive-BDF diffusion result reports the feedback iterations of
+  rejected steps again (`rejected_feedback_iterations` had stayed empty
+  since the adaptive march moved to `garnet.time_march`).
+- A quasi-static S_N transient with time-dependent materials no longer keeps
+  an engine for every fine step until it returns: the shape family holds the
+  four most recently used forward and adjoint engines.
+
 ## 2026-12-11
 
 ### Added
