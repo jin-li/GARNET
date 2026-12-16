@@ -80,8 +80,11 @@ def _hpmr(refine, nz):
     p = build_hpmr3d(refine=refine, nz=nz, absorber="smeared",
                      materials=ff.hpmr_endfb8_builtin(three_d=True))
     mats, kin = ff.hpmr_materials(), ff.hpmr_benchmark_kinetics()
-    core = TriReactor(p.grid, mats, p.material_map, active=p.active, bc=p.bc,
-                      mask_bc=p.mask_bc, kinetics=kin, name="HP-MR")
+    # p.bc gives the z faces only; in-plane, every exposed face takes mask_bc
+    z_bc = p.bc[2] if isinstance(p.bc, (tuple, list)) else p.bc
+    core = TriReactor(p.grid, mats, p.material_map, active=p.active,
+                      bc=(p.mask_bc, p.mask_bc, z_bc), mask_bc=p.mask_bc,
+                      kinetics=kin, name="HP-MR")
     eps, ramp = ff.insertion_epsilon(0.5, kin), 2.0
     cache = {}
 
