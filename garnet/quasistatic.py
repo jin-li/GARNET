@@ -715,9 +715,17 @@ def _coupled_quasistatic(
     With ``shape_dt=None`` the time-zero spatial shape remains fixed. Otherwise
     ``shape_method`` selects either periodic adiabatic eigen re-anchoring or a
     time-dependent IQS corrector.
+
+    The conduction source is the amplitude times a unit heat-deposition shape:
+    the flux shape weighted by kappa*Sigma_f with the per-cell, per-group
+    ratio the feedback applied to nu*Sigma_f in that shape's operator -- the
+    scaling the steady and full coupled-transient power edits use. Like the
+    flux shape, it is refreshed at shape updates and frozen in between.
+    Fissile cells need a heat capacity (``ThermalMaterial.heat_capacity`` >
+    0); the 0.0 default is refused there.
     """
     from .coupling import (CoupledResult, CoupledSolver, _CoupledPhaseProfiler,
-                           _fuel_mask)
+                           _fission_scale, _fuel_mask, _require_heat_capacity)
     from .thermal import ConductionSolver
 
     if ctx.kinetics is None:
@@ -830,6 +838,9 @@ def _coupled_quasistatic(
 
     if has_thermal:
         xp = ctx.thermal_solver().xp
+        # Before the coupled steady solve: a fuel cell left at the
+        # heat_capacity=0.0 default would march as quasi-steady conduction.
+        _require_heat_capacity(ctx)
     else:
         from .backend import get_backend
         xp = get_backend(ctx.device)
@@ -1066,7 +1077,13 @@ def _coupled_quasistatic(
     active_dev = (None if ctx.active is None
                   else xp.asarray(ctx.active).astype(bool))
 
-    def normalized_power_shape(spec, flux):
+    def normalized_power_shape(solver, spec, flux):
+        """Unit-integral heat-deposition shape of ``flux``. ``solver`` is the
+        shape operator built from ``spec`` under the current feedback hook:
+        kappa*Sigma_f takes the per-cell, per-group ratio that feedback applied
+        to nu*Sigma_f, as the steady and full-transient power edits do, so the
+        time-zero shape is the coupled steady state's own and a null transient
+        stays put under a density or tabulated feedback."""
         from .blend import MaterialBlend
         from .power import fission_energy_xs
 
@@ -1079,6 +1096,7 @@ def _coupled_quasistatic(
             mix_material=mix_m, mix_weight=mix_w)
         kappa_xs = xp.stack(
             [blend.linear(table[:, g]) for g in range(table.shape[1])])
+        kappa_xs = kappa_xs * _fission_scale(solver.fields)
         flux_stack = flux if hasattr(flux, "shape") else xp.stack(flux)
         raw = xp.sum(kappa_xs * flux_stack, axis=0)
         if active_dev is not None:
@@ -1089,7 +1107,8 @@ def _coupled_quasistatic(
         return raw / integral
 
     with profiler.region("power_shape"):
-        unit_power_shape = normalized_power_shape(spec0, forward_flux)
+        unit_power_shape = normalized_power_shape(anchor_solver, spec0,
+                                                  forward_flux)
 
     if has_thermal:
         steady_temperature = np.asarray(steady.temperature)
@@ -1176,7 +1195,7 @@ def _coupled_quasistatic(
         # exact end operator.
         flux, _, scale = normalized_neutron_shape(shape_solver, flux)
         with profiler.region("power_shape"):
-            power_shape = normalized_power_shape(spec, flux)
+            power_shape = normalized_power_shape(shape_solver, spec, flux)
         return {"flux": flux, "precursors": precursor_shape / scale,
                 "predicted": predicted, "power_shape": power_shape,
                 "key": tuple(id(item) for item in spec) + (id(hook),)}
@@ -1334,7 +1353,10 @@ def _coupled_quasistatic(
                 spatial_precursors = (fallback_physical_power
                                       * spatial_precursor_shape)
                 with profiler.region("power_shape"):
-                    unit_power_shape = normalized_power_shape(spec, forward_flux)
+                    # current_solver is the end operator (spec, feedback_hook)
+                    # the fallback step just advanced through
+                    unit_power_shape = normalized_power_shape(
+                        current_solver, spec, forward_flux)
                 edit_shape = unit_power_shape
                 fallback_times.append(t)
                 counters["full_diffusion_fallbacks"] += 1
@@ -1702,7 +1724,7 @@ def _coupled_quasistatic(
                 if new_unit_power_shape is None:
                     with profiler.region("power_shape"):
                         new_unit_power_shape = normalized_power_shape(
-                            spec, forward_flux)
+                            shape_solver, spec, forward_flux)
                 unit_power_shape = new_unit_power_shape
                 corrected_power = amplitude * power_shape_factor
                 powers[-1] = corrected_power

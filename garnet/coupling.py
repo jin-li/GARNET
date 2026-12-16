@@ -172,6 +172,8 @@ class CouplingContext:
             self.group_operator = (TriGroupOperator
                                    if isinstance(self.grid, TriGrid)
                                    else GroupOperator)
+        if self.thermal_materials is not None:
+            _require_sink_temperatures(self.thermal_materials)
 
     def warm_state(self):
         """The warm-start guess of the next eigen solve (the last converged
@@ -221,6 +223,29 @@ class CouplingContext:
         safe_h = xp.where(h > 0, h, 1.0)
         return asnumpy(xp.where(h > 0, t_sink + q_mean / safe_h,
                                 self.ambient_temperature))
+
+
+def _require_sink_temperatures(thermal_materials):
+    """Refuse a heat-pipe sink with no sink temperature.
+
+    ``ThermalMaterial.sink_temperature`` defaults to 0.0, and a dataclass
+    default cannot be told apart from an explicit 0.0. A coupled calculation
+    works in absolute kelvin (the Doppler law takes sqrt(T)), where 0 K is
+    never a heat-sink temperature, so ``sink_coeff > 0`` with
+    ``sink_temperature <= 0`` is refused: left alone, it pulls the sinked
+    cells toward 0 K without a word.
+    """
+    from .thermal import ThermalMaterial
+
+    mats = ([thermal_materials] if isinstance(thermal_materials, ThermalMaterial)
+            else list(thermal_materials))
+    for i, m in enumerate(mats):
+        if m.sink_coeff > 0.0 and not m.sink_temperature > 0.0:
+            raise ValueError(
+                f"thermal material {m.name or f'#{i}'} has sink_coeff = "
+                f"{m.sink_coeff:g} W/(cm^3 K) but sink_temperature = "
+                f"{m.sink_temperature:g} K: give the heat-pipe sink temperature "
+                f"in kelvin (the 0.0 default would pull those cells toward 0 K)")
 
 
 @dataclass
@@ -295,7 +320,7 @@ def neutronics_step(temperature, ctx: CouplingContext):
                       cell_volume=ctx.thermal_solver().cell_volume,
                       mix_material=ctx.mix_material, mix_weight=ctx.mix_weight,
                       active=ctx.active,
-                      fission_scale=_fission_scale(ctx, solver.fields))
+                      fission_scale=_fission_scale(solver.fields))
     return q, res
 
 
@@ -309,7 +334,7 @@ def _feedback_hook(ctx, temperature):
     return hook(temperature)
 
 
-def _fission_scale(ctx, fields):
+def _fission_scale(fields):
     """(G, *shape) factor by which the feedback moved nu*Sigma_f in each cell.
 
     The power edit weights by kappa*Sigma_f from the static material tables,
@@ -319,16 +344,17 @@ def _fission_scale(ctx, fields):
     the fissioning nuclide, ~constant in temperature. So kappa*Sigma_f takes
     the same per-cell, per-group ratio the feedback applied to nu*Sigma_f.
     Cells with no production keep a factor of 1 (they make no power anyway).
-    """
-    from .blend import MaterialBlend
 
-    xp = fields.blend.xp
-    dtype = fields.blend.dtype
-    blend = MaterialBlend(xp, ctx.grid.shape, ctx.material_map,
-                          len(ctx.materials), dtype=dtype,
-                          mix_material=ctx.mix_material,
-                          mix_weight=ctx.mix_weight)
-    table = np.array([np.atleast_1d(m.nu_sigma_f) for m in ctx.materials],
+    The ratio is taken against the static blend of the problem ``fields`` was
+    built from -- its own materials, map and volume mix -- so it holds for
+    any state a driver builds (a ``problem_at`` control state, a quasi-static
+    shape operator), not only for the context's time-zero core. Every power
+    edit of the coupled drivers (steady, full transient, quasi-static) uses it.
+    """
+    blend = fields.blend
+    xp = blend.xp
+    dtype = blend.dtype
+    table = np.array([np.atleast_1d(m.nu_sigma_f) for m in fields.materials],
                      dtype=float)
     scale = []
     for g in range(table.shape[1]):
@@ -478,6 +504,8 @@ class _CoupledTransientState:
     feedback_hook: object | None = None
     min_power_integral: object | None = None
     kappa_xs: object | None = None
+    #: (materials, material_map, mix_material, mix_weight) kappa_xs was built from
+    kappa_problem: tuple | None = None
     cached_peak: float = 0.0
     cached_mean: float = 0.0
 
@@ -509,7 +537,11 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
 
     problem_at : as ``TransientSolver``'s, for the driving perturbation (a
                  drum rotation, a rod). Defaults to a stationary core, i.e. the
-                 transient is driven by the feedback alone.
+                 transient is driven by the feedback alone. The power edit
+                 follows it too: when it hands back different materials, map
+                 or volume mix (object identity, the transient's own rebuild
+                 test), kappa*Sigma_f is rebuilt from the new state, so a
+                 perturbation of the fissile data moves the heat deposition.
     initial_coupled_steady : compatible converged :class:`CoupledResult` to
                  reuse. This separates one-time hot-equilibrium startup from
                  repeated method/tolerance benchmark legs.
@@ -535,6 +567,11 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
                  integral; other schemes retain their existing endpoint rule.
                  ``"endpoint"`` forces the old rectangle rule for controlled
                  quadrature comparisons. Thermal exchange cadence is unchanged.
+
+    Every power-producing cell needs a heat capacity: a ``ThermalMaterial``
+    left at ``heat_capacity=0.0`` there is refused (see
+    :func:`_require_heat_capacity`) rather than silently marched as
+    quasi-steady conduction.
     """
     from .transient import TransientSolver, _step_schedule
 
@@ -586,6 +623,7 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
         raise ValueError("thermal_rtol must be finite and positive")
     if thermal_maxiter < 1:
         raise ValueError("thermal_maxiter must be positive")
+    _require_heat_capacity(ctx)
 
     # Start from the converged coupled steady state, so t=0 is an equilibrium
     # of BOTH physics -- otherwise the run opens with a transient that is
@@ -630,22 +668,37 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
     # worth having: the host-side power_density would pull the whole flux back
     # every step (11 groups x 12k cells is ~1 MB a step, thousands of steps),
     # and that transfer would sit in series with every solve.
-    kappa_static = xp.stack(_device_fission_energy(ctx, xp, thermal.dtype))
     active_cells_device = None if ctx.active is None else xp.asarray(ctx.active).astype(bool)
-    if active_cells_device is not None:
-        kappa_static = xp.where(active_cells_device[None, ...], kappa_static, 0.0)
 
-    def feedback_kappa(hook):
+    def feedback_kappa(hook, problem):
         # The same feedback-moved kappa the steady power edit uses, refreshed
         # whenever the temperature (hence the feedback) moves -- so t = 0 is
-        # the steady state's own power shape, not a frozen-kappa variant.
+        # the steady state's own power shape, not a frozen-kappa variant --
+        # and built from ``problem``, the state the neutronics is solving: a
+        # problem_at that swaps fissile materials or moves the map or the
+        # volume mix moves the energy release with it.
         from .solver import Fields
-        fields = Fields(xp, ctx.grid, ctx.materials, ctx.material_map,
-                        thermal.dtype, mix_material=ctx.mix_material,
-                        mix_weight=ctx.mix_weight, xs_update=hook)
-        return kappa_static * _fission_scale(ctx, fields)
+        materials, material_map, mix_material, mix_weight = problem
+        fields = Fields(xp, ctx.grid, materials, material_map, thermal.dtype,
+                        mix_material=mix_material, mix_weight=mix_weight,
+                        xs_update=hook)
+        kappa = xp.stack(_device_fission_energy(fields))
+        if active_cells_device is not None:
+            kappa = xp.where(active_cells_device[None, ...], kappa, 0.0)
+        return kappa * _fission_scale(fields)
 
-    state.kappa_xs = feedback_kappa(state.feedback_hook)
+    def kappa_problem_at(t):
+        # problem_at(t) unpacked as TransientSolver unpacks it: a 2-tuple
+        # keeps the context's volume mix, and a trailing per-cell boundary
+        # coefficient array is not the power edit's business.
+        spec = tuple(problem_at(t))
+        if len(spec) == 2:
+            return spec + (ctx.mix_material, ctx.mix_weight)
+        return spec[:4]
+
+    state.kappa_problem = (ctx.materials, ctx.material_map, ctx.mix_material,
+                           ctx.mix_weight)
+    state.kappa_xs = feedback_kappa(state.feedback_hook, state.kappa_problem)
     cell_volumes = thermal.cell_volume
     raw_power = xp.zeros(ctx.shape, dtype=thermal.dtype)
     initial_peak = float(steady_temperature[fuel].max())
@@ -661,6 +714,15 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
                                    "accepted times")
             state.last_accepted_time = float(t)
             with profiler.region("power_edit"):
+                if problem_at is not None:
+                    # The neutronics took this step on problem_at(t). Rebuild
+                    # kappa only when that state is a different object -- the
+                    # transient's own rebuild test -- so a cached control
+                    # state costs one identity check per step.
+                    problem = kappa_problem_at(t)
+                    if any(a is not b for a, b in zip(problem, state.kappa_problem)):
+                        state.kappa_problem = problem
+                        state.kappa_xs = feedback_kappa(state.feedback_hook, problem)
                 raw_power.fill(0)
                 # One contraction kernel when the multigroup transient hands
                 # us its existing contiguous flux stack. If batching was not
@@ -720,7 +782,8 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
 
                 with profiler.region("feedback_update"):
                     state.feedback_hook = _feedback_hook(ctx, state.temperature)
-                    state.kappa_xs = feedback_kappa(state.feedback_hook)
+                    state.kappa_xs = feedback_kappa(state.feedback_hook,
+                                                    state.kappa_problem)
                 profiler.counters["feedback_updates"] += 1
 
                 # One small transfer per thermal window supplies both
@@ -854,19 +917,51 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
 
 
 
-def _device_fission_energy(ctx, xp, dtype):
-    """Per-group kappa*Sigma_f as device fields, blended like the cross
-    sections so a drum cell is the same fraction of absorber to the power edit
-    as it is to the neutronics."""
+def _device_fission_energy(fields):
+    """Per-group static kappa*Sigma_f of the problem ``fields`` was built
+    from, as device fields blended by its own MaterialBlend -- the rules the
+    cross sections use -- so a drum cell is the same fraction of absorber to
+    the power edit as it is to the neutronics. The feedback's share is
+    :func:`_fission_scale`."""
+    from .power import fission_energy_xs
+
+    table, _ = fission_energy_xs(fields.materials)
+    blend = fields.blend
+    return [blend.linear(table[:, g]) for g in range(table.shape[1])]
+
+
+def _require_heat_capacity(ctx):
+    """Refuse a coupled transient that deposits fission heat in a cell with
+    no heat capacity.
+
+    ``ThermalMaterial.heat_capacity`` defaults to 0.0 (only a transient reads
+    it). Left there in a cell that makes power, the backward-Euler capacity
+    term rho*cp/dt vanishes and that cell follows the STEADY conduction
+    balance at every thermal exchange: its temperature, and the feedback with
+    it, tracks the power with no thermal inertia -- a quasi-steady thermal
+    model nobody asked for. Cells that make no power may keep rho*cp = 0.
+    """
     from .blend import MaterialBlend
     from .power import fission_energy_xs
 
     table, _ = fission_energy_xs(ctx.materials)
-    blend = MaterialBlend(xp, ctx.grid.shape, ctx.material_map,
-                          len(ctx.materials), dtype=dtype,
-                          mix_material=ctx.mix_material,
+    blend = MaterialBlend(np, ctx.grid.shape, ctx.material_map,
+                          len(ctx.materials), mix_material=ctx.mix_material,
                           mix_weight=ctx.mix_weight)
-    return [blend.linear(table[:, g]) for g in range(table.shape[1])]
+    heated = np.zeros(tuple(ctx.grid.shape), dtype=bool)
+    for g in range(table.shape[1]):
+        heated |= blend.linear(table[:, g]) > 0.0
+    if ctx.active is not None:
+        heated &= np.asarray(ctx.active).astype(bool)
+    rho_cp = asnumpy(ctx.thermal_solver().rho_cp)
+    cold = heated & ~(rho_cp > 0.0)
+    if np.any(cold):
+        raise ValueError(
+            f"{int(np.count_nonzero(cold))} of the {int(np.count_nonzero(heated))} "
+            f"power-producing cells have no heat capacity (rho*cp = 0): give "
+            f"their ThermalMaterial a heat_capacity in J/(cm^3 K). Left at the "
+            f"0.0 default the transient would silently treat them as "
+            f"quasi-steady conduction, with no thermal inertia.")
 
 
 def _fuel_mask(ctx):
@@ -981,14 +1076,19 @@ def criticality_search(rebuild, ctx_kwargs, bracket=(0.0, 180.0), target_k=1.0,
                  parameter).
     bracket    : (angle_lo, angle_hi) in degrees, 0 = arcs inserted.
 
-    Returns (angle_deg, CoupledResult). Secant rather than bisection: k is
-    smooth and monotone in the angle once the absorber is volume-mixed
-    ("polar"), so secant lands in ~4 evaluations instead of ~20 -- and each
-    evaluation is a full coupled solve.
+    Returns (angle_deg, CoupledResult). Secant steps inside a sign-changing
+    bracket that every evaluation shrinks: k is smooth and monotone in the
+    angle once the absorber is volume-mixed ("polar"), so the secant lands in
+    ~4 evaluations instead of bisection's ~20 -- and each evaluation is a full
+    coupled solve. A step the secant cannot take inside the bracket (one that
+    leaves it, or a flat stretch where it is undefined) bisects instead, so a
+    kinked or non-monotone worth curve still converges to the root the
+    bracket holds.
 
     Raises RuntimeError unless |k - target_k| < tol at the returned angle:
-    running out of iterations, or a secant step that stalls on a flat stretch
-    of the worth curve (a coarse-mesh staircase), is not an answer.
+    running out of iterations -- for instance on a step of a coarse-mesh
+    worth curve (a staircase), where the bracket closes on the jump while
+    |k - target_k| never drops below tol -- is not an answer.
     """
     solve_kwargs = dict(solve_kwargs or {})
     cache = {}
@@ -1015,17 +1115,39 @@ def criticality_search(rebuild, ctx_kwargs, bracket=(0.0, 180.0), target_k=1.0,
             f"({fa + target_k:.6f} at {a} deg, {fb + target_k:.6f} at {b} deg): "
             f"the core cannot be made critical by drum rotation alone here")
 
+    # lo .. hi is a sign-changing bracket (k - target_k has flo's sign at lo,
+    # the other sign at hi) that every evaluation shrinks, so the root it
+    # holds is never lost. The secant extrapolates from the last two
+    # evaluations, (x0, f0) and (x1, f1), which need not straddle the root; a
+    # step it cannot take inside the bracket -- outside it, onto an end, or
+    # undefined because f1 == f0 on a flat stretch -- bisects instead.
+    # (Clamping the secant to the ORIGINAL bracket, as this loop once did,
+    # could land twice on the same end; the secant denominator then vanished
+    # and the search gave up with a root still bracketed.)
+    lo, flo, hi = a, fa, b
+    x0, f0, x1, f1 = a, fa, b, fb
+    if abs(fa) < tol and not abs(fb) < tol:
+        x1, f1 = a, fa                       # bracket[0] is already critical
     for _ in range(max_iter):
-        if abs(fb) < tol or abs(fb - fa) < 1e-14:
+        if abs(f1) < tol:
             break
-        c = b - fb * (b - a) / (fb - fa)
-        c = min(max(c, min(bracket)), max(bracket))
+        c = x1 - f1 * (x1 - x0) / (f1 - f0) if f1 != f0 else None
+        if c is None or not min(lo, hi) < c < max(lo, hi):
+            c = 0.5 * (lo + hi)
         fc = k_at(c).k_eff - target_k
-        a, fa, b, fb = b, fb, c, fc
-    if not abs(fb) < tol:
+        if (fc < 0.0) == (flo < 0.0):
+            lo, flo = c, fc
+        else:
+            hi = c
+        x0, f0, x1, f1 = x1, f1, c, fc
+    if not abs(f1) < tol:
+        best = min(cache, key=lambda angle: abs(cache[angle].k_eff - target_k))
+        miss = cache[best].k_eff - target_k
         raise RuntimeError(
-            f"criticality search did not converge: k = {fb + target_k:.7f} at "
-            f"{b:.4f} deg, |k - {target_k}| = {abs(fb):.2e} >= tol = {tol:.1e} "
-            f"after {len(cache)} coupled solves (the secant step stalled or "
-            f"max_iter = {max_iter} ran out)")
-    return b, cache[b]
+            f"criticality search did not converge: k = {miss + target_k:.7f} at "
+            f"{best:.4f} deg, |k - {target_k}| = {abs(miss):.2e} >= tol = {tol:.1e} "
+            f"after {len(cache)} coupled solves (max_iter = {max_iter} ran out "
+            f"with the root bracketed in [{min(lo, hi):.4f}, {max(lo, hi):.4f}] "
+            f"deg; a step in the worth curve, e.g. a coarse-mesh staircase, "
+            f"closes the bracket on the jump without ever meeting tol)")
+    return x1, cache[x1]
