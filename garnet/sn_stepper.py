@@ -45,6 +45,7 @@ import numpy as np
 
 from .backend import asnumpy, synchronize
 from .capabilities import Unsupported, refuse
+from ._step_kernel import FixedPointDriver
 from .kinetics_stepper import KineticsStepper, StepInfo  # noqa: F401 (StepInfo re-exported)
 from .timescheme import ThetaMethod, TimeScheme
 
@@ -83,21 +84,11 @@ class SNTransientStepper(KineticsStepper):
     #: to=t)``), as to the diffusion stepper: the step ends exactly there, and
     #: problem_at is evaluated there (review 2.1, 2026-12-16)
     exact_targets = True
-    #: with anderson_depth 1 (plain Picard), the sweeps in a row whose
-    #: fission-source update reverses the previous one (cosine < -1/2) with
-    #: no contraction over the period (change > 0.9 x two sweeps before),
-    #: after which the step switches to Anderson over two pairs (_step)
-    CYCLE_SWEEPS = 3
-    #: steps that made that switch (a diagnostic, not checkpointed)
-    cycle_switches = 0
-    #: with the whole-core rebalance on and plain Picard, a sweep whose
-    #: amplitude error W(delta) / Fx reverses sign with at least this ratio to
-    #: the previous one (and contracts over the period, else it is the 2-cycle
-    #: above) is a rebalance overshoot; CYCLE_SWEEPS of them in a row relax
-    #: the rebalance (_step, _relaxed_rebalance)
-    REFLECT_RATIO = -0.5
-    #: steps whose rebalance was relaxed (a diagnostic, not checkpointed)
-    rebalance_relaxations = 0
+    # CYCLE_SWEEPS, REFLECT_RATIO, _relaxed_rebalance and the diagnostics
+    # cycle_switches, rebalance_relaxations, anderson_restarts: on
+    # KineticsStepper since 2026-12-16 (the shared FixedPointDriver of
+    # garnet._step_kernel reads them from the stepper; SNTransientStepper.X
+    # still resolves)
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
@@ -629,6 +620,7 @@ class SNTransientStepper(KineticsStepper):
         state = self._state
         tol_step = self.tol_step
         accel = "none" if drift_now else self.accel   # (moving fuel: no step CMFD)
+        ctx = None
         if accel == "cmfd":
             ctx = dict(G=G, k0=self.k0, theta=theta, ss=ss, scatter=scatter,
                        tol=min(1e-10, 0.1 * tol_step),
@@ -641,8 +633,7 @@ class SNTransientStepper(KineticsStepper):
                        scatter_h=[[None if sc is None else asnumpy(sc).ravel()
                                    for sc in row] for row in scatter])
 
-        from .transient import _ANDERSON_RESTART_GROWTH, _amplitude_error, _anderson_mix
-        from .transient import _amplitude_tolerance, _step_inner_floor, _step_not_converged
+        from .transient import _amplitude_tolerance, _step_inner_floor
         # Whole-core balance for the amplitude half of the stopping test
         # (see TransientSolver.solve; audit O13). Integrated over angle the
         # per-ordinate time source theta * Psi becomes theta * phi_old, as
@@ -663,179 +654,19 @@ class SNTransientStepper(KineticsStepper):
         rtol_floor = _step_inner_floor(
             fixed_total, emission_total, tol_step, amplitude_tol)
 
-        change = 1.0
-        amplitude = np.inf
-        change_prev = np.inf
-        confirming = False
-        anderson_used = False
-        hist: list = []
-        depth = self.anderson_depth
-        watch = depth < 2                 # plain Picard: watch for a 2-cycle (below)
-        prev_delta, reversals, changes = None, 0, []
+        # The fixed point on the end-of-step fission source, with every
+        # safeguard (garnet._step_kernel.FixedPointDriver, shared with the
+        # SP_N/SDP_N stepper since 2026-12-16; this loop was its model). The
+        # rebalance with moving fuel is always on here, whatever rebalance
+        # says (SP_N/SDP_N: only while rebalance is None) -- each method
+        # keeps its default (refactor Stage 2, coordinator 2026-12-16).
         rebalancing = bool(self.rebalance or drift_now)
-        omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
-        for sweep in range(1, self.max_sweeps + 1):
-            sweep_t0 = time.perf_counter()
-            rtol = (rtol_floor if sweep == 1
-                    else min(1e-6, max(1e-3 * change, rtol_floor)))
-            phi = self._phi
-            phi_new = [None] * G
-            psi_new = [None] * G
-            if drift_now:
-                source.refresh(S)
-                dsrc_g = source.dsrc
-            for g in range(G):
-                qext = w_fis[g] * S + dsrc_g[g]
-                for gf in range(G):
-                    sc = scatter[gf][g]
-                    if gf != g and sc is not None:
-                        src = phi_new[gf] if gf < g else phi[gf]  # Gauss-Seidel
-                        qext = qext + sc * src
-                p, ps, state[g] = eng.t_solve_group(
-                    g, qext, psi_old[g], rtol, phi[g], state[g])
-                phi_new[g] = xp.asarray(p)
-                psi_new[g] = ps
-            G_S = self._fission_source(phi_new) / self.k0
-            delta = G_S - S
-            change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
-            w_delta = float(xp.sum(w_tot * delta))
-            amplitude = _amplitude_error(fixed_total, w_delta)
-            self._phi, self._psi = phi_new, psi_new
-            denom = fixed_total - w_delta
-            if rebalancing and fixed_total > 0.0 and denom > 0.0:
-                # whole-core balance pins the amplitude (TransientSolver; with
-                # drift always, as the diffusion step's default); omega < 1
-                # once the step has detected an overshoot (below)
-                f = fixed_total / denom
-                if omega != 1.0:
-                    f = 1.0 + omega * (f - 1.0)
-                f = min(max(f, 0.5), 2.0)
-                G_S = G_S * f
-                self._rescale(f)
-                delta = G_S - S
-            if self.verbose and self.verbose > 1:
-                print(f"    sweep {sweep:3d}: change {change:.2e}, amplitude "
-                      f"{amplitude:.2e} [{time.perf_counter() - sweep_t0:.1f} s]",
-                      flush=True)
-            if change < tol_step and amplitude < amplitude_tol:
-                if anderson_used and not confirming:
-                    # Confirm with a clean Picard sweep, as in
-                    # TransientSolver.solve and the SDP1/SDPN loops: an
-                    # Anderson iterate can dip W(delta) through or near
-                    # zero while the step is unconverged (bl20 S_N, dt
-                    # 10 ms, tol_step 1e-8: W(delta)/Fx -1.2e-7 then
-                    # -3.7e-9 against a target of 5e-9, -1.1e-8 on the
-                    # next clean sweep; power error 3.7 x tol_step).
-                    # A failed confirmation keeps the Anderson history,
-                    # as in all the step loops (study 2026-12-05):
-                    # restarting from Picard after each failed
-                    # confirmation cycled for 300+ sweeps at tol_step
-                    # 1e-10 on the same core.
-                    # Ported from main ed10404 (TransientSNSolver.solve).
-                    confirming = True
-                    S = G_S
-                    continue
-                S = G_S
-                break
-            confirming = False
-            if accel == "cmfd":
-                # The coarse solve collapses the slow fission modes; on
-                # fallback (non-finite/negative flux or a stalled coarse
-                # fixed point) the plain Anderson iterate is used instead.
-                cmfd_t0 = time.perf_counter()
-                # coarse accuracy well below the current transport change
-                ctx["coarse_rtol"] = max(1e-12, min(1e-6, 1e-3 * change))
-                S_c = s._cmfd_step(eng, G_S, self._phi, ctx)
-                if self.verbose and self.verbose > 1 and s._cmfd_events:
-                    tm = getattr(eng, "t_cmfd_times", {})
-                    parts = ", ".join(f"{k} {v:.1f}" for k, v in tm.items())
-                    print(f"      CMFD {s._cmfd_events[-1]} "
-                          f"[{time.perf_counter() - cmfd_t0:.1f} s: {parts}, gmres "
-                          f"{getattr(s, '_gmres_seconds', 0.0):.1f}]", flush=True)
-                    if tm:
-                        tm.clear()
-                if isinstance(S_c, tuple):
-                    S_c, X = S_c
-                    new_phi = [xp.asarray(X[g].reshape(self._phi[g].shape))
-                               for g in range(G)]
-                    if hasattr(eng, "t_prolong"):
-                        eng.t_prolong(state, self._phi, new_phi)
-                    self._phi = new_phi
-                if S_c is not None:
-                    S = S_c
-                    hist = []      # stale pairs: the map just changed
-                    change_prev = change
-                    continue
-            if watch:
-                # Picard (depth 1) caught in a 2-cycle: each update reverses
-                # the last. On a small leaky prism core (2D/1D, the clamped
-                # rebalance, dt <= 1.25 ms) it never converged (200 sweeps,
-                # amplitude error 1.1); Anderson over two pairs converges in
-                # 10-11 sweeps. Depth 2 for every step instead doubled the
-                # sweeps of a near-critical 24-layer core (339 -> 765 over 6
-                # steps; depth 3 did not converge), whose Picard updates keep
-                # their direction, so it is switched on only for a step
-                # whose updates reverse CYCLE_SWEEPS sweeps in a row
-                # (2026-12-16).
-                # A reversing update that still contracts over a period is a
-                # converging oscillation, left to Picard: switching those
-                # (a top-half insertion on a 4-layer 2D/1D core, tol_step
-                # 1e-9) stalled Anderson at the amplitude noise level.
-                changes.append(change)
-                if prev_delta is not None:
-                    dot = float(xp.sum(delta * prev_delta))
-                    norms = float(xp.sqrt(xp.sum(delta * delta)
-                                          * xp.sum(prev_delta * prev_delta)))
-                    cycling = (dot < -0.5 * norms and len(changes) >= 3
-                               and change > 0.9 * changes[-3])
-                    reversals = reversals + 1 if cycling else 0
-                    if reversals >= self.CYCLE_SWEEPS:
-                        depth, watch = 2, False
-                        self.cycle_switches += 1
-                    # The converging oscillation of the clamped rebalance
-                    # itself: W(delta) / Fx flips sign every sweep with a
-                    # ratio d near -1 (the 2-cycle above is d <= -1).
-                    # Measured on the prism core (2026-12-16): d -0.93 to
-                    # -0.96 at BE dt 1.25 ms from t = 12.5 ms (118-181
-                    # sweeps a step at tol_step 1e-6, 200 and
-                    # StepNotConverged at 1e-7 to 1e-9), -0.90 to -0.98 for
-                    # CN at 2.5 ms, -0.63 to -1.1 for BE, BDF2, BDF3 at
-                    # 2.5 ms (22-183 sweeps; BDF3 failed at the default
-                    # 1e-6); the inner solves met their rtol throughout.
-                    # The weight 1 overshoots (_relaxed_rebalance: why, and
-                    # the measured cure): CYCLE_SWEEPS such sweeps in a row
-                    # lower it, and these steps take 9-17 sweeps. Only a
-                    # reversal that contracts (not cycling) counts, so a
-                    # step that reaches the 2-cycle switch and every step
-                    # whose amplitude keeps its sign (24-layer FD core 339
-                    # sweeps, 12-layer nodal 350, the 4-layer test core) is
-                    # unchanged bit for bit (2026-12-16).
-                    ratio = (w_delta / prev_w_delta
-                             if prev_w_delta is not None and prev_w_delta != 0.0 else 0.0)
-                    if (rebalancing and watch and len(changes) >= 3 and not cycling
-                            and ratio < self.REFLECT_RATIO):
-                        reflected.append(ratio)
-                    else:
-                        reflected = []
-                    if len(reflected) >= self.CYCLE_SWEEPS:
-                        if omega == 1.0:
-                            self.rebalance_relaxations += 1
-                        omega = self._relaxed_rebalance(omega, reflected[-2:])
-                        reflected = []
-                prev_delta = delta
-                prev_w_delta = w_delta
-            if change > _ANDERSON_RESTART_GROWTH * change_prev:
-                hist = []
-            change_prev = change
-            hist.append((S, G_S))
-            hist = hist[-depth:]
-            S = G_S
-            if len(hist) >= 2:
-                S = _anderson_mix(hist, S, xp)
-                anderson_used = True
-        else:
-            raise _step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
-                                      tol_step, fixed_total, emission_total, S.dtype)
+        adapter = _SNStepAdapter(self, eng, w_fis, w_tot, psi_old, accel, ctx)
+        driver = FixedPointDriver(self, tol_step=tol_step, max_sweeps=self.max_sweeps,
+                                  anderson_depth=self.anderson_depth)
+        S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
+                                emission_total=emission_total, amplitude_tol=amplitude_tol,
+                                rtol_floor=rtol_floor, rebalancing=rebalancing)
 
         # Precursors first: they must see the same step index (hence the
         # same a0) the flux solve just used. Then advance the carried fields.
@@ -850,43 +681,6 @@ class SNTransientStepper(KineticsStepper):
         self._sch_psi.push(self._psi)
         self._sch_phi.push(self._phi)
         return float(xp.sum(S)), sweep
-
-    @staticmethod
-    def _relaxed_rebalance(omega, ratios):
-        """The rebalance weight omega (f -> 1 + omega (f - 1)) after sweeps
-        whose amplitude error W(delta) / Fx changed by the per-sweep ratios
-        ``ratios`` (negative: an overshoot) under the weight ``omega``.
-
-        Why the rebalance overshoots. f = Fx / (Fx - W(delta)) gives the
-        swept iterate the whole-core balance of a source in which every
-        emitted neutron, fission or fixed (delayed plus the time source
-        theta psi_old), yields the same fission. In the one-mode picture
-        G(S) = rho_s S + rho_f Fx (emission units) the rebalanced Picard map
-        has the amplitude ratio d = rho_s - omega rho_f (omega = 1: the plain
-        rebalance; omega = 0: no rebalance, d = rho_s), exact (d = 0) only
-        where rho_f = rho_s / omega. On the 2D/1D prism core the fixed source
-        is mostly the thermal time source theta_2 phi_2 (theta_2 = 1/(v_2 dt)
-        = 4e-3 at 1.25 ms), and a thermal neutron yields about twice the
-        fission of a fission neutron born fast in that leaky 20 cm core.
-        Measured 2026-12-16 (BE, dt 1.25 ms, t = 12.5 ms, tol_step 1e-8):
-        without rebalance d = 0.961 (= rho_s), with it -0.943, so rho_f =
-        1.90; omega = 0.515 below predicts d = 0.961 - 0.515 x 1.90 = -0.02,
-        measured -0.022, after which the step converged in 10 more sweeps
-        at the next mode's ratio (+0.26). At dt 2.5 ms (step 2): rho_s 0.975,
-        d -0.74, omega 0.573, predicted -0.01, measured -0.03. d <= -1 is the
-        Picard 2-cycle (CYCLE_SWEEPS, left to Anderson); -1 < d < -1/2 took
-        22 to 200+ sweeps a step (_step).
-
-        The cure. Taking rho_s = 1 (the time shift and beta take a few
-        percent off the prompt multiplication), d = 1 - omega rho_f gives
-        omega' = omega / (1 - d) (the Aitken weight); for rho_s < 1 the new
-        ratio is (1 - rho_s) d / (1 - d) from omega = 1, still small.
-        ``ratios``: the last two, whose geometric mean is the per-sweep d
-        (consecutive ratios alternate, e.g. -0.926 / -0.958, a second mode
-        beating with the first). Kept in [1/4, 1]: an overshoot only lowers
-        the weight, and d < -3 is far outside what was measured."""
-        d = -float(np.sqrt(ratios[-1] * ratios[-2])) if len(ratios) > 1 else float(ratios[-1])
-        return min(max(omega / (1.0 - d), 0.25), 1.0)
 
     def _on_step_flux(self):
         """The scalar flux handed to ``on_step``: a private copy per group
@@ -935,3 +729,81 @@ class SNTransientStepper(KineticsStepper):
             # the per-step record every method's result carries (T7, 2026-12-11)
             **self._march_record(), **self._drift_traces(),
         )
+
+
+class _SNStepAdapter:
+    """One S_N / 2D/1D step's side of the shared
+    :class:`~garnet._step_kernel.FixedPointDriver`: a sweep is one
+    Gauss-Seidel pass over the groups through the engine's ``t_solve_group``
+    (the per-ordinate time source ``a0 theta psi_old`` inside), the balance
+    functional the plain cell sum, the coarse step the Cartesian step CMFD.
+    Built per step; holds the step's engine, weights and carried field."""
+
+    def __init__(self, stepper, eng, w_fis, w_tot, psi_old, accel, ctx):
+        self.stepper, self.eng, self.xp = stepper, eng, stepper.xp
+        self.w_fis, self.w_tot, self.psi_old = w_fis, w_tot, psi_old
+        self.accel, self.ctx = accel, ctx
+        self.scatter = stepper._scatter
+
+    def sweep(self, S, dsrc, rtol):
+        """Every group with the fission source S (Gauss-Seidel over the
+        in-scatter); the new scalar and angular fluxes become the iterate.
+        Returns G(S) = nuSigma_f phi / k0."""
+        st, xp, eng, G = self.stepper, self.xp, self.eng, self.stepper.G
+        w_fis, scatter, psi_old, state = self.w_fis, self.scatter, self.psi_old, st._state
+        phi = st._phi
+        phi_new = [None] * G
+        psi_new = [None] * G
+        for g in range(G):
+            qext = w_fis[g] * S + dsrc[g]
+            for gf in range(G):
+                sc = scatter[gf][g]
+                if gf != g and sc is not None:
+                    src = phi_new[gf] if gf < g else phi[gf]  # Gauss-Seidel
+                    qext = qext + sc * src
+            p, ps, state[g] = eng.t_solve_group(g, qext, psi_old[g], rtol, phi[g], state[g])
+            phi_new[g] = xp.asarray(p)
+            psi_new[g] = ps
+        st._phi, st._psi = phi_new, psi_new
+        return st._fission_source(phi_new) / st.k0
+
+    def emission(self, x):
+        return float(self.xp.sum(self.w_tot * x))
+
+    def rescale(self, factor):
+        self.stepper._rescale(factor)
+
+    def coarse(self, G_S, change):
+        """The step CMFD (TransientSNSolver._cmfd_step) on the swept
+        iterate: the accelerated fission source, its coarse scalar flux taken
+        as the iterate when the engine gives one; None without CMFD or on a
+        fallback."""
+        if self.accel != "cmfd":
+            return None
+        st, xp, eng, G = self.stepper, self.xp, self.eng, self.stepper.G
+        s = st.solver
+        cmfd_t0 = time.perf_counter()
+        # coarse accuracy well below the current transport change
+        self.ctx["coarse_rtol"] = max(1e-12, min(1e-6, 1e-3 * change))
+        S_c = s._cmfd_step(eng, G_S, st._phi, self.ctx)
+        if st.verbose and st.verbose > 1 and s._cmfd_events:
+            tm = getattr(eng, "t_cmfd_times", {})
+            parts = ", ".join(f"{k} {v:.1f}" for k, v in tm.items())
+            print(f"      CMFD {s._cmfd_events[-1]} "
+                  f"[{time.perf_counter() - cmfd_t0:.1f} s: {parts}, gmres "
+                  f"{getattr(s, '_gmres_seconds', 0.0):.1f}]", flush=True)
+            if tm:
+                tm.clear()
+        if isinstance(S_c, tuple):
+            S_c, X = S_c
+            new_phi = [xp.asarray(X[g].reshape(st._phi[g].shape)) for g in range(G)]
+            if hasattr(eng, "t_prolong"):
+                eng.t_prolong(st._state, st._phi, new_phi)
+            st._phi = new_phi
+        return S_c
+
+    def trace(self, sweep, change, amplitude, t0):
+        verbose = self.stepper.verbose
+        if verbose and verbose > 1:
+            print(f"    sweep {sweep:3d}: change {change:.2e}, amplitude "
+                  f"{amplitude:.2e} [{time.perf_counter() - t0:.1f} s]", flush=True)

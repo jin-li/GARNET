@@ -56,6 +56,26 @@ class KineticsStepper(StateCheckpointMixin):
     _MARCH_KEYS: tuple = ()
     _WIDTH_HINT = "this stepper accepts no width change"
 
+    # ---- the within-step fixed point (garnet._step_kernel.FixedPointDriver) ----------
+    #: with anderson_depth 1 (plain Picard), the sweeps in a row whose
+    #: fission-source update reverses the previous one (cosine < -1/2) with
+    #: no contraction over the period (change > 0.9 x two sweeps before),
+    #: after which the step switches to Anderson over two pairs
+    CYCLE_SWEEPS = 3
+    #: steps that made that switch (a diagnostic, not checkpointed)
+    cycle_switches = 0
+    #: with the whole-core rebalance on and plain Picard, a sweep whose
+    #: amplitude error W(delta) / Fx reverses sign with at least this ratio to
+    #: the previous one (and contracts over the period, else it is the 2-cycle
+    #: above) is a rebalance overshoot; CYCLE_SWEEPS of them in a row relax
+    #: the rebalance (_relaxed_rebalance)
+    REFLECT_RATIO = -0.5
+    #: steps whose rebalance was relaxed (a diagnostic, not checkpointed)
+    rebalance_relaxations = 0
+    #: sweeps whose growing source change dropped the Anderson history (a
+    #: diagnostic, not checkpointed; 2026-12-16)
+    anderson_restarts = 0
+
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
         cls._STATE_KEYS = KineticsStepper._BASE_KEYS + tuple(cls._MARCH_KEYS)
@@ -189,6 +209,43 @@ class KineticsStepper(StateCheckpointMixin):
             raise RuntimeError("call initialize() first")
         super().restore_state(snapshot)
         self._after_restore()
+
+    @staticmethod
+    def _relaxed_rebalance(omega, ratios):
+        """The rebalance weight omega (f -> 1 + omega (f - 1)) after sweeps
+        whose amplitude error W(delta) / Fx changed by the per-sweep ratios
+        ``ratios`` (negative: an overshoot) under the weight ``omega``.
+
+        Why the rebalance overshoots. f = Fx / (Fx - W(delta)) gives the
+        swept iterate the whole-core balance of a source in which every
+        emitted neutron, fission or fixed (delayed plus the time source
+        theta psi_old), yields the same fission. In the one-mode picture
+        G(S) = rho_s S + rho_f Fx (emission units) the rebalanced Picard map
+        has the amplitude ratio d = rho_s - omega rho_f (omega = 1: the plain
+        rebalance; omega = 0: no rebalance, d = rho_s), exact (d = 0) only
+        where rho_f = rho_s / omega. On the 2D/1D prism core the fixed source
+        is mostly the thermal time source theta_2 phi_2 (theta_2 = 1/(v_2 dt)
+        = 4e-3 at 1.25 ms), and a thermal neutron yields about twice the
+        fission of a fission neutron born fast in that leaky 20 cm core.
+        Measured 2026-12-16 (BE, dt 1.25 ms, t = 12.5 ms, tol_step 1e-8):
+        without rebalance d = 0.961 (= rho_s), with it -0.943, so rho_f =
+        1.90; omega = 0.515 below predicts d = 0.961 - 0.515 x 1.90 = -0.02,
+        measured -0.022, after which the step converged in 10 more sweeps
+        at the next mode's ratio (+0.26). At dt 2.5 ms (step 2): rho_s 0.975,
+        d -0.74, omega 0.573, predicted -0.01, measured -0.03. d <= -1 is the
+        Picard 2-cycle (CYCLE_SWEEPS, left to Anderson); -1 < d < -1/2 took
+        22 to 200+ sweeps a step (_step).
+
+        The cure. Taking rho_s = 1 (the time shift and beta take a few
+        percent off the prompt multiplication), d = 1 - omega rho_f gives
+        omega' = omega / (1 - d) (the Aitken weight); for rho_s < 1 the new
+        ratio is (1 - rho_s) d / (1 - d) from omega = 1, still small.
+        ``ratios``: the last two, whose geometric mean is the per-sweep d
+        (consecutive ratios alternate, e.g. -0.926 / -0.958, a second mode
+        beating with the first). Kept in [1/4, 1]: an overshoot only lowers
+        the weight, and d < -3 is far outside what was measured."""
+        d = -float(np.sqrt(ratios[-1] * ratios[-2])) if len(ratios) > 1 else float(ratios[-1])
+        return min(max(omega / (1.0 - d), 0.25), 1.0)
 
     # ---- the step's sources (garnet._step_kernel) -------------------------------------
     _source = None

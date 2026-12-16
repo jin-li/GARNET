@@ -14,6 +14,13 @@ holds the shared parts:
   (with or without moving fuel) and the end-of-step precursor update, every
   delayed spectrum through :class:`~garnet._kinetics.DelayedEmission` (none,
   one shared or one per family);
+* :class:`FixedPointDriver`: the within-step fixed point on the end-of-step
+  fission source with every safeguard any of the former copies had
+  (Anderson with restart-on-growth and a confirming Picard sweep, the
+  clamped whole-core rebalance and its relaxation on an overshoot, the
+  switch to Anderson out of a Picard 2-cycle, an optional coarse step),
+  driving a per-method adapter (``sweep``, ``emission``, ``rescale``,
+  ``coarse``, ``trace``).
 
 What stays with each stepper: its operators or engine, the time-history
 source (moment rows vs angular flux) and the whole-core balance functional
@@ -23,6 +30,10 @@ widths are equal) and its checkpoint keys.
 """
 
 from __future__ import annotations
+
+import time
+
+import numpy as np
 
 from .timescheme import BDF
 
@@ -114,3 +125,201 @@ class StepSource:
             if drift is not None:            # a field at rest: the local path
                 drift.commit_static(t, C)
         return [C] + C_hist[:history_limit - 1]
+
+
+class FixedPointDriver:
+    """The within-step fixed point of a transport step on the end-of-step
+    fission source S: S -> G(S) (one sweep: every group solved with the
+    fission source S and the step's fixed sources), Anderson-accelerated,
+    until the source change and the amplitude error are both below their
+    targets.
+
+    owner : the stepper. Its class constants ``CYCLE_SWEEPS`` and
+        ``REFLECT_RATIO`` and its ``_relaxed_rebalance`` are read at every
+        step and its diagnostics ``cycle_switches``,
+        ``rebalance_relaxations`` and ``anderson_restarts`` incremented
+        (:class:`~garnet.kinetics_stepper.KineticsStepper` defines them).
+    tol_step, max_sweeps, anderson_depth : the stepper's settings.
+    restart_growth, cycle_watch : the restart of the Anderson history on a
+        growing change, and the Picard watch (2-cycle switch and rebalance
+        relaxation, with ``anderson_depth`` 1); kept switchable only while
+        the SP_N/SDP_N stepper moves onto the driver (refactor Stage 2).
+
+    The helpers live in :mod:`garnet.transient` (the diffusion step uses
+    them too) and are looked up there at every step, so a test or a probe
+    that replaces one (``_amplitude_error``) sees every call."""
+
+    def __init__(self, owner, *, tol_step, max_sweeps, anderson_depth,
+                 restart_growth=True, cycle_watch=True):
+        self.owner = owner
+        self.tol_step = tol_step
+        self.max_sweeps = max_sweeps
+        self.anderson_depth = anderson_depth
+        self.restart_growth = restart_growth
+        self.cycle_watch = cycle_watch
+
+    def solve(self, t, S, adapter, source, *, fixed_total, emission_total, amplitude_tol,
+              rtol_floor, rebalancing):
+        """The converged end-of-step fission source and the sweeps it took.
+
+        ``S``: the warm start (the previous step's source). ``adapter``: the
+        method's step (``xp``, ``sweep(S, dsrc, rtol) -> G(S)``, which also
+        keeps the swept flux as the iterate, ``emission(x)``: the whole-core
+        emission W(x) under the step's balance functional, ``rescale(f)``,
+        ``coarse(G_S, change)``: an accelerated source or None,
+        ``trace(sweep, change, amplitude, t0)``). ``source``: the step's
+        :class:`StepSource` (refreshed every sweep: moving fuel).
+        ``fixed_total``: the step's fixed source Fx (delayed + time) under
+        the balance functional; ``emission_total``, ``amplitude_tol``,
+        ``rtol_floor``: as :func:`garnet.transient._amplitude_tolerance` and
+        :func:`~garnet.transient._step_inner_floor` give them.
+        ``rebalancing``: the whole-core rebalance of every iterate (each
+        method's own default, the stepper resolves it). Raises
+        :class:`~garnet.transient.StepNotConverged` after ``max_sweeps``."""
+        from . import transient as tr
+        owner, xp, tol_step = self.owner, adapter.xp, self.tol_step
+        change = 1.0
+        amplitude = np.inf
+        change_prev = np.inf
+        confirming = False
+        anderson_used = False
+        hist: list = []
+        depth = self.anderson_depth
+        watch = self.cycle_watch and depth < 2   # plain Picard: watch for a 2-cycle (below)
+        prev_delta, reversals, changes = None, 0, []
+        omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
+        for sweep in range(1, self.max_sweeps + 1):
+            sweep_t0 = time.perf_counter()
+            # Solve well below both the current change and the step tolerance;
+            # the first sweep has no change to scale by and must resolve the
+            # step's own source change (audit O12, O13)
+            rtol = (rtol_floor if sweep == 1
+                    else min(1e-6, max(1e-3 * change, rtol_floor)))
+            source.refresh(S)
+            G_S = adapter.sweep(S, source.dsrc, rtol)
+            delta = G_S - S
+            change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
+            w_delta = adapter.emission(delta)
+            amplitude = tr._amplitude_error(fixed_total, w_delta)
+            denom = fixed_total - w_delta
+            if rebalancing and fixed_total > 0.0 and denom > 0.0:
+                # whole-core balance pins the amplitude (TransientSolver):
+                # f = Fx / (Fx - W(delta)), clamped; omega < 1 once the step
+                # has detected an overshoot (below)
+                f = fixed_total / denom
+                if omega != 1.0:
+                    f = 1.0 + omega * (f - 1.0)
+                f = min(max(f, 0.5), 2.0)
+                G_S = G_S * f
+                adapter.rescale(f)
+                delta = G_S - S
+            adapter.trace(sweep, change, amplitude, sweep_t0)
+            if change < tol_step and amplitude < amplitude_tol:
+                if anderson_used and not confirming:
+                    # Confirm with a clean Picard sweep, as in
+                    # TransientSolver.solve: an Anderson iterate can dip
+                    # W(delta) through or near zero while the step is
+                    # unconverged (bl20 S_N, dt 10 ms, tol_step 1e-8:
+                    # W(delta)/Fx -1.2e-7 then -3.7e-9 against a target of
+                    # 5e-9, -1.1e-8 on the next clean sweep; SDP3 bl20, dt
+                    # 1 ms: +3.7e-8, -4.2e-10, then -1.7e-8). A failed
+                    # confirmation keeps the Anderson history, as in all the
+                    # step loops (study 2026-12-05): restarting from Picard
+                    # after each failed confirmation cycled for 300+ sweeps
+                    # at tol_step 1e-10 on the same core. Ported from main
+                    # ed10404.
+                    confirming = True
+                    S = G_S
+                    continue
+                S = G_S
+                break
+            confirming = False
+            # The coarse solve (the S_N step CMFD) collapses the slow fission
+            # modes; None (no coarse step, or a fallback: non-finite or
+            # negative flux, a stalled coarse fixed point) leaves the plain
+            # Anderson iterate
+            S_c = adapter.coarse(G_S, change)
+            if S_c is not None:
+                S = S_c
+                hist = []      # stale pairs: the map just changed
+                change_prev = change
+                continue
+            if watch:
+                # Picard (depth 1) caught in a 2-cycle: each update reverses
+                # the last. On a small leaky prism core (2D/1D, the clamped
+                # rebalance, dt <= 1.25 ms) it never converged (200 sweeps,
+                # amplitude error 1.1); Anderson over two pairs converges in
+                # 10-11 sweeps. Depth 2 for every step instead doubled the
+                # sweeps of a near-critical 24-layer core (339 -> 765 over 6
+                # steps; depth 3 did not converge), whose Picard updates keep
+                # their direction, so it is switched on only for a step
+                # whose updates reverse CYCLE_SWEEPS sweeps in a row
+                # (2026-12-16).
+                # A reversing update that still contracts over a period is a
+                # converging oscillation, left to Picard: switching those
+                # (a top-half insertion on a 4-layer 2D/1D core, tol_step
+                # 1e-9) stalled Anderson at the amplitude noise level.
+                changes.append(change)
+                if prev_delta is not None:
+                    dot = float(xp.sum(delta * prev_delta))
+                    norms = float(xp.sqrt(xp.sum(delta * delta)
+                                          * xp.sum(prev_delta * prev_delta)))
+                    cycling = (dot < -0.5 * norms and len(changes) >= 3
+                               and change > 0.9 * changes[-3])
+                    reversals = reversals + 1 if cycling else 0
+                    if reversals >= owner.CYCLE_SWEEPS:
+                        depth, watch = 2, False
+                        owner.cycle_switches += 1
+                    # The converging oscillation of the clamped rebalance
+                    # itself: W(delta) / Fx flips sign every sweep with a
+                    # ratio d near -1 (the 2-cycle above is d <= -1).
+                    # Measured on the 2D/1D prism core (2026-12-16): d -0.93
+                    # to -0.96 at BE dt 1.25 ms from t = 12.5 ms (118-181
+                    # sweeps a step at tol_step 1e-6, 200 and
+                    # StepNotConverged at 1e-7 to 1e-9), -0.90 to -0.98 for
+                    # CN at 2.5 ms, -0.63 to -1.1 for BE, BDF2, BDF3 at
+                    # 2.5 ms (22-183 sweeps; BDF3 failed at the default
+                    # 1e-6); the inner solves met their rtol throughout.
+                    # The weight 1 overshoots (_relaxed_rebalance: why, and
+                    # the measured cure): CYCLE_SWEEPS such sweeps in a row
+                    # lower it, and these steps take 9-17 sweeps. Only a
+                    # reversal that contracts (not cycling) counts, so a
+                    # step that reaches the 2-cycle switch and every step
+                    # whose amplitude keeps its sign (24-layer FD core 339
+                    # sweeps, 12-layer nodal 350, the 4-layer test core) is
+                    # unchanged bit for bit (2026-12-16).
+                    ratio = (w_delta / prev_w_delta
+                             if prev_w_delta is not None and prev_w_delta != 0.0 else 0.0)
+                    if (rebalancing and watch and len(changes) >= 3 and not cycling
+                            and ratio < owner.REFLECT_RATIO):
+                        reflected.append(ratio)
+                    else:
+                        reflected = []
+                    if len(reflected) >= owner.CYCLE_SWEEPS:
+                        if omega == 1.0:
+                            owner.rebalance_relaxations += 1
+                        omega = owner._relaxed_rebalance(omega, reflected[-2:])
+                        reflected = []
+                prev_delta = delta
+                prev_w_delta = w_delta
+            if self.restart_growth and change > tr._ANDERSON_RESTART_GROWTH * change_prev:
+                # A growing change means the stored sweeps no longer
+                # describe the current fixed-point map (a sweep is a
+                # stateful function of the flux iterate with upscatter or
+                # after a large Anderson jump; mixing across inconsistent
+                # pairs diverged on C5G7's 7-group water): restart from
+                # plain Picard (TransientSolver.solve)
+                if hist and depth >= 2:
+                    owner.anderson_restarts += 1
+                hist = []
+            change_prev = change
+            hist.append((S, G_S))
+            hist = hist[-depth:]
+            S = G_S
+            if len(hist) >= 2:
+                S = tr._anderson_mix(hist, S, xp)
+                anderson_used = True
+        else:
+            raise tr._step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
+                                         tol_step, fixed_total, emission_total, S.dtype)
+        return S, sweep
