@@ -31,7 +31,10 @@ down the conventions:
   column = FROM group (FEMFFUSION transposes on read, materials.cc:2502);
   it is transposed here to GARNET's ``sigma_s[from, to]``. The diffusion
   coefficient uses ``SigmaTR`` when present, else ``SigmaT``. A fissile mix
-  must give its ``Chi``.
+  must give its ``Chi``. ``SigF`` becomes ``kappa_fission`` as in
+  ``read_xsec``; :func:`read_kinetics_xml` reads the kinetics blocks
+  (``nprecursors``, ``Beta``, ``Lambda``, ``ChiD``, ``Velocities``) into a
+  :class:`~garnet.Kinetics`.
 
 :func:`write_material_xml` goes the other way, so a GARNET problem can be
 posed to FEMFFUSION with identical data (kinetics included).
@@ -162,7 +165,24 @@ def _xml_rows(element) -> np.ndarray:
     return np.array([[float(v) for v in r] for r in rows])
 
 
-def read_material_xml(path) -> list:
+def _mix_rows(path, mix):
+    """``rows(tag, required=False)`` for one ``<mix>``: its block as an array,
+    None when absent (ValueError when required)."""
+    def rows(tag, required=False):
+        el = mix.find(tag)
+        if el is None:
+            if required:
+                raise ValueError(f"{path}: mix {mix.attrib['id']} lacks <{tag}>")
+            return None
+        return _xml_rows(el)
+    return rows
+
+
+def _sorted_mixes(root):
+    return sorted(root.iter("mix"), key=lambda m: int(m.attrib["id"]))
+
+
+def read_material_xml(path, energy_per_fission: float = ENERGY_PER_FISSION_J) -> list:
     """Parse a FEMFFUSION multigroup XML materials file (``input.mat.xml``).
 
     Returns the materials ordered by ``mix id``. Upscatter is preserved;
@@ -172,21 +192,22 @@ def read_material_xml(path) -> list:
     without a ``Chi`` that sums to more than zero raises ``ValueError``, as
     the Griffin and Serpent readers do: the fallback would put every fission
     neutron in group 1. A non-fissile mix may omit ``Chi`` or give zeros.
-    ``SigF`` and the kinetics blocks are not read.
+
+    ``SigF`` (FEMFFUSION's power weight) becomes ``kappa_fission =
+    energy_per_fission * SigF`` (J by default), as in :func:`read_xsec` and the
+    inverse of :func:`write_material_xml`; a mix without ``SigF``, or with an
+    all-zero one, gets None (the power edit then falls back to nu-weighting
+    for it). Before 2026-12-16 SigF was dropped. The kinetics blocks are read
+    by :func:`read_kinetics_xml`. Not read: ``SigmaR`` (GARNET's removal is
+    ``sigma_a`` plus out-scatter; FEMFFUSION uses ``SigmaR`` when present, so
+    a file whose ``SigmaR`` differs from ``SigmaA`` + out-scatter poses a
+    different problem to the two codes) and any other tag.
     """
     root = ET.parse(path).getroot()
     G = int(root.attrib["ngroups"])
-    mixes = sorted(root.iter("mix"), key=lambda m: int(m.attrib["id"]))
     out = []
-    for mix in mixes:
-        def rows(tag, required=False):
-            el = mix.find(tag)
-            if el is None:
-                if required:
-                    raise ValueError(f"{path}: mix {mix.attrib['id']} lacks <{tag}>")
-                return None
-            return _xml_rows(el)
-
+    for mix in _sorted_mixes(root):
+        rows = _mix_rows(path, mix)
         sigma_t = rows("SigmaT")
         sigma_tr = rows("SigmaTR")
         sigma_a = rows("SigmaA", required=True).reshape(G)
@@ -199,6 +220,9 @@ def read_material_xml(path) -> list:
             raise ValueError(f"{path}: mix {mix.attrib['id']} needs SigmaT or SigmaTR")
         transport = transport.reshape(G)
         name_el = mix.find("name")
+        sig_f = rows("SigF")
+        kappa = (None if sig_f is None or not np.any(sig_f)
+                 else energy_per_fission * sig_f.reshape(G))
         chi = None
         if chi_el is not None and chi_el.sum() > 0:
             chi = chi_el.reshape(G) / chi_el.sum()
@@ -213,8 +237,94 @@ def read_material_xml(path) -> list:
                   else f"mix-{mix.attrib['id']}"),
             diffusion=1.0 / (3.0 * transport),
             sigma_a=sigma_a, nu_sigma_f=nu_sig_f, sigma_s=sigma_s, chi=chi,
-            total=sigma_t.reshape(G) if sigma_t is not None else None))
+            total=sigma_t.reshape(G) if sigma_t is not None else None,
+            kappa_fission=kappa))
     return out
+
+
+def read_kinetics_xml(path) -> Kinetics | None:
+    """The kinetics of a FEMFFUSION XML materials file, or None without any.
+
+    Reads what :func:`write_material_xml` writes and FEMFFUSION's XML parser
+    takes: ``nprecursors`` on ``<materials>`` and, per mix, ``Beta`` and
+    ``Lambda`` (one value per family), ``ChiD`` (one delayed spectrum row per
+    family) and ``Velocities`` (one per group). Rows index the mixes in
+    ``mix id`` order, as :func:`read_material_xml` returns them, so per-
+    material tables match that list.
+
+    GARNET's :class:`~garnet.Kinetics` has one set of decay constants and
+    one delayed spectrum for the whole core, so:
+
+    - ``decay`` is the ``Lambda`` of the fissile mixes (``NuSigF`` > 0),
+      which must agree (ValueError otherwise); non-fissile mixes make no
+      precursors and their ``Lambda`` is not read.
+    - ``beta`` is one row when every fissile mix gives the same ``Beta``,
+      else one row per mix (non-fissile rows zero: they make no precursors).
+    - ``velocities`` is one row when every mix gives the same, else one row
+      per mix. Every mix must give ``Velocities``.
+    - ``chi_delayed`` is None (each material's own ``Chi``) when every fissile
+      mix's ``ChiD`` rows equal its ``Chi`` or it gives no ``ChiD``; otherwise
+      the fissile mixes' common ``ChiD`` (ValueError when they differ).
+
+    Before 2026-12-16 these blocks were not read at all (review of
+    2026-12-15). Not read: FEMFFUSION's separate precursor file
+    (``PREC_Filename``) and any other tag.
+    """
+    root = ET.parse(path).getroot()
+    G = int(root.attrib["ngroups"])
+    mixes = _sorted_mixes(root)
+    has = "nprecursors" in root.attrib or any(
+        mix.find(tag) is not None for mix in mixes for tag in ("Beta", "Lambda", "Velocities"))
+    if not has:
+        return None
+    if "nprecursors" not in root.attrib:
+        raise ValueError(f"{path}: kinetics blocks without <materials nprecursors=...>")
+    I = int(root.attrib["nprecursors"])
+    if I < 1:
+        raise ValueError(f"{path}: nprecursors must be positive, got {I}")
+    vel, beta, decay, chi_d, fissile = [], [], None, None, []
+    chi_d_own = True          # every fissile ChiD equals its own Chi
+    for mix in mixes:
+        rows = _mix_rows(path, mix)
+        mid = mix.attrib["id"]
+        vel.append(rows("Velocities", required=True).reshape(G))
+        nu_sig_f = rows("NuSigF", required=True).reshape(G)
+        is_fissile = bool(np.any(nu_sig_f > 0))
+        fissile.append(is_fissile)
+        if not is_fissile:
+            beta.append(np.zeros(I))
+            continue
+        b = rows("Beta", required=True).reshape(I)
+        lam = rows("Lambda", required=True).reshape(I)
+        beta.append(b)
+        if decay is None:
+            decay = lam
+        elif not np.array_equal(lam, decay):
+            raise ValueError(f"{path}: mix {mid} has Lambda {lam.tolist()}, another fissile "
+                             f"mix {decay.tolist()}: GARNET's decay constants are global")
+        cd = rows("ChiD")
+        if cd is None:
+            continue
+        cd = cd.reshape(I, G) / cd.reshape(I, G).sum(axis=1, keepdims=True)
+        chi = rows("Chi", required=True).reshape(G)
+        if not np.allclose(cd, chi / chi.sum(), rtol=1e-12, atol=0.0):
+            chi_d_own = False
+        if chi_d is None:
+            chi_d = cd
+        elif not np.allclose(cd, chi_d, rtol=1e-12, atol=0.0):
+            chi_d = False
+    if decay is None:
+        raise ValueError(f"{path}: kinetics blocks but no fissile mix to take Lambda from")
+    if chi_d is False and not chi_d_own:
+        raise ValueError(f"{path}: the fissile mixes have different ChiD that are not their "
+                         "own Chi: GARNET's delayed spectrum is global")
+    vel, beta = np.array(vel), np.array(beta)
+    fissile_beta = beta[np.array(fissile)]
+    return Kinetics(
+        velocities=vel[0] if np.all(vel == vel[0]) else vel,
+        beta=fissile_beta[0] if np.all(fissile_beta == fissile_beta[0]) else beta,
+        decay=decay,
+        chi_delayed=None if chi_d_own or chi_d is None else chi_d)
 
 
 def _fmt(values) -> str:

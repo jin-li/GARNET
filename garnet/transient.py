@@ -574,6 +574,30 @@ class TransientResult:
         )
 
 
+def _refuse_steady_only_options(bcf, face_df, boundary_df):
+    """Refuse the steady eigen solvers' boundary/discontinuity-factor options
+    as transient constructor options.
+
+    ``bcf`` is time data: it reaches the step operators and the t = 0 eigen
+    solve as the 5th element of ``problem_at``'s return (``MeshModel.transient``:
+    an ``at(t)`` returning ``(materials, cell_material, mix, weight, bcf)``), so
+    a static constructor copy would be a second, conflicting source. The mesh
+    ``face_df``/``boundary_df`` are not carried by the step operators at all
+    (:func:`garnet.mesh.refuse_transient_discontinuity_factors`); unit factors
+    change nothing and pass."""
+    if bcf is not None:
+        raise NotImplementedError(
+            "bcf is not a transient solver option: return it as the 5th element of "
+            "problem_at(t) -- (materials, material_map, mix_material, mix_weight, bcf); "
+            "with MeshModel.transient, an at(t) returning (materials, cell_material, "
+            "mix, weight, bcf) -- so the t = 0 eigen solve and every step use it")
+    if face_df is not None or boundary_df is not None:
+        from types import SimpleNamespace
+        from .mesh import refuse_transient_discontinuity_factors
+        refuse_transient_discontinuity_factors(
+            SimpleNamespace(face_df=face_df, boundary_df=boundary_df))
+
+
 class TransientSolver:
     """Time-dependent multigroup diffusion solver.
 
@@ -652,6 +676,10 @@ class TransientSolver:
                  (monolithic). Backward Euler, BDF and the theta-method, fixed
                  or adaptive steps, structured grids; not FTM. Needs
                  ``kinetics.chi_delayed``. See docs/precursor_drift.md.
+    bcf, face_df, boundary_df : refused (NotImplementedError) when given, so
+                 that a model passing a steady solve's options fails before
+                 any solve: ``bcf`` goes through ``problem_at`` (5th element);
+                 mesh discontinuity factors other than 1 are steady-only.
     """
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
@@ -665,7 +693,13 @@ class TransientSolver:
                  xs_update_at=None, on_step=None, feedback_iteration=None,
                  adaptive_error_state=None, adaptive_order_error_state=None,
                  adaptive_order_callback=None,
-                 phase_context=None, precursor_flow=None):
+                 phase_context=None, precursor_flow=None, *,
+                 bcf=None, face_df=None, boundary_df=None):
+        # Steady-solver options are refused here, before any solve, with the
+        # route that works (review of 2026-12-15, Wave 3 E, 2026-12-16):
+        # MeshModel.transient(solver_kwargs={"bcf"|"face_df"|"boundary_df": ...})
+        # used to stop with "unexpected keyword argument" from this signature.
+        _refuse_steady_only_options(bcf, face_df, boundary_df)
         self.grid = grid
         self.problem_at = problem_at
         # Moving fuel (garnet.precursor_drift): a PrecursorFlow, or a callable
