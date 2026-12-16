@@ -65,6 +65,15 @@ class Mesh:
     distances derived from the face geometry; vertex-free meshes such as
     :func:`garnet.nodal_mesh.build_rectilinear_mesh_3d` supply it in place of
     normals and centres. The assemblers leave it None.
+
+    :func:`read_gmsh` also fills ``physical_names`` (``{name: (dim, tag)}`` from
+    the file's ``$PhysicalNames``, empty when it has none) and ``cell_groups``
+    (``{physical tag: sorted cell indices}``, every group each cell was written
+    under; ``cell_tag`` holds only the first). ``plane_frame`` is set when
+    :func:`assemble_mesh` reduces 3-D node coordinates of a planar mesh to the
+    2-D ``coords``: ``(origin (3,), axes (2, 3))`` with node xyz =
+    ``origin + coords @ axes`` (see :func:`_planar_coords`). All three are None
+    otherwise.
     """
 
     coords: np.ndarray              # (n_nodes, 2) or (n_nodes, 3)
@@ -79,6 +88,9 @@ class Mesh:
     bface_normal: np.ndarray = None  # (n_bfaces, dim) outward unit normal
     bface_center: np.ndarray = None  # (n_bfaces, dim) boundary face centre
     face_distances: np.ndarray | None = None  # (n_faces, 2) explicit side distances i, j
+    physical_names: dict | None = None  # Gmsh name -> (dim, physical tag)
+    cell_groups: dict | None = None     # physical tag -> (k,) cell indices in that group
+    plane_frame: tuple | None = None    # 2D from 3D nodes: (origin (3,), axes (2, 3))
 
     @property
     def n_cells(self) -> int:
@@ -97,7 +109,7 @@ _GMSH_UNSUPPORTED = {7: "5-node pyramid", 9: "6-node triangle", 10: "9-node quad
                      19: "13-node pyramid"}
 
 
-def read_gmsh(path: str) -> Mesh:
+def read_gmsh(path: str, scale: float = 1.0) -> Mesh:
     """Parse a Gmsh 2.x ASCII mesh and assemble a Mesh.
 
     Handles 2D meshes of triangles (type 2) / quads (type 3) and 3D meshes of
@@ -108,7 +120,23 @@ def read_gmsh(path: str) -> Mesh:
     writes), the first tag (the physical group) becomes the cell tag, and node
     ids are mapped through the $Nodes table, so they need not be contiguous.
     MSH 4 and binary files are refused (export with ``-format msh22``).
+
+    scale : factor applied to every node coordinate (finite, > 0). The solvers
+        work in cm and the file's lengths are taken as cm, so a CAD mesh in mm
+        needs ``scale=0.1`` (in m, ``scale=100``).
+
+    MSH 2 writes an element once per physical group it belongs to; copies with
+    the same type and node set are merged into one cell, whose ``cell_tag`` is
+    the first copy's tag, and ``Mesh.cell_groups`` lists every group's cells.
+    ``$PhysicalNames`` (``dim tag "name"`` lines) is read into
+    ``Mesh.physical_names`` as ``{name: (dim, tag)}``; a name used in several
+    dimensions maps to its group of the cells' dimension (2 or 3), and an MSH
+    2.0 file, whose lines carry no dimension, gives dim None. A 2D mesh may lie
+    in any plane: see :func:`_planar_coords` for the coordinates it gets.
     """
+    if (not isinstance(scale, numbers.Real) or isinstance(scale, bool)
+            or not math.isfinite(scale) or scale <= 0):
+        raise ValueError(f"scale must be finite and positive, got {scale!r}")
     with open(path) as fh:
         lines = [ln.strip() for ln in fh.read().splitlines()]
     if "$MeshFormat" in lines:
@@ -129,6 +157,7 @@ def read_gmsh(path: str) -> Mesh:
         t = lines[ni + 2 + k].split()
         node_index[int(t[0])] = k
         coords[k] = (float(t[1]), float(t[2]), float(t[3]))
+    coords *= float(scale)
     ei = lines.index("$Elements")
     ne = int(lines[ei + 1])
     elems = [[int(x) for x in lines[ei + 2 + k].split()] for k in range(ne)]
@@ -139,7 +168,8 @@ def read_gmsh(path: str) -> Mesh:
                              "quads, tetrahedra, hexahedra and prisms are supported")
     is_3d = any(t[1] in _GMSH_3D for t in elems)
     table = _GMSH_3D if is_3d else _GMSH_2D
-    cells, tags = [], []
+    cells, tags, first = [], [], {}
+    groups = defaultdict(list)                   # physical tag -> cells written under it
     for t in elems:
         nnode = table.get(t[1])
         if nnode is None:
@@ -150,39 +180,69 @@ def read_gmsh(path: str) -> Mesh:
             raise ValueError(f"{path}: element {t[0]} (type {t[1]}, {ntags} tags) "
                              f"lists {len(nodes)} nodes, expected {nnode}")
         try:
-            cells.append(tuple(node_index[g] for g in nodes))
+            cell = tuple(node_index[g] for g in nodes)
         except KeyError as err:
             raise ValueError(f"{path}: element {t[0]} references node {err.args[0]}, "
                              "which is not in $Nodes") from None
-        tags.append(t[3] if ntags else 0)        # first tag (physical / assembly id)
-    if is_3d:
-        return assemble_mesh_3d(coords, cells, tags)
-    return assemble_mesh(coords, cells, tags)
+        tag = t[3] if ntags else 0               # first tag (physical / assembly id)
+        # An element in several physical groups is written once per group: its
+        # copies (same type and node set) are one cell, tagged by the first.
+        c = first.setdefault((t[1],) + tuple(sorted(cell)), len(cells))
+        if c == len(cells):
+            cells.append(cell)
+            tags.append(tag)
+        groups[tag].append(c)
+    names, cell_dim = {}, (3 if is_3d else 2)
+    if "$PhysicalNames" in lines:
+        pi = lines.index("$PhysicalNames")
+        for ln in lines[pi + 2:pi + 2 + int(lines[pi + 1])]:
+            head, _, name = ln.partition('"')    # dim tag "name" (MSH 2.0: tag "name")
+            nums = [int(v) for v in head.split()]
+            dim = nums[0] if len(nums) > 1 else None
+            name = name.rsplit('"', 1)[0]
+            if name not in names or dim == cell_dim:
+                names[name] = (dim, nums[-1])
+    mesh = (assemble_mesh_3d if is_3d else assemble_mesh)(coords, cells, tags)
+    mesh.physical_names = names
+    mesh.cell_groups = {g: np.unique(v) for g, v in groups.items()}
+    return mesh
 
 
 def _planar_coords(coords, cells):
-    """2D coordinates of a planar 3D surface mesh.
+    """2D coordinates of a planar 3D surface mesh, and the frame they are in.
 
-    Gmsh writes x, y, z for every node; a 2D mesh drawn in the xy plane just
-    drops z, but one drawn in any other plane must be rotated into it first or
-    every area and distance comes out wrong. The plane is fitted (SVD) through
-    the nodes the cells use and the nodes are expressed in an orthonormal basis
-    of it -- an isometry, so the finite-volume geometry is exact. Non-coplanar
-    nodes (a curved shell) are refused.
+    Gmsh writes x, y, z for every node. A mesh in a coordinate plane -- the
+    nodes the cells use span at most 1e-9 of the mesh size along z, y or x,
+    tested in that order -- drops that axis and keeps the other two in their
+    natural order, unrotated and uncentred: (x, y), (x, z) or (y, z). Boxes and
+    centroid selectors then act in the file's own coordinates. A mesh in any
+    other plane must be rotated first or every area and distance comes out
+    wrong: the plane is fitted (SVD) through the nodes the cells use and the
+    nodes are expressed in an orthonormal basis of it, centred on their mean --
+    an isometry, so the finite-volume geometry is exact. Non-coplanar nodes (a
+    curved shell) are refused.
+
+    Returns ``(coords_2d, (origin, axes))``: node xyz = ``origin + coords_2d @
+    axes`` with ``axes`` (2, 3) orthonormal rows -- the two kept unit vectors
+    and the plane's offset along the dropped axis for a coordinate plane, the
+    fitted basis and the nodes' mean for any other.
     """
     used = np.unique(np.fromiter((n for ns in cells for n in ns), dtype=np.int64))
     if used.size == 0:
-        return coords[:, :2].copy()
+        return coords[:, :2].copy(), (np.zeros(3), np.eye(3)[:2])
     P = coords[used]
     scale = max(float(np.ptp(P, axis=0).max()), 1e-300)
-    if np.ptp(P[:, 2]) <= 1e-9 * scale:
-        return coords[:, :2].copy()
+    for k in (2, 1, 0):                          # plane normal along z, y, x
+        if np.ptp(P[:, k]) <= 1e-9 * scale:
+            origin = np.zeros(3)
+            origin[k] = P[:, k].mean()
+            return np.delete(coords, k, axis=1), (origin, np.delete(np.eye(3), k, axis=0))
     origin = P.mean(0)
     _, sv, vt = np.linalg.svd(P - origin, full_matrices=False)
     if sv[2] > 1e-9 * scale * np.sqrt(len(P)):
         raise ValueError("2D elements are not coplanar (the mesh is a curved "
                          "surface); only planar 2D meshes are supported")
-    return (coords - origin) @ vt[:2].T
+    return (coords - origin) @ vt[:2].T, (origin, vt[:2])
 
 
 def _side_distances(normal, center, ci, cj, centroid):
@@ -433,9 +493,10 @@ def assemble_mesh(coords, cells, tags) -> Mesh:
     """Build a Mesh (centroids, areas, interior/boundary faces) from polygons.
 
     coords : (n_nodes, 2) node coordinates ((n_nodes, 3) is accepted for a planar
-    mesh in any orientation). cells : list of node-index tuples, each a convex
-    polygon. tags : one integer per cell (material/assembly id). A face is a
-    boundary face when only one cell borders it.
+    mesh in any orientation; :func:`_planar_coords` reduces it to 2D and
+    ``Mesh.plane_frame`` records the frame). cells : list of node-index tuples,
+    each a convex polygon. tags : one integer per cell (material/assembly id). A
+    face is a boundary face when only one cell borders it.
 
     Nonconforming (locally-refined) interfaces are supported in general: two
     one-cell edges that are collinear, overlap with positive length and have
@@ -447,8 +508,9 @@ def assemble_mesh(coords, cells, tags) -> Mesh:
     boundary, with every cell on the inside).
     """
     coords = np.asarray(coords, dtype=float)
+    frame = None
     if coords.ndim == 2 and coords.shape[1] == 3:
-        coords = _planar_coords(coords, cells)
+        coords, frame = _planar_coords(coords, cells)
     cells = [tuple(int(n) for n in c) for c in cells]
     nc = len(cells)
     centroid = np.zeros((nc, 2))
@@ -482,7 +544,7 @@ def assemble_mesh(coords, cells, tags) -> Mesh:
     faces, fn, fc, bfaces, bn, bcen = _finish_faces(2, centroid, interior, boundary, True)
     return Mesh(coords=coords, cells=cells, cell_tag=np.asarray(tags), centroid=centroid,
                area=area, faces=faces, bfaces=bfaces, face_normal=fn, face_center=fc,
-               bface_normal=bn, bface_center=bcen)
+               bface_normal=bn, bface_center=bcen, plane_frame=frame)
 
 
 # Local face node-orderings per 3D element type, keyed by node count. Orientation
