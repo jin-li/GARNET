@@ -20,7 +20,9 @@ cuda12 = ["cupy-cuda12x"]
 cuda11 = ["cupy-cuda11x"]
 # AMD GPUs: CuPy for ROCm 7 (Linux x86_64 wheels).
 rocm = ["cupy-rocm-7-0>=14.2; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-test = ["pytest>=7"]
+# sympy: the symbolic re-derivation of the SDP_N coefficient tables
+# (tests/verification/test_sdpn_derivation.py), skipped without it
+test = ["pytest>=7", "sympy"]
 # External multiphysics coupling (examples/precice). Optional: the internal
 # CoupledSolver never touches preCICE. NOTE pyprecice is source-only on PyPI
 # and links against the system libprecice; install both from conda-forge if
