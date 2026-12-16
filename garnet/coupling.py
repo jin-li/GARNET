@@ -691,10 +691,9 @@ def coupled_transient(ctx: CouplingContext, t_end, dt, *, problem_at=None,
         # problem_at(t) unpacked as TransientSolver unpacks it: a 2-tuple
         # keeps the context's volume mix, and a trailing per-cell boundary
         # coefficient array is not the power edit's business.
-        spec = tuple(problem_at(t))
-        if len(spec) == 2:
-            return spec + (ctx.mix_material, ctx.mix_weight)
-        return spec[:4]
+        from .problem_state import normalize_problem
+        return normalize_problem(problem_at(t),
+                                 default_mix=(ctx.mix_material, ctx.mix_weight)).arrays
 
     state.kappa_problem = (ctx.materials, ctx.material_map, ctx.mix_material,
                            ctx.mix_weight)

@@ -58,6 +58,7 @@ from .solver import (DiffusionEigenSolver, SDP1UEigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver,
                      SP3UEigenSolver, SP5EigenSolver, SP7EigenSolver)
 from .transient import TransientSolver
+from .problem_state import ProblemState, normalize_problem  # noqa: F401
 from . import _model_transport as _transport
 from ._model_analysis import (CriticalAngle, DetectorReading, DrumWorth, Homogenized,  # noqa: F401
                               ReactivityWorth)
@@ -1026,10 +1027,9 @@ class _CoupledModel:
                 raise ValueError("precond_degree, precond_dtype and linear_solver are "
                                  f"diffusion settings, not {method!r}")
             if solve_kwargs.get("initial_steady") is not None:
-                start = problem_at(0.0)
-                start = tuple(start) + (None,) * (4 - len(start))
+                start = normalize_problem(problem_at(0.0)).arrays
                 solve_kwargs["initial_steady"] = self._initial_steady(
-                    solve_kwargs["initial_steady"], start[:4], method=method)
+                    solve_kwargs["initial_steady"], start, method=method)
             if any(k in solve_kwargs for k in ("adaptive_ftm", "ftm_kwargs")):
                 refuse(self, method, "adaptive_ftm")
             if event_times is not None or "adaptive_bdf" in solve_kwargs:
@@ -1049,10 +1049,9 @@ class _CoupledModel:
                 solve_kwargs["time"] = TimeControl.from_solve_options(loose)
             _check_keywords(solve_kwargs, type(solver).solve, "transient()")
             result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
-            initial = problem_at(0.0)
-            initial = tuple(initial) + (None,) * (4 - len(initial))
+            initial = normalize_problem(problem_at(0.0)).arrays
             return TransientModelResult(self, result, kinetics_data, method=method,
-                                        steady_problem=initial[:4])
+                                        steady_problem=initial)
         solver, options = self._diffusion_transient_solver(
             problem_at, kinetics_data, device, precond_degree, precond_dtype, linear_solver,
             solver_kwargs, on_step)
@@ -1217,10 +1216,9 @@ class _CoupledModel:
                 solve_kwargs.setdefault("time_scheme", "bdf1")
             if solve_kwargs.get("initial_steady") is not None:
                 holder.setdefault("stepper", _NoInputsYet())
-                start = tuple(problem_at(0.0))
-                start = start + (None,) * (4 - len(start))
+                start = normalize_problem(problem_at(0.0)).arrays
                 solve_kwargs["initial_steady"] = self._initial_steady(
-                    solve_kwargs["initial_steady"], start[:4], method=method)
+                    solve_kwargs["initial_steady"], start, method=method)
             solver = _transport.transient_solver(self, method, problem_at, kinetics_data,
                                                  device, transport, dict(solver_kwargs or {}))
             if method == _transport.SN2D1D_METHOD:
@@ -1356,11 +1354,10 @@ class _CoupledModel:
         timed = {k: options.pop(k) for k in LOOSE_TIME_KEYWORDS if k in options}
         if timed:
             options["iqs_kwargs"] = _iqs_time(timed, options.get("iqs_kwargs"), shape_method)
-        initial = problem_at(0.0)
-        initial = tuple(initial) + (None,) * (4 - len(initial))
+        initial = normalize_problem(problem_at(0.0)).arrays
         steady = options.pop("initial_steady", None)
         if steady is not None:
-            options["initial_coupled"] = self._initial_steady(steady, initial[:4])
+            options["initial_coupled"] = self._initial_steady(steady, initial)
         if isinstance(self.grid, TriGrid):
             _transport.refuse_periodic(self, "quasi-static")
         ctx = CouplingContext(materials=self.materials, kinetics=kinetics, device=device,

@@ -40,8 +40,9 @@ import numpy as np
 
 from ._kinetics import DelayedEmission
 from .backend import synchronize
-from .capabilities import Unsupported, refuse
+from .capabilities import refuse
 from .kinetics_stepper import KineticsStepper
+from .problem_state import normalize_problem
 from .timescheme import TimeScheme
 
 
@@ -55,21 +56,11 @@ def problem_arrays(spec):
     Until 2026-12-16 the model wrapper passed two arrays only and refused
     the mix, so every drum core (review 1.1) was out of reach of the SP_N/SDP_N
     transients although the steady solvers (Fields) take the mix."""
-    spec = tuple(spec)
-    if len(spec) == 2:
-        return spec[0], spec[1], None, None
-    if len(spec) == 5:
-        if spec[4] is not None:
-            raise Unsupported("the SP_N/SDP_N transients have no boundary-condition "
-                              "factors (bcf) in problem_at")
-        spec = spec[:4]
-    if len(spec) != 4:
-        raise ValueError("problem_at must return (materials, material_map) or "
-                         "(materials, material_map, mix_material, mix_weight), "
-                         f"got {len(spec)} elements")
-    if (spec[2] is None) != (spec[3] is None):
-        raise ValueError("problem_at's mix_material and mix_weight must be given together")
-    return spec
+    return normalize_problem(
+        spec, bcf="none", who="SP_N/SDP_N",
+        message="problem_at must return (materials, material_map) or "
+                "(materials, material_map, mix_material, mix_weight), "
+                "got {n} elements").arrays
 
 
 class SDPNTransientStepper(KineticsStepper):

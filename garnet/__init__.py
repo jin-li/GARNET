@@ -89,6 +89,8 @@ from .steady_steppers import (ConductionStepper, ConductionTransientStepper, Eig
 from .kinetics_stepper import KineticsStepper
 from .spn_stepper import SDPNTransientStepper
 from .diffusion_stepper import DiffusionTransientStepper
+# refactor Stage 2 (2026-12-16): the typed problem_at return
+from .problem_state import ProblemState
 # Wave 4 guard rails (2026-12-16): the capability registry and the declared
 # stepper/engine contracts (protocols.TransientSolver is not re-exported: the
 # name is garnet.transient.TransientSolver's)
@@ -148,6 +150,7 @@ __all__ = [
     "EigenStepper",
     "ConductionTransientStepper",
     "KineticsStepper",
+    "ProblemState",
     "SDPNTransientStepper",
     "DiffusionTransientStepper",
     "ConductionStepper",

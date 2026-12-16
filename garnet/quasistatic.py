@@ -655,17 +655,8 @@ def _unpack_problem(spec, mix_material, mix_weight):
     boundary coefficients, None unless given as a 5th element. Carried so
     that an SPH-DF model's boundary factors reach the shape solves and the
     IQS corrector steps alike (2026-12-16; they used to be refused here)."""
-    if len(spec) == 2:
-        materials, material_map = spec
-        return materials, material_map, mix_material, mix_weight, None
-    if len(spec) == 4:
-        return tuple(spec) + (None,)
-    if len(spec) == 5:
-        return tuple(spec)
-    raise ValueError("problem_at must return (materials, material_map), "
-                     "(materials, material_map, mix_material, mix_weight) or "
-                     "(materials, material_map, mix_material, mix_weight, bcf), "
-                     f"got {len(spec)} elements")
+    from .problem_state import normalize_problem
+    return normalize_problem(spec, default_mix=(mix_material, mix_weight))
 
 
 #: Wielandt shift (delta k, adaptive mode) of the quasi-static adjoint shape

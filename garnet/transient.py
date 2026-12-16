@@ -53,6 +53,7 @@ from ._diffusion_step import (MonolithicDiffusionStep, map_kinetic_fields,
                               time_weights)
 from .sn import SNTransportSolver
 from .spn import SDPNGroupOperator, _SDPN_G, _SPN_C, _SPN_G, _marshak_applies
+from .problem_state import normalize_problem
 from .timescheme import (BDF, BDFStepController, ExponentialBDF2, ExponentialTheta,
                          FrequencyTransform, ThetaMethod, TimeScheme, graded_bdf_widths,
                          make_time_scheme, physical_state_errors,
@@ -869,26 +870,12 @@ class TransientSolver:
                 "production_weights": xp.stack([fields.nu_sigma_f[g] for g in range(G)])}
 
     def _unpack(self, spec):
-        """Normalize problem_at's return to (materials, material_map,
-        mix_material, mix_weight, bcf), defaulting the blend to the static one
-        and the boundary coefficients to None."""
-        if len(spec) == 2:
-            mats, mmap = spec
-            return mats, mmap, self.mix_material, self.mix_weight, None
-        if len(spec) == 4:
-            return tuple(spec) + (None,)
-        if len(spec) == 5:
-            bcf = spec[4]
-            if bcf is not None:
-                shape = np.shape(bcf)
-                if (len(shape) != 1 + len(self.grid.shape)
-                        or tuple(shape[1:]) != tuple(self.grid.shape)):
-                    raise ValueError(f"problem_at bcf must be (G, *grid.shape), got {shape}")
-            return tuple(spec)
-        raise ValueError("problem_at must return (materials, material_map), "
-                         "(materials, material_map, mix_material, mix_weight) or "
-                         "(materials, material_map, mix_material, mix_weight, bcf), "
-                         f"got {len(spec)} elements")
+        """problem_at's return as a :class:`~garnet.problem_state.ProblemState`
+        (materials, material_map, mix_material, mix_weight, bcf): the blend
+        defaults to the static one, the boundary coefficients to None, a
+        given bcf must be (G, *grid.shape)."""
+        return normalize_problem(spec, default_mix=(self.mix_material, self.mix_weight),
+                                 grid_shape=tuple(self.grid.shape))
 
     def _loop_solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
@@ -3260,14 +3247,12 @@ class TransientSNSolver:
     def _problem(spec):
         """``problem_at(t)`` -> (materials, material_map, mix_material,
         mix_weight): a 2-tuple, or a 4-tuple with the volume blend of the
-        mixed cells (e.g. a rotating drum's absorber arc)."""
-        spec = tuple(spec)
-        if len(spec) == 2:
-            return spec + (None, None)
-        if len(spec) == 4:
-            return spec
-        raise ValueError("problem_at must return (materials, material_map) or "
-                         "(materials, material_map, mix_material, mix_weight)")
+        mixed cells (e.g. a rotating drum's absorber arc); normalized by
+        :func:`~garnet.problem_state.normalize_problem`."""
+        return normalize_problem(
+            spec, bcf="none", who="S_N", allowed=(2, 4),
+            message="problem_at must return (materials, material_map) or "
+                    "(materials, material_map, mix_material, mix_weight)").arrays
 
     def _engine(self, prob, **extra):
         mats, mmap, mix_material, mix_weight = prob

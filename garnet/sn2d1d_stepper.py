@@ -607,13 +607,11 @@ class TransientSN2D1DSolver:
 
     @staticmethod
     def _problem(spec):
-        spec = tuple(spec)
-        if len(spec) == 2:
-            return spec + (None, None)
-        if len(spec) == 4:
-            return spec
-        raise ValueError("problem_at must return (materials, map) or "
-                         "(materials, map, mix_material, mix_weight)")
+        from .problem_state import normalize_problem
+        return normalize_problem(
+            spec, bcf="none", who="2D/1D", allowed=(2, 4),
+            message="problem_at must return (materials, map) or "
+                    "(materials, map, mix_material, mix_weight)").arrays
 
     def _engine(self, prob, **extra):
         return _Engine2D1D(self, prob, sigma_t_shift=extra.get("sigma_t_shift"))
