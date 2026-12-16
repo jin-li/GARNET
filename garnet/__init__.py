@@ -89,6 +89,14 @@ from .steady_steppers import (ConductionStepper, ConductionTransientStepper, Eig
 from .kinetics_stepper import KineticsStepper
 from .spn_stepper import SDPNTransientStepper
 from .diffusion_stepper import DiffusionTransientStepper
+# Wave 4 guard rails (2026-12-16): the capability registry and the declared
+# stepper/engine contracts (protocols.TransientSolver is not re-exported: the
+# name is garnet.transient.TransientSolver's)
+from . import capabilities, protocols
+from .capabilities import capability
+from .protocols import (CheckpointableStepper, CoupledStepper, EigenPair, EigenReport,
+                        EigenSolver, ExactTargetStepper, MarchDriver, OnStep,
+                        TransientResultLike, TransientStepper, takes_exact_target)
 
 __version__ = "0.1.0"
 
@@ -266,4 +274,18 @@ __all__ = [
     "SphDfState",
     "sn_effective_kinetics",
     "adiabatic_point_kinetics",
+    "capabilities",
+    "capability",
+    "protocols",
+    "TransientStepper",
+    "CheckpointableStepper",
+    "ExactTargetStepper",
+    "CoupledStepper",
+    "MarchDriver",
+    "OnStep",
+    "takes_exact_target",
+    "EigenPair",
+    "EigenReport",
+    "EigenSolver",
+    "TransientResultLike",
 ]
