@@ -69,9 +69,12 @@ Cross sections come from garnet ``Material`` objects, reconstructed into a
 transport-consistent problem whose P1/diffusion limit is exactly the diffusion
 data the other solvers use: Sigma_t = material.sigma_t (= 1/(3D) when no total is
 given, i.e. isotropic scattering / no transport correction), within-group
-scatter Sigma_s,gg = Sigma_t - Sigma_a - Sigma_out, group transfer from
-material.sigma_s. So S_N, diffusion and SDPN all approximate the *same* physical
-problem and their k-eigenvalues are directly comparable.
+scatter Sigma_s,gg = Sigma_t - Sigma_a - Sigma_out (the diagonal of
+material.sigma_s is not read), group transfer from material.sigma_s. With an
+explicit total a negative Sigma_s,gg (transport-corrected data) is kept, as the
+triangular S_N keeps it: clipping it would create neutrons. Only the 1/(3D)
+estimate is clipped at 0. So S_N, diffusion and SDPN all approximate the *same*
+physical problem and their k-eigenvalues are directly comparable.
 
 The wavefront sweep, the DSA correction and the within-group GMRES all run on
 numpy or cupy (``device=``): on GPU the DSA operator is moved to the device once
@@ -545,7 +548,14 @@ class SNTransportSolver:
 
         self.st = per_group(lambda m: np.asarray(m.sigma_t, float))
         removal = per_group(lambda m: np.asarray(m.removal, float))
-        self.ss_self = np.maximum(self.st - removal, 0.0)        # within-group scatter
+        # Within-group scatter = total - removal. With an explicit total the
+        # data define the balance, and transport-corrected data can put it
+        # below zero: it is kept, since clipping creates neutrons (as in
+        # garnet.tri_sn and cart_2d1d). Total = 1/(3D) is only an estimate, and
+        # a negative value there is clipped at 0.
+        explicit = np.array([m.total is not None for m in mats])[mmap]
+        self.ss_self = np.where(explicit[None], self.st - removal,
+                                np.maximum(self.st - removal, 0.0))
         self.nsf = per_group(lambda m: np.asarray(m.nu_sigma_f, float))
         self.chi = per_group(lambda m: np.asarray(m.chi, float))
         # Group transfer Sigma_s[g' -> g] (off-diagonal only), per cell.

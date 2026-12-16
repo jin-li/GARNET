@@ -21,7 +21,11 @@ Transport", ch. 4):
 * scattering as Legendre moments up to order L: S = sum_l (2l + 1)/2
   Sigma_s,l phi_l P_l(mu) + chi nu Sigma_f phi / (2 k), with
   phi_l = sum_n w_n P_l(mu_n) psi_n (``Material.sigma_s_moments``, moments
-  without the (2l + 1) factor).
+  without the (2l + 1) factor). The within-group P0 term is Sigma_t minus the
+  removal, as in the other S_N engines, not the diagonal of the P0 matrix
+  (which ``Material`` ignores): kept when negative with an explicit total
+  (transport-corrected data), clipped at 0 when Sigma_t is the 1/(3D)
+  estimate.
 
 Within-group source iteration, Gauss-Seidel over groups and power iteration
 on k. Diamond differencing can produce negative angular fluxes in optically
@@ -151,7 +155,11 @@ class SphereSNSolver:
 
     radii         : outer radii of the shells (I,), increasing; the first shell
                     starts at r = 0. Units of the cross sections (cm).
-    materials     : a Material or list of them.
+    materials     : a Material or list of them. Sigma_t is ``sigma_t``; the
+                    within-group P0 scattering is ``sigma_t - removal`` (see
+                    the module docstring), the transfers and the higher
+                    moments come from ``sigma_s_moments`` (``sigma_s`` without
+                    moments).
     material_map  : (I,) material index of each shell (default all 0).
     n_mu          : number of Gauss-Legendre ordinates (even).
     scattering_order : Legendre order L of the scattering source; None uses
@@ -198,12 +206,22 @@ class SphereSNSolver:
         self.nsf = np.array([m.nu_sigma_f for m in mats])[mmap].T
         self.chi = np.array([m.chi for m in mats])[mmap].T
         mom = np.zeros((len(mats), L + 1, G, G))
+        diag = np.arange(G)
         for k, m in enumerate(mats):
             if m.sigma_s_moments is not None:
                 n = min(L, m.sigma_s_moments.shape[0] - 1)
                 mom[k, :n + 1] = m.sigma_s_moments[:n + 1]
             else:
                 mom[k, 0] = m.sigma_s
+            # Within-group P0 = total - removal, as in the other S_N engines
+            # (Material ignores the sigma_s diagonal). Kept when negative with
+            # an explicit total (transport-corrected data; clipping creates
+            # neutrons), clipped at 0 for the 1/(3D) estimate. The transfers
+            # and the higher moments are the material's.
+            self_scatter = m.sigma_t - m.removal
+            if m.total is None:
+                self_scatter = np.maximum(self_scatter, 0.0)
+            mom[k, 0, diag, diag] = self_scatter
         self.scat = mom[mmap]                                     # (I, L+1, G, G)
         self.P = np.array([legendre.legval(mu, np.eye(L + 1)[l]) for l in range(L + 1)])
         self.P_start = np.array([(-1.0) ** l for l in range(L + 1)])

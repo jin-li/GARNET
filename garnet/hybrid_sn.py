@@ -62,7 +62,12 @@ class HybridSNDiffusionSolver:
     Parameters mirror :class:`~garnet.sn.SNTransportSolver` plus ``sn_mask``, a
     bool array of shape (nx, ny) marking the transport cells (e.g. the control
     drums). ``bc`` is the outer boundary ("vacuum" or "reflective", all four
-    in-plane faces). An empty mask reduces to diffusion, a full mask to S_N.
+    in-plane faces). A transport region may touch the outer boundary only
+    where it is vacuum: the S_N boxes take no incoming flux on the domain edge,
+    so a region on a reflective (or albedo) face raises a ValueError instead
+    of silently turning that face to vacuum (reflection there is not
+    implemented yet). An empty mask reduces to diffusion, a full mask (vacuum
+    ``bc``) to S_N.
     """
 
     def __init__(self, grid: Grid, materials, material_map=None, sn_mask=None,
@@ -106,8 +111,13 @@ class HybridSNDiffusionSolver:
             raise ValueError("no fissile material: k-eigenvalue is undefined")
 
         # Within-group scatter, for the transient driver's load_fields (the
-        # steady path reads it off each box's own S_N solver instead).
-        self.ss_self = np.maximum(self.st - self.removal, 0.0)
+        # steady path reads it off each box's own S_N solver instead). The rule
+        # of garnet.sn: total - removal, kept when negative with an explicit
+        # total (clipping creates neutrons), clipped at 0 for the 1/(3D)
+        # estimate.
+        explicit = np.array([m.total is not None for m in mats])[mmap]
+        self.ss_self = np.where(explicit[None], self.st - self.removal,
+                                np.maximum(self.st - self.removal, 0.0))
         self.sn_mask = (np.zeros((self.nx, self.ny), bool) if sn_mask is None
                         else np.asarray(sn_mask).reshape(self.nx, self.ny))
         self.acceleration = acceleration
@@ -127,7 +137,11 @@ class HybridSNDiffusionSolver:
     def _setup_box(self, mats, n_polar, n_azi):
         """One S_N solver per connected transport region (its bounding box). Each
         region must be rectangular (box == region) so the diffusion domain
-        excises exactly the transport cells and the interface is the box faces."""
+        excises exactly the transport cells and the interface is the box faces.
+
+        A box face on the domain edge has no incoming flux (vacuum), so a region
+        may touch only the vacuum faces of the domain: on any other law it
+        raises rather than turn that face to vacuum."""
         from scipy.ndimage import label
         self.boxes = []
         if not self.sn_mask.any():
@@ -139,6 +153,20 @@ class HybridSNDiffusionSolver:
             if (i1 - i0) * (j1 - j0) != ii.size:
                 raise ValueError("each transport (sn_mask) region must be "
                                  "rectangular for the S_N/diffusion coupling")
+            edge = {"x0": (i0 == 0, self.bc_spec[0][0]),
+                    "x1": (i1 == self.nx, self.bc_spec[0][1]),
+                    "y0": (j0 == 0, self.bc_spec[1][0]),
+                    "y1": (j1 == self.ny, self.bc_spec[1][1])}
+            bad = [f"{face} ({law!r})" for face, (touches, law) in edge.items()
+                   if touches and law != "vacuum"]
+            if bad:
+                raise ValueError(
+                    f"the transport (sn_mask) region in cells x {i0}:{i1}, y "
+                    f"{j0}:{j1} touches the domain face(s) {', '.join(bad)}: the "
+                    "hybrid's S_N boxes take no incoming flux there (vacuum), and "
+                    "reflection on the domain edge is not implemented yet (planned "
+                    "for a later release). Keep the region off non-vacuum faces, "
+                    "or solve the whole domain with S_N.")
             bnx, bny = i1 - i0, j1 - j0
             bgrid = Grid(shape=(bnx, bny, 1),
                          size=(bnx * self.hx, bny * self.hy, 1.0))
@@ -154,7 +182,8 @@ class HybridSNDiffusionSolver:
     def _box_incoming(self, box, g, phi_g):
         """Isotropic incoming edge fluxes for a box's faces, from the bulk
         diffusion scalar flux in the cells just outside it (0 at the domain
-        edge). The net current the box exchanges with the bulk is carried by the
+        edge, which ``_setup_box`` admits only where the outer law is vacuum).
+        The net current the box exchanges with the bulk is carried by the
         interface-current source on the diffusion side; the incoming angular
         flux level is the neighbouring scalar flux."""
         i0, i1, j0, j1 = box["span"]

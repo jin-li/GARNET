@@ -11,7 +11,9 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "Mario Poncet" }]
 keywords = ["neutron diffusion", "reactor physics", "GPU", "CUDA", "criticality", "k-eigenvalue"]
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# scipy 1.12: scipy.sparse.linalg.gmres(rtol=) (the hybrid and triangular S_N,
+# the 2D/1D and transient coarse solves); 1.11 raises TypeError on it.
+dependencies = ["numpy>=1.24", "scipy>=1.12"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
@@ -39,9 +41,10 @@ markers = [
     "legacy: preserved low-level tests collected with --run-legacy",
 ]
 addopts = "-m 'not slow'"
-# A deprecated spelling (garnet.model._deprecated: "X is deprecated; use Y")
-# fails the suite: tests, examples and docs use the canonical API; the old
-# spellings are checked on purpose with pytest.warns.
+# A deprecated spelling (a DeprecationWarning worded "X is deprecated; use Y",
+# as the remaining ones in garnet.model, garnet.solver, garnet.tri and
+# garnet.transient are) fails the suite: tests, examples and docs use the
+# canonical API; the old spellings are checked on purpose with pytest.warns.
 filterwarnings = [
     "error:.* is deprecated; use :DeprecationWarning",
 ]

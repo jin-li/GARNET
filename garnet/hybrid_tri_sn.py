@@ -89,12 +89,32 @@ def _tri_diffusion_matrix(grid, D, removal, bulk, active_full, sn_mask, mask_bc)
     return A.tocsc()
 
 
+def _edge_cells(region, active):
+    """Cells of ``region`` with an edge onto an inactive cell or off the
+    lattice: the domain edge, where the bulk diffusion applies ``mask_bc``."""
+    nr, nc = region.shape[0], region.shape[1]
+    ii, jj = np.meshgrid(np.arange(nr), np.arange(nc), indexing="ij")
+    out = np.zeros(region.shape, bool)
+    for t, di, dj, tn, _ in _EDGES:
+        ni, nj = ii + di, jj + dj
+        inb = (ni >= 0) & (ni < nr) & (nj >= 0) & (nj < nc)
+        nbr_active = np.zeros((nr, nc), bool)
+        nbr_active[inb] = active[ni[inb], nj[inb], tn]
+        out[:, :, t] |= region[:, :, t] & ~nbr_active
+    return out
+
+
 class HybridTriSNDiffusionSolver:
     """Hybrid S_N (drum cells) / diffusion (bulk) k-eigenvalue solver on a
     triangular mesh.
 
     Parameters mirror the tri solvers plus ``sn_mask`` (bool, grid.shape) marking
-    the transport cells. An empty mask reduces to tri diffusion, a full one to
+    the transport cells. ``mask_bc`` is the law of the domain edge (faces onto
+    inactive cells or off the lattice). The drum S_N takes no incoming flux
+    there, so a transport region may touch that edge only when ``mask_bc`` is
+    "vacuum": on any other law it raises a ValueError instead of silently
+    turning those faces to vacuum (reflection there is not implemented yet).
+    An empty mask reduces to tri diffusion, a full one (vacuum ``mask_bc``) to
     tri-S_N.
     """
 
@@ -130,6 +150,20 @@ class HybridTriSNDiffusionSolver:
         self.sn_mask = (np.zeros(grid.shape, bool) if sn_mask is None
                         else np.asarray(sn_mask).reshape(grid.shape)) & self.active
         self.bulk = self.active & ~self.sn_mask
+        # The drum S_N takes no incoming flux on its faces onto the void or off
+        # the lattice (vacuum), where the bulk diffusion applies mask_bc: on any
+        # other law a region there raises instead of turning the face to vacuum.
+        if mask_bc != "vacuum":
+            edge = _edge_cells(self.sn_mask, self.active)
+            if edge.any():
+                raise ValueError(
+                    f"the transport (sn_mask) region touches the core edge in "
+                    f"{int(edge.sum())} cell(s) (a face onto an inactive cell or "
+                    f"off the lattice), whose law is mask_bc={mask_bc!r}: the "
+                    "drum S_N takes no incoming flux there (vacuum), and "
+                    "reflection on the domain edge is not implemented yet "
+                    "(planned for a later release). Keep the region off the "
+                    "core edge, or use a vacuum mask_bc.")
 
         # Per-cell fields via the validated Fields blend so the polar B4C
         # volume-mixing (mix_material/mix_weight) applies to the bulk diffusion
@@ -177,7 +211,8 @@ class HybridTriSNDiffusionSolver:
 
     def _bulk_incoming(self, phi_bulk):
         """Per interface half-edge, the isotropic incoming flux = neighbouring
-        bulk scalar flux (0 on non-interface boundary faces)."""
+        bulk scalar flux (0 on non-interface boundary faces: the domain edge,
+        which ``__init__`` admits only with a vacuum ``mask_bc``)."""
         return np.where(self._is_iface, phi_bulk[self._iface_cell], 0.0)
 
     def _apply_step(self, g, phi, qext):
