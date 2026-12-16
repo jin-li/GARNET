@@ -261,6 +261,15 @@ WIELANDT_MODES = ("fixed", "adaptive")
 _MULTIGROUP_DEFAULTS = dict(scatter_sweeps=None, inner_rtol=0.1, inner_maxiter=200,
                             restart=20, maxiter=200, rtol_cap=0.1)
 
+# Below double precision, GMRES/FGMRES within-group solves ask for no less
+# than this many eps of ||diag(A) x0|| / ||b||, the rounding level of the
+# true residual they test (see _PowerIterationSolver.solve). That level was
+# 0.41-0.58 of the ratio in all 17 float32 configurations measured, so 1.0
+# leaves 1.7x. Larger costs accuracy: the residual left at this floor biases
+# k (2-D, 1 cm cells, float32 vs float64: 0.1-0.3 pcm at 1.0, 1.0 pcm at 2.0,
+# 2.2-2.4 pcm at 4.0; float32 CG: 0.06 pcm).
+_ROUNDING_RTOL = 1.0
+
 
 class _ShiftedMultigroupSystem:
     r"""The Wielandt-shifted multigroup system of one outer iteration.
@@ -658,7 +667,18 @@ class _PowerIterationSolver:
         remaining error is ~ change / (1 - rho); there both tolerances are
         multiplied by (1 - rho_hat), rho_hat estimated from the src_err history,
         so tol_source bounds the error rather than the step (floored at what
-        the dtype / inner_rtol_floor can resolve).
+        the dtype / inner_rtol_floor can resolve). The estimate needs four
+        outers; before that rho_hat is taken at its cap, 0.999, so a warm
+        start (state0) close to the solution does not stop on its first small
+        steps.
+
+        inner_rtol_floor : the tightest within-group tolerance requested. Below
+        double precision, GMRES/FGMRES within-group solves also stop at the
+        rounding level of their true residual, eps ||diag(A) x|| / ||b||
+        (float32, two-group PWR data: ~1e-6 on 3 cm cells, ~4e-5 on 0.5 cm
+        cells), and the solve converges to what that level resolves, whatever
+        tol_k asks: float32 k within 3e-6 of float64 on 1-3 cm cells, 5e-5 on
+        0.5 cm cells (float32 CG: 3e-5).
 
         adjoint : solve the adjoint (importance) k-eigenproblem M* phi* =
         (1/k) F* phi* instead of the forward one. Fission swaps the production
@@ -834,9 +854,40 @@ class _PowerIterationSolver:
         # stopping test is therefore scaled by an estimate of rho from the
         # src_err sequence (Anderson's error is not a geometric sequence, so
         # its test is left as is). The tightened tolerances never go below
-        # what the inner solves / arithmetic can resolve.
-        rho_hat = 0.0
+        # what the inner solves / arithmetic can resolve. The estimate needs
+        # four outers; until then rho is taken at the cap of the estimate
+        # (rho_cap), the slowest contraction the test allows for. A warm start
+        # (state0) close to the solution otherwise stopped on its first small
+        # steps: on a 360 cm one-group slab (rho = 0.988), started from the
+        # flux before a 1e-5 nuSigma_f change on a third of it, it stopped
+        # after 2 outers with a shape error 23x tol_source; now 255 outers
+        # and 1x, as the cold start (2026-12-15). A cold start rarely gets
+        # near the tolerance in three outers, so its outer count changes only
+        # if it does there without getting below tol * (1 - rho_cap) (or the
+        # resolvable floor).
+        rho_hat, rho_cap = 0.0, 0.999
         resolvable = 10.0 * max(float(np.finfo(self.dtype).eps), inner_rtol_floor)
+        # GMRES and FGMRES stop on the TRUE residual b - A x, and below double
+        # precision that residual cannot fall under the rounding of the
+        # stencil sums in A x: measured 0.41-0.58 eps ||diag(A) x|| / ||b||
+        # (17 float32 configurations, 2026-12-15: diffusion with and without
+        # ADFs, SDP1-SDP3 also hybrid; Cartesian 2-D/3-D, r-z, triangular
+        # lattice, skewed triangular mesh; 0.5-4 cm cells). That is 2-5 eps
+        # on 3 cm cells but ~180 eps on 0.5 cm cells, so no fixed multiple of
+        # eps (and no fixed inner_rtol_floor) fits every mesh. Asked for less,
+        # they restart until maxiter and raise: float32 SDP1/SDP2 with the
+        # default Marshak vacuum did at the default tolerances, on a 20 x
+        # 20-cell core and in r-z. Each such solve therefore asks for at least
+        # _ROUNDING_RTOL eps ||diag(A) x0|| / ||b||, x0 its warm start. The
+        # nominal rtol, and with it the acceptance test below, is unchanged:
+        # once the nominal rtol is below the rounding level the warm-started
+        # solves return at once, the state stops moving (dk = src_err = 0) and
+        # the loop stops at what the dtype resolves. CG and BiCGStab test a
+        # recursive residual and do not stall; they, and every float64 solve,
+        # keep the rtol asked.
+        rounding = (_ROUNDING_RTOL * float(np.finfo(self.dtype).eps)
+                    if self._linsolve in (gmres, fgmres)
+                    and np.finfo(self.dtype).eps > np.finfo(np.float64).eps else 0.0)
 
         for outer in range(1, max_outer + 1):
             # Inner tolerance tracks the *outer residual* (src_err): cheap early,
@@ -908,9 +959,16 @@ class _PowerIterationSolver:
                     if self._src_weight is not None:
                         q0 = q0 * self._src_weight
                     apply_A, precond = self._linear_components(g, adjoint)
+                    rhs, rtol_g = self._rhs(g, q0, adjoint), rtol
+                    if rounding:
+                        # the true-residual floor of this solve (see above)
+                        b_norm = float(xp.linalg.norm(rhs))
+                        if b_norm > 0.0:
+                            rtol_g = max(rtol, rounding * float(xp.linalg.norm(
+                                state[g] / self.ops[g].inv_diag)) / b_norm)
                     state[g], n_it = self._linsolve(
-                        apply_A, self._rhs(g, q0, adjoint), state[g],
-                        self.ops[g].inv_diag, xp, rtol=rtol,
+                        apply_A, rhs, state[g],
+                        self.ops[g].inv_diag, xp, rtol=rtol_g,
                         precond=precond)
                     if batch is not None:
                         batch["phi"][g] = self._phi(state[g], adjoint)
@@ -960,15 +1018,18 @@ class _PowerIterationSolver:
             # the ratio of successive three-outer sums of src_err (smoother than
             # one step ratio). A non-contracting window (noise at the inner
             # tolerance floor, or the transient of a restart) keeps the last
-            # trustworthy estimate.
+            # trustworthy estimate. Before the fourth outer there is no window:
+            # rho_cap stands in (see above).
             tol_k_eff, tol_source_eff = tol_k, tol_source
             if anderson_depth <= 1:
+                rho = rho_cap
                 if len(err_hist) >= 4:
                     num, den = sum(err_hist[-3:]), sum(err_hist[-4:-1])
                     if 0.0 < num < den:
-                        rho_hat = min(num / den, 0.999)
-                tol_k_eff = max(tol_k * (1.0 - rho_hat), min(tol_k, resolvable))
-                tol_source_eff = max(tol_source * (1.0 - rho_hat),
+                        rho_hat = min(num / den, rho_cap)
+                    rho = rho_hat
+                tol_k_eff = max(tol_k * (1.0 - rho), min(tol_k, resolvable))
+                tol_source_eff = max(tol_source * (1.0 - rho),
                                      min(tol_source, resolvable))
 
             # Accept only if this outer's inner solves were at least as tight as
@@ -1311,8 +1372,11 @@ class SDPNEigenSolver(_PowerIterationSolver):
         # vacuum face to act on (spn._marshak_applies: Cartesian GroupOperator
         # grids, triangular lattices since 2026-12-15 and unstructured meshes,
         # without a hybrid mask), and the per-moment Robin (alpha = 1/2)
-        # term elsewhere, or when symmetrize=True is requested (the coupled
-        # term breaks the symmetrizing transforms). False selects per-moment
+        # term elsewhere. The coupled term breaks the symmetrizing transforms,
+        # so symmetrize=True where it would apply raises unless
+        # marshak_vacuum=False is passed explicitly (before 2026-12-15 it
+        # silently switched to Robin: -315 pcm on a 24 cm two-group SDP2
+        # core). False selects per-moment
         # Robin everywhere, the default before 2026-10-30, kept for comparison:
         # it is 52-73 pcm low on the leaky Brantley-Larsen core and depends on
         # the moment variables it is applied to
@@ -1363,8 +1427,14 @@ class SDPNEigenSolver(_PowerIterationSolver):
         hybrid = kwargs.get("hybrid_mask") is not None
         grid, bc, active, mask_bc = _peek_base_args(args, kwargs)
         if marshak_vacuum is None:
-            marshak_vacuum = symmetrize is not True and _marshak_applies(
-                grid, bc, active, mask_bc, self._moment_op_cls, hybrid)
+            marshak_vacuum = _marshak_applies(grid, bc, active, mask_bc,
+                                              self._moment_op_cls, hybrid)
+            if marshak_vacuum and symmetrize:
+                raise ValueError(
+                    "symmetrize=True cannot carry the coupled Marshak vacuum this "
+                    "problem gets by default; pass marshak_vacuum=False as well for "
+                    "the per-moment Robin vacuum on the symmetrized path, or leave "
+                    "symmetrize unset to keep the Marshak vacuum")
         self.marshak_vacuum = bool(marshak_vacuum)
         coeffs = self._coeffs if self._coeffs is not None else _SDPN_C
         r = _diag_similarity(coeffs[self._order])
