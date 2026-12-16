@@ -190,6 +190,21 @@ class KineticsStepper(StateCheckpointMixin):
         super().restore_state(snapshot)
         self._after_restore()
 
+    # ---- the step's sources (garnet._step_kernel) -------------------------------------
+    _source = None
+
+    def _step_source(self):
+        """The stepper's :class:`~garnet._step_kernel.StepSource` (built on
+        first use, once the group count is known; not part of a checkpoint:
+        every step rebuilds its per-step fields)."""
+        source = self._source
+        if source is None:
+            from ._kinetics import DelayedEmission
+            from ._step_kernel import StepSource
+            self._source = source = StepSource(DelayedEmission(self.solver.kinetics, self.G),
+                                               self.beta, self.lam, self._drift)
+        return source
+
     # ---- moving fuel (garnet.precursor_drift) ----------------------------------------
     _drift = None
 

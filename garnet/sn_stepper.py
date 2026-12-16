@@ -602,51 +602,30 @@ class SNTransientStepper(KineticsStepper):
         scheme = sch_psi                          # precursors use the psi scheme
         self._prepare_widths(n, dt)
         theta = self._theta_for(n, dt, scheme)
-        bcoef_sum = sum(scheme.precursor_bcoef(n, self.beta, self.lam, dt))
         prob = self._problem_spec(t)
         self._sync_engine(prob, theta)
         eng = self._eng
         if reseed:
             self._reseed_theta(eng, before, dt)
         ss, nsf, scatter = self._ss, self._nsf, self._scatter
-        kin = s.kinetics
-        if kin.chi_delayed is not None:
-            w_fis = [self._chi[g] - float(kin.chi_delayed[g]) * bcoef_sum for g in range(G)]
-        else:
-            w_fis = [self._chi[g] * (1.0 - bcoef_sum) for g in range(G)]
+        # The step's sources (garnet._step_kernel.StepSource, shared with the
+        # SP_N/SDP_N stepper): the fission emission weights after eliminating
+        # the new precursors, chi - sum_i chi_d,i bcoef_i, and the delayed
+        # source, each spectrum through DelayedEmission (until 2026-12-16
+        # written out here for one shared chi_d, the same arithmetic)
+        source = self._step_source()
+        removed, w_fis = source.weights(scheme, n, dt, self._chi)
 
         # The carried Psi is fixed within the step; the time source is
         # a0*theta*Psi (its angular integral is the CMFD-level source).
         # For backward Euler these are just the previous step's psi/phi.
         psi_old = sch_psi.carried(n)
         phi_old = sch_phi.carried(n)
-        drift = self._drift
-        drift_now = drift is not None and drift.needed(t, isinstance(scheme, ThetaMethod))
-        if drift_now:
-            # D(S) = lambda C(S) - (beta - bcoef) S, as in the diffusion step:
-            # D(0) here, the whole D(S) at every sweep
-            from ._kinetics import DelayedEmission
-            from .timescheme import BDF
-            emission = DelayedEmission(kin, G)
-            removed = scheme.precursor_bcoef(n, self.beta, self.lam, dt)
-            if isinstance(scheme, ThetaMethod):
-                drift.prepare_step(t, None, dt, self._C_hist[0], self.beta, removed, None,
-                                   theta=scheme.w, previous=(self._S_prev, self.beta))
-            else:
-                history = (scheme._history(self._C_hist, n) if isinstance(scheme, BDF)
-                           else scheme._history(self._C_hist))
-                drift.prepare_step(t, scheme.a0(n), dt, history, self.beta, removed, None)
-            dsrc_g = drift.delayed(None, self._chi, emission)
-        else:
-            decayed = scheme.precursor_decayed(n, self._C_hist, self._S_prev,
-                                               self.beta, self.lam, dt)
-            dsum = decayed[0]
-            for d in decayed[1:]:
-                dsum = dsum + d
-            if kin.chi_delayed is not None:
-                dsrc_g = [float(kin.chi_delayed[g]) * dsum for g in range(G)]
-            else:
-                dsrc_g = [self._chi[g] * dsum for g in range(G)]
+        source.begin(t, n, dt, scheme, self._C_hist, self._S_prev, self._chi,
+                     removed=removed, w_fis=w_fis,
+                     theta_method=isinstance(scheme, ThetaMethod), rhs_weight=None)
+        drift_now = source.drift_now
+        dsrc_g = source.dsrc
         state = self._state
         tol_step = self.tol_step
         accel = "none" if drift_now else self.accel   # (moving fuel: no step CMFD)
@@ -668,10 +647,8 @@ class SNTransientStepper(KineticsStepper):
         # (see TransientSolver.solve; audit O13). Integrated over angle the
         # per-ordinate time source theta * Psi becomes theta * phi_old, as
         # in the CMFD balance, so the sum over cells and groups needs no
-        # angular flux.
-        w_tot = sum(w_fis)
-        if drift_now:              # the drift's linear part in the rebalance
-            w_tot = w_tot + drift.emission_weight
+        # angular flux. w_tot: with moving fuel, the drift's linear part too.
+        w_tot = source.w_tot
         fixed_total = sum(float(xp.sum(dsrc_g[g] + theta[g] * phi_old[g]))
                           for g in range(G))
         S = self._S
@@ -705,7 +682,8 @@ class SNTransientStepper(KineticsStepper):
             phi_new = [None] * G
             psi_new = [None] * G
             if drift_now:
-                dsrc_g = drift.delayed(S, self._chi, emission)
+                source.refresh(S)
+                dsrc_g = source.dsrc
             for g in range(G):
                 qext = w_fis[g] * S + dsrc_g[g]
                 for gf in range(G):
@@ -861,15 +839,8 @@ class SNTransientStepper(KineticsStepper):
 
         # Precursors first: they must see the same step index (hence the
         # same a0) the flux solve just used. Then advance the carried fields.
-        if drift_now:
-            C = drift.update(S)
-            drift.commit(t)
-        else:
-            C = scheme.precursor_update(n, self._C_hist, S, self._S_prev,
-                                        self.beta, self.lam, dt)
-            if drift is not None:            # a field at rest: the local path
-                drift.commit_static(t, C)
-        self._C_hist = [C] + self._C_hist[:self._history_limit - 1]
+        self._C_hist = source.finish(t, n, dt, scheme, self._C_hist, S, self._S_prev,
+                                     self._history_limit)
         self._S_prev = S
         self._S = S
         self._rate_end = [theta[g] * (self._phi[g] - phi_old[g]) for g in range(G)]
