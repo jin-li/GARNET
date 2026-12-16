@@ -19,13 +19,11 @@ strictly between diffusion (over-predicts) and full SP3 (the reference).
 import numpy as np
 import pytest
 
-from garnet import (DiffusionEigenSolver, Grid, SDP2EigenSolver, SDP3EigenSolver,
-                    TriDiffusionEigenSolver)
+from garnet import (DiffusionEigenSolver, Grid, SDP1UEigenSolver, SDP2EigenSolver,
+                    SDP3EigenSolver, SP3UEigenSolver, TriDiffusionEigenSolver,
+                    TriSP3UEigenSolver)
 from garnet.benchmarks.hpmr import build_hpmr2d, hpmr_transport_mask
 from garnet.materials import Material
-from garnet.solver import _SP3Block as SP3Block  # the deprecated block
-from garnet.solver import _SDP1Block as SDP1Block  # the deprecated block
-from garnet.tri import _TriSP3Block as TriSP3Block  # the deprecated block
 
 TIGHT = dict(tol_k=1e-9, tol_source=1e-8)
 
@@ -49,9 +47,9 @@ def _cartesian_problem():
 def test_all_true_mask_reproduces_full_sp3(confine):
     grid, mats, mmap, drum, bc = _cartesian_problem()
     kw = dict(material_map=mmap, bc=bc, device="cpu")
-    k_full = SP3Block(grid, mats, **kw).solve(**TIGHT).k_eff
-    k_hyb = SP3Block(grid, mats, hybrid_mask=np.ones_like(drum),
-                           hybrid_confine=confine, **kw).solve(**TIGHT).k_eff
+    k_full = SP3UEigenSolver(grid, mats, **kw).solve(**TIGHT).k_eff
+    k_hyb = SP3UEigenSolver(grid, mats, hybrid_mask=np.ones_like(drum),
+                            hybrid_confine=confine, **kw).solve(**TIGHT).k_eff
     assert k_hyb == pytest.approx(k_full, abs=1e-8)
 
 
@@ -60,15 +58,15 @@ def test_empty_mask_reproduces_diffusion(confine):
     grid, mats, mmap, drum, bc = _cartesian_problem()
     kw = dict(material_map=mmap, bc=bc, device="cpu")
     k_diff = DiffusionEigenSolver(grid, mats, **kw).solve(**TIGHT).k_eff
-    k_hyb = SP3Block(grid, mats, hybrid_mask=np.zeros_like(drum),
-                           hybrid_confine=confine, **kw).solve(**TIGHT).k_eff
+    k_hyb = SP3UEigenSolver(grid, mats, hybrid_mask=np.zeros_like(drum),
+                            hybrid_confine=confine, **kw).solve(**TIGHT).k_eff
     assert k_hyb == pytest.approx(k_diff, abs=1e-8)
 
 
 def test_confined_pins_phi2_to_zero_outside_mask():
     grid, mats, mmap, drum, bc = _cartesian_problem()
-    s = SP3Block(grid, mats, material_map=mmap, bc=bc, device="cpu",
-                       hybrid_mask=drum, hybrid_confine=True)
+    s = SP3UEigenSolver(grid, mats, material_map=mmap, bc=bc, device="cpu",
+                        hybrid_mask=drum, hybrid_confine=True)
     s.solve(**TIGHT)
     phi2 = np.asarray(s.state[0][1])
     assert np.abs(phi2[~drum]).max() == 0.0           # excised: exactly zero
@@ -79,8 +77,8 @@ def test_faithful_phi2_lives_but_is_sourced_only_in_drum():
     # Faithful mode: phi2 is a global field that decays out of the drum (no hard
     # cut), so it is nonzero just outside but must peak inside the sourced drum.
     grid, mats, mmap, drum, bc = _cartesian_problem()
-    s = SP3Block(grid, mats, material_map=mmap, bc=bc, device="cpu",
-                       hybrid_mask=drum, hybrid_confine=False)
+    s = SP3UEigenSolver(grid, mats, material_map=mmap, bc=bc, device="cpu",
+                        hybrid_mask=drum, hybrid_confine=False)
     s.solve(**TIGHT)
     phi2 = np.abs(np.asarray(s.state[0][1]))
     assert phi2[drum].max() > phi2[~drum].max()      # sourced in the drum
@@ -94,7 +92,7 @@ def test_diffusion_solver_rejects_hybrid_mask():
                              hybrid_mask=drum)
 
 
-@pytest.mark.parametrize("solver", [SDP1Block, SDP2EigenSolver,
+@pytest.mark.parametrize("solver", [SDP1UEigenSolver, SDP2EigenSolver,
                                     SDP3EigenSolver])
 @pytest.mark.parametrize("confine", [False, True])
 def test_sdpn_family_all_true_reproduces_full(solver, confine):
@@ -119,11 +117,12 @@ def test_tri_all_true_mask_reproduces_full_sp3():
     p = build_hpmr2d(refine=4, drum_angle_deg=90.0, absorber="polar")
     kw = dict(active=p.active, mask_bc=p.mask_bc, mix_material=p.mix_material,
               mix_weight=p.mix_weight, device="cpu")
-    k_full = TriSP3Block(p.grid, p.materials, p.material_map,
-                               **kw).solve(**TIGHT).k_eff
+    # a hybrid mask takes the per-moment vacuum term (no coupled Marshak)
+    k_full = TriSP3UEigenSolver(p.grid, p.materials, p.material_map,
+                                marshak_vacuum=False, **kw).solve(**TIGHT).k_eff
     allmask = np.asarray(p.material_map) > 0
-    k_hyb = TriSP3Block(p.grid, p.materials, p.material_map,
-                              hybrid_mask=allmask, **kw).solve(**TIGHT).k_eff
+    k_hyb = TriSP3UEigenSolver(p.grid, p.materials, p.material_map,
+                               hybrid_mask=allmask, **kw).solve(**TIGHT).k_eff
     assert k_hyb == pytest.approx(k_full, abs=1e-7)
 
 
@@ -145,10 +144,11 @@ def test_hpmr_hybrid_worth_between_diffusion_and_sp3():
     # Tuple order is (withdrawn, inserted) so the worth is negative.
     kd = (_hpmr_k(TriDiffusionEigenSolver, 180.0),
           _hpmr_k(TriDiffusionEigenSolver, 0.0))
-    ks = (_hpmr_k(TriSP3Block, 180.0),
-          _hpmr_k(TriSP3Block, 0.0))
-    kh = (_hpmr_k(TriSP3Block, 180.0, hybrid_mask="drum"),
-          _hpmr_k(TriSP3Block, 0.0, hybrid_mask="drum"))
+    # full SP3 with the per-moment vacuum term, as the hybrid takes it
+    ks = (_hpmr_k(TriSP3UEigenSolver, 180.0, marshak_vacuum=False),
+          _hpmr_k(TriSP3UEigenSolver, 0.0, marshak_vacuum=False))
+    kh = (_hpmr_k(TriSP3UEigenSolver, 180.0, hybrid_mask="drum"),
+          _hpmr_k(TriSP3UEigenSolver, 0.0, hybrid_mask="drum"))
 
     worth = lambda k: 1.0 / k[0] - 1.0 / k[1]        # negative (arc inserts)
     wd, ws, wh = worth(kd), worth(ks), worth(kh)

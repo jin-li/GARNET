@@ -3,7 +3,7 @@
 References are independent of the nodal code: exact polynomial solutions, the
 analytic bare-slab diffusion eigenvalue with Marshak ends, and the fine-mesh
 finite-difference diffusion and SP3 column operators (the SP3 one verified
-against the Cartesian SP3EigenSolver in test_tri_sn_2d1d.py), Richardson-
+against the Cartesian SP3UEigenSolver in test_tri_sn_2d1d.py), Richardson-
 extrapolated. The 1D eigenproblem is solved the way the 2D/1D solver uses the
 kernel: a CMFD (FD diffusion with axial drift) eigensolve alternating with
 fixed-source nodal solves driven by its flux.
@@ -238,8 +238,7 @@ def _nodal_k(c, kind, bc="vacuum", fit="nodal", maxit=300, tol=1e-12):
 def _cartesian_k(regions, h, kind):
     """k of GARNET's Cartesian solver for the column (reflective sides,
     vacuum ends with the coupled Marshak law): diffusion, SP3, or SDP_N of
-    order 1, 2 (``SDPNEigenSolver``; ``SDP1EigenSolver`` uses per-moment
-    Robin ends instead)."""
+    order 1, 2 (``SDPNEigenSolver``)."""
     from garnet import DiffusionEigenSolver, Grid, Material, SP3UEigenSolver
     from garnet.solver import SDPNEigenSolver
     names = list(TAKEDA)

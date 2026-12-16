@@ -23,8 +23,8 @@ sys.path.insert(0, str(HERE.parents[3]))
 import vvtools as vv  # noqa: E402
 
 from garnet import (CylindricalModel, DiffusionEigenSolver, Grid, Material, PWR_TWO_GROUP,  # noqa: E402
-                    SDP1EigenSolver, SDP2EigenSolver, SDP3EigenSolver, SP1EigenSolver,
-                    SP3EigenSolver, SP5EigenSolver, SP7EigenSolver, TransientSolver,
+                    SDP1UEigenSolver, SDP2EigenSolver, SDP3EigenSolver, SP1EigenSolver,
+                    SP3UEigenSolver, SP5EigenSolver, SP7EigenSolver, TransientSolver,
                     first_order_reactivity, k_infinite)
 from garnet.backend import get_backend  # noqa: E402
 from garnet.benchmarks import build_twigl  # noqa: E402
@@ -101,7 +101,7 @@ for adj in (False, True):
         rec(f"IAEA-3D diffusion, {tag}", f"Wielandt 0.1, {mode}",
             *timed(lambda: s.solve(adjoint=adj, wielandt_shift=0.1, wielandt_mode=mode, **T)), ref=plain,
             keep_history=f"iaea_{tag}_{mode}")
-for cls, nm in ((SP3EigenSolver, "SP$_3$"), (SP5EigenSolver, "SP$_5$"), (SDP3EigenSolver, "SDP$_3$")):
+for cls, nm in ((SP3UEigenSolver, "SP$_3$"), (SP5EigenSolver, "SP$_5$"), (SDP3EigenSolver, "SDP$_3$")):
     s = iaea_solver(cls)
     plain = rec(f"IAEA-3D {nm}", "power + Anderson", *timed(lambda: s.solve(**T)))
     rec(f"IAEA-3D {nm}", "Wielandt 0.1, fixed", *timed(lambda: s.solve(wielandt_shift=0.1, **T)), ref=plain)
@@ -392,15 +392,13 @@ kp = SDP3EigenSolver(gB, matsB, material_map=mmB, bc=bcz, device="cpu", symmetri
 ks = SDP3EigenSolver(gB, matsB, material_map=mmB, bc=bcz, device="cpu", symmetrize=True).solve(**TT).k_eff
 add("SDP$_3$ congruence + CG = plain (zero-flux faces)", ks, kp, 2e-8)
 gm, mm_, bcm = tm._slab()
-kd_ = SP3EigenSolver(gm, [tm.WATER, tm.FUEL], material_map=mm_, bc=bcm, device="cpu").solve(**tm.TIGHT).k_eff
-ku = tm._SP3U(gm, [tm.WATER, tm.FUEL], material_map=mm_, bc=bcm, device="cpu",
-              marshak_vacuum=True).solve(**tm.TIGHT).k_eff
-kpm = SP3EigenSolver(gm, [tm.WATER, tm.FUEL], material_map=mm_, bc=bcm, device="cpu",
-                     marshak_vacuum=False).solve(**tm.TIGHT).k_eff
-add("dedicated SP$_3$ (Marshak) = U-form SP$_3$", kd_, ku, 1e-6)
-st_["per_moment_robin_pcm"] = (kpm - kd_) * 1e5
+ku = SP3UEigenSolver(gm, [tm.WATER, tm.FUEL], material_map=mm_, bc=bcm, device="cpu").solve(
+    **tm.TIGHT).k_eff
+kpm = SP3UEigenSolver(gm, [tm.WATER, tm.FUEL], material_map=mm_, bc=bcm, device="cpu",
+                      marshak_vacuum=False).solve(**tm.TIGHT).k_eff
+st_["per_moment_robin_pcm"] = (kpm - ku) * 1e5
 for cls, kw, nm in ((SP5EigenSolver, {"marshak_vacuum": True}, "SP$_5$"),
-                    (SDP2EigenSolver, {"marshak_vacuum": True}, "SDP$_2$"), (SP3EigenSolver, {}, "SP$_3$")):
+                    (SDP2EigenSolver, {"marshak_vacuum": True}, "SDP$_2$"), (SP3UEigenSolver, {}, "SP$_3$")):
     for ob in ("reflective", "vacuum"):
         small, mm_s, bc_s, big, mm_b, bc_b, active = tm._embedded(outer_bc=ob)
         kb = cls(small, [tm.WATER, tm.FUEL], mm_s, bc=bc_s, device="cpu", **kw).solve(**tm.TIGHT).k_eff
@@ -408,10 +406,6 @@ for cls, kw, nm in ((SP5EigenSolver, {"marshak_vacuum": True}, "SP$_5$"),
                  **kw).solve(**tm.TIGHT).k_eff
         add(f"{nm} Marshak on mask faces = bare box ({ob} outer)", km, kb, 1e-8)
 gh, mh, mmh = t1._hetero_slab()
-add("SDP$_1$ general U-form = symmetric SDP$_1$", t1._solve(t1._SDP1General, gh, mh, mmh),
-    t1._solve(SDP1EigenSolver, gh, mh, mmh), 1e-6)
-add("SPN U-form order 1 = dedicated SP$_3$", t1._solve(t1._SP3General, gh, mh, mmh),
-    t1._solve(SP3EigenSolver, gh, mh, mmh), 1e-6)
 gh4, mh4, mmh4 = t1._hetero_slab(cells_per_cm=4)
 for bcx in ("zero-flux", "vacuum"):
     add(f"SP$_1$ = diffusion ({bcx})",
@@ -422,7 +416,7 @@ add("SP$_1$ Marshak = diffusion Robin vacuum",
         **t1.TIGHT).k_eff,
     DiffusionEigenSolver(gh4, mh4, material_map=mmh4, bc="vacuum", device="cpu").solve(**t1.TIGHT).k_eff, 1e-8)
 g8 = Grid(shape=(6, 6, 6), size=(90.0, 90.0, 90.0))
-for cls, nm in ((SDP1EigenSolver, "SDP$_1$"), (SDP2EigenSolver, "SDP$_2$"), (SDP3EigenSolver, "SDP$_3$"),
+for cls, nm in ((SDP1UEigenSolver, "SDP$_1$"), (SDP2EigenSolver, "SDP$_2$"), (SDP3EigenSolver, "SDP$_3$"),
                 (SP5EigenSolver, "SP$_5$"), (SP7EigenSolver, "SP$_7$")):
     add(f"{nm} reflective: $k = k_\\infty$", cls(g8, PWR_TWO_GROUP, bc="reflective", device="cpu").solve(
         **t1.TIGHT).k_eff, k_infinite(PWR_TWO_GROUP), 1e-6)
@@ -453,7 +447,7 @@ for base_, fam in ((SDPNEigenSolver, "SDP"), (SPNEigenSolver, "SP")):
         add(f"{lab} power iteration = dense generalized eigensolve",
             solv.solve(tol_k=1e-11, tol_source=1e-10).k_eff, float(np.max(w[w > 0])), 1e-6)
 # angular ladder on the heterogeneous BWR slab (Rahnema & Nichita)
-for cls, nm in ((DiffusionEigenSolver, "diffusion"), (SP3EigenSolver, "SP$_3$"), (SDP1EigenSolver, "SDP$_1$"),
+for cls, nm in ((DiffusionEigenSolver, "diffusion"), (SP3UEigenSolver, "SP$_3$"), (SDP1UEigenSolver, "SDP$_1$"),
                 (SP5EigenSolver, "SP$_5$"), (SDP2EigenSolver, "SDP$_2$"), (SP7EigenSolver, "SP$_7$"),
                 (SDP3EigenSolver, "SDP$_3$")):
     r, sec = timed(lambda: cls(gh, mh, material_map=mmh, bc="reflective", device="cpu").solve(**t1.TIGHT))

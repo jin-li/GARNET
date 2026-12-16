@@ -5,7 +5,6 @@ from collections.abc import Mapping
 import numpy as np
 
 from .materials import Kinetics, Material
-from .capabilities import Unsupported
 
 
 def checked_materials(materials, *, count=None, groups=None, context="materials"):
@@ -163,10 +162,9 @@ def transient_schedule(t_end, dt, event_times, options):
         return dt, options
     from .timescheme import make_time_scheme
 
-    scheme = make_time_scheme(options.get("time_scheme", "backward-euler"),
-                              options.get("time_weight"))
-    if not scheme.is_bdf:
-        raise Unsupported("event_times requires a BDF time scheme")
+    # checks the scheme name (every scheme restarts on an event time)
+    make_time_scheme(options.get("time_scheme", "backward-euler"),
+                     options.get("time_weight"))
     options["bdf_restart_times"] = events
     if any(options.get(key) is not None for key in ("adaptive_bdf", "adaptive_ftm")):
         return dt, options

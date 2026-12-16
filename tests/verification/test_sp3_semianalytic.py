@@ -11,10 +11,10 @@ Two layers:
   critical sizes to 1e-6 cm, the bucklings and the Appendix A amplitudes), and
   misses them when its Marshak coefficients, its moment coupling or its P2/P3
   anisotropy are broken;
-* GARNET's SP3 (Cartesian slab; r-z cylinder with the coupled Marshak
-  boundary, ``marshak_vacuum=True``) and SP5/SP7 slabs with
-  ``anisotropic_scattering=True`` converge to it at second order in k and in
-  the phi0 and phi2 cell averages.
+* GARNET's SP3 (SP3UEigenSolver, the U-form since 2026-12-16; Cartesian
+  slab and r-z cylinder with the coupled Marshak boundary) and SP5/SP7 slabs
+  with ``anisotropic_scattering=True`` converge to it at second order in k
+  and in the phi0 and phi2 cell averages.
 
 The configurations of the convergence checks are the paper's critical slab
 (43.003868 cm) and critical cylinder (R = 33.791853 cm): leaky enough that
@@ -38,9 +38,8 @@ import pytest
 
 from garnet import Grid, Material
 from garnet.benchmarks import sp3_semianalytic as sa
-from garnet.solver import Fields, SDP2EigenSolver, SDP3EigenSolver, SP5EigenSolver, \
-    SP7EigenSolver
-from garnet.solver import _SP3Block as SP3Block  # the deprecated block
+from garnet.solver import Fields, SDP2EigenSolver, SDP3EigenSolver, SP3UEigenSolver, \
+    SP5EigenSolver, SP7EigenSolver
 
 TIGHT = dict(tol_k=1e-12, tol_source=1e-11)
 M = sa.medium(sa.TABLE1)
@@ -63,7 +62,7 @@ def _grid_bc(geometry, size, n):
             (("reflective", "vacuum"), "reflective", "reflective"))
 
 
-def _solve(geometry, size, n, cls=SP3Block, material=None, **kw):
+def _solve(geometry, size, n, cls=SP3UEigenSolver, material=None, **kw):
     grid, bc = _grid_bc(geometry, size, n)
     if geometry == "cylinder":
         kw.setdefault("marshak_vacuum", True)
@@ -75,9 +74,13 @@ def _solve(geometry, size, n, cls=SP3Block, material=None, **kw):
 
 def _moment_errors(geometry, size, n, s, ref):
     """Max |phi0| and |phi2| cell-average errors relative to each moment's
-    maximum, after matching the phi0 normalization (least squares)."""
+    maximum, after matching the phi0 normalization (least squares). The
+    U-form SP3 state is (Phi1, U1) with phi0 = w . U and phi2 = -w1 U1 / 2
+    (w the operator's phi0 weights: phi0 = Phi1 - 2 phi2)."""
     u = np.asarray(s.state[0])
-    phi0, phi2 = (u[0] - 2.0 * u[1]).ravel(), u[1].ravel()
+    w = s.ops[0].phi0_weights
+    phi0 = (w[0] * u[0] + w[1] * u[1]).ravel()
+    phi2 = (-0.5 * w[1] * u[1]).ravel()
     h = size / n
     lo = np.arange(n) * h - (0.5 * size if geometry == "slab" else 0.0)
     r0 = ref.cell_average(ref.phi0, lo, lo + h)
@@ -286,4 +289,4 @@ def test_anisotropic_scattering_needs_the_true_total():
     m = Material(diffusion=[1.0], sigma_a=[0.01], nu_sigma_f=[0.02],
                  sigma_s_moments=np.array([0.4, 0.1]).reshape(-1, 1, 1))
     with pytest.raises(ValueError, match="total"):
-        SP3Block(grid, m, bc="vacuum", device="cpu", anisotropic_scattering=True)
+        SP3UEigenSolver(grid, m, bc="vacuum", device="cpu", anisotropic_scattering=True)

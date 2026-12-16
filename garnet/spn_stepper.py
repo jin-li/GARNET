@@ -286,28 +286,18 @@ class SDPNTransientStepper(KineticsStepper):
         self._t_start = time.perf_counter()
         prob = problem_arrays(self._raw_problem(0.0))
         mats, mmap, mix, weight = prob
-        if hasattr(s, "_initial_eigen_solver"):     # TransientSDP1Solver's SDP1 block
-            if mix is not None:
-                # its two-moment eigen block is built without the mix
-                # (transient.py); the U-form order 1 (a model's "sp3"/"sdp1")
-                # takes it
-                raise Unsupported(
-                    f"{type(s).__name__} has no volume mixing; use "
-                    "TransientSPNSolver(order=1) or TransientSDPNSolver(order=1)")
-            eig = s._initial_eigen_solver(mats, mmap)
-        else:
-            eig_cls = type(f"_SDPN{s.order}Eig", (SDPNEigenSolver,),
-                           {"_order": s.order, "_coeffs": s._coeffs,
-                            "_g_coeffs": s._g_coeffs,
-                            # TriGroupOperator on a triangular lattice
-                            "_moment_op_cls": getattr(s, "_op_cls", None)})
-            # The steady state seeds the marching state, so it must live in the
-            # same (possibly symmetrized) moment basis as the transient operators.
-            eig = eig_cls(s.grid, mats, mmap, bc=s.bc,
-                          device="cpu" if xp is np else "gpu", dtype=s.dtype,
-                          active=s.active, mask_bc=s.mask_bc,
-                          symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum,
-                          mix_material=mix, mix_weight=weight)
+        eig_cls = type(f"_SDPN{s.order}Eig", (SDPNEigenSolver,),
+                       {"_order": s.order, "_coeffs": s._coeffs,
+                        "_g_coeffs": s._g_coeffs,
+                        # TriGroupOperator on a triangular lattice
+                        "_moment_op_cls": getattr(s, "_op_cls", None)})
+        # The steady state seeds the marching state, so it must live in the
+        # same (possibly symmetrized) moment basis as the transient operators.
+        eig = eig_cls(s.grid, mats, mmap, bc=s.bc,
+                      device="cpu" if xp is np else "gpu", dtype=s.dtype,
+                      active=s.active, mask_bc=s.mask_bc,
+                      symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum,
+                      mix_material=mix, mix_weight=weight)
         G = self.G = eig.n_groups
         M = self.M = s.order + 1
         if len(kin.velocities) != G:
@@ -331,10 +321,8 @@ class SDPNTransientStepper(KineticsStepper):
         self._vol_w = _volume_weights(s.grid, xp, s.dtype)
 
         fields = eig.fields
-        weights = getattr(s, "_moment_weights", None)   # (SDP1: its operator has none)
-        if weights is None:
-            weights = (eig.ops[0].phi0_weights, eig.ops[0].src_weights,
-                       eig.ops[0].time_weights)
+        weights = (eig.ops[0].phi0_weights, eig.ops[0].src_weights,
+                   eig.ops[0].time_weights)
         self._w_phi = weights[0]                       # phi0 = w_phi . U
         self._w_src = weights[1]                       # isotropic source row weights
         tw = self._tw = weights[2]                     # exact time matrix / theta
@@ -365,7 +353,7 @@ class SDPNTransientStepper(KineticsStepper):
         self._restart_pending = False
 
         # Precursor elimination with the delayed spectrum, as in
-        # TransientSDP1Solver / TransientSolver (chi is the total spectrum).
+        # TransientSolver (chi is the total spectrum).
         self._delayed = DelayedEmission(kin, G)
         self._fields, self._ops_prob, self._ops_key = fields, prob, None
         if dt is not None:
@@ -398,16 +386,6 @@ class SDPNTransientStepper(KineticsStepper):
         xp = eig.xp
         if getattr(given, "xp", xp) is not xp:
             raise ValueError("initial_steady was solved on another device")
-        weights = getattr(eig.ops[0], "phi0_weights", None)
-        if (getattr(given.ops[0], "phi0_weights", None) is None and weights is not None
-                and len(weights) == 2 and len(given.state[0]) == 2):
-            # A steady state of the dedicated SP3 block (the model's "sp3"
-            # on r-z grids, and until 2026-12-15 everywhere), state
-            # (Phi1, phi2) with phi0 = Phi1 - 2 phi2; the SP3 transient is the
-            # U-form of order 1 (phi0 = w . U). Map by phi0 (U = (Phi1, -2/w1
-            # phi2)) and accept it only if it solves the transient's own
-            # eigen equation at t = 0.
-            return SDPNTransientStepper._adopt_converted(eig, given, raw, float(weights[1]))
         for g in range(eig.n_groups):
             u = given.state[g]
             try:
@@ -421,36 +399,6 @@ class SDPNTransientStepper(KineticsStepper):
                 raise ValueError("initial_steady is another discretization or problem: "
                                  "its operator differs from the transient's at t = 0")
         return given, raw
-
-    @staticmethod
-    def _adopt_converted(eig, given, raw, w1):
-        """The two-moment steady state of ``given`` mapped into ``eig``'s
-        U-form, checked to solve ``eig``'s eigen equation: per group and row,
-        A U = w_src (chi F phi0 / k + in-scatter) to 1e-6 of A U."""
-        xp, G = eig.xp, eig.n_groups
-        k = float(raw.k_eff)
-        state = [xp.stack([u[0], (-2.0 / w1) * u[1]]) for u in given.state]
-        op0 = eig.ops[0]
-        w_phi, w_src = op0.phi0_weights, op0.src_weights
-        weight = getattr(op0, "rhs_weight", None)
-        phi0 = [w_phi[0] * u[0] + w_phi[1] * u[1] for u in state]
-        source = eig.fields.fission_source(phi0) / k
-        for g in range(G):
-            q = eig.fields.chi[g] * source
-            for gf in range(G):
-                sg = eig.fields.sigma_s[gf][g]
-                if gf != g and sg is not None:
-                    q = q + sg * phi0[gf]
-            if weight is not None:
-                q = q * weight
-            applied = eig.ops[g].apply(state[g])
-            scale = float(xp.max(xp.abs(applied))) or 1.0
-            for i in range(2):
-                if float(xp.max(xp.abs(applied[i] - w_src[i] * q))) > 1e-6 * scale:
-                    raise ValueError("initial_steady is another discretization or problem: "
-                                     "its operator differs from the transient's at t = 0")
-        eig.state = state
-        return eig, raw
 
     # ---- helpers ---------------------------------------------------------------
     def _total_power(self, src):

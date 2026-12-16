@@ -67,14 +67,13 @@ from .._kinetics import DelayedEmission
 from .._diffusion_step import (MonolithicDiffusionStep, map_kinetic_fields,
                               time_weights)
 from ..sn import SNTransportSolver
-from ..sp3 import SP3GroupOperator
 from ..spn import SDPNGroupOperator, _SDPN_G, _SPN_C, _SPN_G, _marshak_applies
 from ..timescheme import (BDF, BDFStepController, ExponentialBDF2, ExponentialTheta,
                          FrequencyTransform, ThetaMethod, graded_bdf_widths,
                          make_time_scheme, physical_state_errors,
                          physical_history_prediction)
 from ..stencil import BC_VACUUM, BC_ZERO_FLUX, GroupOperator
-from ..solver import (DiffusionEigenSolver, Fields, Result, SDP1EigenSolver,
+from ..solver import (DiffusionEigenSolver, Fields, Result,
                      SDPNEigenSolver, scatter_stack)
 from .. import kernels
 

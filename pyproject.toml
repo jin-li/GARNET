@@ -40,13 +40,12 @@ include = ["garnet*"]
 [tool.pytest.ini_options]
 markers = [
     "slow: expensive full-core solves (deselected by default; run with -m slow)",
-    "legacy: preserved low-level tests collected with --run-legacy",
 ]
 addopts = "-m 'not slow'"
 # A deprecated spelling (a DeprecationWarning worded "X is deprecated; use Y",
-# as the remaining ones in garnet.model, garnet.solver, garnet.tri and
-# garnet.transient are) fails the suite: tests, examples and docs use the
-# canonical API; the old spellings are checked on purpose with pytest.warns.
+# as the remaining ones in garnet.model and garnet.transient are) fails the
+# suite: tests, examples and docs use the canonical API; the old spellings are
+# checked on purpose with pytest.warns.
 filterwarnings = [
     "error:.* is deprecated; use :DeprecationWarning",
 ]

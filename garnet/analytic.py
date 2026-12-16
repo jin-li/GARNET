@@ -43,7 +43,7 @@ def k_from_buckling_sp3(material: Material, buckling: float) -> float:
     Both moments satisfy zero-flux boundary conditions on the surface, so they
     share the fundamental buckling mode and the balance collapses to a
     2G x 2G system in (Phi1_g, phi2_g); the fission operator is again rank one.
-    Matches the SP3EigenSolver discretization in the fine-mesh limit.
+    Matches the SP3UEigenSolver discretization in the fine-mesh limit.
     """
     G = material.n_groups
     D1 = material.diffusion

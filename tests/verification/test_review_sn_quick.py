@@ -23,9 +23,9 @@ Breaks checked on 2026-12-15, each by monkeypatching the fixed code back to
 its defect in a scratch process:
 
 * Cartesian S_N clipping again (the old rule): k = 1.8 against 1.5
-  (tolerance 1e-7), in the hybrid's boxes too. The hybrid's own (transient)
-  field clipped alone: 0 against -0.1. No clip for the 1/(3D) estimate
-  either: -0.267 against 0.
+  (tolerance 1e-7), in the hybrid's boxes too. (The hybrid's own transient
+  field was removed with its transient adapter, 2026-12-16.) No clip for the
+  1/(3D) estimate either: -0.267 against 0.
 * sphere S_N reading the sigma_s diagonal (the old code): k = 0.0221 without
   the diagonal against 0.4642 with it; the negative-scatter identity misses
   by 5e-2 (it holds to 1.4e-12; tolerance 1e-8), as it also does with the
@@ -80,13 +80,14 @@ def test_cartesian_sn_keeps_a_negative_self_scatter_with_an_explicit_total():
     np.testing.assert_allclose(s.ss_self[1], 2.0 / 3.0 - 0.2, rtol=1e-12)
 
 
-def test_cartesian_hybrid_keeps_it_in_its_boxes_and_its_transient_field():
+def test_cartesian_hybrid_keeps_it_in_its_boxes():
+    # (its transient field, the hybrid's ss_self, went with the unreachable
+    # transient adapter on 2026-12-16)
     grid = Grid(shape=(6, 6, 1), size=(12.0, 12.0, 1.0))
     mask = np.zeros((6, 6), bool)
     mask[2:4, 2:4] = True                              # off the reflective edge
     h = HybridSNDiffusionSolver(grid, [NEG], sn_mask=mask, n_polar=2, n_azi=4,
                                 bc="reflective")
-    np.testing.assert_allclose(h.ss_self[0], -0.1, rtol=1e-12)
     assert h.solve(**TOL).k_eff == pytest.approx(K_NEG, abs=1e-7)
 
 
@@ -185,3 +186,16 @@ def test_scipy_floor_admits_gmres_rtol():
     floor = re.search(r'"scipy>=(\d+)\.(\d+)', text)
     assert floor and tuple(int(v) for v in floor.groups()) >= (1, 12)
     assert "rtol" in inspect.signature(gmres).parameters
+
+
+def test_low_level_hybrid_transient_is_refused():
+    """The hybrid engine's transient adapter was removed (2026-12-16, W4-3):
+    TransientSNSolver refuses it with the registry reason at construction,
+    not with an AttributeError mid-run."""
+    from garnet import Kinetics, Unsupported
+    from garnet.transient import TransientSNSolver
+    grid = Grid(shape=(4, 4, 1), size=(4.0, 4.0, 1.0))
+    kin = Kinetics(velocities=[1e7], beta=[0.0065], decay=[0.08])
+    with pytest.raises(Unsupported, match="hybrid-sn is steady only"):
+        TransientSNSolver(grid, lambda _t: None, kin, engine_cls=HybridSNDiffusionSolver)
+    TransientSNSolver(grid, lambda _t: None, kin, engine_cls=SNTransportSolver)

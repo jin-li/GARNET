@@ -9,7 +9,7 @@ tests, which only pin internal consistency. This problem caught a sign typo in
 the paper's SDP2 c^(1) closure coefficient (Appendix A.3).
 
 With the coupled Marshak vacuum the paper uses -- the default of every SPN/SDPN
-solver here except the dedicated SDP1, which has no Marshak term -- garnet sits
+solver here -- garnet sits
 +87 (SP1) to +127 pcm above the paper on this 80x80 mesh: that is mesh error,
 since the mesh limit equals the paper within 0.6 pcm for every method except
 SDP3 (test_marshak_converges_to_paper). It reproduces the full ordering,
@@ -22,12 +22,9 @@ vv/validation/carreno2024-sdpn/.
 import numpy as np
 import pytest
 
-from garnet import (Grid, Material, DiffusionEigenSolver, SP5EigenSolver, SP7EigenSolver,
-                    SDP2EigenSolver, SDP3EigenSolver)
+from garnet import (Grid, Material, DiffusionEigenSolver, SDP1UEigenSolver, SP3UEigenSolver,
+                    SP5EigenSolver, SP7EigenSolver, SDP2EigenSolver, SDP3EigenSolver)
 from garnet.operator import _SDPN_C
-from garnet.solver import SDPNEigenSolver
-from garnet.solver import _SP3Block as SP3Block  # the deprecated block
-from garnet.solver import _SDP1Block as SDP1Block  # the deprecated block
 
 PAPER = {"SP1": 0.77680, "SP3": 0.79904, "SP5": 0.80280, "SP7": 0.80354,
          "SDP1": 0.80161, "SDP2": 0.80373, "SDP3": 0.80402}
@@ -47,19 +44,13 @@ def _problem(n=80):
     return grid, mmap[:, :, None], bc
 
 
-class _SDP1Marshak(SDPNEigenSolver):
-    """SDP1 through the general block: the dedicated SDP1 has no Marshak term."""
-    _order = 1
-
-
-# The paper's boundary: the coupled Marshak vacuum, every solver's default
-# except the dedicated SDP1 (run through the general order-1 block instead).
-MARSHAK_DEFAULT = {"SP1": DiffusionEigenSolver, "SP3": SP3Block,
-                   "SP5": SP5EigenSolver, "SP7": SP7EigenSolver, "SDP1": _SDP1Marshak,
+# The paper's boundary: the coupled Marshak vacuum, every solver's default.
+MARSHAK_DEFAULT = {"SP1": DiffusionEigenSolver, "SP3": SP3UEigenSolver,
+                   "SP5": SP5EigenSolver, "SP7": SP7EigenSolver, "SDP1": SDP1UEigenSolver,
                    "SDP2": SDP2EigenSolver, "SDP3": SDP3EigenSolver}
 # The per-moment Robin vacuum, kept for comparison.
-ROBIN = {"SP3": SP3Block, "SP5": SP5EigenSolver, "SP7": SP7EigenSolver,
-         "SDP1": SDP1Block, "SDP2": SDP2EigenSolver, "SDP3": SDP3EigenSolver}
+ROBIN = {"SP3": SP3UEigenSolver, "SP5": SP5EigenSolver, "SP7": SP7EigenSolver,
+         "SDP1": SDP1UEigenSolver, "SDP2": SDP2EigenSolver, "SDP3": SDP3EigenSolver}
 
 
 def _k80(cls, **kw):
@@ -77,8 +68,7 @@ def keff():
 
 @pytest.fixture(scope="module")
 def keff_robin():
-    return {name: _k80(cls, **({} if cls is SDP1Block else {"marshak_vacuum": False}))
-            for name, cls in ROBIN.items()}
+    return {name: _k80(cls, marshak_vacuum=False) for name, cls in ROBIN.items()}
 
 
 @pytest.mark.parametrize("name", list(PAPER))
@@ -157,8 +147,8 @@ class _SDP3FEMFFUSION(SDP3EigenSolver):
     _coeffs = {**_SDPN_C, 3: _FFN_SDP3}
 
 
-MARSHAK = {"SP1": DiffusionEigenSolver, "SP3": SP3Block, "SP5": SP5EigenSolver,
-           "SP7": SP7EigenSolver, "SDP1": _SDP1Marshak, "SDP2": SDP2EigenSolver,
+MARSHAK = {"SP1": DiffusionEigenSolver, "SP3": SP3UEigenSolver, "SP5": SP5EigenSolver,
+           "SP7": SP7EigenSolver, "SDP1": SDP1UEigenSolver, "SDP2": SDP2EigenSolver,
            "SDP3": SDP3EigenSolver, "SDP3-FEMFFUSION": _SDP3FEMFFUSION}
 
 

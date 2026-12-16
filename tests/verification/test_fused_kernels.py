@@ -232,25 +232,6 @@ def test_cpu_fallbacks_match_the_expressions_they_replace():
     np.testing.assert_allclose(kernels.dot(np, x, r), np.sum(x * r), rtol=1e-14)
 
 
-def test_sp3_block_matches_the_expression_it_replaces():
-    """SP3's apply now writes each moment into its row and couples in one pass."""
-    from garnet.sp3 import SP3GroupOperator
-
-    shape = (6, 5, 4)
-    rng = np.random.default_rng(13)
-    grid = Grid(shape=shape, size=(10.0, 8.0, 6.0))
-    D1 = 0.5 + rng.random(shape)
-    sigma_t = 1.0 + rng.random(shape)
-    removal = 0.1 + rng.random(shape)
-    op = SP3GroupOperator(np, grid, D1, sigma_t, removal)
-
-    u = rng.standard_normal((2,) + shape)
-    ref = np.empty_like(u)
-    ref[0] = op.moment1.apply(u[0]) - op.coupling * u[1]
-    ref[1] = 5.0 * op.moment2.apply(u[1]) - op.coupling * u[0]
-    np.testing.assert_allclose(op.apply(u), ref, rtol=1e-13, atol=0)
-
-
 def emulate_tri(phi, diag, a_hyp, b_hyp, a_v, b_v, a_h, b_h, wz, nx, ny, nz):
     """NumPy transcription of the fused tri kernel, using its exact flat indices.
 

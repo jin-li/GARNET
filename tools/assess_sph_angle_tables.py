@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from sph_hpmr_nodes import describe, merge_drum, node_model, pin_reference  # noqa: E402
 
-from garnet import (TriSP3EigenSolver, apply_sph_factors,  # noqa: E402
+from garnet import (TriSP3UEigenSolver, apply_sph_factors,  # noqa: E402
                     flux_weighted_homogenize, sph_correct)
 from garnet.benchmarks.hpmr import build_hpmr2d, hpmr_assembly_zones  # noqa: E402
 from garnet.materials import Material  # noqa: E402
@@ -65,9 +65,9 @@ def reference(angle):
         return pin_reference(ref_refine, ref_method, angle, MERGE, device)
     p = build_hpmr2d(refine=ref_refine, drum_angle_deg=angle, absorber="polar")
     z = hpmr_assembly_zones(p, merge_drum=MERGE)
-    r = TriSP3EigenSolver(p.grid, p.materials, p.material_map, active=p.active,
-                          mask_bc=p.mask_bc, mix_material=p.mix_material,
-                          mix_weight=p.mix_weight, device=device).solve(**TIGHT)
+    r = TriSP3UEigenSolver(p.grid, p.materials, p.material_map, active=p.active,
+                           mask_bc=p.mask_bc, mix_material=p.mix_material,
+                           mix_weight=p.mix_weight, device=device).solve(**TIGHT)
     assert r.converged
     hm, rflux, rvol = flux_weighted_homogenize(
         r.flux_numpy, p.materials, p.material_map, z.region_map,

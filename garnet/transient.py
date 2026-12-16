@@ -52,14 +52,13 @@ from ._kinetics import DelayedEmission
 from ._diffusion_step import (MonolithicDiffusionStep, map_kinetic_fields,
                               time_weights)
 from .sn import SNTransportSolver
-from .sp3 import SP3GroupOperator
 from .spn import SDPNGroupOperator, _SDPN_G, _SPN_C, _SPN_G, _marshak_applies
 from .timescheme import (BDF, BDFStepController, ExponentialBDF2, ExponentialTheta,
                          FrequencyTransform, ThetaMethod, TimeScheme, graded_bdf_widths,
                          make_time_scheme, physical_state_errors,
                          physical_history_prediction)
 from .stencil import BC_VACUUM, BC_ZERO_FLUX, GroupOperator
-from .solver import (DiffusionEigenSolver, Fields, Result, SDP1EigenSolver,
+from .solver import (DiffusionEigenSolver, Fields, Result,
                      SDPNEigenSolver, scatter_stack)
 from . import kernels
 
@@ -256,7 +255,7 @@ def _require_global_kinetics(kin: Kinetics, who: str, *,
                              per_family_chi_delayed: bool = False, grid=None, method=None):
     """Per-material kinetics (2D velocities/beta) are implemented only by the
     diffusion TransientSolver. Per-family (2D) chi_delayed additionally needs
-    the DelayedEmission projection, which the SDP1/SDPN solvers use and the
+    the DelayedEmission projection, which the SP_N/SDP_N solvers use and the
     S_N driver does not (``per_family_chi_delayed`` says which). Refused
     through the capability registry (``grid`` and the registry ``method``
     of the solver ``who``)."""
@@ -268,7 +267,7 @@ def _require_global_kinetics(kin: Kinetics, who: str, *,
             and kin.chi_delayed.ndim == 2):
         refuse(grid, method, "chi_per_family",
                otherwise=f"{who} supports a single shared chi_delayed only; per-family "
-                         f"chi_delayed needs TransientSolver or the SDP1/SDPN solvers")
+                         f"chi_delayed needs TransientSolver or the SP_N/SDP_N solvers")
 
 
 def _spn_method(cls, order):
@@ -2957,185 +2956,6 @@ class TransientSolver:
         (2026-12-11: the loop's own BDF controller and schedule are retired;
         only the FTM family keeps a controller of its own).""")
 
-class TransientSDP1Solver:
-    """Time-dependent multigroup SDP1 (simplified double-P1) solver.
-
-    The transient counterpart of :class:`~garnet.SDP1EigenSolver`: the same
-    two-moment (Phi1 = phi0 + 2 phi2, phi2) block as the steady SDP1, marched in
-    time with backward Euler and the same delayed-precursor / Anderson machinery
-    as :class:`TransientSolver`. The even-moment time derivatives couple through
-    the exact (symmetric) time matrix theta * sum_m c^(m) -- see the theta note
-    on :class:`~garnet.operator.SP3GroupOperator` -- so the transient block stays
-    SPD and the within-step solve uses CG, exactly like the steady SDP1.
-    Odd-moment time derivatives are neglected (the standard quasi-static
-    closure of time-SP3 kinetics). Captures the transport correction to reactor
-    kinetics (steeper
-    gradients, stronger absorbers) that diffusion kinetics misses, at ~2x the
-    per-step cost. Same ``problem_at`` / ``Kinetics`` interface and
-    :class:`TransientResult` as the diffusion solver.
-
-    Deprecated (2026-12-15): use ``TransientSDPNSolver(order=1)``, a model's
-    ``"sdp1"`` transient, which equals this block with reflective, zero-flux
-    or periodic boundaries and carries the coupled Marshak vacuum.
-    """
-
-    def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
-                 bc=BC_ZERO_FLUX, device: str = "auto", dtype=np.float64,
-                 active=None, mask_bc=BC_VACUUM, precond_degree: int = 0, on_step=None,
-                 precursor_flow=None, marshak_vacuum: bool | None = None):
-        if type(self) is TransientSDP1Solver:
-            import warnings
-            warnings.warn("TransientSDP1Solver is deprecated; use TransientSDPNSolver(order=1) "
-                          "(a model's \"sdp1\" transient)", DeprecationWarning, stacklevel=2)
-        _require_global_kinetics(kinetics, "TransientSDP1Solver",
-                                 per_family_chi_delayed=True, grid=grid, method=self._variant)
-        if on_step is not None and not callable(on_step):
-            raise TypeError("on_step must be callable")
-        if precursor_flow is not None and not callable(precursor_flow):
-            from .precursor_drift import PrecursorFlow
-            if not isinstance(precursor_flow, PrecursorFlow):
-                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
-                                "t -> PrecursorFlow")
-        # moving fuel (garnet.precursor_drift), carried by the stepper
-        self.precursor_flow = precursor_flow
-        self.grid = grid
-        self.problem_at = problem_at
-        self.kinetics = kinetics
-        self.on_step = on_step
-        self.bc = bc
-        self.active = active
-        self.mask_bc = mask_bc
-        self.precond_degree = int(precond_degree)
-        # the block's vacuum term (SP3GroupOperator ``marshak``), here and in
-        # the steady state it starts from: None, the block's default (coupled
-        # Marshak for SP3 on Cartesian grids, per-moment Robin elsewhere);
-        # True requires the coupled term (SP3 only; Cartesian, r-z or
-        # triangular), False the per-moment one
-        self.marshak_vacuum = marshak_vacuum
-        self._op_cls = _tri_moment_operator(grid)
-        self._linsolve = get_linear_solver("cg")
-        self.xp = get_backend(device)
-        self.device = device_name(self.xp)
-        self.dtype = np.dtype(dtype)
-
-    @staticmethod
-    def _phi0(state_g):
-        return state_g[0] - 2.0 * state_g[1]
-
-    def _build_ops(self, xp, fields, inv_vdt, G):
-        ops = [SP3GroupOperator(xp, self.grid, fields.diffusion[g],
-                                fields.sigma_t[g], fields.removal[g], bc=self.bc,
-                                active=self.active, mask_bc=self.mask_bc,
-                                variant=self._variant, theta=inv_vdt[g],
-                                op_cls=self._op_cls, marshak=self.marshak_vacuum)
-               for g in range(G)]
-        preconds = [neumann_preconditioner(op.apply, op.inv_diag,
-                                           self.precond_degree) for op in ops]
-        return ops, preconds
-
-    # The SDP1 block in the language of garnet.spn_stepper (its operator, the
-    # SP3 one, carries no moment-weight attributes): state (Phi1, phi2),
-    # phi0 = Phi1 - 2 phi2; the isotropic source enters the rows as (q, -2 q);
-    # the exact time terms are theta (phi0, 5 phi2 - 2 phi0), i.e. the matrix
-    # [[1, -2], [-2, 9]] on (Phi1, phi2).
-    order = 1
-    _moment_weights = ([1.0, -2.0], [1.0, -2.0], [[1.0, -2.0], [-2.0, 9.0]])
-    #: the block's second-moment closure (SP3GroupOperator ``variant``): the
-    #: time and source weights above are the same for "sp3" and "sdp1"
-    _variant = "sdp1"
-
-    @property
-    def _capability_method(self):
-        """The capability-registry method (garnet.capabilities)."""
-        return self._variant
-
-    def _initial_eigen_solver(self, mats, mmap):
-        from .solver import _SDP1Block, _SP3Block
-        from .tri import _TriSDP1Block, _TriSP3Block
-        tri = self._op_cls is not None                # the triangular lattice
-        cls = {("sdp1", False): _SDP1Block, ("sdp1", True): _TriSDP1Block,
-               ("sp3", False): _SP3Block, ("sp3", True): _TriSP3Block}[
-            (self._variant, tri)]
-        return cls(self.grid, mats, mmap, bc=self.bc,
-                               device="cpu" if self.xp is np else "gpu",
-                               dtype=self.dtype, active=self.active, mask_bc=self.mask_bc,
-                               marshak_vacuum=self.marshak_vacuum)
-
-    @_time_typed(deprecate_loose=True)
-    def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
-              max_sweeps: int = 200, anderson_depth: int = 5,
-              steady_kwargs: dict | None = None,
-              verbose: bool = False, time_scheme: str = "backward-euler",
-              time_weight: float | None = None, bdf_restart_times=None,
-              bdf_startup: str = "uniform", adaptive_bdf: dict | None = None,
-              initial_steady=None, scatter_subsweeps: int | None = None,
-              rebalance: bool | None = None) -> TransientResult:
-        """March from the steady SDP1 state at t=0 to t_end: the shared
-        parameters and time schemes of :meth:`TransientSDPNSolver.solve`
-        (BE, BDF1-6, theta/CN, adaptive BDF), the march of
-        :class:`~garnet.spn_stepper.SDPNTransientStepper` on the SDP1 block.
-        Until 2026-12-09 this class had its own backward-Euler loop; the
-        stepper reproduces it to the step tolerance -- the same iteration, the
-        time source summed in another order (x-z and r-z cores, tol_step 1e-10:
-        6.4e-11 and 9.7e-12 relative after 8 steps;
-        results/time-unify/sdp1_snapshot.py). ``initial_steady``,
-        ``scatter_subsweeps``, ``rebalance``: as for
-        :meth:`TransientSDPNSolver.solve`."""
-        from .spn_stepper import SDPNTransientStepper
-        from .time_march import march
-        stepper = SDPNTransientStepper(self, tol_step=tol_step, max_sweeps=max_sweeps,
-                                       anderson_depth=anderson_depth,
-                                       scatter_subsweeps=scatter_subsweeps,
-                                       rebalance=rebalance,
-                                       steady_kwargs=steady_kwargs, verbose=verbose,
-                                       time_scheme=time_scheme, time_weight=time_weight,
-                                       initial_steady=initial_steady)
-        if adaptive_bdf is not None:
-            from .time_march import adaptive_march
-            if bdf_startup != "uniform":
-                _refuse_graded_adaptive(self)
-            return adaptive_march(stepper, t_end, dt, adaptive_bdf,
-                                  restart_times=bdf_restart_times)
-        return march(stepper, t_end, dt, restart_times=bdf_restart_times,
-                     startup=bdf_startup)
-
-
-class TransientSP3Solver(TransientSDP1Solver):
-    """Time-dependent multigroup SP3 on the two-moment block (Phi1 = phi0 +
-    2 phi2, phi2) of :class:`~garnet.SP3EigenSolver` -- its transient
-    counterpart, as :class:`TransientSDP1Solver` is SDP1's: the same block
-    with the Brantley-Larsen second-moment diffusion coefficient, the same
-    time and source weights, the same march. ``TransientSPNSolver(order=1)``
-    is SP3 in the U-form instead: the same equations, but on a triangular
-    lattice (no coupled Marshak face term) its per-moment vacuum term is
-    another approximation than the block's (2.5 pcm on a small hex core), so
-    a ``TriReactor``'s "sp3" transient is this one, starting from its steady
-    ``TriSP3EigenSolver`` state. On Cartesian grids both carry the coupled
-    Marshak vacuum and agree.
-
-    Deprecated (2026-12-15): use ``TransientSPNSolver(order=1)``, every
-    model's ``"sp3"`` transient, which equals this block with the same vacuum
-    term (here ``marshak_vacuum=True`` on triangles and r-z) to the step
-    tolerance (tests/verification/test_sp3_u_form.py)."""
-
-    _variant = "sp3"
-
-    def __init__(self, *args, **kwargs):
-        if type(self) is TransientSP3Solver:
-            import warnings
-            warnings.warn("TransientSP3Solver is deprecated; use TransientSPNSolver(order=1) "
-                          "(a model's \"sp3\" transient)", DeprecationWarning, stacklevel=2)
-        super().__init__(*args, **kwargs)
-
-
-class _TransientSDP1Block(TransientSDP1Solver):
-    """The SDP1 block transient without its deprecation warning."""
-
-
-class _TransientSP3Block(TransientSP3Solver):
-    """The SP3 block transient without its deprecation warning."""
-
-
 class TransientSDPNSolver:
     """Time-dependent multigroup SDPN solver in the diffusive U-form, order N
     in {1, 2, 3} (M = N+1 moments) -- the transient counterpart of
@@ -3147,8 +2967,7 @@ class TransientSDPNSolver:
     1/(v dt); ``SDPNGroupOperator.time_weights``), and the step source adds
     the matching theta * time_weights . U_old per moment row. Odd-moment time
     derivatives are neglected -- the standard quasi-static closure of
-    time-SPN kinetics, the same approximation as :class:`TransientSDP1Solver`
-    (which order 1 reproduces through the dedicated two-moment block). Same
+    time-SPN kinetics. Same
     ``problem_at`` / ``Kinetics`` interface, delayed-precursor treatment and
     :class:`TransientResult` as :class:`TransientSolver`; the within-step
     block is non-symmetric (double-PN closure), so it is solved with CG in a
@@ -3399,6 +3218,11 @@ class TransientSNSolver:
                  step_acceleration: str = "auto", on_step=None, precursor_flow=None,
                  **engine_kwargs):
         _require_global_kinetics(kinetics, "TransientSNSolver", grid=grid, method="sn")
+        # the hybrid S_N/diffusion engine has no transient adapter (removed
+        # 2026-12-16 as unused): refuse here, not with an AttributeError mid-run
+        from .hybrid_sn import HybridSNDiffusionSolver
+        if isinstance(engine_cls, type) and issubclass(engine_cls, HybridSNDiffusionSolver):
+            refuse(grid, "hybrid-sn", "transient")
         if precursor_flow is not None and not callable(precursor_flow):
             from .precursor_drift import PrecursorFlow
             if not isinstance(precursor_flow, PrecursorFlow):

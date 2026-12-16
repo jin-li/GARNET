@@ -8,8 +8,8 @@ Marshak boundary matrices ``_SDPN_G`` / ``_SPN_G``), the plain per-moment block
 (:class:`SDPNGroupOperator`), and the symmetrizing-congruence CG path for tables
 that admit no diagonal similarity (:class:`CongruentSDPNOperator`).
 
-The dedicated 2x2 SP3/SDP1 block lives in ``sp3.py``; both reuse the structured
-stencil and boundary vocabulary from ``stencil.py``.
+Both reuse the structured stencil and boundary vocabulary from
+``stencil.py``.
 """
 
 from __future__ import annotations
@@ -424,8 +424,7 @@ def _marshak_applies(grid, bc, active=None, mask_bc=BC_VACUUM, op_cls=None,
                      hybrid=False):
     """True when the coupled Marshak vacuum is available and has a face to act
     on: a Cartesian or r-z grid with the GroupOperator stencil (r-z since
-    2026-12-15: its outer radius and z ends, no vacuum active mask; the
-    dedicated SP3 block still applies it there on request only, marshak=True),
+    2026-12-15: its outer radius and z ends, no vacuum active mask),
     a triangular lattice (TriGroupOperator,
     whose ``has_vacuum_face`` says whether it has a vacuum face), or an
     unstructured mesh, with no hybrid mask, and a vacuum box face or, with an
@@ -736,7 +735,9 @@ class SDPNGroupOperator:
         # smoothly out of the region (the SDPN boundary layer, no interface
         # closure, well-posed on the tri mesh); True excises them outside the
         # mask (pinned to zero, bit-exact diffusion there) with hybrid_mask_bc
-        # on the interface -- see SP3GroupOperator for the trade-off.
+        # on the interface -- an interface closure (reflective by default)
+        # that over/under-predicts a drum worth unless the region extends
+        # until the higher moments have decayed at its boundary.
         # Incompatible with the coupled Marshak boundary (its g couples moments
         # on the domain surface).
         self.hybrid_mask = None

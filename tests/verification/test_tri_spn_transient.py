@@ -9,12 +9,7 @@ steady TriSP*/TriSDP* solvers do) and the model routes a TriReactor's
   transient;
 * "sp3" is the U-form of order 1 (TransientSPNSolver), from the steady
   TriSP3UEigenSolver, since 2026-12-15 (until then the two-moment block,
-  TransientSP3Solver, whose per-moment vacuum term differed from the
-  U-form's; both now carry the coupled Marshak one and agree:
-  test_sp3_u_form.py). Where no vacuum term enters (a periodic lattice) or
-  both carry the coupled Marshak one (Cartesian), block and U-form agree --
-  to 4e-11 in k and 1.4e-8 in power, independent of the tolerances, exactly
-  as SDP1's block and U-form transients do;
+  removed 2026-12-16 with the tests comparing it to the U-form);
 * a homogeneous periodic lattice keeps k_inf (7/6) and a flat null march;
 * moving precursors: a radial torus of prisms with axial flow is the
   Cartesian column, every order (k to 1e-10, the 1/8 per-cell share of the
@@ -35,8 +30,6 @@ from garnet.precursor_drift import ExternalLoop, PrecursorFlow
 from garnet.stencil import BC_REFLECTIVE
 from garnet.transient import TransientSDPNSolver, TransientSPNSolver
 from garnet.tri import TriGrid
-from garnet.transient import _TransientSP3Block as TransientSP3Block  # the deprecated block
-from garnet.transient import _TransientSDP1Block as TransientSDP1Block  # the deprecated block
 
 FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
                 nu_sigma_f=[0.007, 0.135], sigma_s=[[0.0, 0.02], [0.0, 0.0]],
@@ -118,35 +111,6 @@ KIN2 = Kinetics(velocities=[1e7, 2e5], beta=[0.0012, 0.0024], decay=[0.08, 1.2],
                 chi_delayed=[1.0, 0.0])
 
 
-# SDP1's block carries no Marshak term (only the SP3 variant does), its
-# U-form does: Cartesian with vacuum faces compares SP3 alone
-@pytest.mark.parametrize("block,lattice", [(TransientSP3Block, "periodic triangles"),
-                                           (TransientSDP1Block, "periodic triangles"),
-                                           (TransientSP3Block, "Cartesian with Marshak")])
-def test_block_and_u_form_agree_where_the_boundary_is_exact(block, lattice):
-    if lattice == "periodic triangles":
-        grid, bc = TriGrid((4, 4, 2), 3.0, 1.0), "periodic"
-    else:
-        grid = Grid((6, 6, 1), (18.0, 18.0, 1.0))
-        bc = (("reflective", "vacuum"), ("reflective", "vacuum"), "reflective")
-    mm = np.zeros(grid.shape, int)
-    mm[1, 1] = 1
-
-    def problem(t):
-        m = mm.copy()
-        m[2:, 2:][m[2:, 2:] == 0] = 2 if t > 0 else 0
-        return [F2, A2, H2], m
-    run = dict(t_end=0.05, dt=0.01, tol_step=1e-11, steady_kwargs=TIGHT)
-    a = block(grid, problem, KIN2, bc=bc, device="cpu").solve(**run)
-    u_cls = TransientSPNSolver if block is TransientSP3Block else TransientSDPNSolver
-    b = u_cls(grid, problem, KIN2, bc=bc, device="cpu", order=1).solve(**run)
-    # measured 4e-11 and 6e-11 in k, 1.4e-8 and 2.7e-8 in power, for SP3 and
-    # SDP1 alike and at tol_step 1e-10 to 1e-13
-    assert a.k0 == pytest.approx(b.k0, rel=1e-9)
-    np.testing.assert_allclose(a.power, b.power, rtol=1e-7)
-    assert a.power[-1] > 1.3
-
-
 @pytest.mark.parametrize("method", ["sp3", "sdp3", "sp5"])
 def test_a_homogeneous_periodic_lattice_keeps_k_inf(method):
     """Flat flux on a torus: k_inf = (0.005 + 0.02 / 0.08 * 0.12) / 0.03 = 7/6
@@ -162,11 +126,11 @@ def test_a_homogeneous_periodic_lattice_keeps_k_inf(method):
     assert np.abs(np.asarray(result.power) - 1.0).max() < 1e-9
 
 
-@pytest.mark.parametrize("cls,kw", [(TransientSP3Block, {}), (TransientSDP1Block, {}),
+@pytest.mark.parametrize("cls,kw", [(TransientSDPNSolver, dict(order=1)),
                                     (TransientSPNSolver, dict(order=1)),
                                     (TransientSDPNSolver, dict(order=3)),
                                     (TransientSPNSolver, dict(order=2))],
-                         ids=["sp3-block", "sdp1", "sp3-u", "sdp3", "sp5"])
+                         ids=["sdp1", "sp3-u", "sdp3", "sp5"])
 def test_drift_on_a_torus_of_prisms_is_the_cartesian_column(cls, kw):
     nz, L = 30, 150.0
     gt = TriGrid((2, 2, 2, nz), 2.0, L)

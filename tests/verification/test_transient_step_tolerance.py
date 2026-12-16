@@ -23,7 +23,6 @@ import pytest
 import garnet.transient as transient
 from garnet import Grid, Kinetics, Material, TransientSDPNSolver, TransientSNSolver
 from garnet import TimeControl
-from garnet.transient import _TransientSDP1Block as TransientSDP1Block  # the deprecated block
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
@@ -69,7 +68,7 @@ def test_sdp1_default_step_tolerance_holds_at_small_dt():
     Broken on purpose (``_amplitude_tolerance`` returning tol_step): 2.6e-4,
     50x the bound.
     """
-    err = _end_error_spn(lambda p: TransientSDP1Block(GRID, p, KIN, device="cpu"))
+    err = _end_error_spn(lambda p: TransientSDPNSolver(GRID, p, KIN, order=1, device="cpu"))
     assert err < 5e-6, err
 
 
@@ -210,12 +209,12 @@ def test_sdpn_step_not_accepted_on_anderson_zero_crossing():
 
 
 @pytest.mark.parametrize("make", [
-    lambda p: TransientSDP1Block(GRID, p, KIN, device="cpu"),
+    lambda p: TransientSDPNSolver(GRID, p, KIN, order=1, device="cpu"),
     lambda p: TransientSDPNSolver(GRID, p, KIN, order=3, device="cpu")],
     ids=["sdp1", "sdpn"])
 def test_spn_family_reports_step_iterations(make):
     """step_iterations holds one fixed-point sweep count per accepted step
-    (it was left empty by TransientSDP1Solver / TransientSDPNSolver)."""
+    (it was left empty by the SDP1 block and TransientSDPNSolver)."""
     res = make(_absorption_step(1e-4)).solve(t_end=5e-3, dt=1e-3)
     assert len(res.step_iterations) == 5
     assert all(isinstance(n, int) and n >= 1 for n in res.step_iterations)

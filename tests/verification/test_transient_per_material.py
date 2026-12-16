@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from garnet import Grid, Kinetics, Material, Model
-from garnet.transient import _TransientSDP1Block as TransientSDP1Block  # the deprecated block
+from garnet.transient import TransientSDPNSolver
 
 # Two-region, two-group toy core (TWIGL-flavoured numbers).
 _SEED = dict(diffusion=[1.4, 0.4], sigma_a=[0.010, 0.150],
@@ -148,4 +148,4 @@ def test_sdpn_solvers_reject_per_material_kinetics():
     kin = Kinetics(velocities=np.tile(V, (2, 1)), beta=np.tile(BETA, (2, 1)),
                    decay=LAM)
     with pytest.raises(NotImplementedError):
-        TransientSDP1Block(GRID, problem_at, kin, device="cpu")
+        TransientSDPNSolver(GRID, problem_at, kin, order=1, device="cpu")

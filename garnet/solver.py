@@ -10,8 +10,9 @@ outer iteration.
 Two angular approximations share this machinery:
 
 - DiffusionEigenSolver: classic diffusion; group state = scalar flux.
-- SP3EigenSolver: simplified P3; group state = (Phi1, phi2) moment pair,
-  solved as one SPD block system per group (see SP3GroupOperator).
+- SPNEigenSolver / SDPNEigenSolver: simplified P_N and double-P_N; group state
+  = the moment vector U, solved as one block system per group (see
+  SDPNGroupOperator).
 
 The inner CG tolerance is adapted to the outer residual, so early outers are
 cheap and the final ones are tight; combined with warm starts, late outer
@@ -32,7 +33,6 @@ from __future__ import annotations
 
 import inspect
 import time
-import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -47,7 +47,6 @@ from .linalg import (FGMRESWorkspace, bicgstab, fgmres, get_linear_solver,
                      mix_source_history as _anderson_source)
 from .materials import Material
 from .mesh import Mesh, MeshGrid, MeshGroupOperator
-from .sp3 import SP3GroupOperator
 from .spn import (CongruentSDPNOperator, SDPNGroupOperator, _SDPN_C, _SDPN_G,
                   _SPN_C, _SPN_G, _congruence_available, _diag_similarity,
                   _marshak_applies)
@@ -1175,150 +1174,6 @@ class DiffusionEigenSolver(_PowerIterationSolver):
         return state_g
 
 
-class SP3EigenSolver(_PowerIterationSolver):
-    """Multigroup simplified-P3 k-eigenvalue solver (see base for args): the
-    dedicated two-moment (Phi1, phi2) block.
-
-    Deprecated (2026-12-15): use :class:`SP3UEigenSolver`, the SP_N family
-    at order 1 and every model's ``"sp3"``, which equals this block with the
-    same vacuum term to the solver tolerance on Cartesian, r-z and
-    triangular grids (tests/verification/test_sp3_u_form.py). The class stays
-    as the base of :class:`SDP1EigenSolver`.
-
-    Same interface and cost structure as DiffusionEigenSolver with ~2x the
-    work per group; captures leading transport effects that diffusion misses
-    (steep flux gradients, strong absorbers, small cores).
-    """
-
-    # Angular variant of the two-moment block: "sp3" (Brantley & Larsen) or
-    # "sdp1" (simplified double-P1); see SP3GroupOperator. Same solve otherwise.
-    _sp_variant = "sp3"
-
-    def __init__(self, *args, marshak_vacuum: bool | None = None,
-                 anisotropic_scattering: bool = False, **kwargs):
-        # anisotropic_scattering: False (default) is the isotropic data model
-        # -- D1 from the material's (transport-corrected) diffusion
-        # coefficient, Sigma_2 = Sigma_3 = Sigma_t. True builds every moment
-        # slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l of the
-        # materials' ``sigma_s_moments`` (Material.sigma_moment): D1 =
-        # 1/(3 Sigma_1) (the material's ``diffusion`` is then not used),
-        # D2 from Sigma_3, the phi2 reaction from Sigma_2. Needs the true
-        # ``total``. Exact in one group; with several groups only within-group
-        # moments enter (Material.sigma_moment). Verified against the
-        # semi-analytic SP3 solutions of Babcsany & Kis (2020)
-        # (tests/verification/test_sp3_semianalytic.py).
-        self._anisotropic = bool(anisotropic_scattering)
-        # marshak_vacuum: vacuum-face treatment of the block (see
-        # SP3GroupOperator's ``marshak``). None (default) = the coupled
-        # Brantley-Larsen Marshak condition wherever it is available (SP3 on
-        # Cartesian grids, also on active-mask vacuum faces; on r-z grids only
-        # with marshak_vacuum=True, so the r-z default is unchanged) and the per-moment
-        # alpha = 1/2 Robin term elsewhere (SDP1, hybrid); True = require the
-        # coupled form; False = per-moment Robin everywhere (the pre-2026
-        # behaviour). The coupled form is symmetric, so CG is unaffected.
-        if type(self) is SP3EigenSolver:
-            warnings.warn("SP3EigenSolver is deprecated; use SP3UEigenSolver (the SP_N "
-                          "family at order 1, a model's \"sp3\")", DeprecationWarning,
-                          stacklevel=2)
-        self._marshak = marshak_vacuum
-        super().__init__(*args, **kwargs)
-
-    def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
-        if not self.symmetric_operator:
-            raise ValueError("symmetric_operator=False is diffusion-only: the "
-                             "SP3 block symmetrization assumes SPD moment operators")
-        D1, sig2, sig3 = self._sp3_moment_data(diffusion)
-        self.ops = [SP3GroupOperator(self.xp, grid, D1[g], sigma_t[g],
-                                     removal[g], bc=bc, variant=self._sp_variant,
-                                     active=self.active, mask_bc=self.mask_bc,
-                                     hybrid_mask=self.hybrid_mask,
-                                     hybrid_confine=self.hybrid_confine,
-                                     marshak=self._marshak,
-                                     sigma2=sig2[g], sigma3=sig3[g])
-                    for g in range(self.n_groups)]
-
-    def _sp3_moment_data(self, diffusion):
-        """(D1, Sigma_2, Sigma_3) per group: the isotropic data model
-        (diffusion, None, None) unless ``anisotropic_scattering``."""
-        G = self.n_groups
-        if not getattr(self, "_anisotropic", False):
-            return diffusion, [None] * G, [None] * G
-        f = self.fields
-        s1, s2, s3 = (f.sigma_moment(order) for order in (1, 2, 3))
-        return [1.0 / (3.0 * s1[g]) for g in range(G)], s2, s3
-
-    def _initial_state(self):
-        state = []
-        for _ in range(self.n_groups):
-            u = self.xp.zeros((2,) + self.grid.shape, dtype=self.dtype)
-            u[0] = 1.0
-            state.append(u)
-        return state
-
-    def _rhs(self, g, q0, adjoint=False):
-        # Symmetrized block RHS: (q0, 5 * (-2/5) q0). Hybrid: the phi2 source is
-        # confined to the phi2 subdomain (zero elsewhere), so phi2 stays exactly
-        # zero outside it and the first row is pure diffusion there. The block
-        # is symmetric and the source/flux weights coincide, so the adjoint
-        # differs only in where that mask sits: the transpose of (masked
-        # source, unmasked read-out) is (unmasked source, masked read-out).
-        rhs = self.xp.empty((2,) + self.grid.shape, dtype=self.dtype)
-        rhs[0] = q0
-        rhs[1] = -2.0 * q0
-        if self.hybrid_mask is not None and not adjoint:
-            rhs[1] = rhs[1] * self.hybrid_mask
-        return rhs
-
-    def _phi(self, state_g, adjoint=False):
-        if adjoint and self.hybrid_mask is not None:
-            return state_g[0] - 2.0 * (self.hybrid_mask * state_g[1])
-        return state_g[0] - 2.0 * state_g[1]
-
-
-class _SP3Block(SP3EigenSolver):
-    """The dedicated SP3 block without its deprecation warning: garnet's own
-    uses (TransientSP3Solver's steady state)."""
-
-
-class SDP1EigenSolver(SP3EigenSolver):
-    """Multigroup simplified double-P1 (SDP1) k-eigenvalue solver.
-
-    The N=1 simplified double-PN approximation of Carreno et al., Ann. Nucl.
-    Energy 207 (2024) 110675. Same two-moment block, cost, and interface as
-    :class:`SP3EigenSolver` (SDP1 and SP3 have the identical number of degrees
-    of freedom), differing only in the second-moment diffusion coefficient
-    (see :class:`~garnet.operator.SP3GroupOperator`). Derived from a half-range
-    (double-PN) angular expansion, it resolves discontinuous angular flux more
-    faithfully than SP3, giving more accurate results across strongly
-    heterogeneous media at equal cost.
-
-    Vacuum faces always take the per-moment Robin (alpha = 1/2) term here: the
-    coupled Marshak matrix is not symmetric in this two-moment basis, so it
-    would cost the CG path this solver exists for. On a leaky core that is
-    73 pcm low on Brantley-Larsen. ``SDPNEigenSolver`` of order 1 is the same
-    SDP1 with the Marshak boundary by default (GMRES, about 5x the cost there).
-
-    Deprecated (2026-12-15): use :class:`SDP1UEigenSolver`, a model's
-    ``"sdp1"``, which equals this block with reflective, zero-flux or
-    periodic boundaries to the solver tolerance and carries the coupled
-    Marshak vacuum.
-    """
-
-    _sp_variant = "sdp1"
-
-    def __init__(self, *args, **kwargs):
-        if type(self) is SDP1EigenSolver:
-            warnings.warn("SDP1EigenSolver is deprecated; use SDP1UEigenSolver (the SDP_N "
-                          "family at order 1, a model's \"sdp1\")", DeprecationWarning,
-                          stacklevel=2)
-        super().__init__(*args, **kwargs)
-
-
-class _SDP1Block(SDP1EigenSolver):
-    """The dedicated SDP1 block without its deprecation warning (garnet's
-    own uses: TransientSDP1Solver's steady state)."""
-
-
 def _peek_base_args(args, kwargs):
     """(grid, bc, active, mask_bc) as _PowerIterationSolver.__init__ will see
     them -- for subclasses that must make per-problem decisions before calling
@@ -1344,8 +1199,8 @@ class SDPNEigenSolver(_PowerIterationSolver):
     conditions admit one (see ``symmetrize`` below) and on GMRES otherwise. Successive orders match
     the degrees of freedom of SP3/SP5/SP7 respectively and, for strongly
     heterogeneous media, converge toward the transport solution from fewer
-    moments. Order 1 is equivalent to :class:`SDP1EigenSolver`, which is kept as
-    a faster symmetric (CG) special case; use N = 2, 3 for the higher orders.
+    moments. Order 1 is :class:`SDP1UEigenSolver`; use N = 2, 3 for the higher
+    orders.
     """
 
     _order = 2
@@ -1356,7 +1211,7 @@ class SDPNEigenSolver(_PowerIterationSolver):
                  marshak_vacuum: bool | None = None, symmetrize: bool | None = None,
                  spn_precondition: int | bool = 0,
                  anisotropic_scattering: bool = False, **kwargs):
-        # anisotropic_scattering: as for SP3EigenSolver -- True builds every
+        # anisotropic_scattering: True builds every
         # moment slot from the P_l removals Sigma_l = Sigma_t - Sigma_s,l
         # (D_0 = 1/(3 Sigma_1), D_i = 1/((4i+3) Sigma_{2i+1}), the reactions
         # from Sigma_{2m}) instead of the isotropic model (material D,
@@ -1601,9 +1456,7 @@ class SDP1UEigenSolver(SDPNEigenSolver):
     """SDP1 k-eigenvalue solver in the unified U-form (2-moment block): the
     order-1 member of the SDP_N family and a model's ``"sdp1"`` (2026-12-15).
     It carries the coupled Marshak vacuum by default wherever it is available
-    (non-symmetric there, GMRES), which the dedicated block
-    :class:`SDP1EigenSolver` cannot; with reflective, zero-flux or periodic
-    boundaries the two agree to the solver tolerance."""
+    (non-symmetric there, GMRES)."""
 
     _order = 1
 
@@ -1624,8 +1477,7 @@ class SDP3EigenSolver(SDPNEigenSolver):
 
 class SPNEigenSolver(SDPNEigenSolver):
     """Standard simplified-PN (SPN) k-eigenvalue solver in the unified U-form,
-    order N in {1, 2, 3} = SP3/SP5/SP7 (SP3 here reproduces the dedicated
-    symmetric :class:`SP3EigenSolver`). Same block machinery as
+    order N in {1, 2, 3} = SP3/SP5/SP7. Same block machinery as
     :class:`SDPNEigenSolver` with the standard SPN coefficient matrices, so SP5
     and SP7 -- which garnet otherwise lacks -- come for free and enable the
     matched-DoF SPN-vs-SDPN comparison of Carreno et al. (2024): SP3/SDP1,
@@ -1650,11 +1502,8 @@ class SP1EigenSolver(SPNEigenSolver):
 class SP3UEigenSolver(SPNEigenSolver):
     """Standard SP3 k-eigenvalue solver in the unified U-form (2-moment block):
     the order-1 member of the SPN family and a model's ``"sp3"`` (Cartesian
-    and triangular, 2026-12-15). With the coupled Marshak vacuum (the
-    default wherever it is available) it equals the dedicated two-moment
-    block :class:`SP3EigenSolver` with that boundary, to the solver
-    tolerance (tests/verification/test_sp3_u_form.py); the block is kept for
-    r-z grids, where it applies Marshak only on request."""
+    and triangular, 2026-12-15), with the coupled Marshak vacuum by default
+    wherever it is available."""
 
     _order = 1
 
