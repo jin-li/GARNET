@@ -158,8 +158,11 @@ _DOPPLER_SHAPE = {FUEL: 1.0}
 #: density law of :class:`~garnet.feedback.ThermalFeedback` (every fuel cross
 #: section times f, D / f) by central difference f = 1 +/- 0.01 on the 2D core
 #: at refine 3, drums out (180 deg). Positive: denser fuel is more reactive.
-#: Library-dependent by a factor of ~4, so it is quoted per set, not assumed:
-FUEL_DENSITY_WORTH_PCM = {"2-group": 1952.0, "11-group": 7500.0}
+#: Library-dependent by a factor of ~4, so it is quoted per set, not assumed.
+#: "11-group" is measured on the prepared data (net absorption, out-scatter
+#: transport correction, the default since 2026-12-16): 7596 pcm; it was
+#: 7500 pcm on the raw library data (the same procedure gives it back).
+FUEL_DENSITY_WORTH_PCM = {"2-group": 1952.0, "11-group": 7596.0}
 
 
 def hpmr_feedback(n_materials: int, target_pcm_per_K: float = -2.5,
@@ -247,9 +250,9 @@ def hpmr_endfb8_builtin(three_d: bool = False):
     homogenization without SPH. Pin powers with the drums in got worse at
     refine 4 (the raw data had compensating errors), better with them out.
 
-    Measured on the raw data and not re-pinned: the -3.5 pcm/K quoted by
-    :func:`hpmr_tabulated_feedback` and ``FUEL_DENSITY_WORTH_PCM["11-group"]``
-    (7500 pcm). Re-measured 2026-12-16 on these prepared materials (refine 3,
+    The Doppler coefficient quoted by :func:`hpmr_tabulated_feedback` and
+    ``FUEL_DENSITY_WORTH_PCM["11-group"]`` are these prepared materials'
+    (re-pinned 2026-12-16). Measured 2026-12-16 (refine 3,
     drums out, polar absorber, diffusion): the tabulated Doppler is
     -3.60 pcm/K over 600-1200 K (-4.03 across 600-700 K, -3.37 across
     1000-1200 K), and the fuel-density worth W = 7596 pcm; the same
@@ -405,8 +408,10 @@ def hpmr_tabulated_feedback(strict: bool = True):
     solve interpolates evaluated data instead of scaling one node.
 
     Measured on the refine-3 core, this gives a Doppler coefficient of
-    **-3.5 pcm/K** averaged over 600-1200 K, and it is not constant:
-    -3.98 pcm/K across 600-700 K easing to -3.30 across 1000-1200 K, the
+    **-3.6 pcm/K** averaged over 600-1200 K (-3.60, on the data prepared by
+    default since 2026-12-16; -3.5 on the raw library data), and it is not
+    constant: -4.03 pcm/K across 600-700 K easing to -3.37 across
+    1000-1200 K (raw data: -3.98 and -3.30), the
     familiar flattening of resonance broadening with temperature. A single
     fitted coefficient cannot represent that, which is the argument for using
     the branches.
