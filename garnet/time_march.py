@@ -36,7 +36,9 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
     ``with_targets``, the step end times of the schedule).
 
     Returns ``(widths, restart_before)``: ``widths`` a float array summing to
-    ``t_end``; ``restart_before`` the set of zero-based step indices whose
+    ``t_end`` (within a relative 1e-12; the last target is ``t_end`` exactly,
+    :func:`garnet.transient._step_schedule`, for explicit and graded
+    schedules alike); ``restart_before`` the set of zero-based step indices whose
     step leaves a restart time (call ``stepper.restart()`` before them).
     ``startup="graded"`` grades the start of each segment for BDF3/BDF4 (a
     scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion; any

@@ -141,8 +141,12 @@ def test_sphdf_reproduces_the_reference_k_and_plain_sph_does_not(sphdf_case):
     assert _pcm(k_plain, c["reference"].k_eff) > 10 * _pcm(corrected.k_eff,
                                                            c["reference"].k_eff)
     # the corrected materials without their boundary factors miss as well
-    no_bcf = out.model.steady(device="cpu", **TOL).k_eff
+    # (since 2026-12-16 out.model carries its factors: {"bcf": None} drops them)
+    no_bcf = out.model.steady(device="cpu", solver_kwargs={"bcf": None}, **TOL).k_eff
     assert _pcm(no_bcf, c["reference"].k_eff) > 1.0
+    # and out.model alone solves with them, as with out.solver_kwargs
+    alone = out.model.steady(device="cpu", **TOL).k_eff
+    assert alone == pytest.approx(corrected.k_eff, abs=1e-12)
 
 
 def test_sphdf_equals_the_raw_call(sphdf_case):

@@ -243,6 +243,11 @@ def _step_schedule(t_end: float, dt):
     if not np.isfinite(t_end) or t_end < 0.0 or not np.isclose(
             times[-1], t_end, rtol=1e-12, atol=1e-14 * max(1.0, t_end)):
         raise ValueError("explicit step widths must sum to t_end")
+    # The march ends on t_end exactly, not on the widths' rounded sum
+    # ([0.1] * 3 ended at 0.30000000000000004, graded schedules alike, for
+    # every method; 2026-12-16). Only the last step end moves, by the last
+    # bits; the widths (the schemes' coefficients) stay as given.
+    times[-1] = float(t_end)
     return times, widths
 
 
@@ -3370,8 +3375,8 @@ class TransientSNSolver:
             raise ValueError(f"step_acceleration must be one of "
                              f"{self.STEP_ACCELERATIONS}")
         self.step_acceleration = step_acceleration
-        # optional callable (t, flux, power) after each accepted step (and at
-        # t = 0 with the normalized steady flux), as in TransientSolver
+        # optional callable (t, flux, power) after each accepted step, as in
+        # TransientSolver
         self.on_step = on_step
         self.grid = grid
         self.problem_at = problem_at
@@ -3441,6 +3446,16 @@ class TransientSNSolver:
                     qext = qext + s * phi[gf]
             facs.append(eng.t_cmfd_factor(g, ctx["ss"][g] * phi[g] + qext,
                                           ctx["psi_old"][g], ctx["state"][g]))
+        if any(f is None for f in facs):
+            # an engine with no coarse operator of this iterate (undefined
+            # drift, a failed factorization) says so with None: the step goes
+            # on with Anderson. The Cartesian engine (sn.py t_cmfd_factor)
+            # still hands back a NaN back-solve, which the non-finite check
+            # below rejects as a "negative" event (2026-12-16)
+            events = getattr(self, "_cmfd_events", None)
+            if events is not None:
+                events.append(("undefined", 0))
+            return None
         # Coarse fixed point on the fission source: identical structure to the
         # transport fixed point but with sparse back-solves instead of sweeps,
         # and the same two stopping tests. A coarse source converged in change

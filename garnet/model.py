@@ -33,6 +33,7 @@ tol_source, *, solver_kwargs)``.
 
 from __future__ import annotations
 
+import functools
 import math
 import numbers
 import os
@@ -576,13 +577,17 @@ class ReactorResult:
         from ._model_analysis import power_at
         return power_at(self, points, layer)
 
-    def homogenize(self, regions):
+    def homogenize(self, regions, *, transport_correction=None):
         """Flux-volume weighted constants per region of an integer region map
         (one entry per cell; inactive cells are ignored; every region needs
         an active cell). A forward flux only: an adjoint result raises.
-        Returns :class:`garnet.model.Homogenized`."""
+        Scattering moments of the fine materials are kept (collapsed like the
+        P0 matrix) with the true total; ``transport_correction="outscatter"``
+        or ``"diagonal"`` gives transport-corrected constants instead (total
+        Sigma_tr, D = 1/(3 Sigma_tr), no moments; refused when no material
+        carries a P1 moment). Returns :class:`garnet.model.Homogenized`."""
         from ._model_analysis import homogenize
-        return homogenize(self, regions)
+        return homogenize(self, regions, transport_correction)
 
     def region_flux(self, regions):
         """(R, G) volume-average flux per region of an integer region map
@@ -788,7 +793,57 @@ class _NoInputsYet:
 class _CoupledModel:
     """Common thermal-coupling API for Cartesian and triangular models."""
 
+    # A model returned by sph() as ``out.model`` (2026-12-16). Its materials
+    # carry diffusion's SPH transform (_model_analysis._DIFFUSION_ONLY), so a
+    # solve by another method refuses instead of running on them; after
+    # SPH-DF it also carries the boundary factors (``_sph_bcf``, (G, *grid)),
+    # merged into every diffusion solve of the model -- steady, transient,
+    # stepper, quasi-static, coupled -- unless the caller gives its own
+    # ``bcf``. They used to live in ``out.solver_kwargs`` only, and
+    # ``out.model.steady()`` without them was 48 pcm off on a 2-ring hex
+    # lattice with a vacuum edge (measured 2026-12-16). with_materials()
+    # keeps both (same geometry and boundary regions).
+    _sph_corrected = False
+    _sph_bcf = None
+
+    def _sph_method(self, method, what):
+        """Refuse a non-diffusion ``method`` on an SPH-corrected model."""
+        if self._sph_corrected and method != "diffusion":
+            raise ValueError(
+                f"this model is SPH-corrected (sph()); its materials and boundary "
+                f"factors are diffusion's, so {what}(method={method!r}) would solve "
+                f"another equation with them. Run {method!r} on the uncorrected model")
+
+    def _sph_options(self, method, solver_kwargs, what="steady"):
+        """``solver_kwargs`` of a ``method`` solve of this model: an
+        SPH-corrected model refuses a non-diffusion method and adds its SPH-DF
+        boundary factors (``bcf``) unless the caller gives one."""
+        self._sph_method(method, what)
+        if self._sph_bcf is None or "bcf" in (solver_kwargs or {}):
+            return solver_kwargs
+        return dict(solver_kwargs or {}, bcf=self._sph_bcf)
+
+    def _with_sph_bcf(self, problem_at):
+        """``problem_at`` with this model's SPH-DF boundary factors as the 5th
+        element (the TransientSolver route for ``bcf``) where it returns none;
+        a 5-element return is the caller's own and is kept."""
+        bcf = self._sph_bcf
+        if bcf is None:
+            return problem_at
+        geometry = self._coupling_geometry()
+
+        def with_bcf(t):
+            spec = tuple(problem_at(t))
+            if len(spec) == 2:
+                spec = spec + (geometry.get("mix_material"), geometry.get("mix_weight"))
+            return spec + (bcf,) if len(spec) == 4 else spec
+
+        return with_bcf
+
     def _transient_problem(self, materials_at=None, state_at=None, at=None):
+        return self._with_sph_bcf(self._plain_transient_problem(materials_at, state_at, at))
+
+    def _plain_transient_problem(self, materials_at=None, state_at=None, at=None):
         callbacks = (materials_at, state_at, at)
         if sum(callback is not None for callback in callbacks) > 1:
             raise ValueError("use only one of materials_at, state_at or at/problem_at")
@@ -797,7 +852,13 @@ class _CoupledModel:
         if at is not None:
             return at
         if state_at is not None:
-            return lambda t: self._state_problem(state_at(t))
+            def state_problem(t):
+                state = state_at(t)
+                spec = self._state_problem(state)
+                # a state that is itself an SPH-DF model brings its own factors
+                bcf = getattr(state, "_sph_bcf", None)
+                return spec if bcf is None else tuple(spec) + (bcf,)
+            return state_problem
         geometry = self._coupling_geometry()
         base_materials, cache = self.materials, {}
 
@@ -905,6 +966,7 @@ class _CoupledModel:
         returning the same object leaves the time-zero operator in use, silently.
         """
         method = _checked_transient_method(method)
+        self._sph_method(method, "transient")
         solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs,
                                      quasistatic_ok=True)
         qs = _quasistatic_choice("transient", time, quasistatic, shape_dt, shape_method)
@@ -1050,6 +1112,7 @@ class _CoupledModel:
         docs/precursor_drift.md.
         """
         method = _checked_transient_method(method)
+        self._sph_method(method, "stepper")
         if with_inputs is not True and with_inputs is not False:
             raise TypeError("with_inputs must be True or False")
         holder = {}
@@ -1454,7 +1517,10 @@ class _CoupledModel:
             raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
         qs = _quasistatic_choice("coupled_transient", time, quasistatic, shape_dt, shape_method)
         timed = {} if time is None else time.solve_options()
-        if any(callback is not None for callback in (materials_at, state_at, problem_at)):
+        if (any(callback is not None for callback in (materials_at, state_at, problem_at))
+                or self._sph_bcf is not None):
+            # an SPH-DF model's boundary factors reach the steps through
+            # problem_at (the context's eigen solves through its solver_cls)
             problem_at = self._transient_problem(materials_at, state_at, problem_at)
         if qs is not None:
             from .quasistatic import quasistatic_coupled_transient
@@ -1519,28 +1585,54 @@ class _CoupledModel:
         as the void outside a :meth:`HexLattice.build`, is no region and keeps
         factor 1); ``reference_regions`` maps the reference's cells to the
         same region numbers. The reference is a converged forward result (an
-        adjoint or unconverged one raises); this model is solved by diffusion
-        only (another ``method`` raises) and may not blend a second material
-        into its cells (``mix_material``, e.g. drum arcs: raises). Factors
-        that miss the tolerance give a RuntimeWarning (``out.converged``
-        False, ``out.model`` the best factors found). Further keywords go to
-        :func:`garnet.sph.sph_correct` (``normalization``, ``tol``, ...).
-        Returns its :class:`garnet.sph.SphResult` with ``.model``, this model
-        with the corrected materials.
+        adjoint or unconverged one raises). This model is solved by diffusion
+        only (another ``method`` raises: the corrected materials, the
+        normalization and the boundary factors are those of the diffusion
+        equation) and may not blend a second material into its cells
+        (``mix_material``, e.g. drum arcs: raises).
 
-        ``boundary_regions`` (2-D TriReactor): the regions on the vacuum
-        boundary that also get a boundary discontinuity factor -- SPH-DF
-        (Laboure et al. 2019, :func:`garnet.sph.sph_bcf_correct`), which
-        reproduces k as well as the region rates and boundary leakages. The
-        reference is a diffusion result (its boundary currents use its own
-        ``solver_kwargs``), or an S_N one solved with ``keep_solver=True``
-        (its boundary currents). The result adds
-        ``bcf_field``; solve the corrected model with
-        ``out.model.steady(solver_kwargs={"bcf": out.bcf_field})``.
+        Which SPH, when neither ``boundary_regions`` nor ``normalization`` is
+        given (measured 2026-12-16 on a 2-ring hex lattice with a vacuum edge:
+        no correction -103 pcm, flux-volume SPH +237 pcm, SPH-DF 0.0000 pcm):
+
+        * a 2-D :class:`TriReactor` whose edge leaks (vacuum or albedo):
+          SPH-DF (Laboure et al. 2019, :func:`garnet.sph.sph_bcf_correct`),
+          the boundary regions being the regions that own an exposed face. It
+          reproduces k as well as the region rates and boundary leakages, and
+          needs a diffusion reference (its boundary currents use its own
+          ``solver_kwargs``) or an S_N one solved with ``keep_solver=True``;
+        * everywhere else (other models, reflective or periodic lattices, an
+          SP_N/SDP_N reference): plain SPH with ``normalization="none"`` and
+          ``k_ref`` the reference k (:func:`garnet.sph.sph_correct`).
+
+        ``normalization="flux-volume"`` or ``"none"`` asks for plain SPH
+        explicitly (``k_ref`` defaults to the reference k for ``"none"``);
+        ``boundary_regions`` asks for SPH-DF on those regions (with
+        ``normalization=`` or ``k_ref=`` it raises). Further keywords go to the
+        SPH solver (``tol``, ``max_iter``, ...).
+
+        Returns a :class:`garnet.sph.SphResult`. ``out.model`` is this model
+        with the corrected materials; after SPH-DF it also carries the
+        boundary factors (``out.bcf_field``), which every diffusion solve of
+        it -- steady, transient, stepper, quasi-static, coupled -- applies
+        unless given its own ``bcf``, so ``out.model.steady()`` reproduces k
+        alone (``out.solver_kwargs``, ``{"bcf": out.bcf_field}`` after SPH-DF
+        and ``{}`` after plain SPH, says what was applied). A non-diffusion
+        solve of ``out.model`` raises, as does its noise() after SPH-DF.
+        Factors that miss the tolerance give a RuntimeWarning
+        (``out.converged`` False) and then ``out.model`` raises;
+        ``out.best_model`` holds the best factors found, for diagnosis.
         """
         from ._model_analysis import sph
-        return sph(self, reference, reference_regions, method, device, tol_k, tol_source,
-                   boundary_regions, **options)
+        if self._sph_corrected:
+            raise ValueError("this model is already SPH-corrected: correct the uncorrected "
+                             "coarse model (its homogenized materials) instead")
+        out = sph(self, reference, reference_regions, method, device, tol_k, tol_source,
+                  boundary_regions, **options)
+        corrected = out.best_model          # .model raises when unconverged
+        corrected._sph_corrected = True
+        corrected._sph_bcf = out.solver_kwargs.get("bcf")
+        return out
 
     def noise(self, omega, source, *, detectors=None, angular="diffusion", device="auto",
               solver_kwargs=None, **solve_kw):
@@ -1558,6 +1650,10 @@ class _CoupledModel:
         it. Returns :class:`garnet.noise.NoiseResult`.
         """
         from ._model_analysis import noise
+        self._sph_method(angular, "noise")
+        if self._sph_bcf is not None:
+            raise NotImplementedError("the noise operators cannot carry this SPH-DF "
+                                      "model's boundary factors (bcf)")
         return noise(self, omega, source, angular, device, detectors,
                      solver_kwargs=solver_kwargs, **solve_kw)
 
@@ -1853,6 +1949,7 @@ class Model(_CoupledModel):
         if not self._materials:
             raise ValueError("empty model: call fill() with a material first")
         method = _checked_method(method, _STRUCTURED, transport, transport_region)
+        solver_kwargs = self._sph_options(method, solver_kwargs)
         if method == _transport.SN2D1D_METHOD:
             solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
             return self._solve_2d1d(solver, device, tol_k, tol_source, keep_solver, solve_kw,
@@ -2511,9 +2608,16 @@ class TriReactor(_CoupledModel):
                     mix_material=self.mix_material, mix_weight=self.mix_weight)
 
     def _coupling_geometry(self):
-        return dict(grid=self.grid, material_map=self.material_map,
-                    active=self.active, mask_bc=self.mask_bc, bc=self.bc,
-                    mix_material=self.mix_material, mix_weight=self.mix_weight)
+        geometry = dict(grid=self.grid, material_map=self.material_map,
+                        active=self.active, mask_bc=self.mask_bc, bc=self.bc,
+                        mix_material=self.mix_material, mix_weight=self.mix_weight)
+        if self._sph_bcf is not None:
+            # SPH-DF: every eigen solve of a coupling context (coupled steady,
+            # quasi-static shapes, a transient's t = 0) with the boundary
+            # factors; the steps get them through problem_at (_with_sph_bcf)
+            geometry["solver_cls"] = functools.partial(TriDiffusionEigenSolver,
+                                                       bcf=self._sph_bcf)
+        return geometry
 
     def _state_problem(self, state):
         if not isinstance(state, TriReactor):
@@ -2553,6 +2657,10 @@ class TriReactor(_CoupledModel):
             geometry_line=self._geometry)
         if self._thermal_config is not None:
             out._thermal_config = dict(self._thermal_config)
+        # an SPH-corrected model stays one (_CoupledModel._sph_corrected): a
+        # partial replacement (hot fuel) keeps the corrected regions and
+        # their boundary factors
+        out._sph_corrected, out._sph_bcf = self._sph_corrected, self._sph_bcf
         return out
 
     def steady(self, method="diffusion", device="auto", adjoint=False,
@@ -2575,6 +2683,7 @@ class TriReactor(_CoupledModel):
         device arrays).
         """
         method = _checked_method(method, _TRI, transport, transport_region)
+        solver_kwargs = self._sph_options(method, solver_kwargs)
         if method == _transport.SN2D1D_METHOD:
             solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
             return self._solve_2d1d(solver, device, tol_k, tol_source, keep_solver, solve_kwargs,
@@ -2790,7 +2899,9 @@ class HexLattice:
     Place assemblies with :meth:`set_site` (axial coordinates ``(R, C)``) or, for a
     control drum, :meth:`set_drum` (a hex with a rotatable absorber arc), set the
     lattice-edge boundary, then :meth:`build` (or the :meth:`steady` shorthand);
-    every diffusion, SP_N and SDP_N method is available on the built reactor.
+    every diffusion, SP_N and SDP_N method is available on the built reactor:
+    steady, transient, stepper and quasi-static, the drums' volume mix included
+    (SP_N/SDP_N transients since 2026-12-16).
     """
 
     def __init__(self, pitch: float, refine: int = 4):
