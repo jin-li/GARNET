@@ -1206,15 +1206,32 @@ class BDFStepController:
 
 
 def make_time_scheme(time_scheme="backward-euler", time_weight=None, *, ftm_kwargs=None):
-    """Resolve the ``time_scheme`` / ``time_weight`` arguments to an object."""
+    """Resolve the ``time_scheme`` / ``time_weight`` arguments to an object.
+
+    ``time_scheme`` (any case): "backward-euler" ("be"), "bdf1".."bdf6",
+    "crank-nicolson" ("cn"), "theta", "ftm" ("exponential"), "ftm2",
+    "ftm-bdf2". ``time_weight`` is the theta-method weight w in (0, 1] on the
+    end-of-step operator, taken by "theta" (which requires it) and by
+    "backward-euler" (the legacy spelling). w = 1 is backward Euler itself
+    (the theta-method at w = 1): either name then gives the backward-Euler
+    scheme (:class:`TimeScheme`, named "backward-euler"), as
+    "backward-euler" with ``time_weight=1.0`` always did.
+    """
     name = str(time_scheme).lower()
     if ftm_kwargs is not None and name not in ("ftm", "exponential", "ftm2", "ftm-bdf2"):
         raise ValueError("ftm_kwargs requires time_scheme='ftm', 'ftm2' or 'ftm-bdf2'")
     if time_weight is not None and time_weight != 1.0:
-        if time_scheme not in ("backward-euler", "theta"):
-            raise ValueError("time_weight applies to the theta-method only; "
-                             f"got time_scheme={time_scheme!r}")
+        if name not in ("backward-euler", "theta"):
+            raise ValueError("time_weight applies to the theta-method only (time_scheme "
+                             f"'theta' or 'backward-euler'); got time_scheme={time_scheme!r}")
         return ThetaMethod(time_weight)
+    if name == "theta":
+        if time_weight is None:
+            raise ValueError(f"time_scheme={time_scheme!r} needs time_weight, the weight w "
+                             "in (0, 1] on the end-of-step operator (TimeControl("
+                             "scheme='theta', weight=w)); w = 1/2 is 'crank-nicolson', "
+                             "w = 1 'backward-euler'")
+        return TimeScheme()                     # w = 1: backward Euler
     if name in ("ftm", "exponential"):
         return FrequencyTransform(**(ftm_kwargs or {}))
     if name == "ftm2":
@@ -1229,5 +1246,6 @@ def make_time_scheme(time_scheme="backward-euler", time_weight=None, *, ftm_kwar
         return BDF(int(name[3:]))
     if name in ("crank-nicolson", "cn"):
         return ThetaMethod(0.5)
-    raise ValueError(f"unknown time_scheme {time_scheme!r} (backward-euler, "
-                     f"bdf2..bdf6, ftm, ftm2, ftm-bdf2, crank-nicolson)")
+    raise ValueError(f"unknown time_scheme {time_scheme!r}; accepted (any case): "
+                     "backward-euler (be), bdf1..bdf6, crank-nicolson (cn), theta (with "
+                     "time_weight), ftm (exponential), ftm2, ftm-bdf2")

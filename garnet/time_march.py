@@ -9,7 +9,8 @@ start -- is the same for every method and lives here:
 
 * the schedule: a constant width (``t_end`` an integer multiple), an
   explicit list of widths summing to ``t_end``, or the graded BDF3/BDF4
-  start (:func:`~garnet.timescheme.graded_bdf_widths`);
+  start (:func:`~garnet.timescheme.graded_bdf_widths`; refused for every
+  other scheme);
 * restarts: each ``restart_times`` entry must be a step end; the history is
   discarded before the step *leaving* it (``problem_at(t_e)`` is the
   pre-event state), the convention of the diffusion transient.
@@ -35,7 +36,9 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
     ``t_end``; ``restart_before`` the set of zero-based step indices whose
     step leaves a restart time (call ``stepper.restart()`` before them).
     ``startup="graded"`` grades the start of each segment for BDF3/BDF4 (a
-    scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion.
+    scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion; any
+    other scheme refuses it (BDF1/BDF2 need no grading, BDF5/BDF6 diverge on
+    it, the other schemes have no BDF start-up).
     ``align_times`` (``step_alignment_times``) must be step ends; a fixed
     schedule already ends steps there, so they are only checked.
     """
@@ -54,12 +57,15 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
             raise ValueError("a graded start-up needs a BDF time scheme")
         if scheme.max_order > 4:
             raise ValueError("a graded start-up is unstable for BDF5 and BDF6")
+        if scheme.max_order <= 2:
+            # refused, not ignored: a setting the scheme has no use for raises
+            raise ValueError("a graded start-up is for BDF3 and BDF4 only: BDF1 and BDF2 "
+                             "keep their order at a constant width (startup='uniform')")
         if np.ndim(dt) != 0:
             raise ValueError("a graded start-up needs a scalar dt; an explicit "
                              "schedule is used as given")
-        if scheme.max_order > 2:
-            schedule = graded_bdf_widths(t_end, float(dt), scheme.max_order,
-                                         restart_times=tuple(restarts))
+        schedule = graded_bdf_widths(t_end, float(dt), scheme.max_order,
+                                     restart_times=tuple(restarts))
     targets, widths = _step_schedule(t_end, schedule)
     if align_times is not None:
         aligns = np.asarray(align_times, dtype=float)
@@ -181,7 +187,9 @@ class AdaptiveMarch:
     with the stepper's (:meth:`save_state`). :func:`adaptive_march` runs it
     to ``t_end`` in one call: the same decisions as before, step for step.
 
-    ``initialize`` is called on ``stepper`` here, at the first width.
+    ``initialize`` is called on ``stepper`` here, at the first width, and
+    then, with ``automatic_order``, ``enable_order_selection`` (after it: the
+    S_N steppers build their schemes' per-field copies in ``initialize``).
     """
 
     # min_dt / max_dt: their defaults follow the initial width, so a restore
@@ -259,10 +267,15 @@ class AdaptiveMarch:
 
         if hasattr(stepper, "variable_dt"):
             stepper.variable_dt = True
-        if self.automatic:
-            stepper.enable_order_selection()
         width = min(initial_dt, self.max_dt, t_end if t_end > 0.0 else initial_dt)
         stepper.initialize(width)
+        if self.automatic:
+            # after initialize: the S_N steppers (S_N, 2D/1D) create their
+            # per-field schemes there, and asked before they raised
+            # AttributeError. The history holds the t = 0 state alone, so the
+            # first step is BDF1 either way (enable_order_selection selects
+            # order one and drops the prepared step; the steps re-prepare it)
+            stepper.enable_order_selection()
 
         self._own_startup = getattr(stepper, "startup_prediction", None)
         if self._own_startup is None:

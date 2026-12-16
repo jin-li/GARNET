@@ -634,7 +634,9 @@ class TransientSN2D1DSolver:
               adaptive_bdf: dict | None = None, rebalance: bool = True,
               initial_steady=None):
         """March from the 2D/1D eigenstate at t = 0 (the schedule, schemes and
-        controls of :meth:`garnet.transient.TransientSNSolver.solve`)."""
+        controls of :meth:`garnet.transient.TransientSNSolver.solve`, its
+        refusals included: a graded ``bdf_startup`` does not combine with
+        ``adaptive_bdf``, whose error control sets the start-up widths)."""
         from .time_march import adaptive_march, march
         stepper = self.stepper(tol_step=tol_step, max_sweeps=max_sweeps,
                                anderson_depth=anderson_depth, steady_kwargs=steady_kwargs,
@@ -642,6 +644,9 @@ class TransientSN2D1DSolver:
                                verbose=verbose, rebalance=rebalance,
                                initial_steady=initial_steady)
         if adaptive_bdf is not None:
+            if bdf_startup != "uniform":
+                # as the other transients (garnet.transient): refused, not ignored
+                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
             result = adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                     restart_times=bdf_restart_times)
         else:
