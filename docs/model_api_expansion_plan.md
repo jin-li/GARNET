@@ -81,7 +81,7 @@ The four entries in each matrix row (`a / b / c / d`) are for **Model / Cylindri
 |---|---|---|---|
 | Diffusion transient | `TransientSolver` transient.py:395 | full / full / none / full | The mesh path works through `MeshGrid` (test_mesh_transient.py:69-80) |
 | BDF / θ / FTM / adaptive | `solve(time_scheme, adaptive_bdf, adaptive_ftm, ftm_kwargs, …)` transient.py:628-648 | partial (all) | Untyped `**solve_kwargs`, missing from the `transient()` signature (model.py:505) |
-| SPN/SDPN transient | `TransientSDP1Solver` transient.py:2321; `TransientSDPNSolver`/`TransientSPNSolver` :2531/:2847 | none (all) | model.py:554 hard-codes `TransientSolver`; `_initial_steady` rejects non-diffusion (model.py:480) |
+| SPN/SDPN transient | `TransientSDP1Solver` transient.py:2321 [2026-12-16: removed; use `TransientSDPNSolver(order=1)`]; `TransientSDPNSolver`/`TransientSPNSolver` :2531/:2847 | none (all) | model.py:554 hard-codes `TransientSolver`; `_initial_steady` rejects non-diffusion (model.py:480) |
 | S_N transient | `TransientSNSolver` transient.py:2859 | none / n/a / n/a / none | Global kinetics only |
 | Neutron-only IQS / point kinetics | `project_effective_kinetics` quasistatic.py:241; `integrate_point_kinetics` :533 | none (all) | `quasistatic_transient` requires `configure_thermal` (model.py:680) |
 | Coupled steady / transient / IQS | `CouplingContext` coupling.py:126; `coupled_transient` :474; quasistatic.py:1677 | full / full / none / full | `ConductionSolver` has no `MeshGrid` support (thermal.py:153) |
@@ -454,7 +454,8 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 1. **`transient(method=…)`.**
    - **Dispatch:**
      - `"diffusion"` → `TransientSolver` (the default; unchanged);
-     - `"sdp1"` → `TransientSDP1Solver`;
+     - `"sdp1"` → `TransientSDP1Solver` [2026-12-16: removed; `"sdp1"` runs
+       `TransientSDPNSolver(order=1)`];
      - `"sp3"`/`"spN"` → `TransientSPNSolver`;
      - `"sdp2"`/`"sdp3"` → `TransientSDPNSolver(order=…)`;
      - `"sn"` → `TransientSNSolver`.
@@ -466,7 +467,8 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
      (transient.py:2620-2640 builds `SDPNGroupOperator` directly), or raise.
      Raised until 2026-12-14; since then supported (the triangular moment
      stencil; `TransientSP3Solver` for "sp3", tests in
-     test_tri_spn_transient.py).
+     test_tri_spn_transient.py). [2026-12-16: `TransientSP3Solver` removed;
+     "sp3" runs `TransientSPNSolver(order=1)`.]
 2. **`time=TimeControl(...)`.** A typed container for `time_scheme`,
    `time_weight`, `adaptive_bdf`, `adaptive_ftm`, `ftm_kwargs`,
    `bdf_startup` and `step_solver`. The old keywords still work; supplying
@@ -671,7 +673,7 @@ schemes depend on the method's transient solver:
 | Method | Schemes | Adaptive steps | Events / restarts | Fixed-step arrays |
 |---|---|---|---|---|
 | diffusion (`TransientSolver`) | BE, BDF1-6 (graded start), theta/CN, FTM family | BDF and FTM controllers | yes | yes |
-| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver`) | backward Euler only (T1: BDF1-6, theta/CN, graded start; SDP1 stays BE) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
+| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver` [2026-12-16: removed; use `TransientSDPNSolver(order=1)`]) | backward Euler only (T1: BDF1-6, theta/CN, graded start; SDP1 stays BE) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
 | S_N (`TransientSNSolver`) | BE and BDF; FTM refused ("diffusion only"); theta/CN refused with delayed neutrons (out of date: ThetaMethod has its own precursor form; T1: verified second order) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
 
 Starting point: the time-rollback refactor already split the marching into
@@ -1229,7 +1231,11 @@ User page: [precursor_drift.md](precursor_drift.md).
     in power, at any tolerance). IQS on triangles: sdp2/sdp3/sp1/sp5/sp7
     (the shape_dt == dt identity 2.1e-8 and 1.7e-9), not "sp3" (the
     block, as sdp1). Tests: test_tri_spn_transient.py; four breaks each
-    caught.
+    caught. [2026-12-16: `TransientSDP1Solver`, `TransientSP3Solver` and the
+    `TriSP3EigenSolver`/`TriSDP1EigenSolver` blocks are removed: "sp3" and
+    "sdp1" run `TransientSPNSolver(order=1)` / `TransientSDPNSolver(order=1)`
+    with the coupled Marshak vacuum on triangles, and their quasi-static
+    shapes run there too.]
 
 ### Backwards compatibility
 

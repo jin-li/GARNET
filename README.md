@@ -8,14 +8,24 @@ results and older reports. The Python package is now `garnet`.
 The core solvers support:
 - Cartesian and cylindrical r-z grids, body-fitted triangular meshes, and
   extruded triangular prisms; unstructured meshes for diffusion (with face
-  discontinuity factors) and SPN/SDPN ([mesh solvers](docs/mesh_solvers.md)).
+  discontinuity factors), and steady SPN/SDPN on orthogonal unstructured
+  meshes through the low-level mesh solvers. The model API's `MeshModel` is
+  diffusion only ([mesh solvers](docs/mesh_solvers.md)).
 - Criticality and adjoint calculations with diffusion, SP1/3/5/7, and SDP1/2/3.
 - SN transport on Cartesian, triangular/prism and 1-D spherical grids, hybrid
   SN/diffusion, and SN transients.
-- Neutron kinetics, coupled thermal transients, and quasi-static acceleration.
+- Neutron kinetics, coupled thermal transients (diffusion), and quasi-static
+  acceleration.
 - SPH correction, including boundary discontinuity factors (hybrid SPH-DF),
   assembly discontinuity factors (ADF), pin-power reconstruction, and
   cross-section readers for Griffin, FEMFFUSION and Serpent 2 data.
+
+Which model class runs which method and time control is listed in the
+[capability tables](docs/_generated/capabilities.md), generated from the
+code's capability registry (`garnet.capability(model, method, feature)`). A
+combination the code does not run raises `garnet.Unsupported`, a
+`NotImplementedError`, with the reason
+([refusals](docs/model_api.md#refusals-garnetunsupported)).
 
 ## Built for GPU
 
@@ -127,7 +137,6 @@ To run the tests:
 python -m pip install -e '.[test]'
 python -m pytest tests                 # regular suite; excludes slow cases
 python -m pytest tests -o addopts=     # include the expensive full-core cases
-python -m pytest tests/legacy --run-legacy  # preserved pre-API tests
 ```
 
 Optional tests require CUDA, preCICE, or external reference files. See the
