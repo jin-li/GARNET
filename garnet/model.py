@@ -51,7 +51,7 @@ from .grid import Grid
 from .hexraster import hex_site_xy, rasterize_hex_sites
 from .materials import Kinetics, Material
 from .mesh import UnstructuredDiffusionSolver, read_gmsh
-from .stencil import face_alpha, normalize_bc, normalize_tri_bc
+from .stencil import BC_PERIODIC, face_alpha, normalize_bc, normalize_tri_bc
 from .solver import (DiffusionEigenSolver, SDP1UEigenSolver, SDP2EigenSolver,
                      SDP3EigenSolver, SP1EigenSolver,
                      SP3UEigenSolver, SP5EigenSolver, SP7EigenSolver)
@@ -72,7 +72,9 @@ _TRI = {"diffusion": TriDiffusionEigenSolver, "sp1": TriSP1EigenSolver,
         "sp7": TriSP7EigenSolver, "sdp1": TriSDP1UEigenSolver,
         "sdp2": TriSDP2EigenSolver, "sdp3": TriSDP3EigenSolver}
 _AXES = ("x", "y", "z")
-_DEVICE_NAMES = ("auto", "cpu", "gpu", "cuda")
+# every device name garnet.backend.get_backend accepts (MeshModel.steady
+# refuses one in the method's place: the former device-first call)
+_DEVICE_NAMES = ("auto", "cpu", "gpu", "cuda", "rocm", "hip")
 
 
 def _check_keywords(kwargs, func, where):
@@ -605,7 +607,9 @@ class TransientModelResult:
                          if isinstance(flux, (list, tuple)) else np.asarray(asnumpy(flux)))
         self.method = method
         steady = tres.steady
-        if method == "sn":                     # an SNResult: adapt its fields
+        if method == "sn" and not hasattr(steady, "sn"):
+            # an SNResult: adapt its fields (a quasi-static S_N steady state,
+            # garnet._qs_shapes, comes adapted, its engine result as .sn)
             steady = _transport.sn_result(steady, model.grid.shape, tres.device, "sn")
         elif method == _transport.SN2D1D_METHOD:   # the 2D/1D solver's own result
             steady = _transport.sn_result(steady.raw, model.grid.shape, tres.device, method)
@@ -827,10 +831,13 @@ class _CoupledModel:
 
         ``time=TimeControl(quasistatic=QuasiStatic(shape_dt=..., method=...))``
         runs the same neutron transient quasi-statically: point kinetics on
-        the fine step ``dt`` with the flux shape updated every ``shape_dt``
+        the fine step ``dt`` (one width; a list of widths raises) with the
+        flux shape updated every ``shape_dt``
         (default ``4 * dt``; ``method`` ``"iqs"``, predictor-corrector
         improved quasi-static, or ``"adiabatic"``); no thermal physics is
         needed. With ``shape_dt == dt`` IQS reproduces the full transient.
+        The result and its ``steady`` carry ``method`` (k0 is that
+        method's eigenvalue).
         The scheme and startup of the same TimeControl set the IQS shape
         corrector's march. ``quasistatic=True, shape_dt=, shape_method=`` are
         the deprecated spelling.
@@ -1061,6 +1068,11 @@ class _CoupledModel:
                 raise NotImplementedError(
                     f"adaptive FTM and the FTM settings are diffusion only, not for the "
                     f"{method!r} stepper; the other TimeControl settings are")
+            # a uniform start-up (TimeControl's default) is how a stepper
+            # marches anyway, as the diffusion stepper accepts it; a graded
+            # one sets the widths, which the host chooses
+            if solve_kwargs.get("bdf_startup") == "uniform":
+                del solve_kwargs["bdf_startup"]
             scheduled = [k for k in ("bdf_startup", "bdf_restart_times") if k in solve_kwargs]
             if scheduled:
                 raise ValueError(f"{scheduled} belong to transient(): a stepper's host "
@@ -1193,6 +1205,10 @@ class _CoupledModel:
             raise ValueError("event_times, on_step, precond_degree, precond_dtype, "
                              "linear_solver and solver_kwargs are full-transient settings, "
                              "not quasi-static ones")
+        # before the default shape_dt below: float() of a list of widths was a
+        # TypeError instead of this refusal (the driver marches one fixed dt)
+        if np.ndim(dt) != 0:
+            raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
         if shape_dt is None:
             # Four fine steps per shape: 2e-3 power error on the two-group
             # test core (x-z, x2.2 in 10 ms), 5x better than adiabatic, with a
@@ -1200,8 +1216,6 @@ class _CoupledModel:
             shape_dt = 4.0 * float(dt)
         if shape_method not in ("iqs", "adiabatic"):
             raise ValueError(f"shape_method must be 'iqs' or 'adiabatic', got {shape_method!r}")
-        if np.ndim(dt) != 0:
-            raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
         from .options import LOOSE_TIME_KEYWORDS      # from time=, handled below
         unknown = sorted(set(options) - self._QUASISTATIC_OPTIONS - set(LOOSE_TIME_KEYWORDS))
         if unknown:
@@ -1227,7 +1241,10 @@ class _CoupledModel:
         result = quasistatic_coupled_transient(ctx, t_end, dt, shape_dt=shape_dt,
                                                shape_method=shape_method,
                                                problem_at=problem_at, **options)
-        view = TransientModelResult(self, result, kinetics, steady_problem=initial[:4])
+        # the method solved: k0 is its eigenvalue (the shapes' eigen solve), so
+        # the result and its steady state are labelled with it, not "diffusion"
+        view = TransientModelResult(self, result, kinetics, steady_problem=initial[:4],
+                                    method=method)
         view.quasistatic = True
         view.shape_method, view.shape_dt = shape_method, float(shape_dt)
         return view
@@ -1587,8 +1604,15 @@ class Model(_CoupledModel):
         return len(self._materials) - 1
 
     def fill(self, material) -> "Model":
-        """Fill the whole core, clearing earlier material assignments."""
-        self._materials = checked_materials([material])
+        """Fill the whole core, clearing earlier material assignments.
+        Kinetics attached before (:meth:`set_kinetics`) must have this
+        material's group count."""
+        materials = checked_materials([material])
+        if self._kinetics is not None:
+            # set_kinetics before fill had no groups to check against; the
+            # material count is checked when the transient runs
+            checked_kinetics(self._kinetics, materials[0].n_groups)
+        self._materials = materials
         self._thermal_config = None
         self._map[...] = 0
         self._mix_material = self._mix_weight = None
@@ -1612,13 +1636,18 @@ class Model(_CoupledModel):
             mask &= sel.reshape(shape)
         if not np.any(mask):
             raise ValueError("box selects no cell centres; check its bounds and mesh resolution")
+        self._paint(mask, material)
+        return self
+
+    def _paint(self, mask, material):
+        """Paint ``material`` into the cells of ``mask`` (Cartesian boxes and
+        r-z regions alike): a painted cell is pure, its volume mix cleared."""
         self._map[mask] = self._index(material)
-        if self._mix_material is not None:      # a painted cell is pure
+        if self._mix_material is not None:
             self._mix_material = self._mix_material.copy()
             self._mix_weight = self._mix_weight.copy()
             self._mix_material[mask] = -1
             self._mix_weight[mask] = 0.0
-        return self
 
     def set_boundary(self, spec=None, *, x=None, y=None, z=None) -> "Model":
         """Boundary conditions by name (``"vacuum"``/``"reflective"``/``"zero-flux"``/
@@ -1804,6 +1833,7 @@ class Model(_CoupledModel):
 
         ``chi_delayed`` (on the Kinetics) is a shared (groups,) spectrum or a
         (families, groups) table, distinct from total ``Material.chi``.
+        Before :meth:`fill`, the group count is checked when fill runs.
         """
         kinetics = _kinetics_argument(kinetics)
         if self._materials:
@@ -1844,7 +1874,9 @@ class CylindricalModel(Model):
         return self.grid.cell_centers(2)
 
     def add_box(self, material, *, r=None, z=None) -> "CylindricalModel":
-        """Paint an annular axial region using cell-centre r/z ranges in cm."""
+        """Paint an annular axial region using cell-centre r/z ranges in cm.
+        A painted cell is pure (its volume mix, :meth:`Model.from_grid`, is
+        cleared), as in :meth:`Model.add_box`."""
         if not self._materials:
             raise ValueError("call fill() first")
         mask = np.ones(self._shape, dtype=bool)
@@ -1858,7 +1890,7 @@ class CylindricalModel(Model):
                 mask &= sel.reshape(shape)
         if not np.any(mask):
             raise ValueError("region selects no cell centres; check r/z bounds and resolution")
-        self._map[mask] = self._index(material)
+        self._paint(mask, material)
         return self
 
     add_region = add_box
@@ -2185,6 +2217,47 @@ def hex_disk(radius: int) -> list[tuple[int, int]]:
             if max(abs(R), abs(C), abs(-R - C)) <= radius]
 
 
+def _tri_in_plane_follows(bc, mask_bc):
+    """``bc`` with its non-periodic in-plane entries set to ``mask_bc``, its
+    z entry kept: the law a :class:`TriReactor` applies (every exposed
+    in-plane face takes ``mask_bc``; a periodic axis keeps its wrap)."""
+    faces = normalize_tri_bc(bc)
+    z = (bc if isinstance(bc, (str, numbers.Real)) else
+         bc[2] if len(bc) == 3 else tuple(bc[4:]))
+    return tuple(BC_PERIODIC if faces[axis][0] == BC_PERIODIC else mask_bc
+                 for axis in (0, 1)) + (z,)
+
+
+def _tri_boundary(bc, mask_bc):
+    """The validated ``(bc, mask_bc)`` of a :class:`TriReactor`.
+
+    A TriReactor always solves with its active mask, and with one every
+    exposed in-plane face -- to an excised cell or off the lattice array --
+    takes ``mask_bc`` (:class:`~garnet.tri.TriGroupOperator`; S_N and 2D/1D
+    need it vacuum). ``bc``'s in-plane entries can only wrap the lattice
+    ("periodic"): any other one must agree with ``mask_bc``, since it would
+    be ignored (before 2026-12-15 silently: ``bc="reflective"`` solved a
+    vacuum lattice). ``bc=None``, the default, is a reflective z law with
+    the in-plane entries following ``mask_bc``."""
+    edge = _scalar_face_bc(mask_bc, "TriReactor core-edge")
+    if bc is None:
+        return _tri_in_plane_follows("reflective", mask_bc), mask_bc
+    try:
+        faces = normalize_tri_bc(bc)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid TriReactor bc {bc!r}: {exc}") from None
+    ignored = sorted({repr(face) for pair in faces[:2] for face in pair
+                      if face != BC_PERIODIC and face_alpha(face) != edge})
+    if ignored:
+        raise ValueError(
+            f"TriReactor bc={bc!r} gives in-plane faces {', '.join(ignored)}, but every "
+            f"exposed in-plane face (to an excised cell or off the lattice edge) takes the "
+            f"core-edge law mask_bc={mask_bc!r}, so they would be ignored: set the in-plane "
+            f"law with mask_bc (in bc, only 'periodic' wraps the lattice) and the z faces "
+            f"with bc=(mask_bc, mask_bc, z) or set_boundary(z=...)")
+    return bc, mask_bc
+
+
 class TriReactor(_CoupledModel):
     """A reusable reactor definition on :class:`~garnet.TriGrid`.
 
@@ -2198,9 +2271,15 @@ class TriReactor(_CoupledModel):
     this modeled domain. For a 2-D slice, supply the slice power (W per modeled
     thickness), not the full 3-D plant rating.
 
-    ``bc`` is the lattice law (a face spec, or per-axis entries; the z entry
-    sets the faces of prisms) and ``mask_bc`` the core edge, the faces to
-    excised cells. ``"periodic"`` wraps the lattice to a torus for
+    ``mask_bc`` is the core edge (a name or albedo): every exposed in-plane
+    face, to an excised cell or off the lattice array, takes it. ``bc`` is
+    the lattice law (a face spec, or per-axis entries): its z entry sets the
+    faces of prisms (reflective when ``bc`` is omitted), and in-plane it can
+    only wrap the lattice, so a non-periodic in-plane entry must agree with
+    ``mask_bc``; one that differs would be ignored, and raises (give the z
+    faces alone as ``bc=(mask_bc, mask_bc, z)`` or ``set_boundary(z=...)``).
+    Omitted, and after :meth:`set_boundary`, ``bc``'s non-periodic in-plane
+    entries follow ``mask_bc``. ``"periodic"`` wraps the lattice to a torus for
     diffusion, SP_N, SDP_N and ``method="sn"`` (CPU, ``engine="lu"``):
     ``bc="periodic"`` wraps it in-plane and axially,
     ``bc=("periodic", "periodic", "vacuum")`` in-plane only,
@@ -2210,7 +2289,7 @@ class TriReactor(_CoupledModel):
     """
 
     def __init__(self, grid, materials, material_map, *, active=None,
-                 bc="reflective", mask_bc="vacuum", mix_material=None,
+                 bc=None, mask_bc="vacuum", mix_material=None,
                  mix_weight=None, kinetics=None, raster=None,
                  name="tri-grid reactor", geometry_line=None):
         if not isinstance(grid, TriGrid):
@@ -2233,7 +2312,9 @@ class TriReactor(_CoupledModel):
         groups = self.materials[0].n_groups
         if any(m.n_groups != groups for m in self.materials):
             raise ValueError("all materials must have the same number of groups")
-        self.bc, self.mask_bc = bc, mask_bc
+        # validated here, not at the first solve; an in-plane law the active
+        # mask would override raises (_tri_boundary)
+        self.bc, self.mask_bc = _tri_boundary(bc, mask_bc)
         self.kinetics = (None if kinetics is None else checked_kinetics(
             kinetics, groups, material_count=len(self.materials)))
         self.raster = raster
@@ -2255,11 +2336,14 @@ class TriReactor(_CoupledModel):
         return len(self.shape) == 4
 
     def set_boundary(self, spec=None, *, z=None) -> "TriReactor":
-        """Set the core-edge law (``mask_bc``: name or albedo) and, on prisms,
-        the z faces (``z``: one law or a (bottom, top) pair). Returns self."""
+        """Set the core-edge law (``mask_bc``: name or albedo), which every
+        exposed in-plane face takes (``bc``'s non-periodic in-plane entries
+        follow it), and, on prisms, the z faces (``z``: one law or a
+        (bottom, top) pair). Returns self."""
         if spec is not None:
             _scalar_face_bc(spec, "TriReactor core-edge")
             self.mask_bc = spec
+            self.bc = _tri_in_plane_follows(self.bc, spec)
         if z is not None:
             if not self.is_3d:
                 raise ValueError("z faces exist only on a 3-D (prism) TriReactor")
@@ -2675,12 +2759,17 @@ class HexLattice:
     def extrude(self, height, nz, *, boundary="vacuum") -> "HexLattice":
         """Extrude the radial lattice into ``nz`` uniform triangular prisms.
 
-        ``boundary`` applies to the lower/upper axial faces. Radial leakage is
-        still controlled by :meth:`set_boundary`.
+        ``boundary`` applies to the lower/upper axial faces (one law, a
+        (bottom, top) pair or ``"periodic"``; checked here, not at the first
+        solve). Radial leakage is still controlled by :meth:`set_boundary`.
         """
         height, nz = float(height), int(nz)
         if height <= 0.0 or nz < 1:
             raise ValueError("extrusion height must be positive and nz >= 1")
+        try:
+            normalize_tri_bc(("vacuum", "vacuum", boundary))     # the z entry alone
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid HexLattice axial boundary {boundary!r}: {exc}") from None
         self._height, self._nz, self._z_bc = height, nz, boundary
         return self
 
@@ -2797,7 +2886,7 @@ class HexLattice:
         if self._height is None:
             grid = TriGrid(shape=mmap.shape, side=raster.side)
             active = mmap > 0
-            bc = "reflective"
+            bc = None                       # the in-plane faces take the edge law, mask_bc
             dimension = "2-D triangular"
         else:
             nz = self._nz
@@ -2828,7 +2917,9 @@ class HexLattice:
             grid = TriGrid(shape=mmap.shape, side=raster.side,
                            height=self._height)
             active = mmap > 0
-            bc = ("reflective", "reflective", self._z_bc)
+            # in-plane: the lattice edge law, which every exposed face takes
+            # (the former "reflective" placeholder there was never applied)
+            bc = (self._bc, self._bc, self._z_bc)
             dimension = f"3-D triangular prisms, {nz} axial layers"
 
         ntri = int(active.sum())

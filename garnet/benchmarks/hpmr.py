@@ -154,9 +154,12 @@ def hpmr_endfb8_materials(xs_path, grid_index="3 3", three_d=True,
     """Real multigroup HP-MR materials from a Griffin/YakXs library.
 
     Reads the VTB HP-MR cross-section library (e.g.
-    ``fullcore_xml_G11_endfb8_ss_tr.xml``, 11-group ENDF/B-8, transport
-    corrected) and returns the material list in ``MATERIAL_NAMES_3D`` order,
-    ready for ``build_hpmr3d(materials=...)`` / ``build_hpmr2d``.
+    ``fullcore_xml_G11_endfb8_ss_tr.xml``, 11-group ENDF/B-8) and returns the
+    material list in ``MATERIAL_NAMES_3D`` order, ready for
+    ``build_hpmr3d(materials=...)`` / ``build_hpmr2d``. The library's
+    ``Total`` is the true total, so D = 1/(3 Total) carries no transport
+    correction (see :mod:`garnet.griffin_xs`), and the absorption is the
+    library's.
 
     The fuel assembly is flat-flux-homogenized from its pin constituents (fuel
     compact, YH2 moderator + shell, heat pipe + shell, graphite monolith) via
@@ -464,10 +467,17 @@ class HpmrProblem:
     raster: object = None
 
     def to_model(self):
-        """This core as a :class:`~garnet.TriReactor` (every field carried over)."""
+        """This core as a :class:`~garnet.TriReactor` (every field carried over).
+
+        ``bc`` gives the z faces only: every exposed in-plane face takes
+        ``mask_bc``, which the reactor's ``bc`` repeats in-plane (TriReactor
+        refuses another in-plane law since 2026-12-15; the former
+        ``"reflective"`` placeholder there was never applied)."""
         from ..model import TriReactor
+        z = self.bc[2] if isinstance(self.bc, (tuple, list)) else self.bc
         return TriReactor(self.grid, self.materials, self.material_map, active=self.active,
-                          bc=self.bc, mask_bc=self.mask_bc, mix_material=self.mix_material,
+                          bc=(self.mask_bc, self.mask_bc, z), mask_bc=self.mask_bc,
+                          mix_material=self.mix_material,
                           mix_weight=self.mix_weight, kinetics=self.kinetics,
                           raster=self.raster, name="HP-MR")
 
