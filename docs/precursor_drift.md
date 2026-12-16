@@ -11,7 +11,10 @@ with a velocity field `u` given by the user or a coupled flow code (MOOSE),
 and an external loop that returns the fuel to the core inlet after a delay.
 It is available for diffusion, SP_N/SDP_N, S_N (2-D Cartesian and
 triangular, 2-D or prisms) and 2D/1D transients and their steppers, on
-Cartesian, r-z and triangular (hex-lattice) grids.
+Cartesian, r-z and triangular (hex-lattice) grids: the `precursor_flow` row
+of each [capability table](_generated/capabilities.md). Unstructured meshes
+have none: a `PrecursorFlow` on a `Mesh` or `MeshGrid` raises
+`garnet.Unsupported`.
 
 - **Code:** `garnet/precursor_drift.py`.
 - **Plan:** [model_api_expansion_plan.md](model_api_expansion_plan.md),
@@ -218,12 +221,13 @@ start from rest matches the solver without flow until the pump starts.
 
 | | |
 |---|---|
-| Methods | diffusion (`TransientSolver`), SP_N/SDP_N (`TransientSPNSolver`, `TransientSDPNSolver`, `TransientSDP1Solver`, `TransientSP3Solver`), S_N (`TransientSNSolver`: the 2-D Cartesian engine, the triangular engine in 2-D and on prisms), 2D/1D (`TransientSN2D1DSolver`, FD, SP3 and nodal axial closures); their steppers; `Model.stepper(precursor_flow=)` (`TriReactor` included) and `Model.transient(solver_kwargs=dict(precursor_flow=...))` |
+| Methods | diffusion (`TransientSolver`), SP_N/SDP_N (`TransientSPNSolver`, `TransientSDPNSolver`; SP3 and SDP1 are their `order=1`), S_N (`TransientSNSolver`: the 2-D Cartesian engine, the triangular engine in 2-D and on prisms), 2D/1D (`TransientSN2D1DSolver`, FD, SP3 and nodal axial closures); their steppers; `Model.stepper(precursor_flow=)` (`TriReactor` included) and `Model.transient(solver_kwargs=dict(precursor_flow=...))` |
 | Grids | structured `Grid`: Cartesian and r-z (S_N: nz = 1; 3-D through 2D/1D); `TriGrid` (diffusion, SP_N/SDP_N, S_N, 2D/1D) |
-| Time schemes | backward Euler, BDF2-BDF6, the theta-method / Crank-Nicolson; fixed or variable steps, graded BDF start, restarts, alignment times, adaptive BDF (diffusion: monolithic steps) |
+| Time schemes | backward Euler, BDF2-BDF6, the theta-method / Crank-Nicolson; fixed or variable steps, graded BDF3/BDF4 start, restarts, alignment times, adaptive BDF (diffusion: monolithic steps) |
 | Step solvers | diffusion: fixed point and monolithic, implicit feedback included |
 | Devices | CPU and GPU (the precursor solve runs on the host; fields move each sweep or product) |
-| Refused, with the reason | the FTM family; the adjoint, Wielandt shift and CMFD in the eigenproblem with drift (the S_N transients switch their t = 0 solve to power iteration; 2D/1D keeps its CMFD through chi_eff); the S_N step CMFD on moving steps (explicit `"cmfd"`); flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; `initial_steady` with a moving field (S_N, 2D/1D); missing `chi_delayed` |
+| Refused (`garnet.Unsupported`, with the reason) | the FTM family; the adjoint, Wielandt shift and CMFD in the eigenproblem with drift (the S_N transients switch their t = 0 solve to power iteration; 2D/1D keeps its CMFD through chi_eff); the S_N step CMFD on moving steps (explicit `"cmfd"`); `initial_steady` with a moving field (S_N, 2D/1D); a `PrecursorFlow` on an unstructured mesh |
+| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; missing `chi_delayed` |
 | Not yet | unstructured meshes (`MeshModel`), IQS, beta_eff and perturbation theory with drift |
 
 ## Verification
@@ -312,8 +316,8 @@ Case: `garnet.benchmarks.msfr_cavity`; tests: `tests/benchmarks/test_msfr_cavity
   Cartesian column with drift (k to 4e-12); the analytic 204.84 pcm loss to
   1.5e-3 and 7.6e-4 at 100 and 200 layers.
 - **Triangular SP_N/SDP_N** (`test_tri_spn_transient.py`): a radial torus
-  of prisms with axial flow is the Cartesian column for SP3 (block and
-  U-form), SDP1, SDP3 and SP5 (k to 4e-12, 74.22 pcm), null transients flat
+  of prisms with axial flow is the Cartesian column for SP3, SDP1, SDP3 and
+  SP5 (k to 4e-12, 74.22 pcm), null transients flat
   to 1e-10; a `TriReactor` stepper with drift (SP3, SDP3).
 - **Triangular S_N:** the same analytic loss in an optically thin periodic
   medium, to 3.0e-3 and 1.5e-3 at 50 and 100 layers; null transient 3e-12;

@@ -6,7 +6,7 @@ Status: **implemented and verified on CPU and GH200; CMFD tuned; HP-MR
 comparison with full 3D S_N done at refine 4 (3D SCB to dz = 0.83 cm,
 extrapolated); SP3 axial option; Takeda model 1 compared with MPACT on
 equal terms, mesh-converged; nodal (NEM) axial solver converged at MPACT's
-5 cm planes**.
+5 cm planes; transients on the same planes ([Transients](#transients))**.
 
 This updates the [CPU prototype](sn_2d1d_prototype.md) (October 2026) to the
 current triangular S_N solver. The equations are unchanged: the *simplified*
@@ -336,8 +336,9 @@ solve per column), so `L` is a **linear operator on phi0**,
   fitted to the SP3 currents of the transport flux (MPACT's axial D-hat), so
   its sparsity pattern, AMG hierarchy and device assembly are unchanged;
 - vacuum ends use Brantley and Larsen's coupled Marshak conditions,
-  `J1 = Phi/2 - 3 phi2/8`, `J2 = -3 Phi/40 + 21 phi2/40` (the law of
-  GARNET's Cartesian SP3 block), reflective ends zero current in both moments;
+  `J1 = Phi/2 - 3 phi2/8`, `J2 = -3 Phi/40 + 21 phi2/40` (the coupled
+  Marshak law of GARNET's Cartesian SP3 solver), reflective ends zero current
+  in both moments;
 - D1 follows `axial_diffusion` (out-scatter by default), and
   `Sigma_2,3 = Sigma_t - sum_g' Sigma_s,l[g -> g']` when the data carry
   those moments (HP-MR has P0–P5), else `Sigma_t`.
@@ -346,7 +347,7 @@ Verification (`tests/verification/test_tri_sn_2d1d.py`):
 
 | Check | Result |
 |---|---|
-| One column, two groups with upscatter, reflector/fuel/reflector, vacuum–vacuum and reflective–vacuum, against GARNET's Cartesian `SP3EigenSolver` on a (1, 1, 40) grid | k within 2e-9 (diffusion form: against `DiffusionEigenSolver`, same) |
+| One column, two groups with upscatter, reflector/fuel/reflector, vacuum–vacuum and reflective–vacuum, against GARNET's Cartesian `SP3UEigenSolver` on a (1, 1, 40) grid | k within 2e-9 (diffusion form: against `DiffusionEigenSolver`, same) |
 | Planar S_N + SP3 axial, isotropic and P2, LU and levels engines, against dense equations carrying phi2 and the Marshak surface values as explicit unknowns | k within 1e-9, fluxes 1e-7 |
 | Same on GH200 against CPU (levels engine, P0 and P2) | pass, with the rest of the 2D/1D tests (80 passed, job 347005) |
 | Negative controls | phi2 decoupled (diffusion): dk 6e-4–2e-3; Marshak cross terms dropped: 1e-5–3e-4 (column: 1e-4); Sigma_2 = Sigma_t with P2 data: 1e-4; CMFD axial drift dropped: no convergence |
@@ -1100,6 +1101,106 @@ every outer. Damping only the AMG hierarchy gains 4 %. Not adopted. Shift
 0.1 instead of 0.03 saves 25 % of the FGMRES steps on this eigensolve, but
 was slower over a full solve in the tuning above.
 
+## Transients
+
+`garnet.sn2d1d_stepper.TransientSN2D1DSolver` is the transient counterpart of
+`TriSN2D1DSolver` and `CartSN2D1DSolver`, with their keywords. The model API
+reaches it through `transient(method="sn-2d1d", transport=SN2D1D(...))` and
+`stepper(...)` on an extruded `TriReactor` or a 3-D `Model`
+([model API](model_api.md#2d1d-transport-methodsn-2d1d)). The time term sits
+where the 2D/1D closure puts it, in the planar transport equation; the axial
+law stays the steady leakage operator:
+
+```text
+(1/v) d psi/dt + Omega_xy . grad psi + Sigma_t psi = S psi + Q(t) - L_z phi
+```
+
+- **The march** is the S_N stepper's (`garnet.sn_stepper.SNTransientStepper`)
+  on the stacked planes, so every scheme, width list, event, graded start,
+  adaptive BDF control, stepper window and checkpoint of
+  [time integration](time_integration.md) applies.
+- **Each group solve** takes the axial leakage implicitly, as the steady
+  Krylov inner does: FGMRES on `(I - T (Sigma_s,gg - L_z)) phi = T (q + theta
+  psi_old)`, `T` the time-shifted planar sweep, right-preconditioned by the
+  shifted 3D diffusion DSA. Lagging `L_z` by a sweep diverged on 1.5 cm
+  layers.
+- **Nodal closures** refit their drift once per step, at its start, from the
+  latest flux, with the steady nodal source and the steady-form residual as
+  transverse leakage; refitting every sweep oscillated on 6 cm nodes. The
+  drift, the nodal source moments and the flux of the last group solves are
+  checkpointed with the march.
+- **The initial state** is the 2D/1D eigenpair of the same discretization
+  (or `initial_steady`), so an unperturbed core stays at P = 1.
+- **Fields** (`flux`, `precursors`, the `on_step` flux) are returned in the
+  grid's layout, not the stacked-plane layout.
+- **Not available:** anisotropic scattering, a delayed spectrum per family,
+  per-material kinetics, the FTM schemes, a quasi-static march and an
+  adjoint. Each raises `garnet.Unsupported`; the registry rows are in the
+  [`TriReactor` 3-D](_generated/capabilities.md#trireactor-3d) and
+  [`Model` 3-D](_generated/capabilities.md#model-3d) tables.
+
+### The within-step fixed point
+
+The 2D/1D transient has no step CMFD, and near criticality its fission-source
+iteration contracts slowly: 116–182 sweeps per step on a k0 = 1.002 core of
+24 layers. Its defaults therefore differ from the S_N stepper's: the
+whole-core rebalance of every sweep's iterate is on (`rebalance=True`), with
+plain Picard (`anderson_depth=1`). On that core the sweeps per step then fall
+from 120 on the first step to 12 (Anderson depth 5 with the rebalance: 196 to
+35; depth 2: 189 to 81). Two safeguards act under plain Picard. Their
+constants are on `SNTransientStepper`, and the S_N transient shares them:
+
+- **Picard 2-cycle.** After `CYCLE_SWEEPS = 3` sweeps in a row whose
+  fission-source update reverses the previous one (cosine below −1/2)
+  without contracting over the period (change above 0.9 times that of two
+  sweeps before), the step switches to Anderson over two pairs (counter
+  `cycle_switches`). Small leaky prism cores at dt ≤ 1.25 ms fall into such a
+  cycle; with the switch they take 10–11 sweeps per step, where 200 did not
+  converge. Depth 2 on every step instead doubled the sweeps of the
+  near-critical 24-layer core (339 to 765 over 6 steps; depth 3 diverged).
+  A reversing update that contracts over the period stays with Picard.
+- **Rebalance overshoot.** The rebalance factor `f = Fx / (Fx - W(delta))`
+  is applied with a weight omega, `f -> 1 + omega (f - 1)` (`f` clamped to
+  [0.5, 2]), and omega is 1 at the start of each step. When the amplitude
+  error `W(delta)/Fx` flips sign with a ratio below `REFLECT_RATIO = -0.5`
+  for `CYCLE_SWEEPS` sweeps in a row while the update contracts, the step
+  lowers omega to the Aitken weight `omega / (1 - d)`, d the geometric mean
+  of the last two ratios, kept in [1/4, 1] (counter
+  `rebalance_relaxations`). The factor assumes that every emitted neutron,
+  from fission or from the fixed source, yields the same fission. On a small
+  leaky prism core the fixed source is mostly the thermal time source, whose
+  neutrons yield about 1.9 times the fission of a fast-born one. In the
+  one-mode picture `d = rho_s - omega rho_f` the measured `rho_s = 0.961`
+  and `rho_f = 1.90` give `d = -0.02` at `omega = 0.515` (measured −0.022).
+  On that core, over T = 20 ms, backward Euler at T/16
+  (`tol_step` 1e-7 to 1e-9), Crank–Nicolson at T/8 (1e-7, 1e-8) and BDF3 at
+  T/8 (default tolerance) stopped with `StepNotConverged` after 200 sweeps
+  without the relaxation; with it every step takes at most 17. Steps whose
+  amplitude error keeps its sign never relax.
+
+### Transient verification
+
+- `tests/verification/test_sn2d1d_transient.py`: an unperturbed core stays
+  at P = 1 to 2e-11; identical layers with reflective ends equal the 2-D
+  triangular S_N transient (power to 8.6e-9); with the axial leakage frozen
+  at its first value, a top-half insertion is 8.5 % off; Cartesian and
+  nodal planes; the nodal refit reproduces a steady perturbed solve's
+  drift; the theta-method re-seed takes the axial leakage jump; the model
+  API, `initial_steady` included. Against the 3-D prism S_N transient on the
+  same triangles (slow test), FD diffusion axially is within 1.0e-3 in power
+  at 30 layers (3.7e-4 at 60 layers; the 3-D reference itself moves 7e-4
+  between 30 and 60 layers).
+- `tests/verification/test_review_evidence_2d1d_time.py`: adaptive BDF within
+  5e-4 of a fixed-step reference; the graded BDF3 start beats the uniform one
+  and grades again after an event; adaptive windows equal the restarted
+  adaptive transient bit for bit; the six step stalls above converge at
+  tight tolerances.
+- `tests/verification/test_review_2d1d_stall.py` (the rebalance overshoot and
+  the Aitken weight) and `tests/verification/test_review_sn_steppers.py`
+  (the 2-cycle switch, width changes, `on_step`).
+- Moving fuel: `tests/verification/test_precursor_drift_tri_2d1d.py`
+  ([precursor drift](precursor_drift.md)).
+
 ## Use
 
 ```python
@@ -1156,7 +1257,9 @@ cases.
 - The transport–CMFD residual floor seen at n = 20, dz = 5 on Takeda (FD,
   ~4e-6) was the CMFD's shifted solves stalling at their iteration cap
   ([Thick planes](#thick-planes-stalled-shifted-solves)); fixed.
-- Steady state only, forward only. The transient (`t_*`) and adjoint paths of
-  the planar solver are not wired through.
+- Forward only: no adjoint, hence no effective kinetics or first-order
+  worth. The transient ([Transients](#transients)) takes isotropic
+  scattering, one shared `chi_delayed` and global kinetics, has no step CMFD
+  and no quasi-static march.
 - With anisotropic scattering the within-group Krylov vector holds all flux
   moments of all layers: `(1 + J) N` per group, `J = 5` for P2 in 2D.
