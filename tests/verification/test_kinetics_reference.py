@@ -269,10 +269,15 @@ def test_adaptive_bdf_startup_defect_is_second_order():
 
 
 def _event_problem(base, first, second, t_event):
+    """Post-event data strictly after t_event. The step meant to end on the
+    event must end on it exactly (garnet.time_march snaps it, review
+    2026-12-15 2.1): this used to read ``t <= t_event*(1+1e-12)``, which hid
+    graded and replayed schedules ending that step past the event by the
+    last bit."""
     def problem_at(t):
         if t <= 0:
             return [base], None
-        return ([first] if t <= t_event * (1 + 1e-12) else [second]), None
+        return ([first] if not t > t_event else [second]), None
     return problem_at
 
 

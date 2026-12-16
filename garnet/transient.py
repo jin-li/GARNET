@@ -181,6 +181,19 @@ def _amplitude_noise(fixed_total: float, emission_total: float, dtype=np.float64
     return max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps) * max(1.0, ratio)
 
 
+class StepNotConverged(RuntimeError):
+    """A time step whose within-step fixed point (or implicit feedback loop)
+    ran out of iterations. A RuntimeError, as before; the adaptive BDF march
+    (:class:`garnet.time_march.AdaptiveMarch`) catches this class alone and
+    retries the step narrower, where the time shift 1/(v dt) damps the fixed
+    point more. ``t``: the step's end; ``sweeps`` / ``feedback_iterations``:
+    what the step spent (None where not counted)."""
+
+    def __init__(self, message, *, t=None, sweeps=None, feedback_iterations=None):
+        super().__init__(message)
+        self.t, self.sweeps, self.feedback_iterations = t, sweeps, feedback_iterations
+
+
 def _step_not_converged(t, sweeps, change, amplitude, amplitude_tol, tol_step,
                         fixed_total, emission_total, dtype=np.float64) -> RuntimeError:
     """The error of a within-step fixed point that ran out of sweeps. The
@@ -196,7 +209,7 @@ def _step_not_converged(t, sweeps, change, amplitude, amplitude_tol, tol_step,
                     f"(W / Fx = {emission_total / fixed_total:.0f}), above the target: "
                     f"tol_step={tol_step:g} cannot be resolved here, use tol_step >= "
                     f"{noise:.1e}")
-    return RuntimeError(message)
+    return StepNotConverged(message, t=t, sweeps=sweeps)
 
 
 def _n_steps(t_end: float, dt: float) -> int:
@@ -951,7 +964,10 @@ class TransientSolver:
             pre-step material from which the steady state was computed. Its
             second order applies to data continuous at t=0, and is kept
             across ``bdf_restart_times`` (the restart re-seeds F^n from the
-            post-event fields).
+            post-event fields). The theta-method takes any widths, as for
+            the other schemes (2026-12-16: one rule for every method; the
+            carried explicit half is rescaled to each width; observed CN
+            order 2.01 on widths alternating 0.6 h / 1.4 h).
         time_weight : legacy theta-method weight; it cannot be combined with a
             named BDF scheme.
         ftm_kwargs : experimental diffusion-only frequency-transform controls:
@@ -989,10 +1005,13 @@ class TransientSolver:
             observed orders 2.97 and 4.19, against 2.09 and 2.00). Every
             graded step is an ordinary step, reported in ``result.times`` and
             to ``on_step``; ``t_end`` need not then be a multiple of ``dt``.
-            BDF1 and BDF2 keep the constant ``dt``; BDF5 and BDF6 are refused,
+            BDF1 and BDF2 are refused (they keep their order at a constant
+            ``dt``); BDF5 and BDF6 are refused,
             because they diverge on growing steps. It needs a scalar ``dt``
             and does not combine with ``adaptive_bdf`` (which grades by its
-            error control) or ``step_alignment_times``.
+            error control) or ``step_alignment_times``. The model API's
+            ``event_times`` reach it as ``bdf_restart_times`` with the
+            scalar ``dt`` (2026-12-16), so it regrades after each event.
         adaptive_bdf : experimental BDF local-error controller. A dictionary
             with ``rtol`` (required in production; default 1e-3), optional
             ``atol``, ``min_dt``, ``max_dt``, ``safety``, ``min_factor``,
@@ -1268,11 +1287,10 @@ class TransientSolver:
             target_times, step_widths = _step_schedule(t_end, dt)
             n_steps = len(step_widths)
             dt_step = (float(step_widths[0]) if n_steps else float(dt))
-        if np.ndim(dt) != 0 and not (
-                scheme.name == "backward-euler" or is_ftm
-                or scheme.name.startswith("bdf")):
-            raise NotImplementedError(
-                "explicit nonuniform steps currently support BDF and FTM schemes only")
+        # (2026-12-16: no refusal of the theta-method on explicit widths here:
+        # ThetaMethod.prepare_step rescales its carried explicit half to a new
+        # width, as the SP_N and S_N steppers use it; one width rule for every
+        # method, review 2026-12-15 section 5)
         restart_steps = set()
         restart_times = np.empty(0)
         if bdf_restart_times is not None:
@@ -2147,9 +2165,10 @@ class TransientSolver:
                     if accepted:
                         break
                     if coupled_it >= int(max_feedback_iterations):
-                        raise RuntimeError(
+                        raise StepNotConverged(
                             f"implicit feedback at t={t:g} s did not converge "
-                            f"in {max_feedback_iterations} iterations")
+                            f"in {max_feedback_iterations} iterations",
+                            t=t, sweeps=outer_total, feedback_iterations=coupled_it)
 
                     # Roll back the neutron/precursor/BDF acceptance (none of
                     # it has been pushed yet), rebuild at the callback's new
@@ -2857,10 +2876,9 @@ class TransientSolver:
                                   align_times=step_alignment_times)
         # Fixed steps: the shared driver (garnet.time_march) -- its schedule,
         # events, graded start and alignment checks -- over this loop's step body.
-        if np.ndim(dt) != 0 and isinstance(make_time_scheme(time_scheme, time_weight),
-                                           ThetaMethod):
-            raise NotImplementedError(
-                "explicit nonuniform steps currently support BDF and FTM schemes only")
+        # The theta-method / Crank-Nicolson takes any widths, as for SP_N and
+        # S_N (2026-12-16, one width rule): ThetaMethod.prepare_step rescales
+        # its carried (1 - w) v h F^n half to the new width.
         return march(DiffusionDriverStepper(self, options), t_end, dt,
                      restart_times=bdf_restart_times, startup=bdf_startup,
                      align_times=step_alignment_times)

@@ -109,15 +109,38 @@ def material_map(values, shape, count):
 _EVENT_SNAP = 1e-3
 
 
+def _events_on_grid(t_end, width, events):
+    """Whether ``t_end`` is a multiple of ``width`` and every event a grid
+    point ``k width`` (to a relative 1e-12, the schedule's own matching)."""
+    count = int(round(t_end / width))
+    if count < 1 or not np.isclose(count * width, t_end, rtol=1e-12,
+                                   atol=1e-14 * max(1.0, t_end)):
+        return False
+    grid = np.round(events / width) * width
+    return bool(np.all(np.isclose(grid, events, rtol=1e-12,
+                                  atol=1e-14 * np.maximum(1.0, np.abs(events)))))
+
+
 def transient_schedule(t_end, dt, event_times, options):
     """Split fixed steps at physical events, or hand them to a controller.
 
     Each event becomes a step end and a BDF restart point. As for
     ``bdf_restart_times``, the event endpoint belongs to the old segment:
     ``problem_at(t_e)`` must return the pre-event (left-limit) state, and
-    history is discarded before the step leaving the event. A grid endpoint
+    history is discarded before the step leaving the event; the step ends on
+    the event exactly (garnet.time_march snaps it), so ``t > t_e`` may be
+    tested strictly. A grid endpoint
     within ``1e-3`` of the local width of an event is moved onto it, so no
     sliver step is created; elsewhere the containing step is split in two.
+
+    A scalar ``dt`` stays scalar when no step needs to change: events on the
+    grid ``k dt`` of a ``t_end`` that is a multiple of ``dt`` (the schedule's
+    restart times then land on step ends), and a graded start
+    (``bdf_startup="graded"``), whose widths
+    :func:`~garnet.timescheme.graded_bdf_widths` builds with the events as
+    restart times, grading again after each one. A graded start therefore
+    combines with events; before 2026-12-16 the widths split here were
+    refused by the graded schedule (review 2026-12-15, 1.3).
     """
     options = dict(options)
     if options.get("adaptive_bdf") is not None:
@@ -150,6 +173,14 @@ def transient_schedule(t_end, dt, event_times, options):
     if widths.ndim == 0:
         if not np.isfinite(widths) or widths <= 0:
             raise ValueError("dt must be finite and positive")
+        if options.get("bdf_startup", "uniform") == "graded":
+            # the graded schedule ends a step on every restart time and
+            # grades again after it (garnet.time_march.fixed_schedule)
+            return dt, options
+        if _events_on_grid(t_end, float(widths), events):
+            # one width: the theta-method and the constant-width tables run
+            # as without events (a split gave widths differing in the last bit)
+            return dt, options
         endpoints = np.arange(1, int(np.floor(t_end / float(widths))) + 1) * float(widths)
         endpoints = np.r_[endpoints[endpoints < t_end], t_end]
     else:
