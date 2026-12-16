@@ -25,11 +25,21 @@ is WORSE than the uniform one (9.2e-3 against 4.0e-4); diffusion, SP3 and
 2-D S_N on the same core give the same numbers (8.9e-3 / 4.6e-4), so it is
 the stiff prompt jump on graded BDF3 steps, not a 2D/1D defect.
 
-Bug found (xfail below, strict): fixed-step 2D/1D steps on this core stall
-(StepNotConverged, amplitude error ~1e-7 with the source change ~1e-9) at
-widths and tolerances that neighbouring ones pass: backward Euler at T/16
-(t = 12.5 ms) with tol_step 1e-7, 1e-8, 1e-9; CN at T/8 with 1e-7, 1e-8;
-uniform BDF3 at T/8 with the default 1e-6 (t = 7.5 ms).
+Bug found (wave 3 D, a strict xfail until the fix): fixed-step 2D/1D
+steps on this core stalled (StepNotConverged, amplitude error ~1e-7 with the
+source change ~1e-9) at widths and tolerances that neighbouring ones passed:
+backward Euler at T/16 (t = 12.5 ms) with tol_step 1e-7, 1e-8, 1e-9; CN at
+T/8 with 1e-7, 1e-8; uniform BDF3 at T/8 with the default 1e-6 (t = 7.5 ms).
+Cause (wave 3 follow-up C, 2026-12-16): not a floor -- the whole-core
+rebalance overshot. Its fixed source, mostly the thermal time source, yields
+about twice the fission of a fast fission neutron (rho_f 1.90 against rho_s
+0.961 at BE T/16, t = 12.5 ms), so W(delta) / Fx flipped sign every sweep
+with a ratio rho_s - rho_f = -0.94: the 2-cycle switch (ratio <= -1) did not
+fire and Picard needed ~300 sweeps; the same ratio (-0.63 to -0.98) made the
+22-183-sweep steps at T/8. Fixed in garnet/sn_stepper.py (REFLECT_RATIO,
+_relaxed_rebalance): the rebalance weight drops to the Aitken value 1/(1 - d)
+and those steps take 9-17 sweeps (test_fixed_step_2d1d_converges_at_a_tight_
+tolerance; the cause's guards are in test_review_2d1d_stall.py).
 
 Broken on purpose (2026-12-16), each fails here: the adaptive error norm
 forced to 0 (BDF.error_norm); graded widths replaced by uniform ones
@@ -45,7 +55,6 @@ import pytest
 
 from garnet import SN2D1D, AdaptiveBDF, HexLattice, Kinetics, Material, TimeControl
 from garnet.timescheme import graded_bdf_widths
-from garnet.transient import StepNotConverged
 
 FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
                 nu_sigma_f=[0.006, 0.13], sigma_s=[[0.0, 0.02], [0.0, 0.0]], chi=[1.0, 0.0])
@@ -137,13 +146,25 @@ def test_adaptive_windows_are_the_restarted_adaptive_transient():
     assert windows.power[-1] / _reference() - 1.0 == pytest.approx(0.0, abs=3e-3)
 
 
-@pytest.mark.xfail(strict=True, raises=StepNotConverged,
-                   reason="2D/1D step fixed point stalls on the prism core (amplitude error "
-                          "~1.5e-7, source change ~3e-9) at dt = T/16, tol_step 1e-8, t = 12.5 "
-                          "ms; review wave 3 D, 2026-12-16")
-def test_fixed_step_2d1d_converges_at_a_tight_tolerance():
-    """Backward Euler at T/16 with tol_step 1e-8 (T/8 and T/32 pass, as
-    every scheme at the default 1e-6 except uniform BDF3 at T/8): should
-    run and agree with the reference to the first-order time error."""
-    run = _transient(T / 16, TimeControl(scheme="backward-euler"), tol_step=1e-8)
+# (scheme, steps in T, tol_step): every case that raised StepNotConverged
+# before the fix (2026-12-16); most sweeps a step after it 13, 15, 17, 14, 15, 13
+FORMERLY_STALLED = [("backward-euler", 16, 1e-7), ("backward-euler", 16, 1e-8),
+                    ("backward-euler", 16, 1e-9), ("crank-nicolson", 8, 1e-7),
+                    ("crank-nicolson", 8, 1e-8), ("bdf3", 8, 1e-6)]
+
+
+@pytest.mark.parametrize("scheme, n, tol_step", FORMERLY_STALLED)
+def test_fixed_step_2d1d_converges_at_a_tight_tolerance(scheme, n, tol_step):
+    """Formerly a strict xfail (raises=StepNotConverged; wave 3 D): backward
+    Euler at T/16 with tol_step 1e-7 to 1e-9 stalled at t = 12.5 ms (200
+    sweeps, source change 3e-9, amplitude error 1.5e-7 against 4.9e-9), CN
+    at T/8 with 1e-7 and 1e-8 at t = 12.5 ms, uniform BDF3 at T/8 at the
+    default 1e-6 at t = 7.5 ms (T/8 and T/32 passed). Every case now runs
+    in at most 17 sweeps a step (measured 2026-12-16) and agrees with the
+    reference to the time error (measured +2.9e-3 BE T/16, +5.7e-4 CN T/8,
+    +1.9e-3 BDF3 T/8; bound 5e-3). Broken (REFLECT_RATIO -inf, the
+    relaxation off): StepNotConverged in all six, as before the fix."""
+    run = _transient(T / n, TimeControl(scheme=scheme), tol_step=tol_step)
     assert run.power[-1] / _reference() - 1.0 == pytest.approx(0.0, abs=5e-3)
+    assert max(run.step_iterations) <= 25
+    assert run.times[-1] == pytest.approx(T, rel=1e-12)

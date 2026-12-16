@@ -628,7 +628,15 @@ class TransientSN2D1DSolver:
         pairs (``SNTransientStepper.CYCLE_SWEEPS``): small leaky prism cores
         at dt <= 1.25 ms never converged before (200 sweeps), and take 10-11
         sweeps now; the core above and the 4-layer test cores never switch
-        and are unchanged bit for bit."""
+        and are unchanged bit for bit. A step whose amplitude error flips
+        sign every sweep while it contracts (the rebalance overshooting: its
+        fixed source, mostly the thermal time source, yields about twice the
+        fission of a fast fission neutron; ``SNTransientStepper.
+        _relaxed_rebalance``) lowers the rebalance weight
+        (``SNTransientStepper.REFLECT_RATIO``): the same prism core at
+        1.25-5 ms took 22-200+ sweeps a step (StepNotConverged at tol_step
+        1e-7 and below, BDF3 at T/8 at the default) and takes 9-17 now; the
+        cores above are unchanged bit for bit (2026-12-16)."""
         self._nodal_state = None
         self._chi_refit = None
         return SN2D1DTransientStepper(

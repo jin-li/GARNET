@@ -89,6 +89,14 @@ class SNTransientStepper(KineticsStepper):
     CYCLE_SWEEPS = 3
     #: steps that made that switch (a diagnostic, not checkpointed)
     cycle_switches = 0
+    #: with the whole-core rebalance on and plain Picard, a sweep whose
+    #: amplitude error W(delta) / Fx reverses sign with at least this ratio to
+    #: the previous one (and contracts over the period, else it is the 2-cycle
+    #: above) is a rebalance overshoot; CYCLE_SWEEPS of them in a row relax
+    #: the rebalance (_step, _relaxed_rebalance)
+    REFLECT_RATIO = -0.5
+    #: steps whose rebalance was relaxed (a diagnostic, not checkpointed)
+    rebalance_relaxations = 0
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
@@ -694,6 +702,8 @@ class SNTransientStepper(KineticsStepper):
         depth = self.anderson_depth
         watch = depth < 2                 # plain Picard: watch for a 2-cycle (below)
         prev_delta, reversals, changes = None, 0, []
+        rebalancing = bool(self.rebalance or drift_now)
+        omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
         for sweep in range(1, self.max_sweeps + 1):
             sweep_t0 = time.perf_counter()
             rtol = (rtol_floor if sweep == 1
@@ -721,10 +731,14 @@ class SNTransientStepper(KineticsStepper):
             amplitude = _amplitude_error(fixed_total, w_delta)
             self._phi, self._psi = phi_new, psi_new
             denom = fixed_total - w_delta
-            if (self.rebalance or drift_now) and fixed_total > 0.0 and denom > 0.0:
+            if rebalancing and fixed_total > 0.0 and denom > 0.0:
                 # whole-core balance pins the amplitude (TransientSolver; with
-                # drift always, as the diffusion step's default)
-                f = min(max(fixed_total / denom, 0.5), 2.0)
+                # drift always, as the diffusion step's default); omega < 1
+                # once the step has detected an overshoot (below)
+                f = fixed_total / denom
+                if omega != 1.0:
+                    f = 1.0 + omega * (f - 1.0)
+                f = min(max(f, 0.5), 2.0)
                 G_S = G_S * f
                 self._rescale(f)
                 delta = G_S - S
@@ -807,7 +821,38 @@ class SNTransientStepper(KineticsStepper):
                     if reversals >= self.CYCLE_SWEEPS:
                         depth, watch = 2, False
                         self.cycle_switches += 1
+                    # The converging oscillation of the clamped rebalance
+                    # itself: W(delta) / Fx flips sign every sweep with a
+                    # ratio d near -1 (the 2-cycle above is d <= -1).
+                    # Measured on the prism core (2026-12-16): d -0.93 to
+                    # -0.96 at BE dt 1.25 ms from t = 12.5 ms (118-181
+                    # sweeps a step at tol_step 1e-6, 200 and
+                    # StepNotConverged at 1e-7 to 1e-9), -0.90 to -0.98 for
+                    # CN at 2.5 ms, -0.63 to -1.1 for BE, BDF2, BDF3 at
+                    # 2.5 ms (22-183 sweeps; BDF3 failed at the default
+                    # 1e-6); the inner solves met their rtol throughout.
+                    # The weight 1 overshoots (_relaxed_rebalance: why, and
+                    # the measured cure): CYCLE_SWEEPS such sweeps in a row
+                    # lower it, and these steps take 9-17 sweeps. Only a
+                    # reversal that contracts (not cycling) counts, so a
+                    # step that reaches the 2-cycle switch and every step
+                    # whose amplitude keeps its sign (24-layer FD core 339
+                    # sweeps, 12-layer nodal 350, the 4-layer test core) is
+                    # unchanged bit for bit (2026-12-16).
+                    ratio = (w_delta / prev_w_delta
+                             if prev_w_delta is not None and prev_w_delta != 0.0 else 0.0)
+                    if (rebalancing and watch and len(changes) >= 3 and not cycling
+                            and ratio < self.REFLECT_RATIO):
+                        reflected.append(ratio)
+                    else:
+                        reflected = []
+                    if len(reflected) >= self.CYCLE_SWEEPS:
+                        if omega == 1.0:
+                            self.rebalance_relaxations += 1
+                        omega = self._relaxed_rebalance(omega, reflected[-2:])
+                        reflected = []
                 prev_delta = delta
+                prev_w_delta = w_delta
             if change > _ANDERSON_RESTART_GROWTH * change_prev:
                 hist = []
             change_prev = change
@@ -841,6 +886,43 @@ class SNTransientStepper(KineticsStepper):
         self._sch_psi.push(self._psi)
         self._sch_phi.push(self._phi)
         return float(xp.sum(S)), sweep
+
+    @staticmethod
+    def _relaxed_rebalance(omega, ratios):
+        """The rebalance weight omega (f -> 1 + omega (f - 1)) after sweeps
+        whose amplitude error W(delta) / Fx changed by the per-sweep ratios
+        ``ratios`` (negative: an overshoot) under the weight ``omega``.
+
+        Why the rebalance overshoots. f = Fx / (Fx - W(delta)) gives the
+        swept iterate the whole-core balance of a source in which every
+        emitted neutron, fission or fixed (delayed plus the time source
+        theta psi_old), yields the same fission. In the one-mode picture
+        G(S) = rho_s S + rho_f Fx (emission units) the rebalanced Picard map
+        has the amplitude ratio d = rho_s - omega rho_f (omega = 1: the plain
+        rebalance; omega = 0: no rebalance, d = rho_s), exact (d = 0) only
+        where rho_f = rho_s / omega. On the 2D/1D prism core the fixed source
+        is mostly the thermal time source theta_2 phi_2 (theta_2 = 1/(v_2 dt)
+        = 4e-3 at 1.25 ms), and a thermal neutron yields about twice the
+        fission of a fission neutron born fast in that leaky 20 cm core.
+        Measured 2026-12-16 (BE, dt 1.25 ms, t = 12.5 ms, tol_step 1e-8):
+        without rebalance d = 0.961 (= rho_s), with it -0.943, so rho_f =
+        1.90; omega = 0.515 below predicts d = 0.961 - 0.515 x 1.90 = -0.02,
+        measured -0.022, after which the step converged in 10 more sweeps
+        at the next mode's ratio (+0.26). At dt 2.5 ms (step 2): rho_s 0.975,
+        d -0.74, omega 0.573, predicted -0.01, measured -0.03. d <= -1 is the
+        Picard 2-cycle (CYCLE_SWEEPS, left to Anderson); -1 < d < -1/2 took
+        22 to 200+ sweeps a step (_step).
+
+        The cure. Taking rho_s = 1 (the time shift and beta take a few
+        percent off the prompt multiplication), d = 1 - omega rho_f gives
+        omega' = omega / (1 - d) (the Aitken weight); for rho_s < 1 the new
+        ratio is (1 - rho_s) d / (1 - d) from omega = 1, still small.
+        ``ratios``: the last two, whose geometric mean is the per-sweep d
+        (consecutive ratios alternate, e.g. -0.926 / -0.958, a second mode
+        beating with the first). Kept in [1/4, 1]: an overshoot only lowers
+        the weight, and d < -3 is far outside what was measured."""
+        d = -float(np.sqrt(ratios[-1] * ratios[-2])) if len(ratios) > 1 else float(ratios[-1])
+        return min(max(omega / (1.0 - d), 0.25), 1.0)
 
     def _on_step_flux(self):
         """The scalar flux handed to ``on_step``: a private copy per group
