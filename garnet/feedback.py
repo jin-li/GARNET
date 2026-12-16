@@ -52,7 +52,8 @@ temperature contributes no change whatever its partner's reference is.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -357,25 +358,47 @@ class TabulatedFeedback:
     The honest version of :class:`ThermalFeedback`. Rather than scaling one
     tabulation node by an analytic sqrt(T) law with a fitted coefficient, this
     reads the cross sections the evaluation actually produced at each
-    temperature node and interpolates between them. Everything moves the way
-    the data says: absorption, production, the full scattering matrix, the
-    diffusion coefficient and the emission spectrum, in every group at once.
+    temperature node and interpolates between them. The cross sections move
+    the way the data says: absorption, production, the total, the
+    group-to-group scattering (and with it the removal) and the diffusion
+    coefficient, in every group at once. The emission spectrum chi does not
+    move: a ratio would not keep its sum at 1, and its temperature dependence
+    is negligible (the HP-MR branches move it by at most 1.4e-4 in any group,
+    as scatter rather than a trend).
 
     material : index into the solver's materials list whose data varies.
     temperatures : (N,) the tabulation nodes, ascending, K.
     tables : mapping of Fields attribute -> array, ``(N, G)`` for the per-group
-        quantities and ``(N, G, G)`` for ``sigma_s``.
+        quantities and ``(N, G, G)`` for ``sigma_s``. The hook reads
+        ``sigma_a``, ``nu_sigma_f``, ``sigma_t``, ``diffusion`` and the
+        off-diagonal ``sigma_s``; any other key, a ``chi`` table included, is
+        accepted and never read.
+    reference : index of the node the solver's own material data was
+        tabulated at; the hook applies each table as a ratio to that node. The
+        default, 2, is the HP-MR library's 800 K node, so any other table must
+        pass its own. A value that is not a node index is refused at
+        construction.
 
     Linear in T between nodes and clamped outside them -- extrapolating a
     resonance-broadening curve past the evaluated range is not something the
-    data supports, and a coupling iterate can transiently overshoot.
+    data supports, and a coupling iterate can transiently overshoot. Beyond
+    the end nodes the feedback therefore stops responding (on the HP-MR,
+    Doppler stops growing above 1200 K, which is non-conservative), so the
+    clamp is not silent: the first time a cell of ``material`` falls outside
+    the nodes, a ``RuntimeWarning`` gives the range and the extreme
+    temperature seen, once per feedback object.
     """
 
     material: int
     temperatures: np.ndarray
     tables: dict
-    #: Index of the node the solver's OWN material data was tabulated at.
+    #: Index of the node the solver's OWN material data was tabulated at
+    #: (default: the HP-MR's 800 K node; checked against the node count).
     reference: int = 2
+    # Not a dataclass field (no annotation): set on the instance by the first
+    # out-of-range warning, so it fires once per feedback object rather than
+    # once per coupling iteration.
+    _warned_out_of_range = False
 
     def __post_init__(self):
         self.temperatures = np.asarray(self.temperatures, dtype=float)
@@ -390,6 +413,19 @@ class TabulatedFeedback:
             if v.shape[0] != n:
                 raise ValueError(f"table {k!r} has {v.shape[0]} nodes, "
                                  f"expected {n}")
+        # Unchecked, a table shorter than the HP-MR's default failed only at
+        # hook time, with an IndexError from the ratio to the reference node.
+        try:
+            valid = (int(self.reference) == self.reference
+                     and 0 <= int(self.reference) < n)
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"reference={self.reference!r} is not a node index of this "
+                f"{n}-node table (0 to {n - 1}): pass the index of the node the "
+                f"solver's own material data was tabulated at (the default, 2, "
+                f"is the HP-MR library's 800 K node)")
 
     @property
     def t_ref(self):
@@ -447,6 +483,29 @@ class TabulatedFeedback:
                         "cells; interpolating there would ignore the blend "
                         "partner")
 
+        # The clamp above keeps the end node's data past the table, where the
+        # feedback stops responding (on the HP-MR, Doppler stops growing above
+        # 1200 K). Say so, once per feedback object. Only this material's
+        # cells count: the others never read the table.
+        if not self._warned_out_of_range:
+            t_lo, t_hi = float(self.temperatures[0]), float(self.temperatures[-1])
+            if bool(xp.any(here & ((T < t_lo) | (T > t_hi)))):
+                self._warned_out_of_range = True
+                coldest = float(xp.min(xp.where(here, T, xp.inf)))
+                hottest = float(xp.max(xp.where(here, T, -xp.inf)))
+                extremes = []
+                if coldest < t_lo:
+                    extremes.append(f"down to {coldest:.6g} K")
+                if hottest > t_hi:
+                    extremes.append(f"up to {hottest:.6g} K")
+                warnings.warn(
+                    f"TabulatedFeedback: material {self.material} has cells "
+                    f"outside the tabulated {t_lo:g}-{t_hi:g} K "
+                    f"({', '.join(extremes)}); their cross sections are clamped "
+                    f"to the end node, so the feedback stops changing there "
+                    f"(warned once per feedback object)",
+                    RuntimeWarning, stacklevel=3)
+
         # Applied as a RATIO to the reference node, not as an absolute value.
         # Setting the cross sections outright would silently erase any other
         # perturbation to the same material -- a uniform absorption insertion
@@ -470,7 +529,8 @@ class TabulatedFeedback:
                 fl = getattr(fields, attr)
                 fl[g] = xp.where(here, fl[g] * interp(tab[:, g]), fl[g])
         # chi is a normalized spectrum, so a ratio would not preserve its sum;
-        # its temperature dependence is negligible and it is left alone.
+        # its temperature dependence is negligible and it is left alone. A
+        # "chi" table, if one is passed, is never read.
 
         s_tab = self.tables.get("sigma_s")
         if s_tab is not None:
@@ -535,12 +595,18 @@ def scale_to(feedback: ThermalFeedback, factor: float) -> ThermalFeedback:
     To first order reactivity is linear in the coefficient amplitude
     (perturbation theory), so one measurement fixes the scale needed to hit a
     target pcm/K -- which is how :func:`calibrate` works.
+
+    Every other field is kept as it is (``dataclasses.replace``). Rebuilding
+    the law field by field used to drop ``sph_factors``, so a calibrated
+    SPH-corrected law lost the 1/mu^2 transform of its Doppler D update.
     """
-    return ThermalFeedback(
+    return replace(
+        feedback,
         t_ref=feedback.t_ref.copy(),
         doppler=feedback.doppler * factor,
         expansion=None if feedback.expansion is None else feedback.expansion * factor,
-        doppler_updates_diffusion=feedback.doppler_updates_diffusion)
+        sph_factors=(None if feedback.sph_factors is None
+                     else feedback.sph_factors.copy()))
 
 
 def calibrate(solver_factory, shape, feedback, target_pcm_per_K,
@@ -548,8 +614,9 @@ def calibrate(solver_factory, shape, feedback, target_pcm_per_K,
     """Scale a feedback's coefficients to reproduce a requested pcm/K.
 
     The shape of the response (which materials and groups respond, and in what
-    ratio) is the caller's physics; only its amplitude is fitted. Returns
-    (calibrated_feedback, measured_alpha).
+    ratio) is the caller's physics; only its amplitude is fitted. Everything
+    else, ``sph_factors`` included, carries over unchanged (:func:`scale_to`).
+    Returns (calibrated_feedback, measured_alpha).
     """
     if target_pcm_per_K >= 0.0:
         raise ValueError(

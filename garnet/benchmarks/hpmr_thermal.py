@@ -227,6 +227,19 @@ def hpmr_endfb8_builtin(three_d: bool = False):
     placeholders carry no ``kappa_fission``, so the power density silently
     falls back to nu-weighting and the temperature shape is tilted by the
     local spectrum.
+
+    These materials are not yet prepared for diffusion. They carry the
+    library absorption, which loses the Be (n,2n) gain and so puts diffusion
+    k low by hundreds of pcm: 141 pcm with the drums in and 732 pcm with them
+    out on the refine-4 pin-resolved core (:func:`~garnet.benchmarks.
+    hpmr_core_pins.hpmr_pin_core_materials`), 115 and 537 pcm on the
+    refine-3 2-D core. They also carry no transport correction
+    (D = 1/(3 Sigma_t) with the true total), which errs the other way and by
+    more: on that 2-D core the out-scatter correction lowers k by 2106 pcm
+    drums in and 1024 pcm drums out, and both corrections together by 1942
+    and 386 pcm (measured 2026-12-15). A later change will prepare them, with
+    net absorption (:func:`garnet.materials.net_absorption`) and a transport
+    correction (:func:`garnet.materials.transport_corrected`).
     """
     from ..griffin_xs import volume_homogenize
     from .hpmr import _ASSEMBLY_VOLUME_FRACTIONS, _XS_FUEL_COMPACT, hpmr_materials_builtin
@@ -243,10 +256,10 @@ def hpmr_endfb8_builtin(three_d: bool = False):
 #: Fallback 11-group boundaries in eV, high to low, used ONLY when no library
 #: speeds are available. The G11 structure is a property of the VTB Griffin
 #: library the cross sections came from, and that library carries its own
-#: ``Velocity`` block -- but the vendored ``.npz`` extracts in this repo predate
-#: :func:`garnet.griffin_xs.read_velocity` and stored only the six cross-section
-#: arrays, so nothing here can recover the real numbers. Prefer
-#: :func:`hpmr_velocities_from_library` whenever the XML is to hand.
+#: ``Velocity`` block. The vendored ``.npz`` extracts carry those speeds too
+#: (``velocity``, the fuel compact's at "3 3", re-extracted by
+#: ``tools/extract_hpmr_xs.py``), so the reconstruction below is reached only
+#: with an older extract that lacks them.
 _G11_BOUNDS_EV = (2.0e7, 1.353e6, 4.979e5, 6.738e4, 9.119e3, 1.301e2,
                   3.928e0, 1.855e0, 6.250e-1, 1.800e-1, 5.000e-2, 1.000e-5)
 
@@ -382,10 +395,19 @@ def hpmr_tabulated_feedback(strict: bool = True):
     familiar flattening of resonance broadening with temperature. A single
     fitted coefficient cannot represent that, which is the argument for using
     the branches.
+
+    Outside 600-1200 K the branches are clamped to the end node: above 1200 K
+    the Doppler feedback stops growing, which is non-conservative for a hot
+    excursion. :class:`~garnet.feedback.TabulatedFeedback` warns the first time
+    a fuel cell leaves the range. The solver's own fuel data is the 800 K node,
+    index 2, which is the class's default ``reference``.
     """
     from ..feedback import TabulatedFeedback
     from .hpmr import FUEL
 
+    # "chi" is passed for completeness only: TabulatedFeedback leaves chi
+    # alone (a ratio would not keep its sum at 1, and the branches move it by
+    # at most 1.4e-4), so the table is never read.
     keys = {"diffusion": "fuel_branch.D", "sigma_a": "fuel_branch.sa",
             "nu_sigma_f": "fuel_branch.nsf", "sigma_s": "fuel_branch.ss",
             "chi": "fuel_branch.chi", "sigma_t": "fuel_branch.total"}

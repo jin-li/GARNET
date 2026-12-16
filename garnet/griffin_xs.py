@@ -5,8 +5,9 @@ multigroup cross sections in the ``<YakXs>`` XML format -- the format the
 INL/ANL Virtual Test Bed ships its reactor libraries in (e.g. the HP-MR
 microreactor's ``fullcore_xml_G11_endfb8_ss_tr.xml``). This module reads such
 a library into GARNET ``Material`` objects so real, evaluated-nuclear-data
-cross sections (here ENDF/B-8, transport-corrected) can drive the GARNET
-solvers in place of hand-made constants.
+cross sections (here ENDF/B-8, with the true total and NO transport
+correction, see below) can drive the GARNET solvers in place of hand-made
+constants.
 
 Format, as decoded from the VTB HP-MR library and verified by the balance
 ``Total = Absorption + sum_g' Scattering(g->g')`` closing to ~1e-5:
@@ -73,9 +74,9 @@ def read_velocity(path, mid, grid_index="3 3"):
     None should say where its speeds came from instead of quietly inventing a
     group structure.
 
-    (The vendored HP-MR ``.npz`` extracts predate this and stored only the six
-    cross-section arrays, so they have no speeds to give; re-extracting from the
-    library picks them up.)
+    (The vendored HP-MR ``.npz`` extracts carry these speeds as ``velocity``,
+    read from the fuel compact, material 801 at "3 3", by
+    ``tools/extract_hpmr_xs.py``, together with the delayed-neutron data.)
     """
     iso, G = _isotope(path, mid, grid_index)
     for tag in ("NeutronVelocity", "Velocity"):

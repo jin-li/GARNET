@@ -30,7 +30,8 @@ down the conventions:
   material. In the file ``SigmaS`` is stored with row = TO group and
   column = FROM group (FEMFFUSION transposes on read, materials.cc:2502);
   it is transposed here to GARNET's ``sigma_s[from, to]``. The diffusion
-  coefficient uses ``SigmaTR`` when present, else ``SigmaT``.
+  coefficient uses ``SigmaTR`` when present, else ``SigmaT``. A fissile mix
+  must give its ``Chi``.
 
 :func:`write_material_xml` goes the other way, so a GARNET problem can be
 posed to FEMFFUSION with identical data (kinetics included).
@@ -166,6 +167,12 @@ def read_material_xml(path) -> list:
 
     Returns the materials ordered by ``mix id``. Upscatter is preserved;
     ``total`` is set from SigmaT so the SP3 solver uses the file's data.
+
+    ``Chi`` is normalized to sum to 1. A fissile mix (any ``NuSigF`` > 0)
+    without a ``Chi`` that sums to more than zero raises ``ValueError``, as
+    the Griffin and Serpent readers do: the fallback would put every fission
+    neutron in group 1. A non-fissile mix may omit ``Chi`` or give zeros.
+    ``SigF`` and the kinetics blocks are not read.
     """
     root = ET.parse(path).getroot()
     G = int(root.attrib["ngroups"])
@@ -195,6 +202,12 @@ def read_material_xml(path) -> list:
         chi = None
         if chi_el is not None and chi_el.sum() > 0:
             chi = chi_el.reshape(G) / chi_el.sum()
+        elif np.any(nu_sig_f > 0):
+            # Material would default the spectrum to group 1, so every fission
+            # neutron would silently be born in the fastest group. The Griffin
+            # and Serpent readers refuse the same gap.
+            raise ValueError(f"{path}: mix {mix.attrib['id']} is fissile (NuSigF > 0) "
+                             "but has no <Chi>, or a <Chi> that sums to zero")
         out.append(Material(
             name=(name_el.text.strip() if name_el is not None and name_el.text
                   else f"mix-{mix.attrib['id']}"),
