@@ -127,9 +127,10 @@ def test_default_sph_elsewhere_fixes_k_at_the_reference(slab):
 @pytest.mark.parametrize("boundary", [None, [2]])
 def test_sph_refuses_a_non_diffusion_coarse_method_and_says_why(hexes, boundary):
     """SP3 would need Sigma_t / mu in its odd-parity equation; the refusal
-    names the diffusion-only parts. Break checked on 2026-12-16: the reason
+    names the diffusion-only parts (the capability registry's reason since
+    Wave 4, 2026-12-16). Break checked on 2026-12-16: the reason
     (_DIFFUSION_ONLY) patched to "" fails the match for both paths."""
-    with pytest.raises(ValueError, match=r"not 'sp3'.*Sigma_t / mu.*Marshak"):
+    with pytest.raises(ValueError, match=r"diffusion coarse model.*Sigma_t / mu.*Marshak"):
         hexes["coarse"].sph(hexes["reference"], hexes["fine"].material_map, method="sp3",
                             boundary_regions=boundary, device="cpu", max_iter=1)
 

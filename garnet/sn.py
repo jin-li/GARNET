@@ -99,6 +99,7 @@ from scipy.linalg import solve_banded
 from scipy.sparse.linalg import factorized
 
 from .backend import asnumpy, get_backend
+from .capabilities import Unsupported
 from .linalg import gmres as gmres_dev
 from .grid import Grid
 from .materials import Material
@@ -1504,8 +1505,8 @@ class SNTransportSolver:
         # set by the transient that owns the flow (as the diffusion solvers)
         drift = getattr(self, "delayed_drift", None)
         if drift is not None and self.outer_acceleration == "cmfd":
-            raise NotImplementedError("precursor drift in the S_N eigenproblem: plain "
-                                      "power iteration only (no CMFD outer acceleration)")
+            raise Unsupported("precursor drift in the S_N eigenproblem: plain "
+                              "power iteration only (no CMFD outer acceleration)")
         st = [xp.asarray(self.st[g]) for g in range(G)]
         ss_self = [xp.asarray(self.ss_self[g]) for g in range(G)]
         nsf = [xp.asarray(self.nsf[g]) for g in range(G)]

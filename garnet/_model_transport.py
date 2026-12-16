@@ -3,7 +3,9 @@
 The model classes call these to build the transport solver from their own
 arrays. Boundary laws are mapped one to one and never changed: a law the
 engine cannot represent raises (maintainer decision 2026-12-07), and so does
-any model feature the engine lacks (volume mix, adjoint, a spatial scheme).
+any model feature the engine lacks (volume mix, adjoint, a spatial scheme);
+the refusals of a capability-registry cell raise through
+:func:`garnet.capabilities.refuse` (its reason).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .capabilities import refuse
 from .options import checked_sn
 from .stencil import BC_PERIODIC, normalize_bc, normalize_tri_bc
 
@@ -83,7 +86,7 @@ def cartesian_solver(model, method, device, adjoint, transport, region, solver_k
     from ._model_support import solver_options
 
     sn = checked_sn(transport)
-    faces = _cartesian_sn_checks(model, sn, adjoint)
+    faces = _cartesian_sn_checks(model, method, sn, adjoint)
     materials = model._materials
     kw = _cartesian_sn_kw(sn, device)
     _no_overlap(kw, solver_kwargs)
@@ -93,8 +96,7 @@ def cartesian_solver(model, method, device, adjoint, transport, region, solver_k
     # hybrid: the bulk diffusion and the S_N boxes share one law on every face
     laws = {face for pair in faces[:2] for face in pair}
     if len(laws) != 1:
-        raise ValueError("the Cartesian hybrid takes one boundary law for every face, "
-                         f"got {sorted(laws)}")
+        refuse(model, method, "per_face_boundaries")
     if sn.outer is not None:
         raise ValueError("the Cartesian hybrid has no SN.outer setting")
     kw.pop("outer_acceleration", None)
@@ -113,21 +115,21 @@ def _cartesian_sn_kw(sn, device):
     return kw
 
 
-def _cartesian_sn_checks(model, sn, adjoint):
-    """Refuse what Cartesian S_N cannot represent; the per-face laws."""
+def _cartesian_sn_checks(model, method, sn, adjoint):
+    """Refuse what Cartesian S_N (``method`` "sn" or "hybrid-sn") cannot
+    represent; the per-face laws."""
     if model.grid.geometry == "cylindrical":
-        raise NotImplementedError("S_N is not available on r-z (CylindricalModel) grids")
+        refuse(model, method, "steady")
     if model.grid.shape[2] != 1:
-        raise NotImplementedError("Cartesian S_N is 2-D; a 3-D Model takes "
-                                  "method='sn-2d1d' (2D/1D transport)")
+        refuse(model, method, "steady")
     if adjoint:
-        raise NotImplementedError("Cartesian S_N has no adjoint; use a TriReactor")
+        refuse(model, method, "adjoint")
     if model._mix_material is not None:
-        raise NotImplementedError("Cartesian S_N has no volume mixing (mix_material)")
+        refuse(model, method, "volume_mix")
     if sn.scheme not in (None, "diamond"):
         raise ValueError(f"Cartesian S_N is diamond difference only, not {sn.scheme!r}")
     if sn.scattering_order:
-        raise NotImplementedError("Cartesian S_N has isotropic scattering only")
+        refuse(model, method, "anisotropic_scattering")
     if sn.engine is not None:
         raise ValueError("SN.engine applies to triangular S_N only")
     faces = normalize_bc(model._full_bc())
@@ -165,8 +167,7 @@ def _tri_sn_checks(reactor):
     elif z == ("vacuum", "vacuum"):
         axial = "vacuum"
     else:
-        raise ValueError("triangular S_N has vacuum or periodic axial faces only; "
-                         f"this reactor's z law is {reactor.bc!r}")
+        refuse(reactor, "sn", "per_face_boundaries")
     return radial if radial == axial else (radial, axial)
 
 
@@ -226,11 +227,11 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
     # hybrid: the S_N region sits inside a diffusion lattice, no wrap
     refuse_periodic(reactor, method)
     if three_d:
-        raise NotImplementedError("the triangular hybrid S_N/diffusion solver is 2-D")
+        refuse(reactor, method, "steady")
     if adjoint:
-        raise NotImplementedError("the hybrid S_N/diffusion solver has no adjoint")
+        refuse(reactor, method, "adjoint")
     if sn.scattering_order:
-        raise NotImplementedError("the hybrid solver's S_N region is isotropic")
+        refuse(reactor, method, "anisotropic_scattering")
     if sn.scheme not in (None, "scb") or sn.outer is not None:
         raise ValueError("the triangular hybrid uses scheme 'scb' and its own outer "
                          "iteration; leave SN.scheme and SN.outer unset")
@@ -250,7 +251,7 @@ def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
     it); the axial faces take the model's z law. Laws or settings the solver
     cannot represent raise."""
     if adjoint:
-        raise NotImplementedError("the 2D/1D solvers have no adjoint")
+        refuse(model, SN2D1D_METHOD, "adjoint")
     from .tri import TriGrid
     cls, options = sn2d1d_options(model, device, transport, solver_kwargs)
     if isinstance(model.grid, TriGrid):
@@ -275,7 +276,7 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
     if isinstance(model.grid, TriGrid):
         from .sn_2d1d import TriSN2D1DSolver
         if len(model.grid.shape) != 4:
-            raise ValueError("method='sn-2d1d' needs an extruded (3-D) TriReactor")
+            refuse(model, SN2D1D_METHOD, "steady")
         refuse_periodic(model, SN2D1D_METHOD)
         if model.mask_bc != "vacuum":
             raise ValueError("2D/1D has a vacuum radial (core-edge) boundary only; this "
@@ -289,12 +290,11 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
         return TriSN2D1DSolver, options
     from .cart_2d1d import CartSN2D1DSolver
     if getattr(model.grid, "geometry", "cartesian") != "cartesian" or model.ndim != 3:
-        raise ValueError("method='sn-2d1d' needs a 3-D Cartesian Model or an extruded "
-                         "TriReactor")
+        refuse(model, SN2D1D_METHOD, "steady")
     if sn.scheme not in (None, "diamond"):
         raise ValueError(f"Cartesian 2D/1D planes are diamond difference only, not {sn.scheme!r}")
     if sn.scattering_order:
-        raise NotImplementedError("Cartesian 2D/1D planes have isotropic scattering only")
+        refuse(model, SN2D1D_METHOD, "anisotropic_scattering")
     if sn.engine is not None:
         raise ValueError("SN2D1D.engine applies to triangular planes only")
     kw.pop("scheme", None)
@@ -327,7 +327,7 @@ def transient_solver(model, method, problem_at, kinetics, device, transport, sol
 
     if method in SPN_TRANSIENTS:
         if transport is not None:
-            raise TypeError(f"transport= applies to method='sn', not {method!r}")
+            refuse(model, method, "anisotropic_transient")
         if isinstance(model.grid, TriGrid):
             # the triangular moment stencil (TriGroupOperator), the lattice's
             # boundaries, active region and mask law, as the steady TriSDPN
@@ -365,7 +365,7 @@ def transient_solver(model, method, problem_at, kinetics, device, transport, sol
                       engine_cls=TriSNTransportSolver)
         else:
             from .sn import SNTransportSolver
-            kw = dict(_cartesian_sn_kw(sn, device), bc=_cartesian_sn_checks(model, sn, False),
+            kw = dict(_cartesian_sn_kw(sn, device), bc=_cartesian_sn_checks(model, method, sn, False),
                       engine_cls=SNTransportSolver)
         _no_overlap(kw, solver_kwargs)
         return tr.TransientSNSolver(model.grid, problem_at, kinetics,

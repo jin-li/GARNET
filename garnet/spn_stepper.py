@@ -40,6 +40,7 @@ import numpy as np
 
 from ._kinetics import DelayedEmission
 from .backend import synchronize
+from .capabilities import Unsupported, refuse
 from .kinetics_stepper import KineticsStepper
 from .timescheme import TimeScheme
 
@@ -59,8 +60,8 @@ def problem_arrays(spec):
         return spec[0], spec[1], None, None
     if len(spec) == 5:
         if spec[4] is not None:
-            raise NotImplementedError("the SP_N/SDP_N transients have no boundary-"
-                                      "condition factors (bcf) in problem_at")
+            raise Unsupported("the SP_N/SDP_N transients have no boundary-condition "
+                              "factors (bcf) in problem_at")
         spec = spec[:4]
     if len(spec) != 4:
         raise ValueError("problem_at must return (materials, material_map) or "
@@ -114,8 +115,9 @@ class SDPNTransientStepper(KineticsStepper):
         self.inner_total = 0                 # all work, rolled-back steps included
         scheme = make_time_scheme(time_scheme, time_weight)
         if isinstance(scheme, FrequencyTransform):
-            raise NotImplementedError(
-                f"{scheme.name} is not available for the SP_N/SDP_N transient yet")
+            refuse(getattr(solver, "grid", None), getattr(solver, "_capability_method", None),
+                   "scheme_ftm",
+                   otherwise=f"{scheme.name} is not available for the SP_N/SDP_N transient yet")
         self._scheme = scheme
         self._theta = isinstance(scheme, ThetaMethod)
         self._history_limit = int(getattr(scheme, "max_order", 1))
@@ -289,7 +291,7 @@ class SDPNTransientStepper(KineticsStepper):
                 # its two-moment eigen block is built without the mix
                 # (transient.py); the U-form order 1 (a model's "sp3"/"sdp1")
                 # takes it
-                raise NotImplementedError(
+                raise Unsupported(
                     f"{type(s).__name__} has no volume mixing; use "
                     "TransientSPNSolver(order=1) or TransientSDPNSolver(order=1)")
             eig = s._initial_eigen_solver(mats, mmap)

@@ -48,6 +48,7 @@ from ._model_support import (box_range, checked_kinetics, checked_materials,
                              material_map as checked_map, replace_materials,
                              solver_options, transient_schedule)
 from .backend import asnumpy
+from .capabilities import METHODS as _REGISTRY_METHODS, Unsupported, refuse, require
 from .grid import Grid
 from .hexraster import hex_site_xy, rasterize_hex_sites
 from .materials import Kinetics, Material
@@ -168,7 +169,7 @@ def _time_options(owner, time, solve_kwargs, *, quasistatic_ok=False):
     if not isinstance(time, TimeControl):
         raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
     if time.quasistatic is not None and not quasistatic_ok:
-        raise NotImplementedError(f"quasi-static marching (TimeControl.quasistatic) is "
+        raise Unsupported(f"quasi-static marching (TimeControl.quasistatic) is "
                                   f"available in transient() and coupled_transient(), not "
                                   f"here ({owner})")
     return dict(solve_kwargs, **time.solve_options())
@@ -247,19 +248,25 @@ def _kinetics_argument(kinetics):
     return kinetics
 
 
-def _checked_transient_method(method):
+def _checked_transient_method(method, model, feature):
+    """The lower-cased transient method; a steady-only method of the registry
+    (``"hybrid-sn"``) refuses through it (``feature``: ``"transient"`` or
+    ``"stepper"``), an unknown name is a ValueError."""
     if not isinstance(method, str):
         raise TypeError(f"method must be a string, got {type(method).__name__}")
     method = method.lower()
     if method not in _transport.TRANSIENT_METHODS:
+        if method in _REGISTRY_METHODS:
+            refuse(model, method, feature)
         raise ValueError(f"transient method must be one of "
                          f"{list(_transport.TRANSIENT_METHODS)}, got {method!r}")
     return method
 
 
-def _checked_method(method, table, transport, transport_region):
-    """Lower-cased method name; transport settings only with the S_N methods,
-    a transport region only with "hybrid-sn" and the SP_N/SDP_N methods."""
+def _checked_method(model, method, table, transport, transport_region):
+    """Lower-cased method name; transport settings only with the S_N methods
+    (another method refuses them through the registry), a transport region
+    only with "hybrid-sn" and the SP_N/SDP_N methods."""
     if not isinstance(method, str):
         raise TypeError(f"method must be a string, got {type(method).__name__}")
     method = method.lower()
@@ -268,11 +275,34 @@ def _checked_method(method, table, transport, transport_region):
         raise ValueError(f"method must be one of {allowed}, got {method!r}")
     if (method not in _transport.SN_METHODS and method != _transport.SN2D1D_METHOD
             and transport is not None):
-        raise TypeError(f"transport= applies to the S_N methods, not {method!r}")
+        refuse(model, method, "anisotropic_scattering")
     if method in ("diffusion", "sn", _transport.SN2D1D_METHOD) and transport_region is not None:
         raise TypeError("transport_region= applies to method='hybrid-sn' and the SP_N/SDP_N "
                         f"methods, not {method!r}")
     return method
+
+
+def _diffusion_only(model, method, feature, what):
+    """Refuse a non-diffusion ``method`` of an entry point that runs diffusion
+    only (``feature``: its registry cell); an unknown name is a ValueError."""
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    if method.lower() == "diffusion":
+        return
+    if method.lower() in _REGISTRY_METHODS:
+        refuse(model, method.lower(), feature)
+    raise ValueError(f"{what} is diffusion only (method='diffusion'), got {method!r}")
+
+
+def _mesh_method(model, method, feature):
+    """MeshModel's method check: ``"diffusion"``; another registry method
+    refuses through the registry, an unknown name is a ValueError."""
+    if not isinstance(method, str):
+        raise TypeError(f"method must be a string, got {type(method).__name__}")
+    if method.lower() != "diffusion":
+        if method.lower() in _REGISTRY_METHODS:
+            refuse(model, method.lower(), feature)
+        raise ValueError(f"MeshModel supports method='diffusion' only, got {method!r}")
 
 
 def _hybrid_mask_options(model, transport_region, solver_kwargs, materials, material_map):
@@ -794,7 +824,7 @@ class _CoupledModel:
     """Common thermal-coupling API for Cartesian and triangular models."""
 
     # A model returned by sph() as ``out.model`` (2026-12-16). Its materials
-    # carry diffusion's SPH transform (_model_analysis._DIFFUSION_ONLY), so a
+    # carry diffusion's SPH transform (garnet.capabilities, the sph cells), so a
     # solve by another method refuses instead of running on them; after
     # SPH-DF it also carries the boundary factors (``_sph_bcf``, (G, *grid)),
     # merged into every diffusion solve of the model -- steady, transient,
@@ -965,14 +995,14 @@ class _CoupledModel:
         returned materials, so mutating a Material's arrays in place and
         returning the same object leaves the time-zero operator in use, silently.
         """
-        method = _checked_transient_method(method)
+        method = _checked_transient_method(method, self, "transient")
         self._sph_method(method, "transient")
         solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs,
                                      quasistatic_ok=True)
         qs = _quasistatic_choice("transient", time, quasistatic, shape_dt, shape_method)
         if method == "diffusion":
             if transport is not None:
-                raise TypeError("transport= applies to method='sn', not 'diffusion'")
+                refuse(self, method, "anisotropic_transient")
             if qs is None:                    # the quasi-static path checks its own options
                 _check_keywords(solve_kwargs, TransientSolver.solve, "transient()")
         checked_materials(self.materials)
@@ -997,11 +1027,8 @@ class _CoupledModel:
                 start = tuple(start) + (None,) * (4 - len(start))
                 solve_kwargs["initial_steady"] = self._initial_steady(
                     solve_kwargs["initial_steady"], start[:4], method=method)
-            controlled = [k for k in ("adaptive_ftm", "ftm_kwargs") if k in solve_kwargs]
-            if controlled:
-                raise NotImplementedError(
-                    f"adaptive FTM and the FTM settings are not available for the "
-                    f"{method!r} transient yet; the other TimeControl settings are")
+            if any(k in solve_kwargs for k in ("adaptive_ftm", "ftm_kwargs")):
+                refuse(self, method, "adaptive_ftm")
             if event_times is not None or "adaptive_bdf" in solve_kwargs:
                 own_step_solver = "step_solver" in solve_kwargs
                 dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
@@ -1111,7 +1138,7 @@ class _CoupledModel:
         the SAME object while the field is unchanged. See
         docs/precursor_drift.md.
         """
-        method = _checked_transient_method(method)
+        method = _checked_transient_method(method, self, "stepper")
         self._sph_method(method, "stepper")
         if with_inputs is not True and with_inputs is not False:
             raise TypeError("with_inputs must be True or False")
@@ -1150,7 +1177,7 @@ class _CoupledModel:
             solver_kwargs["precursor_flow"] = precursor_flow
         if method == "diffusion":
             if transport is not None:
-                raise TypeError("transport= applies to method='sn', not 'diffusion'")
+                refuse(self, method, "anisotropic_transient")
             from .diffusion_stepper import DiffusionTransientStepper
             _check_keywords(solve_kwargs, TransientSolver.solve, "stepper()")
             # the adaptive defaults of transient() (monolithic steps, the
@@ -1168,17 +1195,16 @@ class _CoupledModel:
                     external_xs=options.get("xs_update_at") is not None)
             stepper = DiffusionTransientStepper(solver, t_end=t_end, **solve_kwargs)
         else:
-            controlled = [k for k in ("adaptive_ftm", "ftm_kwargs") if k in solve_kwargs]
-            if controlled:
-                raise NotImplementedError(
-                    f"adaptive FTM and the FTM settings are diffusion only, not for the "
-                    f"{method!r} stepper; the other TimeControl settings are")
+            if any(k in solve_kwargs for k in ("adaptive_ftm", "ftm_kwargs")):
+                refuse(self, method, "stepper_adaptive_ftm")
             # a uniform start-up (TimeControl's default) is how a stepper
             # marches anyway, as the diffusion stepper accepts it; a graded
             # one sets the widths, which the host chooses
             if solve_kwargs.get("bdf_startup") == "uniform":
                 del solve_kwargs["bdf_startup"]
-            scheduled = [k for k in ("bdf_startup", "bdf_restart_times") if k in solve_kwargs]
+            if "bdf_startup" in solve_kwargs:
+                refuse(self, method, "stepper_graded")
+            scheduled = [k for k in ("bdf_restart_times",) if k in solve_kwargs]
             if scheduled:
                 raise ValueError(f"{scheduled} belong to transient(): a stepper's host "
                                  "chooses the widths and calls stepper.restart() at an event")
@@ -1278,17 +1304,13 @@ class _CoupledModel:
 
         shapes = None
         if method == _transport.SN2D1D_METHOD:
-            raise NotImplementedError(
-                "quasi-static shapes are available for diffusion, the SP_N/SDP_N methods "
-                "(sp1-sp7, sdp1-sdp3) and sn, "
-                f"not {method!r} yet")
+            refuse(self, method, "quasistatic")
         if method == "sn":
             # S_N shapes (garnet._qs_shapes.SNShapeFamily): scalar adjoint
             # weight, an S_N IQS corrector started from the angular flux
             from ._qs_shapes import SNShapeFamily
             if options.get("initial_steady") is not None:
-                raise NotImplementedError("transport quasi-static shapes solve their own "
-                                          "initial state")
+                refuse(self, method, "quasistatic_initial_steady")
             shapes = SNShapeFamily(_transport.transient_solver(
                 self, method, problem_at, kinetics, device, transport, {}))
             transport = None
@@ -1297,23 +1319,23 @@ class _CoupledModel:
             # solver supplies the eigen solvers and the IQS corrector march
             from ._qs_shapes import SDPNShapeFamily
             if transport is not None:
-                raise TypeError(f"transport= applies to method='sn', not {method!r}")
+                refuse(self, method, "anisotropic_transient")
             if options.get("initial_steady") is not None:
-                raise NotImplementedError("transport quasi-static shapes solve their own "
-                                          "initial state")
+                refuse(self, method, "quasistatic_initial_steady")
             shapes = SDPNShapeFamily.from_solver(_transport.transient_solver(
                 self, method, problem_at, kinetics, device, None, {}))
         if transport is not None:
-            raise TypeError("transport= applies to method='sn'")
-        if (event_times is not None or on_step is not None or precond_degree != 0
-                or precond_dtype is not None or linear_solver != "cg" or solver_kwargs):
-            raise ValueError("event_times, on_step, precond_degree, precond_dtype, "
-                             "linear_solver and solver_kwargs are full-transient settings, "
-                             "not quasi-static ones")
+            refuse(self, method, "anisotropic_transient")
+        if event_times is not None:
+            refuse(self, method, "quasistatic_events")
+        if (on_step is not None or precond_degree != 0 or precond_dtype is not None
+                or linear_solver != "cg" or solver_kwargs):
+            raise ValueError("on_step, precond_degree, precond_dtype, linear_solver and "
+                             "solver_kwargs are full-transient settings, not quasi-static ones")
         # before the default shape_dt below: float() of a list of widths was a
         # TypeError instead of this refusal (the driver marches one fixed dt)
         if np.ndim(dt) != 0:
-            raise ValueError("the quasi-static transient takes a fixed step (scalar dt)")
+            refuse(self, method, "quasistatic_width_list")
         if shape_dt is None:
             # Four fine steps per shape: 2e-3 power error on the two-group
             # test core (x-z, x2.2 in 10 ms), 5x better than adiabatic, with a
@@ -1472,18 +1494,24 @@ class _CoupledModel:
             materials=self.materials, kinetics=self.kinetics,
             device=device, dtype=dtype, **dict(geometry, **kw))
 
-    def coupled_steady(self, *, device="auto", context_kwargs=None,
+    def coupled_steady(self, *, device="auto", context_kwargs=None, method="diffusion",
                        **solve_kwargs):
-        """Solve the self-consistent steady neutronics/thermal state."""
+        """Solve the self-consistent steady neutronics/thermal state.
+        ``method`` is ``"diffusion"`` (another method raises: thermal coupling
+        is diffusion only)."""
         from .coupling import CoupledSolver
 
+        _diffusion_only(self, method, "coupled_steady", "coupled_steady")
         ctx = self.coupling_context(device=device, **(context_kwargs or {}))
         return CoupledSolver(ctx).solve(**solve_kwargs)
 
     def coupled_transient(self, t_end, dt, *, device="auto", problem_at=None,
                           state_at=None, materials_at=None, on_step=None, time=None,
-                          quasistatic=False, shape_dt=None, shape_method="iqs", **kwargs):
-        """Run a coupled diffusion/conduction transient.
+                          quasistatic=False, shape_dt=None, shape_method="iqs",
+                          method="diffusion", **kwargs):
+        """Run a coupled diffusion/conduction transient (``method``
+        ``"diffusion"``; another method raises: thermal coupling is diffusion
+        only).
 
         Named ``materials_at`` and cached ``state_at`` follow neutron kinetics.
         ``on_step(t, flux, power, temperature)`` observes accepted neutron steps,
@@ -1516,6 +1544,8 @@ class _CoupledModel:
         if time is not None and not isinstance(time, TimeControl):
             raise TypeError(f"time must be a garnet.TimeControl, got {type(time).__name__}")
         qs = _quasistatic_choice("coupled_transient", time, quasistatic, shape_dt, shape_method)
+        _diffusion_only(self, method, "coupled_transient" if qs is None else "coupled_quasistatic",
+                        "coupled_transient")
         timed = {} if time is None else time.solve_options()
         if (any(callback is not None for callback in (materials_at, state_at, problem_at))
                 or self._sph_bcf is not None):
@@ -1652,8 +1682,8 @@ class _CoupledModel:
         from ._model_analysis import noise
         self._sph_method(angular, "noise")
         if self._sph_bcf is not None:
-            raise NotImplementedError("the noise operators cannot carry this SPH-DF "
-                                      "model's boundary factors (bcf)")
+            raise Unsupported("the noise operators cannot carry this SPH-DF model's "
+                              "boundary factors (bcf)")
         return noise(self, omega, source, angular, device, detectors,
                      solver_kwargs=solver_kwargs, **solve_kw)
 
@@ -1948,7 +1978,7 @@ class Model(_CoupledModel):
         """
         if not self._materials:
             raise ValueError("empty model: call fill() with a material first")
-        method = _checked_method(method, _STRUCTURED, transport, transport_region)
+        method = _checked_method(self, method, _STRUCTURED, transport, transport_region)
         solver_kwargs = self._sph_options(method, solver_kwargs)
         if method == _transport.SN2D1D_METHOD:
             solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
@@ -2202,7 +2232,10 @@ class MeshModel:
         return self.assign(material, where=sel)
 
     def set_boundary(self, spec) -> "MeshModel":
-        """Set the boundary condition on every boundary face (name or albedo)."""
+        """Set the boundary condition on every boundary face (name or albedo;
+        one law per face raises: not available on meshes)."""
+        if np.ndim(spec) != 0:
+            refuse(self, "diffusion", "per_face_boundaries")
         _albedo(spec)
         self._bc = spec
         return self
@@ -2232,10 +2265,12 @@ class MeshModel:
 
     def steady(self, method: str = "diffusion", device: str = "auto", adjoint: bool = False,
                tol_k: float = 1e-6, tol_source: float = 1e-5, *, solver_kwargs=None,
-               keep_solver: bool = False, **solve_kw) -> ReactorResult:
+               keep_solver: bool = False, transport=None, **solve_kw) -> ReactorResult:
         """Solve on the unstructured mesh and return a :class:`ReactorResult`.
 
-        Same signature as the other model classes; ``method="diffusion"`` only.
+        Same signature as the other model classes; ``method="diffusion"`` only
+        (another method, or S_N ``transport`` settings, raise
+        :class:`~garnet.capabilities.Unsupported`).
         ``adjoint=True`` solves the exact transpose (non-orthogonal correction
         included) with the mesh transient framework's solver, with the same
         ``solver_kwargs`` as the forward solve: ``nonorthogonal_correction``
@@ -2250,8 +2285,9 @@ class MeshModel:
             # the former MeshModel.steady/run took the device first (removed 2026-12-08)
             raise TypeError("MeshModel.steady takes the method first: "
                             "steady(method, device=...)")
-        if method.lower() != "diffusion":
-            raise ValueError(f"MeshModel supports method='diffusion' only, got {method!r}")
+        _mesh_method(self, method, "steady")
+        if transport is not None:
+            refuse(self, "diffusion", "anisotropic_scattering")
         if not self._materials:
             raise ValueError("empty model: call fill() first")
         if adjoint:
@@ -2342,8 +2378,15 @@ class MeshModel:
 
     def transient(self, t_end, dt, materials_at=None, at=None, device="auto", *,
                   event_times=None, on_step=None, linear_solver="gmres", solver_kwargs=None,
-                  time=None, **solve_kwargs) -> "TransientModelResult":
+                  time=None, method="diffusion", transport=None, state_at=None,
+                  **solve_kwargs) -> "TransientModelResult":
         """Diffusion kinetics on the mesh from a time-zero critical equilibrium.
+
+        ``method`` is ``"diffusion"``; another method, S_N ``transport``
+        settings, ``state_at`` (cached models), quasi-static marching
+        (``TimeControl.quasistatic``) and ``initial_steady`` raise
+        :class:`~garnet.capabilities.Unsupported` (the capability registry's
+        MeshModel cells).
 
         ``materials_at(t)`` returns a partial name/index mapping or an ordered
         material list (new Material objects whenever the cross sections
@@ -2357,13 +2400,19 @@ class MeshModel:
         from .mesh import MeshDiffusionEigenSolver, MeshGroupOperator
         from .transient import TransientSolver as _Transient
 
+        _mesh_method(self, method, "transient")
+        if getattr(time, "quasistatic", None) is not None:
+            refuse(self, "diffusion", "quasistatic")
+        if state_at is not None:
+            refuse(self, "diffusion", "state_at")
+        if transport is not None:
+            refuse(self, "diffusion", "anisotropic_transient")
         solve_kwargs = _time_options("MeshModel", time, solve_kwargs)
         _check_keywords(solve_kwargs, _Transient.solve, "transient()")
         if self._kinetics is None:
             raise ValueError("no kinetics: call set_kinetics() first")
         if solve_kwargs.get("initial_steady") is not None:
-            raise NotImplementedError("MeshModel.transient solves its own initial state "
-                                      "(initial_steady is not reused on meshes)")
+            refuse(self, "diffusion", "initial_steady")
         if materials_at is not None and at is not None:
             raise ValueError("use materials_at or at, not both")
         if at is None:
@@ -2388,6 +2437,37 @@ class MeshModel:
         dt, solve_kwargs = transient_schedule(t_end, dt, event_times, solve_kwargs)
         result = solver.solve(t_end=t_end, dt=dt, **solve_kwargs)
         return TransientModelResult(self, result, self._kinetics, steady_problem=initial)
+
+    # ---- what the structured and triangular models have, refused on meshes
+    # (garnet.capabilities, the MeshModel cells): each raises
+    # garnet.capabilities.Unsupported with the registry's reason
+    def stepper(self, *args, **kwargs):
+        """Not available on meshes (no coupling-host stepper): raises."""
+        refuse(self, "diffusion", "stepper")
+
+    def configure_thermal(self, *args, **kwargs):
+        """Not available on meshes (no thermal coupling): raises."""
+        refuse(self, "diffusion", "coupled_steady")
+
+    def coupled_steady(self, *args, **kwargs):
+        """Not available on meshes (no thermal coupling): raises."""
+        refuse(self, "diffusion", "coupled_steady")
+
+    def coupled_transient(self, *args, **kwargs):
+        """Not available on meshes (no thermal coupling): raises."""
+        refuse(self, "diffusion", "coupled_transient")
+
+    def reactivity_worth(self, *args, **kwargs):
+        """Not available on meshes: raises."""
+        refuse(self, "diffusion", "reactivity_worth")
+
+    def sph(self, *args, **kwargs):
+        """Not available on meshes: raises."""
+        refuse(self, "diffusion", "sph")
+
+    def noise(self, *args, **kwargs):
+        """Not available on meshes: raises."""
+        refuse(self, "diffusion", "noise")
 
 
 # ---------------------------------------------------------------------------
@@ -2558,6 +2638,10 @@ class TriReactor(_CoupledModel):
         follow it), and, on prisms, the z faces (``z``: one law or a
         (bottom, top) pair). Returns self."""
         if spec is not None:
+            if np.ndim(spec) != 0:
+                # one law per in-plane face: refused (the registry's reason on
+                # a 2-D reactor; prisms take per-face laws on the z faces only)
+                require(self, "diffusion", "per_face_boundaries")
             _scalar_face_bc(spec, "TriReactor core-edge")
             self.mask_bc = spec
             self.bc = _tri_in_plane_follows(self.bc, spec)
@@ -2682,7 +2766,7 @@ class TriReactor(_CoupledModel):
         result as ``result.solver`` (off by default: on a GPU it holds the
         device arrays).
         """
-        method = _checked_method(method, _TRI, transport, transport_region)
+        method = _checked_method(self, method, _TRI, transport, transport_region)
         solver_kwargs = self._sph_options(method, solver_kwargs)
         if method == _transport.SN2D1D_METHOD:
             solver = _transport.sn2d1d_solver(self, device, adjoint, transport, solver_kwargs)
@@ -3058,6 +3142,8 @@ class HexLattice:
 
     def set_boundary(self, spec) -> "HexLattice":
         """Set the boundary condition on the lattice edge (name or albedo)."""
+        if np.ndim(spec) != 0:
+            require(self, "diffusion", "per_face_boundaries")     # one law per face: refused
         _scalar_face_bc(spec, "HexLattice edge")
         self._bc = spec
         return self

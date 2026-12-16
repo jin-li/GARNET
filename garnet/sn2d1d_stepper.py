@@ -58,6 +58,7 @@ from __future__ import annotations
 import numpy as np
 
 from .backend import asnumpy, get_backend
+from .capabilities import refuse
 from .materials import Kinetics
 from .sn_stepper import SNTransientStepper
 from .transient import _time_typed
@@ -177,7 +178,8 @@ class _Engine2D1D:
                                                dict(planar_kw, sigma_t_shift=shift))
         p = self.planar
         if getattr(p, "_aniso", False):
-            raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
+            refuse(transient.grid, "sn-2d1d", "anisotropic_transient",
+                   otherwise="the 2D/1D transient takes isotropic scattering only")
         self.xp = p.xp if p.engine == "levels" else np
         self.levels = p.engine == "levels" and not self.cartesian
         # the stepper's fields: the UNSHIFTED cross sections (the stepper
@@ -549,6 +551,9 @@ class TransientSN2D1DSolver:
     ``Kinetics`` and ``TransientResult`` as the other transients.
     """
 
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "sn-2d1d"
+
     def __init__(self, grid, problem_at, kinetics: Kinetics, *, on_step=None,
                  precursor_flow=None, **solver_kwargs):
         from .grid import Grid
@@ -562,9 +567,11 @@ class TransientSN2D1DSolver:
         self.precursor_flow = precursor_flow
         # the march is SNTransientStepper's: one beta per family, one shared
         # chi_delayed (as TransientSNSolver)
-        _require_global_kinetics(kinetics, "TransientSN2D1DSolver")
+        _require_global_kinetics(kinetics, "TransientSN2D1DSolver", grid=grid,
+                                 method="sn-2d1d")
         if solver_kwargs.get("scattering_order", 0):
-            raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
+            refuse(grid, "sn-2d1d", "anisotropic_transient",
+                   otherwise="the 2D/1D transient takes isotropic scattering only")
         self.grid = grid
         self.cartesian = isinstance(grid, Grid)
         self.problem_at = problem_at
@@ -665,7 +672,8 @@ class TransientSN2D1DSolver:
         if adaptive_bdf is not None:
             if bdf_startup != "uniform":
                 # as the other transients (garnet.transient): refused, not ignored
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                from .transient import _refuse_graded_adaptive
+                _refuse_graded_adaptive(self)
             result = adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                     restart_times=bdf_restart_times)
         else:

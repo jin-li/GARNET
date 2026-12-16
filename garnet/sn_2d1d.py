@@ -25,6 +25,7 @@ from scipy.sparse.linalg import LinearOperator, gmres
 from ._sn_plane import _PlanarFixedSource
 from .axial_diffusion import AxialDiffusionOperator
 from .materials import Material
+from .capabilities import Unsupported
 from .solver import Fields
 from .tri import TriGrid
 from .sn import _anderson, _cmfd_power
@@ -1365,8 +1366,8 @@ class TriSN2D1DSolver:
         if drift is None:
             return self._solve(tol_k, tol_source, max_outer, verbose, relaxation)
         if self.planar._aniso:
-            raise NotImplementedError("precursor drift in the 2D/1D eigenproblem: "
-                                      "isotropic scattering only")
+            raise Unsupported("precursor drift in the 2D/1D eigenproblem: "
+                              "isotropic scattering only")
         # Moving fuel (garnet.precursor_drift): the delayed emission of the
         # drifting precursors rides in a per-cell fission spectrum,
         #     chi_eff = chi + D(F) / F,   D(F) = sum_i chi_d,i (lambda_i C_i(F) - beta_i F),

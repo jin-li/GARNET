@@ -56,18 +56,19 @@ def _cart_2d1d():
 
 
 @pytest.mark.parametrize("kinetics, message", [
-    *[(kin, "supports only global kinetics data") for kin in PER_MATERIAL.values()],
-    (PER_FAMILY_CHI, "single shared chi_delayed"),
+    *[(kin, "per-material kinetics .* are diffusion only") for kin in PER_MATERIAL.values()],
+    (PER_FAMILY_CHI, "one shared chi_delayed"),
 ], ids=[*PER_MATERIAL, "chi_delayed (I, G)"])
 def test_2d1d_transient_refuses_kinetics_its_march_lacks(kinetics, message):
     """As TransientSNSolver, whose stepper it marches with: by hand and from
-    the model, before anything is solved."""
+    the model, before anything is solved (the capability registry's reason,
+    garnet.capabilities, since Wave 4 of 2026-12-16)."""
     grid, materials, layers = _cart_2d1d()
-    with pytest.raises(NotImplementedError, match="TransientSN2D1DSolver.*" + message):
+    with pytest.raises(NotImplementedError, match=message):
         TransientSN2D1DSolver(grid, lambda t: (materials, layers), kinetics,
                               axial_bc="vacuum", n_polar=2, n_azi=8, device=DEVICE)
     model = Model.from_grid(grid, materials, layers, bc="vacuum", kinetics=kinetics)
-    with pytest.raises(NotImplementedError, match="TransientSN2D1DSolver.*" + message):
+    with pytest.raises(NotImplementedError, match=message):
         model.transient(2 * T2D.DT, T2D.DT, method="sn-2d1d", device=DEVICE,
                         transport=SN2D1D(n_polar=2, n_azi=8))
 

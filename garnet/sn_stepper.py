@@ -44,6 +44,7 @@ import time
 import numpy as np
 
 from .backend import asnumpy, synchronize
+from .capabilities import Unsupported, refuse
 from .kinetics_stepper import KineticsStepper, StepInfo  # noqa: F401 (StepInfo re-exported)
 from .timescheme import ThetaMethod, TimeScheme
 
@@ -122,16 +123,8 @@ class SNTransientStepper(KineticsStepper):
         self.lam = [float(l) for l in kin.decay]
         scheme = make_time_scheme(time_scheme, time_weight)
         if isinstance(scheme, FrequencyTransform):
-            raise NotImplementedError("FTM currently supports diffusion only, not S_N")
-        if not scheme.is_bdf and any(b != 0.0 for b in self.beta):
-            # The precursor substitution is of BDF form (see timescheme.py);
-            # the theta-method carries F^n instead of past states and has no
-            # matching treatment, so refuse rather than silently run a
-            # mismatched-order scheme.
-            raise NotImplementedError(
-                f"{scheme.name} is prompt-only: its precursor treatment has "
-                f"not been derived. Use time_scheme='backward-euler' or 'bdf2' "
-                f"with delayed neutrons (beta != 0).")
+            refuse(getattr(solver, "grid", None), getattr(solver, "_capability_method", None),
+                   "scheme_ftm", otherwise="FTM currently supports diffusion only, not S_N")
         self.scheme = scheme
         self._be = type(scheme) is TimeScheme
         self._bdf = isinstance(scheme, BDF)
@@ -146,7 +139,7 @@ class SNTransientStepper(KineticsStepper):
         from .grid import Grid
         if isinstance(grid, Grid):
             if tuple(grid.shape)[-1] != 1:
-                raise NotImplementedError(
+                raise Unsupported(
                     "precursor drift with S_N on a Cartesian grid: the 2-D engine (a Grid "
                     "with nz = 1), or the 2D/1D transient (method='sn-2d1d') in 3-D")
             return tuple(grid.shape[:2])
@@ -406,15 +399,15 @@ class SNTransientStepper(KineticsStepper):
         if drift is not None and s.step_acceleration == "cmfd":
             # the step CMFD's coarse balance carries a fixed delayed source;
             # "auto" keeps it for the steps whose field is at rest
-            raise NotImplementedError("precursor drift does not combine with "
-                                      "step_acceleration='cmfd' yet")
+            raise Unsupported("precursor drift does not combine with "
+                              "step_acceleration='cmfd' yet")
         self.accel = accel
         drift_hook = None
         if drift is not None and drift.moving(0.0):
             from ._kinetics import DelayedEmission
             drift_hook = drift.eigen_hook(self.beta, None, DelayedEmission(kin, G))
         if self.initial_steady is not None and drift_hook is not None:
-            raise NotImplementedError(
+            raise Unsupported(
                 "initial_steady with a moving precursor field: a steady result does not "
                 "carry the drift; let the stepper solve its own t = 0 state")
         if self.initial_steady is not None:

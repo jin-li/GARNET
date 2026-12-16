@@ -93,7 +93,7 @@ def test_quasistatic_refuses_a_list_of_widths():
     argument must be a string or a real number, not 'list'."""
     model = _xz_core()
     for qs in (QuasiStatic(), QuasiStatic(shape_dt=0.01)):
-        with pytest.raises(ValueError, match=r"fixed step \(scalar dt\)"):
+        with pytest.raises(ValueError, match="one fixed dt"):
             model.transient(0.01, [0.005, 0.005], device="cpu",
                             time=TimeControl(quasistatic=qs))
 

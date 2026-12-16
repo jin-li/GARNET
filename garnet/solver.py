@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
+from .capabilities import Unsupported
 from .blend import MaterialBlend
 from .grid import Grid
 from . import kernels
@@ -753,8 +754,8 @@ class _PowerIterationSolver:
         # the fission source over k, set by the transient that owns the flow.
         drift = getattr(self, "delayed_drift", None)
         if drift is not None and (adjoint or wielandt_shift is not None or cmfd is not None):
-            raise NotImplementedError("precursor drift in the eigenproblem: forward power "
-                                      "iteration only (no adjoint, Wielandt shift or CMFD yet)")
+            raise Unsupported("precursor drift in the eigenproblem: forward power "
+                              "iteration only (no adjoint, Wielandt shift or CMFD yet)")
         if wielandt_mode not in WIELANDT_MODES:
             raise ValueError(f"wielandt_mode must be one of {WIELANDT_MODES}")
         if wielandt_shift is not None:

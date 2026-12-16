@@ -215,8 +215,6 @@ class Ctx:
     def transient(self, t_end=T_END, dt=DT, model=None, **kw):
         model = self.model if model is None else model
         args = dict(device=self.device, method=self.method)
-        if self.is_mesh and self.method == "diffusion":
-            del args["method"]          # MeshModel.transient takes no method keyword
         args.update(self.tkw())
         args.update(kw)
         return model.transient(t_end, dt, **args)

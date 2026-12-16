@@ -28,8 +28,9 @@ bit (0.003 + 0.006 = 0.009000000000000001; 0.009 + 0.001 =
 
 Known non-conformances are xfail(strict=True) with the gap as the reason
 (see garnet/protocols.py): the diffusion stepper and the adaptive window
-stepper have no ``advance(..., to=)``; the window stepper's ``flux`` (and
-the coupling members) reach ``isinstance`` only through ``__getattr__``.
+stepper have no ``advance(..., to=)`` (and say so: ``exact_targets`` false,
+checked); the window stepper's ``flux`` (and the coupling members) reach
+``isinstance`` only through ``__getattr__``.
 
 Breaks (negative controls) were run on 2026-12-16 in a scratch process
 calling this module's helpers with the defect monkeypatched in memory;
@@ -338,6 +339,20 @@ def test_exact_target_signature(lab, name):
     assert isinstance(stepper, P.ExactTargetStepper)
     assert getattr(stepper, "exact_targets", False) is True
     assert P.takes_exact_target(stepper)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_march_asks_to_only_where_advance_takes_it(lab, name):
+    """``garnet.time_march._takes_targets`` (whether march() passes ``to=``)
+    is True exactly for the steppers whose ``advance`` takes ``to=``. The
+    adaptive window stepper forwarded the inner stepper's
+    ``exact_targets = True`` until 2026-12-16 (march() would have called its
+    ``advance(dt, to=...)``: a TypeError); it now says False itself.
+
+    Break: ``AdaptiveWindowStepper.exact_targets`` deleted (the forwarded
+    True again): the test fails for sp3-window (2026-12-16)."""
+    from garnet.time_march import _takes_targets
+    assert _takes_targets(lab.reference(name).stepper) is CASES[name]["to"]
 
 
 @pytest.mark.parametrize(

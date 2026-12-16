@@ -87,14 +87,13 @@ Conformance (checked by the test module; Python 3.12):
 * :class:`~garnet.time_march.AdaptiveWindowStepper` (an adaptive transport
   stepper, ``time=TimeControl(adaptive=AdaptiveBDF(...))``): NOT
   :class:`TransientStepper` at runtime: ``flux`` (and ``set_input``,
-  ``inputs``, ``fission_rate_density``, ``solver``, ``exact_targets``) are
-  forwarded to the inner stepper by ``__getattr__``, which
-  ``isinstance`` does not see. Its ``advance(dt)`` has no ``to``, yet
-  ``getattr(window, "exact_targets")`` answers the inner stepper's ``True``,
-  so :func:`garnet.time_march._takes_targets` says it takes ``to=`` and
-  :func:`garnet.time_march.march` would call ``advance(dt, to=...)`` on it
-  and fail (a latent mismatch; nothing marches a window stepper that way
-  today).
+  ``inputs``, ``fission_rate_density``, ``solver``) are forwarded to the
+  inner stepper by ``__getattr__``, which ``isinstance`` does not see. Its
+  ``advance(dt)`` has no ``to``, and its own ``exact_targets = False`` says
+  so (until 2026-12-16 the inner stepper's ``True`` was forwarded, so
+  :func:`garnet.time_march._takes_targets` said it took ``to=`` and
+  :func:`garnet.time_march.march` would have called ``advance(dt, to=...)``
+  on it and failed).
 * :class:`garnet.steady_steppers.EigenStepper`, ``ConductionStepper``,
   ``ConductionTransientStepper``: :class:`garnet.rollback.Steppable` only
   (steady or thermal, no ``flux``/``result``/``restart``); not transient

@@ -18,6 +18,7 @@ import numpy as np
 
 from . import kernels
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .stencil import (BC_REFLECTIVE, BC_VACUUM, BC_ZERO_FLUX, GroupOperator,
                       _face_valid, normalize_bc, normalize_tri_bc)
 
@@ -53,8 +54,8 @@ class CongruentSDPNOperator:
             raise ValueError(f"order-{order} tables admit no symmetrizing "
                              "congruence")
         if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
-            raise NotImplementedError("congruence path is not implemented for "
-                                      "cylindrical grids")
+            raise Unsupported("congruence path is not implemented for "
+                              "cylindrical grids")
         bc_n = normalize_bc(bc)
         faces = [f for axis in bc_n for f in axis]
         if any(f not in self._ALLOWED for f in faces):
@@ -520,8 +521,8 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
     metrics = getattr(grid, "cylindrical_metrics", lambda: None)()
     if metrics is not None and active is not None and mask_bc is not None \
             and _face_valid(mask_bc) == BC_VACUUM:
-        raise NotImplementedError("coupled Marshak on active-mask faces is "
-                                  "Cartesian only")
+        raise Unsupported("coupled Marshak on active-mask faces is "
+                          "Cartesian only")
     M = len(D_list)
     gm = xp.asarray(g, dtype=D_list[0].dtype)                # (M, M)
     spacing = tuple(grid.spacing)

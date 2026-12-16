@@ -40,6 +40,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
+from .capabilities import Unsupported
 from .linalg import get_linear_solver, neumann_preconditioner, pcg
 from .stencil import _face_valid, face_alpha
 
@@ -961,7 +962,7 @@ def refuse_transient_discontinuity_factors(eig):
     for name in ("face_df", "boundary_df"):
         factors = getattr(eig, name, None)
         if factors is not None and np.any(np.asarray(asnumpy(factors)) != 1):
-            raise NotImplementedError(
+            raise Unsupported(
                 f"mesh {name} is steady-only: the transient step operators do not carry "
                 "discontinuity factors yet (bcf, through problem_at, they do)")
 

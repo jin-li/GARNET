@@ -58,6 +58,7 @@ from scipy.sparse.linalg import LinearOperator, factorized, gmres, splu
 
 from . import kernels
 from .backend import asnumpy, get_backend
+from .capabilities import Unsupported, refuse
 from .materials import Material
 from .sn import SNResult, _anderson, _cmfd_power, quadrature_2d, quadrature_3d
 from .solver import Fields
@@ -2025,10 +2026,10 @@ class TriSNTransportSolver:
         only (the LU engine keeps no angular-flux buffer).
         """
         if self.adjoint:
-            raise NotImplementedError("region_partial_currents is a forward tally; the "
-                                      "adjoint solve carries the reversed angular flux")
+            raise Unsupported("region_partial_currents is a forward tally; the "
+                              "adjoint solve carries the reversed angular flux")
         if self.engine != "levels":
-            raise NotImplementedError("region_partial_currents needs engine='levels'")
+            raise Unsupported("region_partial_currents needs engine='levels'")
         xp, G = self.xp, self.G
         phi = [np.asarray(asnumpy(result.flux[g]), float).reshape(-1) for g in range(G)]
         fs = sum(self.nsf[g].reshape(-1) * phi[g] for g in range(G)) / float(result.k_eff)
@@ -2285,22 +2286,22 @@ class TriSNTransportSolver:
 
     def _t_require_lu(self):
         if self._aniso:
-            raise NotImplementedError("transients with anisotropic scattering need "
-                                      "engine='levels' (the LU engine's transient "
-                                      "path is isotropic)")
+            refuse(self.grid, "sn", "anisotropic_transient",
+                   otherwise="transients with anisotropic scattering need engine='levels' "
+                             "(the LU engine's transient path is isotropic)")
         if self.engine != "lu":
-            raise NotImplementedError("this transient path needs engine='lu'")
+            raise Unsupported("this transient path needs engine='lu'")
 
     def _t_check(self):
         """Which transient path this engine takes: the host LU engine
         (isotropic, 2-D and 3-D) or the level-scheduled sweep (2-D, isotropic
         or P_L, numpy or cupy)."""
         if self.adjoint:
-            raise NotImplementedError("adjoint transients are not implemented")
+            raise Unsupported("adjoint transients are not implemented")
         if self.engine == "levels":
             if self.is3d:
-                raise NotImplementedError("transient tri-S_N with engine='levels' "
-                                          "is 2-D only")
+                raise Unsupported("transient tri-S_N with engine='levels' "
+                                  "is 2-D only")
             return "levels"
         self._t_require_lu()
         return "lu"
@@ -2620,7 +2621,7 @@ class TriSNTransportSolver:
         so it is the backward-Euler step's coarse balance (TransientSNSolver's
         ``_cmfd_step``)."""
         if self._t_check() != "levels":
-            raise NotImplementedError("transient CMFD needs the 2-D levels engine")
+            raise Unsupported("transient CMFD needs the 2-D levels engine")
         xp = self.xp
         tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
         t0 = time.perf_counter()
@@ -2929,9 +2930,9 @@ class TriSNTransportSolver:
         factors (rebuilt on next use). The level-scheduled engine only: the LU
         engine would have to refactorize every (group, ordinate) operator."""
         if self.engine != "levels" or self.is3d:
-            raise NotImplementedError("t_update_materials needs the 2-D levels engine")
+            raise Unsupported("t_update_materials needs the 2-D levels engine")
         if self.adjoint:
-            raise NotImplementedError("adjoint transients are not implemented")
+            raise Unsupported("adjoint transients are not implemented")
         mats = [materials] if isinstance(materials, Material) else list(materials)
         if mats[0].n_groups != self.G:
             raise ValueError("the group count cannot change")
@@ -4084,8 +4085,8 @@ class TriSNTransportSolver:
         # set by the transient that owns the flow (as the Cartesian engine)
         drift = getattr(self, "delayed_drift", None)
         if drift is not None and (self.outer_acceleration == "cmfd" or self.adjoint):
-            raise NotImplementedError("precursor drift in the S_N eigenproblem: forward "
-                                      "power iteration only (no CMFD outer acceleration)")
+            raise Unsupported("precursor drift in the S_N eigenproblem: forward "
+                              "power iteration only (no CMFD outer acceleration)")
         if phi0 is None:
             phi = [np.where(self._act_flat, 1.0, 0.0) for _ in range(G)]
         else:

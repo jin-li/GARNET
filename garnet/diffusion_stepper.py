@@ -58,6 +58,7 @@ import copy
 import numpy as np
 
 from .backend import asnumpy
+from .capabilities import Unsupported, refuse
 from .rollback import backend_name, checkpoint_from_bytes, checkpoint_to_bytes
 
 _FIXED_ONLY_REFUSED = ("bdf_restart_times", "step_alignment_times")
@@ -82,10 +83,11 @@ class DiffusionTransientStepper:
         if not self.adaptive:
             for key in _FIXED_ONLY_REFUSED:
                 if solve_options.get(key) is not None:
-                    raise NotImplementedError(f"{key} with fixed steps is not supported "
-                                              f"by the stepper (use solve, or adaptive)")
+                    raise Unsupported(f"{key} with fixed steps is not supported by the "
+                                      f"stepper (use solve, or adaptive)")
         if solve_options.get("bdf_startup", "uniform") != "uniform":
-            raise NotImplementedError("a graded bdf_startup drives the widths: use solve")
+            refuse(getattr(solver, "grid", None), "diffusion", "stepper_graded",
+                   otherwise="a graded bdf_startup drives the widths: use solve")
         self.solver = solver
         self.t_end = None if t_end is None else float(t_end)
         #: adaptive BDF: restart the history at every window start (default):

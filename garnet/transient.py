@@ -41,6 +41,7 @@ from enum import Enum, auto
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
+from .capabilities import Unsupported, refuse
 from .grid import Grid
 from .linalg import (clip_roundoff_negatives, get_linear_solver,
                      mixed_precision_preconditioner, neumann_preconditioner,
@@ -252,20 +253,39 @@ def _step_schedule(t_end: float, dt):
 
 
 def _require_global_kinetics(kin: Kinetics, who: str, *,
-                             per_family_chi_delayed: bool = False):
+                             per_family_chi_delayed: bool = False, grid=None, method=None):
     """Per-material kinetics (2D velocities/beta) are implemented only by the
     diffusion TransientSolver. Per-family (2D) chi_delayed additionally needs
     the DelayedEmission projection, which the SDP1/SDPN solvers use and the
-    S_N driver does not (``per_family_chi_delayed`` says which)."""
+    S_N driver does not (``per_family_chi_delayed`` says which). Refused
+    through the capability registry (``grid`` and the registry ``method``
+    of the solver ``who``)."""
     if kin.per_material:
-        raise NotImplementedError(
-            f"{who} supports only global kinetics data; per-material "
-            f"velocities/beta need TransientSolver (diffusion)")
+        refuse(grid, method, "per_material_kinetics",
+               otherwise=f"{who} supports only global kinetics data; per-material "
+                         f"velocities/beta need TransientSolver (diffusion)")
     if (not per_family_chi_delayed and kin.chi_delayed is not None
             and kin.chi_delayed.ndim == 2):
-        raise NotImplementedError(
-            f"{who} supports a single shared chi_delayed only; per-family "
-            f"chi_delayed needs TransientSolver or the SDP1/SDPN solvers")
+        refuse(grid, method, "chi_per_family",
+               otherwise=f"{who} supports a single shared chi_delayed only; per-family "
+                         f"chi_delayed needs TransientSolver or the SDP1/SDPN solvers")
+
+
+def _spn_method(cls, order):
+    """The capability-registry method of an SP_N/SDP_N transient class and
+    order (``"sp3"``, ``"sdp2"``, ...), None for an order outside them."""
+    try:
+        order = int(order)
+    except (TypeError, ValueError):
+        return None
+    return f"sp{2 * order + 1}" if cls._coeffs is _SPN_C else f"sdp{order}"
+
+
+def _refuse_graded_adaptive(solver):
+    """A graded start-up with adaptive control: refused through the registry
+    (the solver's grid and ``_capability_method``)."""
+    refuse(solver.grid, solver._capability_method, "graded_adaptive",
+           otherwise="bdf_startup='graded' does not combine with adaptive_bdf")
 
 
 _CURRENT = object()   # sentinel: TransientSolver._step_operators uses the current bcf
@@ -591,7 +611,7 @@ def _refuse_steady_only_options(bcf, face_df, boundary_df):
     (:func:`garnet.mesh.refuse_transient_discontinuity_factors`); unit factors
     change nothing and pass."""
     if bcf is not None:
-        raise NotImplementedError(
+        raise Unsupported(
             "bcf is not a transient solver option: return it as the 5th element of "
             "problem_at(t) -- (materials, material_map, mix_material, mix_weight, bcf); "
             "with MeshModel.transient, an at(t) returning (materials, cell_material, "
@@ -686,6 +706,9 @@ class TransientSolver:
                  any solve: ``bcf`` goes through ``problem_at`` (5th element);
                  mesh discontinuity factors other than 1 are steady-only.
     """
+
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "diffusion"
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  bc=BC_ZERO_FLUX, device: str = "auto", dtype=np.float64,
@@ -1173,18 +1196,17 @@ class TransientSolver:
             # monolithic operator. FTM integrates a local precursor ODE.
             if not (type(scheme) is TimeScheme
                     or isinstance(scheme, (BDF, ThetaMethod))):
-                raise NotImplementedError(
+                raise Unsupported(
                     f"precursor drift supports backward Euler, BDF and the theta-method, "
                     f"not {scheme.name!r}")
             if adaptive_ftm is not None:
-                raise NotImplementedError("precursor drift does not support adaptive_ftm")
+                raise Unsupported("precursor drift does not support adaptive_ftm")
             if kin.chi_delayed is None:
                 raise ValueError("precursor drift needs kinetics.chi_delayed: precursors "
                                  "carried out of the fuel emit with it, not a material chi")
             from .tri import TriGrid
             if not isinstance(self.grid, (Grid, TriGrid)):
-                raise NotImplementedError("precursor drift: structured and triangular "
-                                          "grids only")
+                raise Unsupported("precursor drift: structured and triangular grids only")
             from .precursor_drift import DriftCoupling
             drift = DriftCoupling(self.precursor_flow, self.grid, self.active, kin,
                                   xp, self.dtype)
@@ -2886,8 +2908,8 @@ class TransientSolver:
             return self._loop_solve(t_end, dt, _march_only=True, **options, **schedule)
         if (getattr(self, "precursor_flow", None) is not None
                 and _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm)):
-            raise NotImplementedError("precursor drift does not support the FTM family "
-                                      "(its analytic precursor integration assumes a local ODE)")
+            raise Unsupported("precursor drift does not support the FTM family (its analytic "
+                              "precursor integration assumes a local ODE)")
         if _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm):
             # The FTM family is not on the shared driver: the frozen loop
             # (garnet.reference.diffusion_loop, transient.py at ddf4523) runs
@@ -2904,7 +2926,7 @@ class TransientSolver:
                 # the loop's own refusal, first as there
                 raise ValueError("adaptive_bdf currently requires step_solver='monolithic'")
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             # garnet.time_march's adaptive BDF controller (the port of this
             # loop's, which is retired) over the loop's step body: per-material
             # kinetics through the step body's own start-up prediction, a
@@ -2966,7 +2988,7 @@ class TransientSDP1Solver:
             warnings.warn("TransientSDP1Solver is deprecated; use TransientSDPNSolver(order=1) "
                           "(a model's \"sdp1\" transient)", DeprecationWarning, stacklevel=2)
         _require_global_kinetics(kinetics, "TransientSDP1Solver",
-                                 per_family_chi_delayed=True)
+                                 per_family_chi_delayed=True, grid=grid, method=self._variant)
         if on_step is not None and not callable(on_step):
             raise TypeError("on_step must be callable")
         if precursor_flow is not None and not callable(precursor_flow):
@@ -3022,6 +3044,11 @@ class TransientSDP1Solver:
     #: time and source weights above are the same for "sp3" and "sdp1"
     _variant = "sdp1"
 
+    @property
+    def _capability_method(self):
+        """The capability-registry method (garnet.capabilities)."""
+        return self._variant
+
     def _initial_eigen_solver(self, mats, mmap):
         from .solver import _SDP1Block, _SP3Block
         from .tri import _TriSDP1Block, _TriSP3Block
@@ -3066,7 +3093,7 @@ class TransientSDP1Solver:
         if adaptive_bdf is not None:
             from .time_march import adaptive_march
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             return adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                   restart_times=bdf_restart_times)
         return march(stepper, t_end, dt, restart_times=bdf_restart_times,
@@ -3132,6 +3159,11 @@ class TransientSDPNSolver:
     """
 
     _coeffs = None                 # None -> SDPN tables (operator default)
+
+    @property
+    def _capability_method(self):
+        """The capability-registry method (garnet.capabilities)."""
+        return _spn_method(type(self), self.order)
     _g_coeffs = _SDPN_G            # Marshak boundary matrices for this family
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
@@ -3141,7 +3173,8 @@ class TransientSDPNSolver:
                  linear_solver=None, marshak_vacuum: bool | None = None, on_step=None,
                  precursor_flow=None):
         _require_global_kinetics(kinetics, "TransientSDPNSolver",
-                                 per_family_chi_delayed=True)
+                                 per_family_chi_delayed=True, grid=grid,
+                                 method=_spn_method(type(self), order))
         if on_step is not None and not callable(on_step):
             raise TypeError("on_step must be callable")
         if precursor_flow is not None and not callable(precursor_flow):
@@ -3280,7 +3313,7 @@ class TransientSDPNSolver:
         if adaptive_bdf is not None:
             from .time_march import adaptive_march
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             return adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                   restart_times=bdf_restart_times)
         return march(stepper, t_end, dt, restart_times=bdf_restart_times,
@@ -3357,13 +3390,15 @@ class TransientSNSolver:
     """
 
     STEP_ACCELERATIONS = ("auto", "none", "cmfd")
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "sn"
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  engine_cls=SNTransportSolver, bc: str = "vacuum",
                  device: str = "cpu", dtype=np.float64,
                  step_acceleration: str = "auto", on_step=None, precursor_flow=None,
                  **engine_kwargs):
-        _require_global_kinetics(kinetics, "TransientSNSolver")
+        _require_global_kinetics(kinetics, "TransientSNSolver", grid=grid, method="sn")
         if precursor_flow is not None and not callable(precursor_flow):
             from .precursor_drift import PrecursorFlow
             if not isinstance(precursor_flow, PrecursorFlow):
@@ -3661,7 +3696,7 @@ class TransientSNSolver:
         from .time_march import adaptive_march, march
         if adaptive_bdf is not None:
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             return adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                   restart_times=bdf_restart_times)
         return march(stepper, t_end, dt, restart_times=bdf_restart_times,

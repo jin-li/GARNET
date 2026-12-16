@@ -162,7 +162,7 @@ def test_2d1d_refuses_a_graded_start_with_adaptive_bdf():
     """As the other transients: the adaptive error control sets the start-up
     widths, so a graded start would be ignored."""
     model, kw = _model("sn-2d1d")
-    with pytest.raises(ValueError, match="does not combine with adaptive_bdf"):
+    with pytest.raises(ValueError, match="does not combine with adaptive control"):
         model.transient(T, DT, method="sn-2d1d", materials_at=_hot, device="cpu",
                         time=TimeControl(scheme="bdf3", startup="graded",
                                          adaptive=AdaptiveBDF(rtol=1e-3)), **kw)

@@ -31,6 +31,7 @@ from collections import OrderedDict
 import numpy as np
 
 from .backend import asnumpy
+from .capabilities import Unsupported
 
 from .materials import Kinetics
 
@@ -343,8 +344,8 @@ class SDPNShapeFamily(SDPNShapes):
         # steady SP_N solve; refused until 2026-12-16 (review 1.1)
         mats, mmap, mix, weight = spec
         if hook is not None:
-            raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no thermal "
-                                      "feedback yet")
+            raise Unsupported("SP_N/SDP_N quasi-static shapes have no thermal "
+                              "feedback yet")
         return sdpn_eigen_solver(self.transient(ctx.grid, None, ctx.kinetics), mats, mmap,
                                  mix, weight)
 
@@ -541,7 +542,7 @@ class SNShapeFamily:
 
     def build(self, ctx, spec, hook):
         if hook is not None:
-            raise NotImplementedError("S_N quasi-static shapes have no thermal feedback yet")
+            raise Unsupported("S_N quasi-static shapes have no thermal feedback yet")
         return _SNShapeSolver(self, ctx, spec)
 
     # ---- shapes -------------------------------------------------------------------

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 
 from .sp3 import SP3GroupOperator
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .stencil import (BC_PERIODIC, BC_VACUUM, face_alpha, harmonic_mean, normalize_bc,
                       normalize_tri_bc,
                       robin_face_term)
@@ -107,8 +108,8 @@ class TriGroupOperator:
         self.periodic = (bc[0][0] == BC_PERIODIC, bc[1][0] == BC_PERIODIC,
                          extruded and bc[2][0] == BC_PERIODIC and grid.shape[3] > 1)
         if isinstance(df, tuple) and any(self.periodic):
-            raise NotImplementedError("per-face discontinuity factors have no wrap faces; "
-                                      "pass per-cell df with a periodic lattice")
+            raise Unsupported("per-face discontinuity factors have no wrap faces; "
+                              "pass per-cell df with a periodic lattice")
         h, dz = grid.side, grid.dz
         kf = 4.0 / (h * h)
         alpha_edge = face_alpha(mask_bc)
@@ -752,8 +753,8 @@ def tri_partial_currents(op, phi, region_map, active=None):
     """
     from .tri_sn import _EDGES
     if any(op.periodic):
-        raise NotImplementedError("partial currents on a periodic triangular lattice "
-                                  "(wrap faces) are not implemented")
+        raise Unsupported("partial currents on a periodic triangular lattice "
+                          "(wrap faces) are not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi)).reshape(nr, nc, 2)
@@ -857,8 +858,8 @@ def tri_boundary_leakage(op, phi, region_map, n_regions, active=None):
     """
     from .tri_sn import _EDGES
     if any(op.periodic):
-        raise NotImplementedError("boundary leakage on a periodic triangular lattice "
-                                  "(wrap faces) is not implemented")
+        raise Unsupported("boundary leakage on a periodic triangular lattice "
+                          "(wrap faces) is not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi), dtype=float).reshape(nr, nc, 2)

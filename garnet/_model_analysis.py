@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .capabilities import Unsupported, refuse
+
 
 # ------------------------------------------------------------------ results
 @dataclass(frozen=True)
@@ -184,8 +186,7 @@ def reactivity_worth(model, perturbed, forward=None, adjoint=None, exact=False,
                                solver_kwargs=options or None)
     _check_pair(forward, adjoint, model)
     if forward.method != "diffusion":
-        raise NotImplementedError("first-order perturbation theory is implemented for "
-                                  f"diffusion, not {forward.method!r}")
+        refuse(model, forward.method, "reactivity_worth")
     # Both operators with the options of the solves (review 2.2, 2026-12-15:
     # rebuilt without them, a null perturbation read 2,578-28,632 pcm; with
     # bcf = 0.6 on a 2-ring hex lattice -1,480 pcm, measured 2026-12-16).
@@ -215,14 +216,17 @@ def effective_kinetics(forward, adjoint, kinetics=None):
             raise ValueError("S_N effective kinetics reads the angular moments of both "
                              "solves: run them with steady(..., keep_solver=True)")
         if not isinstance(forward.solver, TriSNTransportSolver):
-            raise NotImplementedError("S_N effective kinetics needs the triangular engine")
+            # the triangular engine's angular moments (a Cartesian S_N
+            # result has no adjoint to pair with)
+            refuse(model, "sn", "effective_kinetics",
+                   otherwise="S_N effective kinetics needs the triangular engine")
         return sn_effective_kinetics(forward.solver, forward.raw, adjoint.solver, adjoint.raw,
                                      kinetics)
     if forward.method != "diffusion":
-        raise NotImplementedError(f"effective kinetics for {forward.method!r} is not "
-                                  "implemented (diffusion and triangular S_N are)")
+        refuse(model, forward.method, "effective_kinetics")
     if not hasattr(model, "_eigen_solver"):
-        raise NotImplementedError(f"{type(model).__name__} has no effective kinetics")
+        refuse(model, "diffusion", "effective_kinetics",
+               otherwise=f"{type(model).__name__} has no effective kinetics")
     # the operator of the solves, their options included (review 2.2)
     solver = model._eigen_solver("diffusion", _device_of(forward.raw),
                                  _solve_options(forward) or None)
@@ -386,15 +390,10 @@ def _warn_unless_converged(out, what, stacklevel):
                       stacklevel=stacklevel)
 
 
-# What the corrected materials and factors assume of the coarse solver, which
-# is why sph() and sph_df() take a diffusion coarse model only (review 4,
-# 2026-12-15: sph(method="sp3") used to run and return SP3 "factors").
-_DIFFUSION_ONLY = (
-    "the corrected materials scale D and Sigma_t by mu, the transform of the "
-    "diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 "
-    "Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under "
-    "that transform; the SPH-DF boundary factors multiply the diffusion Marshak "
-    "term; and sph_kinetics' v / mu is the diffusion time derivative")
+# sph() and sph_df() take a diffusion coarse model only (review 4,
+# 2026-12-15: sph(method="sp3") used to run and return SP3 "factors"); what
+# the corrected materials and factors assume of the coarse solver is the
+# registry's reason (garnet.capabilities, the "sph" cells).
 
 
 # Plain SPH where SPH-DF is not the default: the eigenvalue fixed at the
@@ -487,8 +486,8 @@ def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
     solver_kwargs=out.solver_kwargs)``.
     """
     if method != "diffusion":
-        raise ValueError(f"SPH corrects a diffusion coarse model, not {method!r}: "
-                         f"{_DIFFUSION_ONLY}")
+        refuse(coarse, method, "sph" if boundary_regions is None else "sph_df",
+               otherwise=f"SPH corrects a diffusion coarse model, not {method!r}")
     if boundary_regions is None and "normalization" not in options:
         boundary_regions = _default_boundary_regions(coarse, reference)
     if boundary_regions is not None:
@@ -526,7 +525,7 @@ def _reference_boundary_current(reference, regions, boundary):
     from .tri import TriDiffusionEigenSolver, tri_boundary_leakage
     model = reference.model
     if not isinstance(model, TriReactor) or model.is_3d:
-        raise NotImplementedError("SPH-DF boundary currents need a 2-D TriReactor reference")
+        raise Unsupported("SPH-DF boundary currents need a 2-D TriReactor reference")
     regions = np.asarray(regions).reshape(model.grid.shape)
     if reference.method == "sn":
         if reference.solver is None:
@@ -536,8 +535,8 @@ def _reference_boundary_current(reference, regions, boundary):
         G = reference.n_groups
         return np.array([bnd[b][:, 0] if b in bnd else np.zeros(G) for b in boundary])
     if reference.method != "diffusion":
-        raise NotImplementedError("SPH-DF boundary currents are available for diffusion and "
-                                  f"S_N references, not {reference.method!r}")
+        raise Unsupported("SPH-DF boundary currents are available for diffusion and S_N "
+                          f"references, not {reference.method!r}")
     # the operators of the solved state (the result's frozen copies, its
     # solver_kwargs: a bcf or df reference leaks through its own boundary
     # law, review 2.2), not of a model edited since
@@ -568,11 +567,12 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
     from .sph import sph_bcf_correct
     from .tri import tri_boundary_leakage
     if not isinstance(coarse, TriReactor) or coarse.is_3d:
-        raise NotImplementedError("SPH-DF needs a 2-D TriReactor coarse model (the boundary "
-                                  "factor law of the triangular diffusion operator)")
+        refuse(coarse, "diffusion", "sph_df",
+               otherwise="SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law "
+                         "of the triangular diffusion operator)")
     if method != "diffusion":
-        raise ValueError(f"SPH-DF corrects a diffusion coarse model, not {method!r}: "
-                         f"{_DIFFUSION_ONLY}")
+        refuse(coarse, method, "sph_df",
+               otherwise=f"SPH-DF corrects a diffusion coarse model, not {method!r}")
     filled, compact, materials, ref_flux, volume = _sph_problem(coarse, reference,
                                                                 reference_regions)
     count = len(materials)
@@ -704,9 +704,9 @@ def noise(model, omega, source, angular="diffusion", device="auto", detectors=No
     options = dict(solver_kwargs or {})
     dropped = sorted(set(options) - set(_NOISE_OPTIONS))
     if dropped:
-        raise NotImplementedError(f"noise cannot apply solver_kwargs {dropped}: the noise "
-                                  "solver builds its static and noise operators without them "
-                                  f"(it takes {list(_NOISE_OPTIONS)})")
+        raise Unsupported(f"noise cannot apply solver_kwargs {dropped}: the noise solver "
+                          "builds its static and noise operators without them (it takes "
+                          f"{list(_NOISE_OPTIONS)})")
     solver = NoiseSolver(model.grid, model.materials, model._noise_map(),
                          kinetics=model.kinetics, angular=angular,
                          **solver_options(dict(model._noise_geometry(), device=device),

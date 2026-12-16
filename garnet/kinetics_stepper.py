@@ -33,6 +33,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .rollback import StateCheckpointMixin
 
 
@@ -207,7 +208,7 @@ class KineticsStepper(StateCheckpointMixin):
             raise ValueError("precursor drift needs kinetics.chi_delayed: precursors "
                              "carried out of the fuel emit with it, not a material chi")
         if not isinstance(solver.grid, (Grid, TriGrid)):
-            raise NotImplementedError("precursor drift: structured and triangular grids only")
+            raise Unsupported("precursor drift: structured and triangular grids only")
         self._drift = DriftCoupling(solver.precursor_flow, solver.grid,
                                     getattr(solver, "active", None), solver.kinetics,
                                     self.xp, solver.dtype, field_shape=field_shape,

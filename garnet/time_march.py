@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .capabilities import Unsupported
+
 
 def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="uniform",
                    with_targets=False, align_times=None):
@@ -98,8 +100,8 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
         if np.any(aligns <= 0.0) or np.any(aligns >= t_end):
             raise ValueError("step_alignment_times must lie inside (0, t_end)")
         if startup == "graded":
-            raise NotImplementedError("bdf_startup='graded' does not combine with "
-                                      "step_alignment_times")
+            raise Unsupported("bdf_startup='graded' does not combine with "
+                              "step_alignment_times")
         for event in np.unique(aligns):
             snap(float(event), "step alignment time")
     restart_before = set()
@@ -622,7 +624,14 @@ class AdaptiveWindowStepper:
     diagnostics) and the window clock. Everything else -- ``set_input``,
     ``inputs``, ``flux``, ``fission_rate_density``, ``solver`` -- is the
     stepper's.
+
+    ``advance(dt)`` takes no exact step end (``to=``), so the window says
+    ``exact_targets = False`` itself: forwarded, the inner stepper's True
+    made :func:`_takes_targets` answer True and :func:`march` call
+    ``advance(dt, to=...)`` on it, a TypeError (2026-12-16).
     """
+
+    exact_targets = False
 
     def __init__(self, stepper, *, t_end, adaptive, restart_windows=True, restart_times=None,
                  align_times=None):

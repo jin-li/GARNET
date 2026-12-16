@@ -2,7 +2,7 @@
 
 # Capability tables
 
-Generated from the capability registry (`garnet/capabilities.py`), which follows the code: a `yes` cell runs in `tests/verification/test_capability_matrix.py`, a `no` cell is a refusal the code raises. `partial`: a restricted form runs (see the note). `*`: GPU cell, to confirm on the GPU run after 2026-12-26. Numbers in brackets refer to the notes under each table.
+Generated from the capability registry (`garnet/capabilities.py`), which follows the code: a `yes` cell runs in `tests/verification/test_capability_matrix.py`, a `no` cell is a refusal the code raises (`garnet.Unsupported`, a NotImplementedError, with the note's reason as its message). `partial`: a restricted form runs (see the note). `*`: GPU cell, to confirm on the GPU run after 2026-12-26. Numbers in brackets refer to the notes under each table.
 
 Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 methods and 49 features.
 
@@ -43,21 +43,21 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive FTM windows (`stepper_adaptive_ftm`) | yes | no [11] | no [11] | no [11] | no [11] | no [11] | no [8] |
 | restart() at a discontinuity (`stepper_restart`) | yes | yes | yes | yes | yes | no [1] | no [8] |
 | checkpoints (state_to_bytes round trip) (`checkpoint`) | yes | yes | yes | yes | yes | no [1] | no [8] |
-| graded start in a stepper (`stepper_graded`) | no [13] | no [14] | no [14] | no [14] | no [14] | no [14] | no [8] |
-| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [15] | no [8] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [15] | no [8] |
-| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [15] | no [8] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [16] | no [16] | no [16] | no [16] | no [1] | no [8] |
-| quasi-static event_times (`quasistatic_events`) | no [17] | no [17] | no [17] | no [17] | no [17] | no [15] | no [8] |
-| quasi-static width list (`quasistatic_width_list`) | no [18] | no [18] | no [18] | no [18] | no [18] | no [15] | no [8] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| coupled_transient (full) (`coupled_transient`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [20] | no [20] | no [20] | no [2] | no [1] | no [3] |
-| first-order reactivity worth (`reactivity_worth`) | yes | no [21] | no [21] | no [21] | no [2] | no [1] | no [3] |
-| SPH (coarse model solved by the method) (`sph`) | yes | no [22] | no [22] | no [22] | no [22] | no [22] | no [22] |
-| SPH-DF (boundary factors) (`sph_df`) | no [23] | no [22] | no [22] | no [22] | no [22] | no [22] | no [22] |
-| frequency-domain noise (`noise`) | yes | no [24] | yes | no [24] | no [24] | no [24] | no [24] |
+| graded start in a stepper (`stepper_graded`) | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] | no [8] |
+| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [14] | no [8] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [14] | no [8] |
+| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [14] | no [8] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [15] | no [15] | no [15] | no [15] | no [1] | no [8] |
+| quasi-static event_times (`quasistatic_events`) | no [16] | no [16] | no [16] | no [16] | no [16] | no [14] | no [8] |
+| quasi-static width list (`quasistatic_width_list`) | no [17] | no [17] | no [17] | no [17] | no [17] | no [14] | no [8] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| coupled_transient (full) (`coupled_transient`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [19] | no [19] | no [19] | no [2] | no [1] | no [3] |
+| first-order reactivity worth (`reactivity_worth`) | yes | no [20] | no [20] | no [20] | no [2] | no [1] | no [3] |
+| SPH (coarse model solved by the method) (`sph`) | yes | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
+| SPH-DF (boundary factors) (`sph_df`) | no [22] | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
+| frequency-domain noise (`noise`) | yes | no [23] | yes | no [23] | no [23] | no [23] | no [23] |
 | GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | yes* | no [1]* | yes* |
 
 1. method='sn-2d1d' needs a 3-D Cartesian Model or an extruded TriReactor
@@ -65,25 +65,24 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 3. the hybrid S_N/diffusion solver has no adjoint
 4. the Cartesian hybrid takes one boundary law for every face
 5. Cartesian S_N has no volume mixing (mix_material)
-6. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+6. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 7. Cartesian S_N has isotropic scattering only
 8. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
 9. per-material kinetics (velocities, beta per material) are diffusion only
 10. S_N and 2D/1D take one shared chi_delayed (per-family spectra: diffusion and SP_N/SDP_N)
 11. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
-12. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-13. a graded bdf_startup drives the widths, which a stepper's host chooses: use transient()
-14. a stepper's host chooses the widths: a graded start belongs to transient() (call stepper.restart() at an event)
-15. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
-16. transport quasi-static shapes solve their own initial state
-17. event_times is a full-transient setting, not a quasi-static one
-18. the quasi-static march takes one fixed dt (no list of widths)
-19. thermal coupling (coupled_steady, coupled_transient, full or quasi-static) is diffusion only: it takes no method=
-20. effective kinetics are implemented for diffusion and triangular S_N
-21. first-order perturbation theory (reactivity_worth) is implemented for diffusion
-22. SPH corrects a diffusion coarse model: its materials scale D and Sigma_t by mu (the diffusion transform), so the coarse model is solved by diffusion
-23. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
-24. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
+12. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+13. a graded start-up sets the step widths, which a stepper's host chooses: it belongs to transient() (call stepper.restart() at an event)
+14. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
+15. transport quasi-static shapes solve their own initial state
+16. event_times is a full-transient setting, not a quasi-static one
+17. the quasi-static march takes one fixed dt (no list of widths)
+18. thermal coupling (configure_thermal, coupled_steady, coupled_transient, full or quasi-static) is diffusion only: method='diffusion'
+19. effective kinetics are implemented for diffusion and triangular S_N
+20. first-order perturbation theory (reactivity_worth) is implemented for diffusion
+21. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
+22. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
+23. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
 
 ## Model-3d
 
@@ -122,45 +121,44 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive FTM windows (`stepper_adaptive_ftm`) | yes | no [9] | no [9] | no [9] | no [9] | no [9] | no [6] |
 | restart() at a discontinuity (`stepper_restart`) | yes | yes | yes | yes | no [1] | yes | no [6] |
 | checkpoints (state_to_bytes round trip) (`checkpoint`) | yes | yes | yes | yes | no [1] | yes | no [6] |
-| graded start in a stepper (`stepper_graded`) | no [11] | no [12] | no [12] | no [12] | no [12] | no [12] | no [6] |
-| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | no [1] | no [13] | no [6] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | no [1] | no [13] | no [6] |
-| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | no [1] | no [13] | no [6] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [14] | no [14] | no [14] | no [1] | no [14] | no [1] |
-| quasi-static event_times (`quasistatic_events`) | no [15] | no [15] | no [15] | no [15] | no [1] | no [13] | no [6] |
-| quasi-static width list (`quasistatic_width_list`) | no [16] | no [16] | no [16] | no [16] | no [1] | no [13] | no [6] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
-| coupled_transient (full) (`coupled_transient`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [18] | no [18] | no [18] | no [1] | no [2] | no [1] |
-| first-order reactivity worth (`reactivity_worth`) | yes | no [19] | no [19] | no [19] | no [1] | no [2] | no [1] |
-| SPH (coarse model solved by the method) (`sph`) | yes | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
-| SPH-DF (boundary factors) (`sph_df`) | no [21] | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
-| frequency-domain noise (`noise`) | yes | no [22] | yes | no [22] | no [22] | no [22] | no [22] |
+| graded start in a stepper (`stepper_graded`) | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] | no [6] |
+| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | no [1] | no [12] | no [6] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | no [1] | no [12] | no [6] |
+| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | no [1] | no [12] | no [6] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [13] | no [13] | no [13] | no [1] | no [12] | no [1] |
+| quasi-static event_times (`quasistatic_events`) | no [14] | no [14] | no [14] | no [14] | no [1] | no [12] | no [6] |
+| quasi-static width list (`quasistatic_width_list`) | no [15] | no [15] | no [15] | no [15] | no [1] | no [12] | no [6] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [16] | no [16] | no [16] | no [16] | no [16] | no [16] |
+| coupled_transient (full) (`coupled_transient`) | yes | no [16] | no [16] | no [16] | no [16] | no [16] | no [16] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [16] | no [16] | no [16] | no [16] | no [16] | no [16] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [17] | no [17] | no [17] | no [1] | no [2] | no [1] |
+| first-order reactivity worth (`reactivity_worth`) | yes | no [18] | no [18] | no [18] | no [1] | no [2] | no [1] |
+| SPH (coarse model solved by the method) (`sph`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
+| SPH-DF (boundary factors) (`sph_df`) | no [20] | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
+| frequency-domain noise (`noise`) | yes | no [21] | yes | no [21] | no [21] | no [21] | no [21] |
 | GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | no [1]* | yes* | no [1]* |
 
 1. Cartesian S_N is 2-D; a 3-D Model takes method='sn-2d1d' (2D/1D transport)
 2. the 2D/1D solvers have no adjoint
 3. 2D/1D radial faces are vacuum (the stacked-plane layout needs it); the axial faces take a law each
-4. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+4. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 5. Cartesian 2D/1D planes have isotropic scattering only
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
 7. per-material kinetics (velocities, beta per material) are diffusion only
 8. S_N and 2D/1D take one shared chi_delayed (per-family spectra: diffusion and SP_N/SDP_N)
 9. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
-10. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-11. a graded bdf_startup drives the widths, which a stepper's host chooses: use transient()
-12. a stepper's host chooses the widths: a graded start belongs to transient() (call stepper.restart() at an event)
-13. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
-14. transport quasi-static shapes solve their own initial state
-15. event_times is a full-transient setting, not a quasi-static one
-16. the quasi-static march takes one fixed dt (no list of widths)
-17. thermal coupling (coupled_steady, coupled_transient, full or quasi-static) is diffusion only: it takes no method=
-18. effective kinetics are implemented for diffusion and triangular S_N
-19. first-order perturbation theory (reactivity_worth) is implemented for diffusion
-20. SPH corrects a diffusion coarse model: its materials scale D and Sigma_t by mu (the diffusion transform), so the coarse model is solved by diffusion
-21. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
-22. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
+10. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+11. a graded start-up sets the step widths, which a stepper's host chooses: it belongs to transient() (call stepper.restart() at an event)
+12. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
+13. transport quasi-static shapes solve their own initial state
+14. event_times is a full-transient setting, not a quasi-static one
+15. the quasi-static march takes one fixed dt (no list of widths)
+16. thermal coupling (configure_thermal, coupled_steady, coupled_transient, full or quasi-static) is diffusion only: method='diffusion'
+17. effective kinetics are implemented for diffusion and triangular S_N
+18. first-order perturbation theory (reactivity_worth) is implemented for diffusion
+19. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
+20. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
+21. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
 
 ## CylindricalModel
 
@@ -199,42 +197,41 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive FTM windows (`stepper_adaptive_ftm`) | yes | no [6] | no [6] | no [6] | no [6] | no [6] | no [4] |
 | restart() at a discontinuity (`stepper_restart`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
 | checkpoints (state_to_bytes round trip) (`checkpoint`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
-| graded start in a stepper (`stepper_graded`) | no [8] | no [9] | no [9] | no [9] | no [9] | no [9] | no [4] |
-| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | no [1] | no [10] | no [4] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | no [1] | no [10] | no [4] |
-| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | no [1] | no [10] | no [4] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [11] | no [11] | no [11] | no [1] | no [2] | no [1] |
-| quasi-static event_times (`quasistatic_events`) | no [12] | no [12] | no [12] | no [12] | no [1] | no [10] | no [4] |
-| quasi-static width list (`quasistatic_width_list`) | no [13] | no [13] | no [13] | no [13] | no [1] | no [10] | no [4] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [14] | no [14] | no [14] | no [14] | no [14] | no [14] |
-| coupled_transient (full) (`coupled_transient`) | yes | no [14] | no [14] | no [14] | no [14] | no [14] | no [14] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [14] | no [14] | no [14] | no [14] | no [14] | no [14] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [15] | no [15] | no [15] | no [1] | no [2] | no [1] |
-| first-order reactivity worth (`reactivity_worth`) | yes | no [16] | no [16] | no [16] | no [1] | no [2] | no [1] |
-| SPH (coarse model solved by the method) (`sph`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
-| SPH-DF (boundary factors) (`sph_df`) | no [18] | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
-| frequency-domain noise (`noise`) | yes | no [19] | yes | no [19] | no [19] | no [19] | no [19] |
+| graded start in a stepper (`stepper_graded`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [4] |
+| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | no [1] | no [9] | no [4] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | no [1] | no [9] | no [4] |
+| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | no [1] | no [9] | no [4] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [10] | no [10] | no [10] | no [1] | no [2] | no [1] |
+| quasi-static event_times (`quasistatic_events`) | no [11] | no [11] | no [11] | no [11] | no [1] | no [9] | no [4] |
+| quasi-static width list (`quasistatic_width_list`) | no [12] | no [12] | no [12] | no [12] | no [1] | no [9] | no [4] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
+| coupled_transient (full) (`coupled_transient`) | yes | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [14] | no [14] | no [14] | no [1] | no [2] | no [1] |
+| first-order reactivity worth (`reactivity_worth`) | yes | no [15] | no [15] | no [15] | no [1] | no [2] | no [1] |
+| SPH (coarse model solved by the method) (`sph`) | yes | no [16] | no [16] | no [16] | no [16] | no [16] | no [16] |
+| SPH-DF (boundary factors) (`sph_df`) | no [17] | no [16] | no [16] | no [16] | no [16] | no [16] | no [16] |
+| frequency-domain noise (`noise`) | yes | no [18] | yes | no [18] | no [18] | no [18] | no [18] |
 | GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | no [1]* | no [2]* | no [1]* |
 
 1. S_N is not available on r-z (CylindricalModel) grids
 2. method='sn-2d1d' needs a 3-D Cartesian Model or an extruded TriReactor
-3. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+3. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 4. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
 5. per-material kinetics (velocities, beta per material) are diffusion only
 6. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
-7. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-8. a graded bdf_startup drives the widths, which a stepper's host chooses: use transient()
-9. a stepper's host chooses the widths: a graded start belongs to transient() (call stepper.restart() at an event)
-10. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
-11. transport quasi-static shapes solve their own initial state
-12. event_times is a full-transient setting, not a quasi-static one
-13. the quasi-static march takes one fixed dt (no list of widths)
-14. thermal coupling (coupled_steady, coupled_transient, full or quasi-static) is diffusion only: it takes no method=
-15. effective kinetics are implemented for diffusion and triangular S_N
-16. first-order perturbation theory (reactivity_worth) is implemented for diffusion
-17. SPH corrects a diffusion coarse model: its materials scale D and Sigma_t by mu (the diffusion transform), so the coarse model is solved by diffusion
-18. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
-19. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
+7. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+8. a graded start-up sets the step widths, which a stepper's host chooses: it belongs to transient() (call stepper.restart() at an event)
+9. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
+10. transport quasi-static shapes solve their own initial state
+11. event_times is a full-transient setting, not a quasi-static one
+12. the quasi-static march takes one fixed dt (no list of widths)
+13. thermal coupling (configure_thermal, coupled_steady, coupled_transient, full or quasi-static) is diffusion only: method='diffusion'
+14. effective kinetics are implemented for diffusion and triangular S_N
+15. first-order perturbation theory (reactivity_worth) is implemented for diffusion
+16. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
+17. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
+18. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
 
 ## TriReactor-2d
 
@@ -242,7 +239,7 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 |---|---|---|---|---|---|---|---|
 | k-eigenvalue solve (`steady`) | yes | yes | yes | yes | yes | no [1] | yes |
 | adjoint (importance) solve (`adjoint`) | yes | yes | yes | yes | yes | no [1] | no [2] |
-| a different law per face (`per_face_boundaries`) | no [3] | no [3] | no [3] | no [3] | no [3] | no [1] | no [3] |
+| a different law per face (`per_face_boundaries`) | no [3] | no [3] | no [3] | no [3] | no [3] | no [3] | no [3] |
 | volume mix (drum arcs, blended cells) (`volume_mix`) | yes | yes | yes | yes | yes | no [1] | yes |
 | anisotropic scattering (SN.scattering_order) (`anisotropic_scattering`) | no [4] | no [4] | no [4] | no [4] | yes | no [1] | no [5] |
 | transient on a volume-mixed model (`volume_mix_transient`) | yes | yes | yes | yes | yes | no [1] | no [6] |
@@ -273,45 +270,44 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive FTM windows (`stepper_adaptive_ftm`) | yes | no [10] | no [10] | no [10] | no [10] | no [10] | no [6] |
 | restart() at a discontinuity (`stepper_restart`) | yes | yes | yes | yes | yes | no [1] | no [6] |
 | checkpoints (state_to_bytes round trip) (`checkpoint`) | yes | yes | yes | yes | yes | no [1] | no [6] |
-| graded start in a stepper (`stepper_graded`) | no [12] | no [13] | no [13] | no [13] | no [13] | no [13] | no [6] |
-| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [14] | no [6] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [14] | no [6] |
-| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [14] | no [6] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [15] | no [15] | no [15] | no [15] | no [1] | no [6] |
-| quasi-static event_times (`quasistatic_events`) | no [16] | no [16] | no [16] | no [16] | no [16] | no [14] | no [6] |
-| quasi-static width list (`quasistatic_width_list`) | no [17] | no [17] | no [17] | no [17] | no [17] | no [14] | no [6] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
-| coupled_transient (full) (`coupled_transient`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [19] | no [19] | no [19] | yes | no [1] | no [2] |
-| first-order reactivity worth (`reactivity_worth`) | yes | no [20] | no [20] | no [20] | no [20] | no [1] | no [2] |
-| SPH (coarse model solved by the method) (`sph`) | yes | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
-| SPH-DF (boundary factors) (`sph_df`) | yes | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
-| frequency-domain noise (`noise`) | yes | no [22] | yes | no [22] | no [22] | no [22] | no [22] |
+| graded start in a stepper (`stepper_graded`) | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] | no [6] |
+| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [13] | no [6] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [13] | no [6] |
+| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [13] | no [6] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [14] | no [14] | no [14] | no [14] | no [1] | no [6] |
+| quasi-static event_times (`quasistatic_events`) | no [15] | no [15] | no [15] | no [15] | no [15] | no [13] | no [6] |
+| quasi-static width list (`quasistatic_width_list`) | no [16] | no [16] | no [16] | no [16] | no [16] | no [13] | no [6] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
+| coupled_transient (full) (`coupled_transient`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [17] | no [17] | no [17] | no [17] | no [17] | no [17] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [18] | no [18] | no [18] | yes | no [1] | no [2] |
+| first-order reactivity worth (`reactivity_worth`) | yes | no [19] | no [19] | no [19] | no [19] | no [1] | no [2] |
+| SPH (coarse model solved by the method) (`sph`) | yes | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
+| SPH-DF (boundary factors) (`sph_df`) | yes | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
+| frequency-domain noise (`noise`) | yes | no [21] | yes | no [21] | no [21] | no [21] | no [21] |
 | GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | yes* | no [1]* | yes* |
 
 1. method='sn-2d1d' needs an extruded (3-D) TriReactor
 2. the hybrid S_N/diffusion solver has no adjoint
 3. a TriReactor's in-plane boundary is one core-edge law (mask_bc, or a periodic lattice); per-face laws exist only on the z faces of prisms
-4. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+4. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 5. the hybrid solver's S_N region is isotropic
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
 7. anisotropic S_N transients need engine='levels', which is 2-D and GPU only (the CPU 'lu' engine's transient path is isotropic)
 8. per-material kinetics (velocities, beta per material) are diffusion only
 9. S_N and 2D/1D take one shared chi_delayed (per-family spectra: diffusion and SP_N/SDP_N)
 10. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
-11. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-12. a graded bdf_startup drives the widths, which a stepper's host chooses: use transient()
-13. a stepper's host chooses the widths: a graded start belongs to transient() (call stepper.restart() at an event)
-14. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
-15. transport quasi-static shapes solve their own initial state
-16. event_times is a full-transient setting, not a quasi-static one
-17. the quasi-static march takes one fixed dt (no list of widths)
-18. thermal coupling (coupled_steady, coupled_transient, full or quasi-static) is diffusion only: it takes no method=
-19. effective kinetics are implemented for diffusion and triangular S_N
-20. first-order perturbation theory (reactivity_worth) is implemented for diffusion
-21. SPH corrects a diffusion coarse model: its materials scale D and Sigma_t by mu (the diffusion transform), so the coarse model is solved by diffusion
-22. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
+11. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+12. a graded start-up sets the step widths, which a stepper's host chooses: it belongs to transient() (call stepper.restart() at an event)
+13. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
+14. transport quasi-static shapes solve their own initial state
+15. event_times is a full-transient setting, not a quasi-static one
+16. the quasi-static march takes one fixed dt (no list of widths)
+17. thermal coupling (configure_thermal, coupled_steady, coupled_transient, full or quasi-static) is diffusion only: method='diffusion'
+18. effective kinetics are implemented for diffusion and triangular S_N
+19. first-order perturbation theory (reactivity_worth) is implemented for diffusion
+20. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
+21. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
 
 ## TriReactor-3d
 
@@ -350,48 +346,47 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive FTM windows (`stepper_adaptive_ftm`) | yes | no [11] | no [11] | no [11] | no [11] | no [11] | no [6] |
 | restart() at a discontinuity (`stepper_restart`) | yes | yes | yes | yes | yes | yes | no [6] |
 | checkpoints (state_to_bytes round trip) (`checkpoint`) | yes | yes | yes | yes | yes | yes | no [6] |
-| graded start in a stepper (`stepper_graded`) | no [13] | no [14] | no [14] | no [14] | no [14] | no [14] | no [6] |
-| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [15] | no [6] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [15] | no [6] |
-| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [15] | no [6] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [16] | no [16] | no [16] | no [16] | no [16] | no [1] |
-| quasi-static event_times (`quasistatic_events`) | no [17] | no [17] | no [17] | no [17] | no [17] | no [15] | no [6] |
-| quasi-static width list (`quasistatic_width_list`) | no [18] | no [18] | no [18] | no [18] | no [18] | no [15] | no [6] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| coupled_transient (full) (`coupled_transient`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [19] | no [19] | no [19] | no [19] | no [19] | no [19] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [20] | no [20] | no [20] | yes | no [2] | no [1] |
-| first-order reactivity worth (`reactivity_worth`) | yes | no [21] | no [21] | no [21] | no [21] | no [2] | no [1] |
-| SPH (coarse model solved by the method) (`sph`) | yes | no [22] | no [22] | no [22] | no [22] | no [22] | no [22] |
-| SPH-DF (boundary factors) (`sph_df`) | no [23] | no [22] | no [22] | no [22] | no [22] | no [22] | no [22] |
-| frequency-domain noise (`noise`) | yes | no [24] | yes | no [24] | no [24] | no [24] | no [24] |
-| GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | partial [25]* | yes* | no [1]* |
+| graded start in a stepper (`stepper_graded`) | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] | no [6] |
+| quasi-static IQS (neutron only) (`quasistatic`) | yes | yes | yes | yes | yes | no [14] | no [6] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | yes | yes | yes | yes | yes | no [14] | no [6] |
+| BDF corrector march (`quasistatic_scheme`) | yes | yes | yes | yes | yes | no [14] | no [6] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | yes | no [15] | no [15] | no [15] | no [15] | no [14] | no [1] |
+| quasi-static event_times (`quasistatic_events`) | no [16] | no [16] | no [16] | no [16] | no [16] | no [14] | no [6] |
+| quasi-static width list (`quasistatic_width_list`) | no [17] | no [17] | no [17] | no [17] | no [17] | no [14] | no [6] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| coupled_transient (full) (`coupled_transient`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | yes | no [18] | no [18] | no [18] | no [18] | no [18] | no [18] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | yes | no [19] | no [19] | no [19] | yes | no [2] | no [1] |
+| first-order reactivity worth (`reactivity_worth`) | yes | no [20] | no [20] | no [20] | no [20] | no [2] | no [1] |
+| SPH (coarse model solved by the method) (`sph`) | yes | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
+| SPH-DF (boundary factors) (`sph_df`) | no [22] | no [21] | no [21] | no [21] | no [21] | no [21] | no [21] |
+| frequency-domain noise (`noise`) | yes | no [23] | yes | no [23] | no [23] | no [23] | no [23] |
+| GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | partial [24]* | yes* | no [1]* |
 
 1. the triangular hybrid S_N/diffusion solver is 2-D
 2. the 2D/1D solvers have no adjoint
 3. in-plane: one core-edge law (mask_bc); the z faces take a law each
 4. triangular S_N has vacuum or periodic axial faces only (and a vacuum core edge)
-5. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+5. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
 7. anisotropic S_N transients need engine='levels', which is 2-D and GPU only (the CPU 'lu' engine's transient path is isotropic)
 8. the 2D/1D transient takes isotropic scattering only
 9. per-material kinetics (velocities, beta per material) are diffusion only
 10. S_N and 2D/1D take one shared chi_delayed (per-family spectra: diffusion and SP_N/SDP_N)
 11. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
-12. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-13. a graded bdf_startup drives the widths, which a stepper's host chooses: use transient()
-14. a stepper's host chooses the widths: a graded start belongs to transient() (call stepper.restart() at an event)
-15. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
-16. transport quasi-static shapes solve their own initial state
-17. event_times is a full-transient setting, not a quasi-static one
-18. the quasi-static march takes one fixed dt (no list of widths)
-19. thermal coupling (coupled_steady, coupled_transient, full or quasi-static) is diffusion only: it takes no method=
-20. effective kinetics are implemented for diffusion and triangular S_N
-21. first-order perturbation theory (reactivity_worth) is implemented for diffusion
-22. SPH corrects a diffusion coarse model: its materials scale D and Sigma_t by mu (the diffusion transform), so the coarse model is solved by diffusion
-23. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
-24. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
-25. steady S_N runs on the GPU; prism S_N transients raise there (the GPU engine 'levels' does 2-D transients only; the CPU 'lu' engine runs them)
+12. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+13. a graded start-up sets the step widths, which a stepper's host chooses: it belongs to transient() (call stepper.restart() at an event)
+14. quasi-static shapes are not available for sn-2d1d (diffusion, sp1-sp7, sdp1-sdp3, sn)
+15. transport quasi-static shapes solve their own initial state
+16. event_times is a full-transient setting, not a quasi-static one
+17. the quasi-static march takes one fixed dt (no list of widths)
+18. thermal coupling (configure_thermal, coupled_steady, coupled_transient, full or quasi-static) is diffusion only: method='diffusion'
+19. effective kinetics are implemented for diffusion and triangular S_N
+20. first-order perturbation theory (reactivity_worth) is implemented for diffusion
+21. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
+22. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
+23. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
+24. steady S_N runs on the GPU; prism S_N transients raise there (the GPU engine 'levels' does 2-D transients only; the CPU 'lu' engine runs them)
 
 ## MeshModel
 
@@ -403,14 +398,14 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | volume mix (drum arcs, blended cells) (`volume_mix`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | anisotropic scattering (SN.scattering_order) (`anisotropic_scattering`) | no [3] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | transient on a volume-mixed model (`volume_mix_transient`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| anisotropic scattering in transients (`anisotropic_transient`) | no [4] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| anisotropic scattering in transients (`anisotropic_transient`) | no [3] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | transient(): fixed backward Euler (`transient`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | on_step: after each step, private copies, no t = 0 call (`on_step`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| initial_steady reused (`initial_steady`) | no [5] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| initial_steady reused (`initial_steady`) | no [4] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | a delayed spectrum per family (`chi_per_family`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| precursor drift (moving fuel) (`precursor_flow`) | no [6] | no [6] | no [6] | no [6] | no [6] | no [6] | no [6] |
-| state_at (cached models) (`state_at`) | no [7] | no [7] | no [7] | no [7] | no [7] | no [7] | no [7] |
+| precursor drift (moving fuel) (`precursor_flow`) | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] |
+| state_at (cached models) (`state_at`) | no [6] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | backward Euler (`scheme_be`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | Crank-Nicolson (`scheme_cn`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
@@ -423,43 +418,42 @@ Registry: 3234 cells (1420 yes, 1803 no, 11 partial) over 6 model kinds, 11 meth
 | adaptive BDF, automatic order (`adaptive_bdf`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | adaptive BDF with events (`adaptive_events`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | adaptive FTM (`adaptive_ftm`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| graded start under adaptive control (`graded_adaptive`) | no [8] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| stepper(): fixed steps (`stepper`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| host width changes (`stepper_widths`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| adaptive BDF windows (`stepper_adaptive`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| adaptive FTM windows (`stepper_adaptive_ftm`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| restart() at a discontinuity (`stepper_restart`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| checkpoints (state_to_bytes round trip) (`checkpoint`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| graded start in a stepper (`stepper_graded`) | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] | no [9] |
-| quasi-static IQS (neutron only) (`quasistatic`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
-| adiabatic quasi-static (`quasistatic_adiabatic`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
-| BDF corrector march (`quasistatic_scheme`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
-| quasi-static initial_steady (`quasistatic_initial_steady`) | no [10] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| quasi-static event_times (`quasistatic_events`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
-| quasi-static width list (`quasistatic_width_list`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
-| coupled_steady (thermal feedback) (`coupled_steady`) | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] |
-| coupled_transient (full) (`coupled_transient`) | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] |
-| coupled_transient (quasi-static) (`coupled_quasistatic`) | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] | no [11] |
-| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | no [12] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| first-order reactivity worth (`reactivity_worth`) | no [13] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| SPH (coarse model solved by the method) (`sph`) | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
-| SPH-DF (boundary factors) (`sph_df`) | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
-| frequency-domain noise (`noise`) | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] | no [13] |
+| graded start under adaptive control (`graded_adaptive`) | no [7] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| stepper(): fixed steps (`stepper`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| host width changes (`stepper_widths`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| adaptive BDF windows (`stepper_adaptive`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| adaptive FTM windows (`stepper_adaptive_ftm`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| restart() at a discontinuity (`stepper_restart`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| checkpoints (state_to_bytes round trip) (`checkpoint`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| graded start in a stepper (`stepper_graded`) | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] | no [8] |
+| quasi-static IQS (neutron only) (`quasistatic`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| adiabatic quasi-static (`quasistatic_adiabatic`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| BDF corrector march (`quasistatic_scheme`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| quasi-static initial_steady (`quasistatic_initial_steady`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| quasi-static event_times (`quasistatic_events`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| quasi-static width list (`quasistatic_width_list`) | no [9] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| coupled_steady (thermal feedback) (`coupled_steady`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
+| coupled_transient (full) (`coupled_transient`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
+| coupled_transient (quasi-static) (`coupled_quasistatic`) | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] | no [10] |
+| effective kinetics (beta_eff, Lambda) (`effective_kinetics`) | no [11] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| first-order reactivity worth (`reactivity_worth`) | no [12] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
+| SPH (coarse model solved by the method) (`sph`) | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] |
+| SPH-DF (boundary factors) (`sph_df`) | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] |
+| frequency-domain noise (`noise`) | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] | no [12] |
 | GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | no [1]* | no [1]* | no [1]* | no [1]* | no [1]* | no [1]* |
 
 1. MeshModel is diffusion only (steady, adjoint, transient): no SP_N/SDP_N or S_N on unstructured meshes
 2. MeshModel takes one boundary law on every boundary face
-3. scattering_order is an S_N setting (transport=SN(...)); diffusion and SP_N/SDP_N take transport-corrected isotropic data
-4. scattering_order is an S_N setting (transport=SN(...)); diffusion takes transport-corrected isotropic data
-5. MeshModel.transient solves its own initial state (initial_steady is not reused on meshes)
-6. precursor drift needs a Grid or a TriGrid (unstructured meshes: not yet)
-7. MeshModel.transient has no state_at (cached models): use materials_at or at
-8. a graded start-up does not combine with adaptive control (the controller chooses the widths)
-9. MeshModel has no stepper() (no coupling-host stepper on meshes)
-10. quasi-static marching is not available on MeshModel
-11. MeshModel has no thermal coupling (configure_thermal, coupled_steady, coupled_transient): it is not a _CoupledModel
-12. MeshModel has no effective kinetics
-13. MeshModel has no reactivity_worth, sph or noise
+3. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
+4. MeshModel.transient solves its own initial state (initial_steady is not reused on meshes)
+5. precursor drift needs a Grid or a TriGrid (unstructured meshes: not yet)
+6. MeshModel.transient takes materials_at or at, not state_at (cached models)
+7. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
+8. MeshModel.stepper() is not available: no coupling-host stepper on unstructured meshes (MeshModel.transient() marches)
+9. quasi-static marching is not available on MeshModel
+10. thermal coupling (configure_thermal, coupled_steady, coupled_transient) is not available on MeshModel
+11. MeshModel has no effective kinetics
+12. reactivity_worth, sph and noise are not available on MeshModel
 
 ## Features
 

@@ -24,6 +24,7 @@ from typing import Callable
 import numpy as np
 
 from .backend import asnumpy, synchronize
+from .capabilities import Unsupported
 from .materials import Kinetics
 from .solver import DiffusionEigenSolver, Result
 
@@ -828,21 +829,21 @@ def _coupled_quasistatic(
         raise ValueError("iqs_max_iterations must be positive")
     if shapes is not None:
         if has_thermal:
-            raise NotImplementedError("transport quasi-static shapes are neutron-only so far")
+            raise Unsupported("transport quasi-static shapes are neutron-only so far")
         startup = (iqs_kwargs or {}).get("bdf_startup")
         if startup not in (None, "uniform", "graded"):
             raise ValueError("startup must be 'uniform' or 'graded'")
         if startup == "graded":
             # shapes.corrector marches uniform substeps (garnet._qs_shapes)
-            raise NotImplementedError("a graded start-up of the IQS corrector is available "
-                                      "with diffusion shapes only; the transport shape "
-                                      "correctors march uniformly")
+            raise Unsupported("a graded start-up of the IQS corrector is available "
+                              "with diffusion shapes only; the transport shape "
+                              "correctors march uniformly")
         if initial_coupled is not None:
-            raise NotImplementedError("transport quasi-static shapes solve their own "
-                                      "initial state")
+            raise Unsupported("transport quasi-static shapes solve their own "
+                              "initial state")
         if (residual_tol is not None or fallback_residual is not None
                 or adjoint_residual_tol is not None):
-            raise NotImplementedError("the projected-residual triggers are diffusion only")
+            raise Unsupported("the projected-residual triggers are diffusion only")
     elif (isinstance(ctx.solver_cls, type)
             and not issubclass(ctx.solver_cls, DiffusionEigenSolver)):
         raise TypeError("quasi-static transients support diffusion-family "
@@ -879,8 +880,8 @@ def _coupled_quasistatic(
     bcf_init = (None if problem_at is None else
                 _unpack_problem(problem_at(0.0), ctx.mix_material, ctx.mix_weight)[4])
     if bcf_init is not None and shapes is not None:
-        raise NotImplementedError("problem_at boundary coefficients (bcf) are a diffusion "
-                                  "operator term; the transport quasi-static shapes have none")
+        raise Unsupported("problem_at boundary coefficients (bcf) are a diffusion "
+                          "operator term; the transport quasi-static shapes have none")
     if bcf_init is not None and has_thermal and isinstance(ctx.solver_cls, type):
         raise ValueError("a problem_at bcf needs ctx.solver_cls carrying the same boundary "
                          "coefficients for the coupled steady state (e.g. functools.partial("
@@ -935,9 +936,9 @@ def _coupled_quasistatic(
         mats, mmap, mix_m, mix_w, bcf = spec
         if shapes is not None:
             if bcf is not None:
-                raise NotImplementedError("problem_at boundary coefficients (bcf) are a "
-                                          "diffusion operator term; the transport "
-                                          "quasi-static shapes have none")
+                raise Unsupported("problem_at boundary coefficients (bcf) are a "
+                                  "diffusion operator term; the transport "
+                                  "quasi-static shapes have none")
             return shapes.build(ctx, spec[:4], hook)
         return ctx.solver_cls(
             ctx.grid, mats, mmap, bc=ctx.bc, active=ctx.active,

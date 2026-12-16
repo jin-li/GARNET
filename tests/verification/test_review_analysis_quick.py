@@ -270,7 +270,7 @@ def test_sph_refuses_a_non_diffusion_coarse_method(hexes):
     without the refusal SPH runs SP3 coarse solves and returns their factors
     (DID NOT RAISE; before the fix, sph(method="sp3") converged to factors
     1.085 / 0.988 on a Cartesian core where diffusion gives 1.0)."""
-    with pytest.raises(ValueError, match="SPH corrects a diffusion coarse model, not 'sp3'"):
+    with pytest.raises(ValueError, match="SPH corrects a diffusion coarse model"):
         hexes["coarse"].sph(hexes["reference"], hexes["fine"].material_map, method="sp3",
                             device="cpu", max_iter=2)
 

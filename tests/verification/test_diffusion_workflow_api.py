@@ -255,7 +255,7 @@ def test_failed_paint_does_not_register_a_material(build):
 
 def test_mesh_assignment_errors_and_pathlike_input(tmp_path):
     core = unstructured()
-    with pytest.raises(ValueError, match="single face"):
+    with pytest.raises(ValueError, match="one boundary law"):
         core.set_boundary(("vacuum", "reflective", "vacuum"))
     with pytest.raises(ValueError, match="NaN"):
         core.set_boundary(np.nan)

@@ -134,6 +134,11 @@ class PrecursorFlow:
     def __init__(self, grid: Grid, velocity=None, *, face_velocity=None,
                  fluid=None, loop: ExternalLoop | None = None):
         if not isinstance(grid, Grid):
+            from .mesh import Mesh, MeshGrid
+            if isinstance(grid, (Mesh, MeshGrid)):
+                # an unstructured mesh: refused through the capability registry
+                from .capabilities import refuse
+                refuse(grid, "diffusion", "precursor_flow")
             raise TypeError("PrecursorFlow needs a garnet.grid.Grid or a garnet.tri.TriGrid "
                             "(unstructured meshes: not yet)")
         if (velocity is None) == (face_velocity is None):
