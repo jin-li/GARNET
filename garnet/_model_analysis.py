@@ -88,6 +88,42 @@ def _device_of(raw):
     return "cpu" if isinstance(flux, np.ndarray) else "gpu"
 
 
+def _require_converged(result, where):
+    """The worth and drum workflows read k from their own solves: an
+    unconverged one is no k (``where`` names the solve)."""
+    if not result.converged:
+        raise RuntimeError(f"the {result.method} solve did not converge {where} "
+                           f"({result.outer_iterations} outer iterations, k = "
+                           f"{result.k_eff:.6f}): raise max_outer (a steady() keyword)")
+
+
+def _same_value(a, b):
+    """Equality of two solver options: arrays by value, containers item by
+    item, anything else (a callable such as xs_update) by identity or ==."""
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b))
+    if any(hasattr(v, "__array__") or hasattr(v, "__cuda_array_interface__") for v in (a, b)):
+        from .backend import asnumpy
+        try:
+            x, y = np.asarray(asnumpy(a)), np.asarray(asnumpy(b))
+        except (TypeError, ValueError):
+            return False
+        return x.shape == y.shape and bool(np.array_equal(x, y))
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except (TypeError, ValueError):
+        return False
+
+
+def _solve_options(result):
+    """The solver_kwargs ``result`` was solved with (empty for none)."""
+    return getattr(result, "_solver_kwargs", None) or {}
+
+
 def _check_pair(forward, adjoint, model):
     from .model import ReactorResult
     for name, result, want_adjoint in (("forward", forward, False), ("adjoint", adjoint, True)):
@@ -107,6 +143,12 @@ def _check_pair(forward, adjoint, model):
             raise ValueError(f"the {name} solve did not converge ({result.outer_iterations} "
                              "outer iterations): solve it again with a larger max_outer, "
                              f"steady(..., max_outer=...), and pass the converged {name}")
+    # The pair weights one operator, rebuilt with the forward's options: an
+    # adjoint of another operator (bcf, DF, ADF, xs_update) is no adjoint of it.
+    if not _same_value(_solve_options(forward), _solve_options(adjoint)):
+        raise ValueError("the forward and adjoint solves used different solver_kwargs "
+                         f"(forward: {sorted(_solve_options(forward))}, adjoint: "
+                         f"{sorted(_solve_options(adjoint))}): solve both with the same ones")
 
 
 def _boundary_key(model):
@@ -133,20 +175,27 @@ def reactivity_worth(model, perturbed, forward=None, adjoint=None, exact=False,
     _same_problem_shape(model, perturbed)
     if forward is None:
         forward = model.steady(device=device, tol_k=tol_k, tol_source=tol_source)
+    options = _solve_options(forward)
     if adjoint is None:
-        adjoint = model.steady(device=device, adjoint=True, tol_k=tol_k, tol_source=tol_source)
+        adjoint = model.steady(device=device, adjoint=True, tol_k=tol_k, tol_source=tol_source,
+                               solver_kwargs=options or None)
     _check_pair(forward, adjoint, model)
     if forward.method != "diffusion":
         raise NotImplementedError("first-order perturbation theory is implemented for "
                                   f"diffusion, not {forward.method!r}")
+    # Both operators with the options of the solves (review 2.2, 2026-12-15:
+    # rebuilt without them, a null perturbation read 2,578-28,632 pcm; with
+    # bcf = 0.6 on a 2-ring hex lattice -1,480 pcm, measured 2026-12-16).
     dev = _device_of(forward.raw)
-    reference = model._eigen_solver("diffusion", dev)
-    changed = perturbed._eigen_solver("diffusion", dev)
+    reference = model._eigen_solver("diffusion", dev, options or None)
+    changed = perturbed._eigen_solver("diffusion", dev, options or None)
     rho = first_order_reactivity(reference, forward.raw, adjoint.raw, changed)
     exact_pcm = None
     if exact:
-        k_new = perturbed.steady(device=device, tol_k=tol_k, tol_source=tol_source).k_eff
-        exact_pcm = (1.0 / forward.k_eff - 1.0 / k_new) * 1e5
+        solved = perturbed.steady(device=device, tol_k=tol_k, tol_source=tol_source,
+                                  solver_kwargs=options or None)
+        _require_converged(solved, "for the perturbed model (exact=True)")
+        exact_pcm = (1.0 / forward.k_eff - 1.0 / solved.k_eff) * 1e5
     return ReactivityWorth(float(rho) * 1e5, exact_pcm)
 
 
@@ -171,7 +220,9 @@ def effective_kinetics(forward, adjoint, kinetics=None):
                                   "implemented (diffusion and triangular S_N are)")
     if not hasattr(model, "_eigen_solver"):
         raise NotImplementedError(f"{type(model).__name__} has no effective kinetics")
-    solver = model._eigen_solver("diffusion", _device_of(forward.raw))
+    # the operator of the solves, their options included (review 2.2)
+    solver = model._eigen_solver("diffusion", _device_of(forward.raw),
+                                 _solve_options(forward) or None)
     return project_effective_kinetics(solver, forward.raw, adjoint.raw, kinetics)
 
 
@@ -250,6 +301,14 @@ def region_flux(result, regions):
     return np.asarray(region_average(flux, reg, cell_volume=vol))
 
 
+def _require_converged_reference(reference):
+    """An unconverged reference has no region rates to reproduce."""
+    if not reference.converged:
+        raise ValueError(f"the SPH reference did not converge ({reference.outer_iterations} "
+                         "outer iterations): its region rates are not those of a solution; "
+                         "solve it again with a larger max_outer")
+
+
 def _sph_problem(coarse, reference, reference_regions):
     """The SPH regions of ``coarse`` and the solver inputs, one row per coarse material.
 
@@ -264,6 +323,7 @@ def _sph_problem(coarse, reference, reference_regions):
     homogenized constants, the coarse material's own where it is no region.
     """
     _forward_only(reference, "an SPH reference")
+    _require_converged_reference(reference)
     shape = tuple(coarse.grid.shape)
     mmap = np.asarray(coarse.material_map).reshape(shape)
     act = getattr(coarse, "active", None)                    # TriReactor
@@ -373,12 +433,16 @@ def _reference_boundary_current(reference, regions, boundary):
     if reference.method != "diffusion":
         raise NotImplementedError("SPH-DF boundary currents are available for diffusion and "
                                   f"S_N references, not {reference.method!r}")
-    # the operators of the solved state (the result's frozen copies), not of
-    # a model edited since
+    # the operators of the solved state (the result's frozen copies, its
+    # solver_kwargs: a bcf or df reference leaks through its own boundary
+    # law, review 2.2), not of a model edited since
+    from ._model_support import solver_options
     solver = TriDiffusionEigenSolver(
         model.grid, list(reference._materials), reference._material_map,
-        active=reference._active, mask_bc=model.mask_bc, bc=model.bc,
-        mix_material=reference._mix_material, mix_weight=reference._mix_weight, device="cpu")
+        **solver_options(dict(active=reference._active, mask_bc=model.mask_bc, bc=model.bc,
+                              mix_material=reference._mix_material,
+                              mix_weight=reference._mix_weight, device="cpu"),
+                         _solve_options(reference)))
     count = int(regions.max()) + 1
     return np.array([tri_boundary_leakage(solver.ops[g], reference.flux[g], regions, count,
                                           reference._active)[boundary]
@@ -515,14 +579,28 @@ def detector_readings(model, result, detectors):
     return out
 
 
+# The static-solve settings the noise solver takes; it builds its static and
+# noise operators itself, so any other steady() option (bcf, df, adf,
+# xs_update, ...) would be dropped (review 2.2, 2026-12-15): refused instead.
+_NOISE_OPTIONS = ("dtype", "precond_degree", "marshak_vacuum")
+
+
 def noise(model, omega, source, angular="diffusion", device="auto", detectors=None,
-          **solve_kw):
+          solver_kwargs=None, **solve_kw):
+    from ._model_support import solver_options
     from .noise import NoiseSolver
     if model.kinetics is None:
         raise ValueError("noise needs kinetics: call set_kinetics() first")
+    options = dict(solver_kwargs or {})
+    dropped = sorted(set(options) - set(_NOISE_OPTIONS))
+    if dropped:
+        raise NotImplementedError(f"noise cannot apply solver_kwargs {dropped}: the noise "
+                                  "solver builds its static and noise operators without them "
+                                  f"(it takes {list(_NOISE_OPTIONS)})")
     solver = NoiseSolver(model.grid, model.materials, model._noise_map(),
-                         kinetics=model.kinetics, angular=angular, device=device,
-                         **model._noise_geometry())
+                         kinetics=model.kinetics, angular=angular,
+                         **solver_options(dict(model._noise_geometry(), device=device),
+                                          options))
     result = solver.solve(source=noise_source(model, source), omega=omega, **solve_kw)
     if detectors is not None:
         result.detectors = detector_readings(model, result, detectors)
@@ -545,13 +623,18 @@ def drum_worth(lattice, angles, drums=None, method="diffusion", device="auto",
     sites = _all_drums(lattice, drums)
     saved = {rc: lattice._drums[rc]["angle_deg"] for rc in sites}
     angles = list(angles)        # read twice (sweep, result): a generator would be spent
+    if not angles:
+        raise ValueError("drum_worth needs at least one angle (the worth is relative "
+                         "to the first)")
     k = []
     try:
         for angle in angles:
             for rc in sites:
                 lattice.set_drum_angle(rc, angle)
-            k.append(lattice.build().steady(method, device, tol_k=tol_k, tol_source=tol_source,
-                                            **solve_kw).k_eff)
+            solved = lattice.build().steady(method, device, tol_k=tol_k, tol_source=tol_source,
+                                            **solve_kw)
+            _require_converged(solved, f"at {float(angle):.4f} deg")
+            k.append(solved.k_eff)
     finally:
         for rc, angle in saved.items():
             lattice.set_drum_angle(rc, angle)
@@ -595,8 +678,10 @@ def critical_angle(lattice, bracket=(0.0, 180.0), target_k=1.0, drums=None,
                 raise RuntimeError(f"coupled solve did not converge at {angle:.4f} deg")
             seen[angle] = states[angle].k_eff
         else:
-            seen[angle] = reactor.steady(method, device, tol_k=tol_k, tol_source=tol_source,
-                                         **solve_kw).k_eff
+            solved = reactor.steady(method, device, tol_k=tol_k, tol_source=tol_source,
+                                    **solve_kw)
+            _require_converged(solved, f"at {float(angle):.4f} deg")
+            seen[angle] = solved.k_eff
         return seen[angle] - target_k
 
     try:
