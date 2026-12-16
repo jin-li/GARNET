@@ -227,11 +227,13 @@ class SDPNShapes:
 
 
 # ---- the SP_N/SDP_N corrector: a stepper started from a given state ---------------------
-def sdpn_eigen_solver(transient, materials, material_map):
+def sdpn_eigen_solver(transient, materials, material_map, mix_material=None,
+                      mix_weight=None):
     """The SP_N/SDP_N eigen solver a transient solver's march lives with: the
     same order class, coefficient tables, (symmetrized) basis and vacuum
     treatment as :meth:`SDPNTransientStepper.initialize` builds, so shapes
-    from it can seed the march."""
+    from it can seed the march; ``mix_material``/``mix_weight`` the per-cell
+    volume mix (drum cores), as there."""
     from .solver import SDPNEigenSolver
     eig_cls = type(f"_SDPN{transient.order}Eig", (SDPNEigenSolver,),
                    {"_order": transient.order, "_coeffs": transient._coeffs,
@@ -240,7 +242,8 @@ def sdpn_eigen_solver(transient, materials, material_map):
     return eig_cls(transient.grid, materials, material_map, bc=transient.bc,
                    device="cpu" if transient.xp is np else "gpu", dtype=transient.dtype,
                    active=transient.active, mask_bc=transient.mask_bc,
-                   symmetrize=transient._symmetrize, marshak_vacuum=transient.marshak_vacuum)
+                   symmetrize=transient._symmetrize, marshak_vacuum=transient.marshak_vacuum,
+                   mix_material=mix_material, mix_weight=mix_weight)
 
 
 def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **stepper_kwargs):
@@ -256,7 +259,7 @@ def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **steppe
 
     Started from the eigenstate with equilibrium precursors it is the
     ordinary ``initialize`` march (tested bit for bit)."""
-    from .spn_stepper import SDPNTransientStepper
+    from .spn_stepper import SDPNTransientStepper, problem_arrays
 
     class _Started(SDPNTransientStepper):
         def initialize(self, dt=None):
@@ -267,8 +270,8 @@ def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **steppe
             s, xp, kin = self.solver, self.xp, self.solver.kinetics
             synchronize(xp)
             self._t_start = time.perf_counter()
-            mats, mmap = self._raw_problem(0.0)
-            eig = sdpn_eigen_solver(s, mats, mmap)
+            prob = problem_arrays(self._raw_problem(0.0))
+            eig = sdpn_eigen_solver(s, *prob)
             G = self.G = eig.n_groups
             self.M = s.order + 1
             self.steady, self.k0 = steady, float(k0)
@@ -292,7 +295,7 @@ def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **steppe
             self._scheme.start([u.copy() for u in state])
             self._restart_pending = False
             self._delayed = DelayedEmission(kin, G)
-            self._fields, self._ops_prob, self._ops_key = fields, (mats, mmap), None
+            self._fields, self._ops_prob, self._ops_key = fields, prob, None
             if dt is not None:
                 self._scheme.prepare_step(1, float(dt))
                 self._build(float(dt), 1, self._scheme)
@@ -336,11 +339,14 @@ class SDPNShapeFamily(SDPNShapes):
         return self.transient_cls(grid, problem_at, kinetics, **self.options)
 
     def build(self, ctx, spec, hook):
-        mats, mmap, mix, _weight = spec
-        if mix is not None or hook is not None:
-            raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no volume mixing "
-                                      "and no thermal feedback yet")
-        return sdpn_eigen_solver(self.transient(ctx.grid, None, ctx.kinetics), mats, mmap)
+        # the volume mix (drum cores) goes to the eigen solver as in the
+        # steady SP_N solve; refused until 2026-12-16 (review 1.1)
+        mats, mmap, mix, weight = spec
+        if hook is not None:
+            raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no thermal "
+                                      "feedback yet")
+        return sdpn_eigen_solver(self.transient(ctx.grid, None, ctx.kinetics), mats, mmap,
+                                 mix, weight)
 
     def corrector(self, ctx, local_problem, width, substeps, start_shape, start_precursors,
                   k0, steady, **scheme):
@@ -348,13 +354,9 @@ class SDPNShapeFamily(SDPNShapes):
         ``substeps`` steps from the shape and the precursors, with P = 1 at
         the start as the diffusion corrector. Returns (result, end shape /
         P, end precursors / P, P)."""
-        def two_arrays(t):
-            mats, mmap, mix, _w = local_problem(t)
-            if mix is not None:
-                raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no volume mixing")
-            return mats, mmap
-
-        transient = self.transient(ctx.grid, two_arrays, ctx.kinetics)
+        # local_problem gives the four arrays (the mix included), which the
+        # stepper takes as they are (spn_stepper.problem_arrays)
+        transient = self.transient(ctx.grid, local_problem, ctx.kinetics)
         dt = width / substeps
         # the diffusion corrector's step settings beyond two groups (rebalanced
         # Picard, 6 scatter passes): with upscatter the default Anderson step

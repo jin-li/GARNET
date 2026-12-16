@@ -44,6 +44,33 @@ from .kinetics_stepper import KineticsStepper
 from .timescheme import TimeScheme
 
 
+def problem_arrays(spec):
+    """``(materials, material_map, mix_material, mix_weight)`` of what a
+    ``problem_at(t)`` returned: two arrays, or four with the per-cell volume
+    mix (a drum's absorber arc, :class:`~garnet.HexLattice`), as for the
+    diffusion transient. A fifth entry (diffusion's boundary-condition
+    factors) must be None: the SP_N/SDP_N step has no bcf.
+
+    Until 2026-12-16 the model wrapper passed two arrays only and refused
+    the mix, so every drum core (review 1.1) was out of reach of the SP_N/SDP_N
+    transients although the steady solvers (Fields) take the mix."""
+    spec = tuple(spec)
+    if len(spec) == 2:
+        return spec[0], spec[1], None, None
+    if len(spec) == 5:
+        if spec[4] is not None:
+            raise NotImplementedError("the SP_N/SDP_N transients have no boundary-"
+                                      "condition factors (bcf) in problem_at")
+        spec = spec[:4]
+    if len(spec) != 4:
+        raise ValueError("problem_at must return (materials, material_map) or "
+                         "(materials, material_map, mix_material, mix_weight), "
+                         f"got {len(spec)} elements")
+    if (spec[2] is None) != (spec[3] is None):
+        raise ValueError("problem_at's mix_material and mix_weight must be given together")
+    return spec
+
+
 class SDPNTransientStepper(KineticsStepper):
     """One SPN / SDPN transient, advanced step by step, with checkpoints.
 
@@ -140,8 +167,9 @@ class SDPNTransientStepper(KineticsStepper):
         from .transient import _masked_fields
         s, xp, G, M = self.solver, self.xp, self.G, self.M
         kin = s.kinetics
-        mats, mmap = self._raw_problem(self._t + 1e-6 * h)
-        fields = _masked_fields(xp, s.grid, mats, mmap, s.dtype, s.active)
+        mats, mmap, mix, mix_w = problem_arrays(self._raw_problem(self._t + 1e-6 * h))
+        fields = _masked_fields(xp, s.grid, mats, mmap, s.dtype, s.active,
+                                mix_material=mix, mix_weight=mix_w)
         shift = [1.0 / (float(kin.velocities[g]) * h) for g in range(G)]
         ops, _ = s._build_ops(xp, fields, shift, G)
         weight = getattr(ops[0], "rhs_weight", None)
@@ -254,8 +282,16 @@ class SDPNTransientStepper(KineticsStepper):
         beta, lam = self.beta, self.lam
         synchronize(xp)
         self._t_start = time.perf_counter()
-        mats, mmap = self._raw_problem(0.0)
+        prob = problem_arrays(self._raw_problem(0.0))
+        mats, mmap, mix, weight = prob
         if hasattr(s, "_initial_eigen_solver"):     # TransientSDP1Solver's SDP1 block
+            if mix is not None:
+                # its two-moment eigen block is built without the mix
+                # (transient.py); the U-form order 1 (a model's "sp3"/"sdp1")
+                # takes it
+                raise NotImplementedError(
+                    f"{type(s).__name__} has no volume mixing; use "
+                    "TransientSPNSolver(order=1) or TransientSDPNSolver(order=1)")
             eig = s._initial_eigen_solver(mats, mmap)
         else:
             eig_cls = type(f"_SDPN{s.order}Eig", (SDPNEigenSolver,),
@@ -268,7 +304,8 @@ class SDPNTransientStepper(KineticsStepper):
             eig = eig_cls(s.grid, mats, mmap, bc=s.bc,
                           device="cpu" if xp is np else "gpu", dtype=s.dtype,
                           active=s.active, mask_bc=s.mask_bc,
-                          symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum)
+                          symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum,
+                          mix_material=mix, mix_weight=weight)
         G = self.G = eig.n_groups
         M = self.M = s.order + 1
         if len(kin.velocities) != G:
@@ -328,7 +365,7 @@ class SDPNTransientStepper(KineticsStepper):
         # Precursor elimination with the delayed spectrum, as in
         # TransientSDP1Solver / TransientSolver (chi is the total spectrum).
         self._delayed = DelayedEmission(kin, G)
-        self._fields, self._ops_prob, self._ops_key = fields, (mats, mmap), None
+        self._fields, self._ops_prob, self._ops_key = fields, prob, None
         if dt is not None:
             self._scheme.prepare_step(1, float(dt))
             self._build(float(dt), 1, self._scheme)
@@ -459,10 +496,14 @@ class SDPNTransientStepper(KineticsStepper):
         (after a rollback they may hold a discarded step's materials)."""
         from .transient import _masked_fields
         s = self.solver
-        mats, mmap = prob
-        if mats is not self._ops_prob[0] or mmap is not self._ops_prob[1]:
-            self._fields = _masked_fields(self.xp, s.grid, mats, mmap, s.dtype, s.active)
-            self._ops_prob = (mats, mmap)
+        prob = problem_arrays(prob)
+        # identity of all four arrays, as the diffusion transient: a drum
+        # rotation changes only the mix weight (a new array), not the materials
+        if any(a is not b for a, b in zip(prob, self._ops_prob)):
+            mats, mmap, mix, weight = prob
+            self._fields = _masked_fields(self.xp, s.grid, mats, mmap, s.dtype, s.active,
+                                          mix_material=mix, mix_weight=weight)
+            self._ops_prob = prob
             self._build(dt, n, scheme)
         elif self._ops_key != (dt, scheme.a0(n)):
             self._build(dt, n, scheme)
