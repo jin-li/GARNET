@@ -1,9 +1,15 @@
 # Transients through the model API
 
 `Model`, `CylindricalModel`, and `TriReactor` share the same neutron-transient
-interface and return `TransientModelResult`. They also support thermal
-feedback through `configure_thermal` and the coupled methods. The underlying
-diffusion and time-integration solvers remain available for specialized work.
+interface and return `TransientModelResult`, for diffusion and the transport
+methods (`method=`, see [transient methods](model_api.md#transient-methods-and-mesh-kinetics)).
+They also support thermal feedback through `configure_thermal` and the
+coupled methods, diffusion only. `MeshModel.transient` returns the same
+result for diffusion, without `state_at`, quasi-static marching or thermal
+coupling. The underlying diffusion and time-integration solvers remain
+available for specialized work. What each model runs with each method is in
+the [capability tables](_generated/capabilities.md); a combination they
+mark `no` raises `garnet.Unsupported`.
 
 ## A timed material change
 
@@ -39,8 +45,9 @@ keeps the stale operator.
 
 For moving assignments, `state_at(t)` returns a cached model with the same
 grid, physical dimensions, boundaries, active cells and material count. Use
-`at(t)` for the advanced two/four-array problem specification. These three
-callbacks are mutually exclusive. The
+`at(t)` for the advanced two/four-array problem specification (a fifth
+element is a `bcf` field of boundary factors). These three callbacks are
+mutually exclusive. The
 [complete example](../examples/cylindrical_transient.py) includes a reflector
 and accepts `--device cpu`, `--device gpu`, and `--adaptive`.
 
@@ -48,12 +55,17 @@ and accepts `--device cpu`, `--device gpu`, and `--adaptive`.
 
 The time settings go in one typed argument, `time=TimeControl(...)`: the
 scheme, a graded start, adaptive BDF or FTM, and quasi-static marching. They
-mean the same for every method (diffusion, SP_N/SDP_N, S_N, 2D/1D). `dt` is a
-fixed width, a list of widths, or an adaptive march's first width.
-`event_times` restart the history at control jumps; write `t > event` in the
-callback for the new state. [Time integration](time_integration.md) covers
-schemes, events, adaptive control, the FTM family, results, steppers,
-checkpoints, quasi-static marching, and which method supports what.
+mean the same for every method (diffusion, SP_N/SDP_N, S_N, 2D/1D); the FTM
+schemes and adaptive FTM are diffusion only. `dt` is a fixed width, a list
+of widths (any widths under BDF, Crank-Nicolson and theta), or an adaptive
+march's first width. `scheme="theta"` needs `weight`; `startup="graded"` is
+for BDF3/BDF4 with a scalar `dt` and does not combine with adaptive control.
+`event_times` are exact step ends where the history restarts, under every
+scheme; a graded start grades again after each. At an event `t_e` the
+callback still sees the pre-event state, so write `t > event` for the new
+one. [Time integration](time_integration.md) covers schemes, events,
+adaptive control, the FTM family, results, steppers, checkpoints and
+quasi-static marching.
 
 ```python
 from garnet import AdaptiveBDF
@@ -103,19 +115,25 @@ run = core.transient(
 ```
 
 `on_step` runs once after each accepted neutron step and never for rejected
-attempts or the initial state. The flux is a private copy on its current
-device: a `(G, ...)` array on the batched GPU path, otherwise a list of
-per-group arrays. It may be retained across steps, and writing to it does not
-affect the solver. Ordinary
+attempts or the initial state, for every method. The flux is a private copy
+on its current device, in the grid layout: a `(G, ...)` array on the batched
+GPU diffusion path, otherwise a list of per-group arrays. It may be retained
+across steps, and writing to it does not affect the solver. Ordinary
 result reports transfer the final scalar flux to NumPy; device workflows can
 use `run.raw.flux` and `run.raw.precursors`.
 
-Public `initial_steady` results must be converged forward diffusion solutions
-matching the actual t=0 grid, boundary conditions, cross sections, maps, and
-volume mixing. This is checked against saved metadata, including after the
-original builder has been edited. Raw solver results retain their existing
-caller-owned physical-compatibility contract. Reusing an initial eigenpair is
-not a general transient restart/checkpoint facility.
+Public `initial_steady` results must be converged forward solutions of the
+transient's own method matching the actual t=0 grid, boundary conditions,
+cross sections, maps, and volume mixing. This is checked against saved
+metadata, including after the original builder has been edited. A transport
+method also needs the eigen solver, `steady(method, keep_solver=True)`, and
+is checked to be the transient's own discretization at t = 0. `MeshModel` and
+the transport quasi-static shapes solve their own initial state and refuse
+one. Raw solver results retain their existing caller-owned
+physical-compatibility contract. Reusing an initial eigenpair is not a
+general transient restart/checkpoint facility; for that, use a
+[stepper](model_api.md#coupling-hosts-steppers-precice-moose) and its
+checkpoints.
 
 Public steady results built with raw `xs_update`/`xs_update_at` field hooks are
 rejected for automatic reuse: their effective spatial cross sections are not
@@ -159,11 +177,15 @@ collapsed z axis of a 2-D grid too. Physical extents are preserved either way.
 
 ## Thermal coupling
 
-The [thermal configuration](model_api.md#thermal-coupling) works for all three
-grid types. `coupled_transient` (also quasi-static) accepts named
-`materials_at` as well as cached `state_at` and the raw `problem_at` callback.
-Only one perturbation callback may be supplied. Material count/order and the
-configured thermal/feedback indexing stay fixed across states.
+The [thermal configuration](model_api.md#thermal-coupling) works for the
+Cartesian, r-z and triangular models (`MeshModel` refuses it). Thermal
+coupling is diffusion only: `coupled_steady(method=...)` and
+`coupled_transient(method=...)` take `"diffusion"`, the default, and raise
+`garnet.Unsupported` for another method. `coupled_transient` (also
+quasi-static) accepts named `materials_at` as well as cached `state_at` and
+the raw `problem_at` callback. Only one perturbation callback may be
+supplied. Material count/order and the configured thermal/feedback indexing
+stay fixed across states. It takes no `event_times`.
 
 For coupled progress, `on_step(t, flux, power, temperature)` observes an
 accepted neutron step after any due thermal exchange. Temperature is held
@@ -182,24 +204,18 @@ runs it quasi-statically (the former `quasistatic_transient`, removed
 2026-12-08). The IQS predictor–corrector, its tolerances and counters are in
 [quasi-static marching](time_integration.md#quasi-static-marching).
 
-## Test migration and evidence
+## Test evidence
 
-Six existing test modules were reworked where the public diffusion API can
-express the same calculation: cylindrical analytics, ANL-7416, TWIGL/LMW,
-point-kinetics/BDF, per-material kinetics, and triangular prompt-jump/inhour
-checks. Their 58 test functions and 149 assertion statements/calls are
-preserved. Specialized solver-internal tests remain active at the lower level.
+Six test modules run their calculations through the public diffusion API:
+cylindrical analytics (`tests/verification/test_cylindrical.py`), ANL-7416
+(`tests/benchmarks/test_anl7416_8a1.py`), TWIGL/LMW
+(`tests/benchmarks/test_twigl_langenbuch.py`), point-kinetics/BDF
+(`test_transient_point_kinetics.py`), per-material kinetics
+(`test_transient_per_material.py`), and triangular prompt-jump/inhour checks
+(`test_transient_kinetics_theory.py`). Specialized solver-internal tests run
+at the lower level in the same suite (`python -m pytest tests`).
 
-Original modules are retained byte-for-byte under `tests/legacy/` and excluded
-from default collection. Run them explicitly:
-
-```bash
-python -m pytest tests                         # current API and solver checks
-python -m pytest tests/legacy --run-legacy      # 62 preserved low-level cases
-python -m pytest tests --run-legacy             # current and preserved checks
-```
-
-The [new workflow tests](../tests/verification/test_transient_model_api.py)
+The [workflow tests](../tests/verification/test_transient_model_api.py)
 cover common results, callbacks, event schedules, adaptive-step rejection,
 time-zero compatibility, physical annular volumes, and full/quasi-static
 cylindrical coupling. Recorded results and reproduction details are in the

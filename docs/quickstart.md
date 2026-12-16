@@ -103,7 +103,10 @@ worth, about 0.3 $, over 0.5 s.
 
 Use `Model` for Cartesian geometry, `CylindricalModel` for r-z,
 `HexLattice.build()` → `TriReactor` for hexagonal or prismatic cores, and
-`MeshModel` for an existing unstructured mesh. The
+`MeshModel` for an existing unstructured mesh (diffusion only). What each of
+them runs with each method is in the
+[capability tables](_generated/capabilities.md); a combination they mark
+`no` raises `garnet.Unsupported`. The
 [user guide](user_guide.md) walks through materials, geometry,
 SPH data, moving control drums, and coupled calculations.
 
