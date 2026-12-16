@@ -9,6 +9,7 @@ state of the solve itself (S_N effective kinetics: ``keep_solver=True``).
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -99,13 +100,20 @@ def _check_pair(forward, adjoint, model):
     if forward.method != adjoint.method:
         raise ValueError(f"forward ({forward.method}) and adjoint ({adjoint.method}) "
                          "use different methods")
+    # An unconverged solve is no eigenpair; the plain adjoint often needs more
+    # outer iterations than the forward solve at the same tolerances.
+    for name, result in (("forward", forward), ("adjoint", adjoint)):
+        if not result.converged:
+            raise ValueError(f"the {name} solve did not converge ({result.outer_iterations} "
+                             "outer iterations): solve it again with a larger max_outer, "
+                             f"steady(..., max_outer=...), and pass the converged {name}")
 
 
 def _boundary_key(model):
     """Everything that fixes the boundary of a model's problem."""
-    from .stencil import normalize_bc
-    if hasattr(model, "mask_bc"):                       # TriReactor
-        return (normalize_bc(model.bc), model.mask_bc, model.active.tobytes())
+    from .stencil import normalize_bc, normalize_tri_bc
+    if hasattr(model, "mask_bc"):                       # TriReactor: its law may be "periodic"
+        return (normalize_tri_bc(model.bc), model.mask_bc, model.active.tobytes())
     return normalize_bc(model._full_bc())
 
 
@@ -167,6 +175,13 @@ def effective_kinetics(forward, adjoint, kinetics=None):
     return project_effective_kinetics(solver, forward.raw, adjoint.raw, kinetics)
 
 
+def _forward_only(result, what):
+    """Refuse an adjoint result where ``what`` reads the flux, as
+    :meth:`ReactorResult.power_density` does: an importance is not a flux."""
+    if result.adjoint:
+        raise ValueError(f"{what} requires a forward flux, not an adjoint importance")
+
+
 def _raster_of(result):
     raster = getattr(result.model, "raster", None)
     if raster is None:
@@ -177,6 +192,7 @@ def _raster_of(result):
 
 def pin_powers(result, sites, pin_centres, form, pin_kind=None, layer=None):
     from .pin_power import reconstruct_pin_powers
+    _forward_only(result, "pin-power reconstruction")
     return reconstruct_pin_powers(
         _raster_of(result), result.flux, list(result._materials), result._material_map,
         np.asarray(sites, float), np.asarray(pin_centres, float), np.asarray(form, float),
@@ -186,6 +202,7 @@ def pin_powers(result, sites, pin_centres, form, pin_kind=None, layer=None):
 
 def power_at(result, points, layer=None):
     from .pin_power import sample_power_shape
+    _forward_only(result, "power_at")
     return sample_power_shape(
         _raster_of(result), result.flux, list(result._materials), result._material_map,
         np.asarray(points, float), mix_material=result._mix_material,
@@ -217,6 +234,7 @@ def _region_cells(result, regions):
 
 def homogenize(result, regions):
     from .sph import flux_weighted_homogenize
+    _forward_only(result, "homogenization")
     flux, mmap, vol, (mix, weight), reg = _region_cells(result, regions)
     mats, rflux, rvol = flux_weighted_homogenize(
         flux, list(result._materials), mmap, reg, cell_volume=vol,
@@ -227,38 +245,112 @@ def homogenize(result, regions):
 
 def region_flux(result, regions):
     from .sph import region_average
+    _forward_only(result, "region_flux")
     flux, _, vol, _, reg = _region_cells(result, regions)
     return np.asarray(region_average(flux, reg, cell_volume=vol))
+
+
+def _sph_problem(coarse, reference, reference_regions):
+    """The SPH regions of ``coarse`` and the solver inputs, one row per coarse material.
+
+    Region i is the active cells of coarse material i (the coarse material map
+    is the region map); ``reference_regions`` maps the reference's cells to the
+    same numbers. A material that fills no active cell (the void outside a
+    HexLattice build) is no region: it gets no reference flux, which the SPH
+    solvers read as an entry frozen at mu = 1. Returns ``(filled, regions,
+    materials, region_flux (M, G), region_volume (M,))``: the materials that
+    fill an active cell (ascending), the coarse map renumbered onto them
+    (homogenize and region_flux need every region on an active cell) and the
+    homogenized constants, the coarse material's own where it is no region.
+    """
+    _forward_only(reference, "an SPH reference")
+    shape = tuple(coarse.grid.shape)
+    mmap = np.asarray(coarse.material_map).reshape(shape)
+    act = getattr(coarse, "active", None)                    # TriReactor
+    act = np.ones(shape, bool) if act is None else np.asarray(act, bool).reshape(shape)
+    mix, weight = coarse.mix_material, coarse.mix_weight
+    if mix is not None and np.any(act & (np.asarray(mix).reshape(shape) >= 0)
+                                  & (np.asarray(weight).reshape(shape) > 0.0)):
+        raise ValueError("the coarse model blends a second material into some cells "
+                         "(mix_material, e.g. a drum's absorber arc); SPH needs one material "
+                         "per region, and the homogenized region already holds the blend: "
+                         "build the coarse model without it")
+    filled = np.unique(mmap[act])
+    ref = np.asarray(reference_regions)
+    cells = reference.flux.shape[1:]
+    if ref.size != int(np.prod(cells)) or not np.issubdtype(ref.dtype, np.integer):
+        raise ValueError(f"reference_regions must be an integer map with one entry per cell "
+                         f"{cells}")
+    ref, ref_act = ref.reshape(-1), reference._active.reshape(-1)
+    used = np.unique(ref[ref_act])
+    if not np.array_equal(used, filled):
+        raise ValueError(f"reference_regions puts active cells in regions {used.tolist()}, the "
+                         f"coarse materials {filled.tolist()} fill active cells: one coarse "
+                         "material per region (region i is the active cells of material i)")
+
+    def renumber(regions, active):
+        out = np.zeros(regions.shape, dtype=np.int64)
+        out[active] = np.searchsorted(filled, regions[active])
+        return out
+
+    hom = reference.homogenize(renumber(ref, ref_act))
+    materials = list(coarse.materials)
+    for row, i in enumerate(filled):
+        materials[i] = hom.materials[row]
+    flux = np.zeros((len(materials), hom.region_flux.shape[1]))
+    # The solvers check that every volume is positive but never read the
+    # volume of a frozen entry: a material that is no region gets 1.
+    volume = np.ones(len(materials))
+    flux[filled], volume[filled] = hom.region_flux, hom.region_volume
+    return filled, renumber(mmap, act), materials, flux, volume
+
+
+def _warn_unless_converged(out, what, stacklevel):
+    """``out.model`` is built from the best factors found, converged or not:
+    say so when they missed the tolerance."""
+    if not out.converged:
+        warnings.warn(f"{what} did not converge (residual {out.residual:.3g} after "
+                      f"{out.iterations} coarse solves): out.model carries the best factors "
+                      "found, not a solution. Raise max_iter, or see garnet.sph for when "
+                      "no solution exists", RuntimeWarning, stacklevel=stacklevel)
 
 
 def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
         tol_k=1e-9, tol_source=1e-8, boundary_regions=None, **options):
     """SPH factors that make ``coarse`` reproduce ``reference``'s region rates.
 
-    The coarse model holds one material per region, region i being the cells
-    of material i (its material map is the region map); the reference result
-    is collapsed onto ``reference_regions`` (same numbering). With
-    ``boundary_regions`` the SPH-DF variant (:func:`sph_df`).
+    The coarse model holds one material per region, region i being the active
+    cells of material i (its material map is the region map); the reference
+    result is collapsed onto ``reference_regions`` (same numbering). A material
+    that fills no active cell (the void outside a HexLattice build) is no
+    region and keeps factor 1, so ``factors`` and ``corrected_materials`` have
+    one row per coarse material. The coarse model is solved by diffusion only
+    (the corrected Sigma_t * mu is the diffusion form, SP_N would need
+    Sigma_t / mu: audit finding F6) and may not blend materials into a cell
+    (mix_material): the homogenized region holds the blend already. Factors
+    that miss the tolerance (``out.converged`` False) raise a RuntimeWarning.
+    With ``boundary_regions`` the SPH-DF variant (:func:`sph_df`).
     """
     if boundary_regions is not None:
         return sph_df(coarse, reference, reference_regions, boundary_regions, method,
                       device, tol_k, tol_source, **options)
     from .sph import sph_correct
-    hom = reference.homogenize(reference_regions)
-    count = len(hom.materials)
-    if len(coarse.materials) != count:
-        raise ValueError(f"the coarse model has {len(coarse.materials)} materials, the "
-                         f"reference regions {count}: one coarse material per region")
-    regions = np.asarray(coarse.material_map).reshape(coarse.grid.shape)
+    if method != "diffusion":
+        raise ValueError(f"SPH corrects a diffusion coarse model, not {method!r}: the "
+                         "corrected materials (Sigma_t * mu) are for diffusion only")
+    filled, regions, materials, ref_flux, volume = _sph_problem(coarse, reference,
+                                                                reference_regions)
 
     def solve(materials):
         r = coarse.with_materials(list(materials)).steady(method, device, tol_k=tol_k,
                                                           tol_source=tol_source)
-        return region_flux(r, regions), r.k_eff
+        flux = np.zeros(ref_flux.shape)
+        flux[filled] = region_flux(r, regions)
+        return flux, r.k_eff
 
-    out = sph_correct(hom.materials, None, hom.region_flux, solve,
-                      region_volume=hom.region_volume, **options)
+    out = sph_correct(materials, None, ref_flux, solve, region_volume=volume, **options)
     out.model = coarse.with_materials(list(out.corrected_materials))
+    _warn_unless_converged(out, "SPH", stacklevel=4)
     return out
 
 
@@ -296,7 +388,10 @@ def _reference_boundary_current(reference, regions, boundary):
 def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffusion",
            device="auto", tol_k=1e-9, tol_source=1e-8, **options):
     """SPH factors plus boundary discontinuity factors (Laboure et al. 2019,
-    :func:`garnet.sph.sph_bcf_correct`) for a 2-D TriReactor coarse model."""
+    :func:`garnet.sph.sph_bcf_correct`) for a 2-D TriReactor coarse model.
+    Regions as in :func:`sph` (a material that fills no active cell is none);
+    ``boundary_regions`` are coarse material indices. Factors that miss the
+    tolerance raise a RuntimeWarning."""
     from .model import TriReactor
     from .sph import sph_bcf_correct
     from .tri import tri_boundary_leakage
@@ -305,15 +400,14 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
                                   "factor law of the triangular diffusion operator)")
     if method != "diffusion":
         raise ValueError(f"SPH-DF corrects a diffusion coarse model, not {method!r}")
-    hom = reference.homogenize(reference_regions)
-    count = len(hom.materials)
-    if len(coarse.materials) != count:
-        raise ValueError(f"the coarse model has {len(coarse.materials)} materials, the "
-                         f"reference regions {count}: one coarse material per region")
+    filled, compact, materials, ref_flux, volume = _sph_problem(coarse, reference,
+                                                                reference_regions)
+    count = len(materials)
     boundary = [int(b) for b in boundary_regions]
-    if not boundary or len(set(boundary)) != len(boundary) or min(boundary) < 0 \
-            or max(boundary) >= count:
-        raise ValueError(f"boundary_regions must be distinct region indices in [0, {count})")
+    if not boundary or len(set(boundary)) != len(boundary) \
+            or not set(boundary) <= set(filled.tolist()):
+        raise ValueError(f"boundary_regions must be distinct region indices in [0, {count}) "
+                         "whose material fills an active cell")
     regions = np.asarray(coarse.material_map)
     j_ref = _reference_boundary_current(reference, reference_regions, boundary)
     groups = coarse.n_groups
@@ -331,13 +425,15 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
         leak = np.array([tri_boundary_leakage(solver.ops[g], result.flux[g], regions, count,
                                               coarse.active)[boundary]
                          for g in range(groups)]).T
-        return region_flux(result, regions), result.k_eff, leak
+        flux = np.zeros(ref_flux.shape)
+        flux[filled] = region_flux(result, compact)
+        return flux, result.k_eff, leak
 
-    out = sph_bcf_correct(hom.materials, hom.region_flux, j_ref, solve,
-                          region_volume=hom.region_volume, **options)
+    out = sph_bcf_correct(materials, ref_flux, j_ref, solve, region_volume=volume, **options)
     out.model = coarse.with_materials(list(out.corrected_materials))
     out.boundary_regions = boundary
     out.bcf_field = bcf_field(out.bcf)
+    _warn_unless_converged(out, "SPH-DF", stacklevel=5)
     return out
 
 
@@ -448,6 +544,7 @@ def drum_worth(lattice, angles, drums=None, method="diffusion", device="auto",
                tol_k=1e-8, tol_source=1e-7, **solve_kw):
     sites = _all_drums(lattice, drums)
     saved = {rc: lattice._drums[rc]["angle_deg"] for rc in sites}
+    angles = list(angles)        # read twice (sweep, result): a generator would be spent
     k = []
     try:
         for angle in angles:
@@ -459,7 +556,7 @@ def drum_worth(lattice, angles, drums=None, method="diffusion", device="auto",
         for rc, angle in saved.items():
             lattice.set_drum_angle(rc, angle)
     k = np.asarray(k)
-    return DrumWorth(np.asarray(list(angles), float), k, (1.0 / k[0] - 1.0 / k) * 1e5)
+    return DrumWorth(np.asarray(angles, float), k, (1.0 / k[0] - 1.0 / k) * 1e5)
 
 
 def critical_angle(lattice, bracket=(0.0, 180.0), target_k=1.0, drums=None,
