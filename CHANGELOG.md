@@ -182,7 +182,9 @@ The work plan and its rationale are in
   `NotImplementedError` that also subclasses `ValueError` and `TypeError`;
   `.cell` is the registry cell (None outside the registry). Refusals that
   raised `ValueError` or `TypeError` before (an unaccepted `method=`,
-  `state_at=` or `transport=` keyword, for instance) still match
+  `state_at=` or `transport=` keyword, a boundary law a transport method
+  does not take, a non-diffusion solve of an SPH-corrected model, for
+  instance) still match
   `except ValueError` / `except TypeError`, and `except garnet.Unsupported`
   (or `NotImplementedError`) now catches all of them. Invalid input values
   still raise a plain `ValueError` or `TypeError`
@@ -241,12 +243,14 @@ The work plan and its rationale are in
   `set_boundary(spec)` updates `bc`'s in-plane entries with `mask_bc`;
   `HexLattice` validates its axial boundary; `HpmrProblem.to_model()`
   passes `bc=(mask_bc, mask_bc, z)`.
-- **`SDPNEigenSolver(symmetrize=True)`** where the coupled Marshak vacuum
-  applies raises unless `marshak_vacuum=False` is also given (it switched
+- **`SDPNEigenSolver(symmetrize=True)` and
+  `TransientSDPNSolver(symmetrize=True)`** where the coupled Marshak vacuum
+  applies raise unless `marshak_vacuum=False` is also given (they switched
   silently to the per-moment Robin term: -315 pcm on a 24 cm two-group SDP2
   core). Pass `marshak_vacuum=False` to keep the old result.
 - **Hybrid S_N/diffusion:** a transport region on a reflective or albedo
-  domain face (Cartesian `bc`, triangular `mask_bc`) raises `ValueError`; it
+  domain face (Cartesian `bc`, triangular `mask_bc`) raises `Unsupported`
+  (a `ValueError`); it
   turned that face into vacuum (k 1.1065 Cartesian, 0.8098 triangular,
   instead of 1.2000 on reflective symmetry models). Keep the transport
   region off such faces, or use `"sn"`.

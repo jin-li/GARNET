@@ -20,9 +20,10 @@ start -- is the same for every method and lives here:
 
 The rules are those of :meth:`garnet.transient.TransientSolver.solve`, whose
 helpers are used directly, so a schedule means the same thing for every
-method. The diffusion transient keeps its own loop for now (plan, "one set of
-time-integration schemes for every method"); it is the reference this march
-is checked against.
+method. The diffusion transient marches here too, over its loop's step body
+(:class:`garnet.diffusion_stepper.DiffusionDriverStepper`); only the FTM
+family still runs on the frozen loop, :mod:`garnet.reference.diffusion_loop`,
+the reference this march was checked against.
 """
 
 from __future__ import annotations

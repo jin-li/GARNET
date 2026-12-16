@@ -1428,12 +1428,13 @@ meaning is `NotImplementedError`, its base
 class. It is also a `ValueError` and a `TypeError`, for compatibility only:
 several refusals raised one of those before they went through the registry,
 and `except ValueError` or `pytest.raises(TypeError)` keep catching them.
-Invalid input (an unknown method name, a malformed boundary spec, a wrong
-array shape) stays a plain `ValueError` or `TypeError`, and so do a few
-refusals of boundary or option combinations (a periodic lattice for
-`hybrid-sn`, a non-vacuum core edge for triangular S_N, a non-diffusion
-solve of an SPH-corrected model); `except ValueError` catches those and
-`Unsupported` alike.
+Refusals of boundary or option combinations outside the registry (a
+periodic lattice for `hybrid-sn`, a non-vacuum core edge for triangular
+S_N, a zero-flux or albedo face for Cartesian S_N, non-vacuum radial faces
+for 2D/1D, a non-diffusion solve of an SPH-corrected model) raise
+`Unsupported` too. Invalid input (an unknown method name, a malformed
+boundary spec, a wrong array shape) stays a plain `ValueError` or
+`TypeError`; `except ValueError` catches those and `Unsupported` alike.
 
 What runs is declared in one registry, `garnet.capabilities`: a cell per
 model kind (`Model-2d` for 1-D and 2-D, `Model-3d`, `CylindricalModel`,

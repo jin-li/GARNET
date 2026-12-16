@@ -3029,9 +3029,17 @@ class TransientSDPNSolver:
         # the per-moment Robin term. The steady state is solved with the same
         # choice, so an unperturbed core starts in equilibrium.
         from .spn import _SDPN_C, _congruence_available, _diag_similarity
+        # symmetrize=True where the Marshak term applies by default raises, as
+        # in the steady SDPNEigenSolver (before 2026-12-16 the transient
+        # silently switched to the per-moment Robin term)
         if marshak_vacuum is None:
-            marshak_vacuum = symmetrize is not True and _marshak_applies(
-                grid, bc, active, mask_bc, self._op_cls)
+            marshak_vacuum = _marshak_applies(grid, bc, active, mask_bc, self._op_cls)
+            if marshak_vacuum and symmetrize:
+                raise ValueError(
+                    "symmetrize=True cannot carry the coupled Marshak vacuum this "
+                    "problem gets by default; pass marshak_vacuum=False as well for "
+                    "the per-moment Robin vacuum on the symmetrized path, or leave "
+                    "symmetrize unset to keep the Marshak vacuum")
         self.marshak_vacuum = bool(marshak_vacuum)
         tabs = (self._coeffs if self._coeffs is not None else _SDPN_C)[self.order]
         r = _diag_similarity(tabs)

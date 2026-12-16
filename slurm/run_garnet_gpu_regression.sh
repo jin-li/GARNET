@@ -20,6 +20,8 @@
 #SBATCH --error=/data/scratch/shared/poncet_m/garnet-regression-logs/garnet-gpu-regression-%j.err
 
 set -euo pipefail
+# device-aware tests read GARNET_TEST_DEVICE (default cpu): run them on the GPU
+export GARNET_TEST_DEVICE="${GARNET_TEST_DEVICE:-gpu}"
 
 if [[ "$(uname -m)" == "aarch64" ]]; then
     default_python="/data/scratch/shared/poncet_m/garnet-gh-py313-v1/bin/python"

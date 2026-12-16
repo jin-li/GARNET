@@ -1672,8 +1672,9 @@ class MeshSDPNEigenSolver(_MeshSolverMixin, SDPNEigenSolver):
     """General integrated mesh SDPN using the existing coefficient tables.
 
     ``order=1`` is SDP1, ``order=2`` SDP2 and ``order=3`` SDP3. The last
-    supports only the plain nonsymmetric path. Coupled Marshak vacuum is
-    selected by ``marshak_vacuum=True``; default scalar Robin is also available.
+    supports only the plain nonsymmetric path. The coupled Marshak vacuum is
+    the default on a mesh (``marshak_vacuum=None``, as on the other grids);
+    ``marshak_vacuum=False`` selects the per-moment Robin term.
     """
 
     _moment_op_cls = MeshGroupOperator

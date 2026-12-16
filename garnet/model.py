@@ -129,8 +129,11 @@ def _copied_options(options):
     """A copy of a solve's ``solver_kwargs``: arrays (``bcf``, ``df``, the
     ``adf`` face pairs) are copied, so an in-place edit after the solve does
     not change what the result was solved with; callables (``xs_update``) and
-    scalars are kept as they are."""
+    scalars are kept as they are, and so are classes (``dtype=np.float32``:
+    the class has ``__array__`` and ``copy`` as unbound methods)."""
     def copied(value):
+        if isinstance(value, type):
+            return value
         if isinstance(value, Mapping):
             return {key: copied(v) for key, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -839,7 +842,7 @@ class _CoupledModel:
     def _sph_method(self, method, what):
         """Refuse a non-diffusion ``method`` on an SPH-corrected model."""
         if self._sph_corrected and method != "diffusion":
-            raise ValueError(
+            raise Unsupported(
                 f"this model is SPH-corrected (sph()); its materials and boundary "
                 f"factors are diffusion's, so {what}(method={method!r}) would solve "
                 f"another equation with them. Run {method!r} on the uncorrected model")
@@ -1655,7 +1658,7 @@ class _CoupledModel:
         """
         from ._model_analysis import sph
         if self._sph_corrected:
-            raise ValueError("this model is already SPH-corrected: correct the uncorrected "
+            raise Unsupported("this model is already SPH-corrected: correct the uncorrected "
                              "coarse model (its homogenized materials) instead")
         out = sph(self, reference, reference_regions, method, device, tol_k, tol_source,
                   boundary_regions, **options)

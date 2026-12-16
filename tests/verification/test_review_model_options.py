@@ -131,6 +131,20 @@ def test_results_keep_a_copy_of_their_options(bcf_pair):
     assert model_module._copied_options({}) == {}
 
 
+def test_option_copy_keeps_classes():
+    """A class among the options (``dtype=np.float32``) is kept, not copied:
+    NumPy scalar classes carry ``__array__`` and ``copy`` as unbound methods,
+    and copying one raised TypeError for every float32 solve with
+    keep_solver or a kept result (found 2026-12-16 by
+    test_review_solver_quick's float32 SDP1 test). Break checked: without
+    the ``isinstance(value, type)`` guard this test raises that TypeError."""
+    import garnet.model as model_module
+    copied = model_module._copied_options({"dtype": np.float32, "nested": {"d": np.float64},
+                                           "a": np.ones(2)})
+    assert copied["dtype"] is np.float32 and copied["nested"]["d"] is np.float64
+    assert np.array_equal(copied["a"], np.ones(2))
+
+
 def test_sph_df_reference_currents_use_the_reference_options(bcf_pair):
     """The SPH-DF boundary currents of a diffusion reference are those of its
     own operator, bcf included: the leakage of the kept solver's operators.

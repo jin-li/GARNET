@@ -46,6 +46,7 @@ import numpy as np
 from scipy.sparse.linalg import LinearOperator, factorized, gmres
 
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .grid import Grid
 from .materials import Material
 from .sn import SNResult, SNTransportSolver, diffusion_matrix
@@ -150,7 +151,7 @@ class HybridSNDiffusionSolver:
             bad = [f"{face} ({law!r})" for face, (touches, law) in edge.items()
                    if touches and law != "vacuum"]
             if bad:
-                raise ValueError(
+                raise Unsupported(
                     f"the transport (sn_mask) region in cells x {i0}:{i1}, y "
                     f"{j0}:{j1} touches the domain face(s) {', '.join(bad)}: the "
                     "hybrid's S_N boxes take no incoming flux there (vacuum), and "

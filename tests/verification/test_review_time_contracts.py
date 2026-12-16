@@ -19,8 +19,9 @@ garnet.transient, garnet._model_support): quick CPU checks.
    rescales its carried half on a width change). Diffusion refused CN with
    events even on the grid ``k dt``; such events now keep the scalar
    ``dt``, so diffusion CN with on-grid events runs. Diffusion CN on
-   non-uniform widths still waits for the refusal in
-   ``garnet/diffusion_stepper.py`` (``DiffusionDriverStepper.advance``) to go.
+   non-uniform widths runs too since the refusal in
+   ``garnet/diffusion_stepper.py`` (``DiffusionDriverStepper.advance``) went
+   (2026-12-16, W2-F1; tests/verification/test_review_cn_widths.py).
 4. Adaptive BDF retries a trial step whose fixed point does not converge
    (:class:`garnet.transient.StepNotConverged`) at half the width, down to
    ``min_dt``, instead of aborting the run (review section 3).

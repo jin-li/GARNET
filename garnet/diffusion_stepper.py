@@ -12,7 +12,7 @@ Two modes:
 
 * fixed steps (the default): one step per :meth:`advance`, every time scheme
   -- backward Euler, BDF (any width: variable coefficients), the
-  theta-method / Crank-Nicolson (constant width), FTM / FTM2 / FTM-BDF2 --
+  theta-method / Crank-Nicolson (any width), FTM / FTM2 / FTM-BDF2 --
   both step solvers (fixed point, monolithic with implicit feedback),
   batching, meshes;
 * adaptive (``adaptive_bdf`` or ``adaptive_ftm``, with the coupled run's

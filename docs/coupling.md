@@ -893,8 +893,9 @@ replay.
 precursors. Map its velocity variables to stepper inputs with
 `fields_in={"vel_x": "velocity_x", ...}`, then build the stepper with
 `precursor_flow=coupled_flow(grid, ("velocity_x", "velocity_y", "velocity_z"),
-loop=ExternalLoop(...))` and `with_inputs=True` (diffusion with fixed or
-adaptive steps, SP_N/SDP_N, Cartesian S_N). The backup bytes include the
+loop=ExternalLoop(...))` and `with_inputs=True` (diffusion, SP_N/SDP_N,
+S_N and 2D/1D, where the model takes them: the `precursor_flow` rows of the
+[capability tables](_generated/capabilities.md)). The backup bytes include the
 loop's delay line. See
 [precursor_drift.md](precursor_drift.md).
 

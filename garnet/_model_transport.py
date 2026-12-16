@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .capabilities import refuse
+from .capabilities import Unsupported, refuse
 from .options import checked_sn
 from .stencil import BC_PERIODIC, normalize_bc, normalize_tri_bc
 
@@ -136,7 +136,7 @@ def _cartesian_sn_checks(model, method, sn, adjoint):
     for axis, pair in zip("xy", faces[:2]):
         for face in pair:
             if face not in ("vacuum", "reflective"):
-                raise ValueError(f"S_N {axis} faces must be 'vacuum' or 'reflective', not "
+                raise Unsupported(f"S_N {axis} faces must be 'vacuum' or 'reflective', not "
                                  f"{face!r} (no zero-flux or albedo law in S_N)")
     return faces
 
@@ -151,12 +151,12 @@ def _tri_sn_checks(reactor):
     "periodic". Returns "vacuum", "periodic" or, on prisms whose two
     directions differ, the solver's (radial, axial) pair."""
     if reactor.mask_bc != "vacuum":
-        raise ValueError("triangular S_N has a vacuum core edge only; this reactor's "
+        raise Unsupported("triangular S_N has a vacuum core edge only; this reactor's "
                          f"edge law is {reactor.mask_bc!r}")
     x, y, z = normalize_tri_bc(reactor.bc)
     in_plane = [face == BC_PERIODIC for face in (*x, *y)]
     if any(in_plane) and not all(in_plane):
-        raise ValueError("triangular S_N wraps both in-plane directions together: a "
+        raise Unsupported("triangular S_N wraps both in-plane directions together: a "
                          "periodic lattice needs every in-plane face periodic; this "
                          f"reactor's law is {reactor.bc!r}")
     radial = BC_PERIODIC if all(in_plane) else "vacuum"
@@ -181,7 +181,7 @@ def refuse_periodic(reactor, method):
     if method in PERIODIC_METHODS:
         return
     if any(face == BC_PERIODIC for axis in normalize_tri_bc(reactor.bc) for face in axis):
-        raise ValueError(f"a periodic lattice is a boundary of method='sn', 'diffusion' "
+        raise Unsupported(f"a periodic lattice is a boundary of method='sn', 'diffusion' "
                          f"and the SP_N/SDP_N methods; method={method!r} takes 'vacuum', "
                          f"'reflective', 'zero-flux' or an albedo, not {reactor.bc!r}")
 
@@ -279,7 +279,7 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
             refuse(model, SN2D1D_METHOD, "steady")
         refuse_periodic(model, SN2D1D_METHOD)
         if model.mask_bc != "vacuum":
-            raise ValueError("2D/1D has a vacuum radial (core-edge) boundary only; this "
+            raise Unsupported("2D/1D has a vacuum radial (core-edge) boundary only; this "
                              f"reactor's edge law is {model.mask_bc!r}")
         axial = model.bc
         if not isinstance(axial, (str, float, int)) and len(axial) == 3:
@@ -301,7 +301,7 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
     faces = normalize_bc(model._full_bc())
     for axis, pair in zip("xy", faces[:2]):
         if any(face != "vacuum" for face in pair):
-            raise ValueError(f"2D/1D has vacuum radial faces only; this model's {axis} "
+            raise Unsupported(f"2D/1D has vacuum radial faces only; this model's {axis} "
                              f"faces are {pair}")
     mix = ({} if model._mix_material is None else
            dict(mix_material=model._mix_material, mix_weight=model._mix_weight))

@@ -330,7 +330,9 @@ class TriSNTransportSolver:
                     physical scattering is anisotropic. L > 0 scatters
                     anisotropically with the Legendre moments P1..PL of
                     ``Material.sigma_s_moments`` and the TRUE total cross
-                    section, as Griffin's ``NA = L``. 2-D only; both engines.
+                    section, as Griffin's ``NA = L``. 2-D lattices and prisms; both engines
+                    (a transient scatters anisotropically on the 2-D 'levels'
+                    engine only).
                     The flux is carried as real spherical-harmonic moments
                     (in 2-D only those even in the z cosine survive:
                     (L+1)(L+2)/2 of them, scalar flux included), the

@@ -480,10 +480,11 @@ def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
     explicitly (``k_ref`` defaults to the reference k for "none");
     ``boundary_regions`` asks for SPH-DF on those regions. Factors that miss
     the tolerance raise a RuntimeWarning, and then ``out.model`` raises
-    (``out.best_model`` holds the best factors found). ``out.solver_kwargs``
-    is what a solve of the corrected model needs (``{"bcf": out.bcf_field}``
-    after SPH-DF, ``{}`` after plain SPH): ``out.model.steady(...,
-    solver_kwargs=out.solver_kwargs)``.
+    (``out.best_model`` holds the best factors found). ``out.model`` carries
+    what a solve of it needs: after SPH-DF its boundary factors, applied by
+    ``out.model.steady()`` unless ``solver_kwargs={"bcf": ...}`` overrides
+    them (``{"bcf": None}`` solves without); ``out.solver_kwargs`` records
+    them (``{"bcf": out.bcf_field}`` after SPH-DF, ``{}`` after plain SPH).
     """
     if method != "diffusion":
         refuse(coarse, method, "sph" if boundary_regions is None else "sph_df",
@@ -561,8 +562,9 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
     ``boundary_regions`` are coarse material indices. Factors that miss the
     tolerance raise a RuntimeWarning and ``out.model`` raises
     (``out.best_model``). The corrected model reproduces k with its boundary
-    factors only: solve it with ``solver_kwargs=out.solver_kwargs``
-    (``{"bcf": out.bcf_field}``)."""
+    factors only; ``out.model`` carries them (``out.solver_kwargs`` records
+    them as ``{"bcf": out.bcf_field}``), so ``out.model.steady()`` applies
+    them."""
     from .model import TriReactor
     from .sph import sph_bcf_correct
     from .tri import tri_boundary_leakage
