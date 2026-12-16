@@ -396,11 +396,20 @@ def hpmr_tabulated_feedback(strict: bool = True):
     fitted coefficient cannot represent that, which is the argument for using
     the branches.
 
-    Outside 600-1200 K the branches are clamped to the end node: above 1200 K
-    the Doppler feedback stops growing, which is non-conservative for a hot
-    excursion. :class:`~garnet.feedback.TabulatedFeedback` warns the first time
-    a fuel cell leaves the range. The solver's own fuel data is the 800 K node,
-    index 2, which is the class's default ``reference``.
+    Outside 600-1200 K the branches are extrapolated from the end interval
+    (:data:`garnet.feedback.EXTRAPOLATION`: absorption, production, total and
+    1/D linear in sqrt(T), the group transfer linear in T), and
+    :class:`~garnet.feedback.TabulatedFeedback` warns the first time a fuel
+    cell leaves the range. Until 2026-12-16 they were clamped to the end node,
+    so the Doppler feedback stopped growing above 1200 K, which is
+    non-conservative for a hot excursion. Measured 2026-12-16 on the refine-2
+    core (drums at 180 deg, uniform fuel temperature): k at 1300 K is 315 pcm
+    lower than the clamp gave, at 1500 K 922 pcm lower (-3.1 pcm/K past the
+    table, against -3.3 across 1000-1200 K). Dropping an end node and
+    predicting it from the others misses k by +29 pcm at 1200 K (from
+    600-1000 K) and -3 pcm at 600 K (from 700-1200 K), where the clamp missed
+    by +659 and -395 pcm. The solver's own fuel data is the 800 K node, index
+    2, which is the class's default ``reference``.
     """
     from ..feedback import TabulatedFeedback
     from .hpmr import FUEL

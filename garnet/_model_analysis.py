@@ -35,7 +35,10 @@ class ReactivityWorth:
 class Homogenized:
     """Flux-volume weighted region constants of a solved reactor.
 
-    materials     : one homogenized :class:`~garnet.Material` per region.
+    materials     : one homogenized :class:`~garnet.Material` per region; with
+                    the fine materials' scattering moments and true total, or
+                    transport-corrected (``homogenize(...,
+                    transport_correction=...)``).
     region_flux   : (R, G) volume-average scalar flux per region.
     region_volume : (R,) volume per region.
     """
@@ -283,14 +286,20 @@ def _region_cells(result, regions):
     return flux, mmap, vol, mix, regions
 
 
-def homogenize(result, regions):
+def homogenize(result, regions, transport_correction=None):
+    """Flux-volume weighted region constants (:class:`Homogenized`). Scattering
+    moments of the fine materials are kept (collapsed like the P0 matrix),
+    with the true total; ``transport_correction="outscatter"`` or
+    ``"diagonal"`` returns transport-corrected constants instead (total and
+    D from Sigma_tr, no moments: :func:`garnet.sph.flux_weighted_homogenize`)."""
     from .sph import flux_weighted_homogenize
     _forward_only(result, "homogenization")
     flux, mmap, vol, (mix, weight), reg = _region_cells(result, regions)
     mats, rflux, rvol = flux_weighted_homogenize(
         flux, list(result._materials), mmap, reg, cell_volume=vol,
         mix_material=mix, mix_weight=weight,
-        mix_region_map=None if mix is None else reg)
+        mix_region_map=None if mix is None else reg,
+        transport_correction=transport_correction)
     return Homogenized(list(mats), np.asarray(rflux), np.asarray(rvol))
 
 
@@ -366,13 +375,78 @@ def _sph_problem(coarse, reference, reference_regions):
 
 
 def _warn_unless_converged(out, what, stacklevel):
-    """``out.model`` is built from the best factors found, converged or not:
-    say so when they missed the tolerance."""
+    """Factors that missed the tolerance: ``out.model`` raises (see
+    :class:`garnet.sph.SphResult`), ``out.best_model`` keeps the best factors
+    found; say so at the call too."""
     if not out.converged:
         warnings.warn(f"{what} did not converge (residual {out.residual:.3g} after "
-                      f"{out.iterations} coarse solves): out.model carries the best factors "
-                      "found, not a solution. Raise max_iter, or see garnet.sph for when "
-                      "no solution exists", RuntimeWarning, stacklevel=stacklevel)
+                      f"{out.iterations} coarse solves): out.model raises, out.best_model "
+                      "carries the best factors found, not a solution. Raise max_iter, or "
+                      "see garnet.sph for when no solution exists", RuntimeWarning,
+                      stacklevel=stacklevel)
+
+
+# What the corrected materials and factors assume of the coarse solver, which
+# is why sph() and sph_df() take a diffusion coarse model only (review 4,
+# 2026-12-15: sph(method="sp3") used to run and return SP3 "factors").
+_DIFFUSION_ONLY = (
+    "the corrected materials scale D and Sigma_t by mu, the transform of the "
+    "diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 "
+    "Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under "
+    "that transform; the SPH-DF boundary factors multiply the diffusion Marshak "
+    "term; and sph_kinetics' v / mu is the diffusion time derivative")
+
+
+# Plain SPH where SPH-DF is not the default: the eigenvalue fixed at the
+# reference (Laboure et al. 2019 Sec. 3.2; Griffin). Measured 2026-12-16 on a
+# 2-D Cartesian quarter core (100x100 reference, 10x10 / 20x20 nodes, vacuum
+# edge): flux-volume -74.3 / -21.0 pcm, "none" 0.0000 pcm; reflective, both
+# 0.0000 pcm ("none" converges there too, 76-93 coarse solves).
+_DEFAULT_NORMALIZATION = "none"
+
+
+def _exposed_regions(coarse):
+    """The coarse materials owning an exposed face that leaks (vacuum or an
+    albedo > 0; an edge off the lattice or facing an inactive cell), from the
+    operator's own boundary term (:func:`garnet.tri.tri_boundary_leakage` at
+    unit flux). ``None`` where it does not apply: not a 2-D TriReactor, or a
+    periodic lattice (no boundary leakage on wrap faces)."""
+    from .model import TriReactor
+    from .tri import tri_boundary_leakage
+    if not isinstance(coarse, TriReactor) or coarse.is_3d:
+        return None
+    solver = coarse._eigen_solver("diffusion", "cpu", None)
+    mmap = np.asarray(coarse.material_map)
+    try:
+        leak = tri_boundary_leakage(solver.ops[0], np.ones(mmap.shape), mmap,
+                                    len(coarse.materials), coarse.active)
+    except NotImplementedError:
+        return None
+    return [int(i) for i in np.flatnonzero(leak > 0.0)]
+
+
+def _default_boundary_regions(coarse, reference):
+    """The default SPH (maintainer decision 2026-12-16): SPH-DF on a 2-D
+    TriReactor whose edge leaks, with the regions owning an exposed face as
+    boundary regions -- returned here -- and ``None`` (plain SPH,
+    normalization="none" with k_ref the reference k) everywhere else,
+    including references SPH-DF cannot read boundary currents from."""
+    from .model import TriReactor
+    exposed = _exposed_regions(coarse)
+    if not exposed:
+        return None
+    model = reference.model
+    if not isinstance(model, TriReactor) or model.is_3d:
+        return None
+    if reference.method == "sn" and reference.solver is None:
+        raise ValueError("the default SPH on a 2-D TriReactor with a vacuum or albedo edge is "
+                         "SPH-DF, which reads the boundary currents of an S_N reference from "
+                         "its solver: solve it with steady('sn', keep_solver=True), or choose "
+                         "plain SPH with normalization='none' (k_ref = the reference k) or "
+                         "'flux-volume'")
+    if reference.method not in ("diffusion", "sn"):
+        return None
+    return exposed
 
 
 def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
@@ -385,19 +459,49 @@ def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
     that fills no active cell (the void outside a HexLattice build) is no
     region and keeps factor 1, so ``factors`` and ``corrected_materials`` have
     one row per coarse material. The coarse model is solved by diffusion only
-    (the corrected Sigma_t * mu is the diffusion form, SP_N would need
-    Sigma_t / mu: audit finding F6) and may not blend materials into a cell
-    (mix_material): the homogenized region holds the blend already. Factors
-    that miss the tolerance (``out.converged`` False) raise a RuntimeWarning.
-    With ``boundary_regions`` the SPH-DF variant (:func:`sph_df`).
+    (another ``method`` raises: the corrected materials, the normalization
+    and the boundary factors are those of the diffusion equation) and may not
+    blend materials into a cell (mix_material): the homogenized region holds
+    the blend already.
+
+    Which SPH, when neither ``boundary_regions`` nor ``normalization`` is
+    given (maintainer decision 2026-12-16; measured on a 2-ring hex lattice
+    with a vacuum edge: no correction -103 pcm, flux-volume SPH +237 pcm,
+    SPH-DF 0.0000 pcm):
+
+    * a 2-D TriReactor whose edge leaks (vacuum or albedo) -- SPH-DF
+      (:func:`sph_df`), the boundary regions being the regions that own an
+      exposed face; it needs a diffusion reference or an S_N one solved with
+      ``keep_solver=True``;
+    * everywhere else (other models, reflective or periodic lattices, an
+      SP_N/SDP_N reference) -- plain SPH with ``normalization="none"`` and
+      ``k_ref`` the reference k (:func:`garnet.sph.sph_correct`).
+
+    ``normalization="flux-volume"`` or ``"none"`` asks for plain SPH
+    explicitly (``k_ref`` defaults to the reference k for "none");
+    ``boundary_regions`` asks for SPH-DF on those regions. Factors that miss
+    the tolerance raise a RuntimeWarning, and then ``out.model`` raises
+    (``out.best_model`` holds the best factors found). ``out.solver_kwargs``
+    is what a solve of the corrected model needs (``{"bcf": out.bcf_field}``
+    after SPH-DF, ``{}`` after plain SPH): ``out.model.steady(...,
+    solver_kwargs=out.solver_kwargs)``.
     """
+    if method != "diffusion":
+        raise ValueError(f"SPH corrects a diffusion coarse model, not {method!r}: "
+                         f"{_DIFFUSION_ONLY}")
+    if boundary_regions is None and "normalization" not in options:
+        boundary_regions = _default_boundary_regions(coarse, reference)
     if boundary_regions is not None:
+        if "normalization" in options or "k_ref" in options:
+            raise ValueError("SPH-DF (boundary_regions) is flux-volume normalized with its "
+                             "boundary factors; normalization= and k_ref= choose plain SPH: "
+                             "pass one or the other")
         return sph_df(coarse, reference, reference_regions, boundary_regions, method,
                       device, tol_k, tol_source, **options)
     from .sph import sph_correct
-    if method != "diffusion":
-        raise ValueError(f"SPH corrects a diffusion coarse model, not {method!r}: the "
-                         "corrected materials (Sigma_t * mu) are for diffusion only")
+    options.setdefault("normalization", _DEFAULT_NORMALIZATION)
+    if options["normalization"] == "none" and options.get("k_ref") is None:
+        options["k_ref"] = reference.k_eff
     filled, regions, materials, ref_flux, volume = _sph_problem(coarse, reference,
                                                                 reference_regions)
 
@@ -410,6 +514,7 @@ def sph(coarse, reference, reference_regions, method="diffusion", device="auto",
 
     out = sph_correct(materials, None, ref_flux, solve, region_volume=volume, **options)
     out.model = coarse.with_materials(list(out.corrected_materials))
+    out.solver_kwargs = {}
     _warn_unless_converged(out, "SPH", stacklevel=4)
     return out
 
@@ -455,7 +560,10 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
     :func:`garnet.sph.sph_bcf_correct`) for a 2-D TriReactor coarse model.
     Regions as in :func:`sph` (a material that fills no active cell is none);
     ``boundary_regions`` are coarse material indices. Factors that miss the
-    tolerance raise a RuntimeWarning."""
+    tolerance raise a RuntimeWarning and ``out.model`` raises
+    (``out.best_model``). The corrected model reproduces k with its boundary
+    factors only: solve it with ``solver_kwargs=out.solver_kwargs``
+    (``{"bcf": out.bcf_field}``)."""
     from .model import TriReactor
     from .sph import sph_bcf_correct
     from .tri import tri_boundary_leakage
@@ -463,7 +571,8 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
         raise NotImplementedError("SPH-DF needs a 2-D TriReactor coarse model (the boundary "
                                   "factor law of the triangular diffusion operator)")
     if method != "diffusion":
-        raise ValueError(f"SPH-DF corrects a diffusion coarse model, not {method!r}")
+        raise ValueError(f"SPH-DF corrects a diffusion coarse model, not {method!r}: "
+                         f"{_DIFFUSION_ONLY}")
     filled, compact, materials, ref_flux, volume = _sph_problem(coarse, reference,
                                                                 reference_regions)
     count = len(materials)
@@ -497,6 +606,7 @@ def sph_df(coarse, reference, reference_regions, boundary_regions, method="diffu
     out.model = coarse.with_materials(list(out.corrected_materials))
     out.boundary_regions = boundary
     out.bcf_field = bcf_field(out.bcf)
+    out.solver_kwargs = {"bcf": out.bcf_field}
     _warn_unless_converged(out, "SPH-DF", stacklevel=5)
     return out
 
