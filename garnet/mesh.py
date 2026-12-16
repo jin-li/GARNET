@@ -33,6 +33,7 @@ from __future__ import annotations
 import math
 import numbers
 import time
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -257,17 +258,67 @@ def _side_distances(normal, center, ci, cj, centroid):
     return di, dj
 
 
-def _cluster_keys(normals, offsets, scale):
-    """Hashable (normal, offset) keys grouping faces that lie in one line/plane."""
-    canon = normals.copy()
-    for k in range(len(canon)):
-        n = canon[k]
-        lead = n[np.argmax(np.abs(n) > 1e-9)]
-        if lead < 0.0:
-            canon[k] = -n
-    off = np.einsum("fd,fd->f", canon, offsets)
-    return ([tuple(np.round(n, 7)) + (round(o / scale, 7),)
-             for n, o in zip(canon, off)], canon)
+# Two one-cell faces whose vertices all lie within this fraction of the smaller
+# face's size (edge length in 2D, sqrt(area) in 3D) of each other's line/plane
+# are one non-conforming interface. Until 2026-12-16 the faces were grouped by
+# their (normal, offset) rounded to 7 decimals, so a node off by round-off split
+# an interface into two internal vacuum surfaces, measured 2026-12-16 with the
+# nodes rounded to 1e-4 cm: HP-MR drum band (refine=3) -840 pcm, 1:3 squares
+# rotated 30 degrees -33,241 pcm, rotated 2|6 hex blocks -9,281 pcm. A relative
+# tolerance follows the local mesh size; an absolute one cannot serve both
+# 0.01 cm pin cells and 20 cm reflector blocks.
+_PAIR_RTOL = 1e-3
+# Overlaps and uncovered remainders below this fraction of the face measure
+# are round-off slivers (rounding moves an endpoint by up to ~2 tolerances, a
+# 3D face outline by its perimeter times that): dropped, i.e. closed, rather
+# than kept as a pair or as a boundary sliver that the internal-boundary check
+# would flag.
+_SLIVER_RTOL = 4.0 * _PAIR_RTOL
+
+
+def _near_pairs(xa, ra, xb, rb):
+    """All (ia, ib) with |xa[ia] - xb[ib]| <= ra[ia] + rb[ib], sorted.
+
+    One KD-tree per power-of-two class of ``rb``, so a few large faces or cells
+    (a graded reflector) do not widen every query to their size."""
+    from scipy.spatial import cKDTree
+
+    empty = np.zeros(0, dtype=np.int64)
+    if len(xa) == 0 or len(xb) == 0:
+        return empty, empty
+    rb_max = float(rb.max())
+    cls = np.floor(np.log2(np.maximum(rb, 1e-12 * rb_max if rb_max > 0 else 1.0)))
+    ia_all, ib_all = [], []
+    for c in np.unique(cls):
+        sel = np.flatnonzero(cls == c)
+        hits = cKDTree(xb[sel]).query_ball_point(xa, ra + rb[sel].max(),
+                                                 return_sorted=False)
+        lens = np.fromiter(map(len, hits), dtype=np.int64, count=len(hits))
+        if not lens.sum():
+            continue
+        ia = np.repeat(np.arange(len(xa), dtype=np.int64), lens)
+        ib = sel[np.concatenate([h for h in hits if h]).astype(np.int64)]
+        d = np.sqrt(((xa[ia] - xb[ib]) ** 2).sum(1))
+        keep = d <= ra[ia] + rb[ib]
+        ia_all.append(ia[keep])
+        ib_all.append(ib[keep])
+    if not ia_all:
+        return empty, empty
+    ia, ib = np.concatenate(ia_all), np.concatenate(ib_all)
+    order = np.lexsort((ib, ia))
+    return ia[order], ib[order]
+
+
+def _pad_vertices(polys, dim):
+    """(n, k_max, dim) face vertices, short faces padded with their last vertex
+    (harmless for the max-distance and projection tests below)."""
+    lens = np.fromiter(map(len, polys), dtype=np.int64, count=len(polys))
+    V = np.zeros((len(polys), int(lens.max()) if len(polys) else 1, dim))
+    for L in np.unique(lens):
+        sel = np.flatnonzero(lens == L)
+        V[sel, :L] = np.array([np.asarray(polys[s], dtype=float) for s in sel])
+        V[sel, L:] = V[sel, L - 1:L]
+    return V, lens
 
 
 def _clip_convex(poly, clip):
@@ -307,123 +358,114 @@ def _polygon_area_centroid_2d(P):
     return 0.5 * a2, np.array([((x + xn) * cr).sum(), ((y + yn) * cr).sum()]) / (3.0 * a2)
 
 
-def _match_nonconforming(one, normals, centers, measures, owner_centroid, scale, dim,
-                         polys=None):
+def _match_nonconforming(owner, normals, centers, measures, polys, centroid, dim):
     """Pair one-cell faces that overlap across a non-conforming interface.
 
-    ``one`` lists the faces touched by a single cell. A face of a locally refined
-    region meets its coarse neighbour face without sharing its node set (2:1,
-    1:3, 1:4, multi-level, or arbitrary non-matching), so the two show up here
-    as separate one-cell faces lying in the same line (2D) or plane (3D), with
-    their cells on opposite sides and positive overlap. Each such overlap is an
-    interior face carrying the overlap measure; whatever part of a one-cell face
-    no opposite face covers is a true boundary. Faces are grouped by their
-    line/plane, and only groups with cells on both sides (never the outer
-    boundary of a convex domain) are searched.
+    The faces listed (owner cell, normal of any sign, centre, measure, vertices)
+    are those touched by a single cell. A face of a locally refined region meets
+    its coarse neighbour face without sharing its node set (2:1, 1:3, 1:4,
+    multi-level, or arbitrary non-matching), so the two show up here as separate
+    one-cell faces lying in the same line (2D) or plane (3D), with their cells on
+    opposite sides and positive overlap. Each such overlap is an interior face
+    carrying the overlap measure; whatever part of a one-cell face no opposite
+    face covers is a true boundary.
 
-    Returns (pairs, leftovers): pairs = [(fa, fb, measure, centre)], leftovers =
-    {f: [(measure, centre), ...]} for every face with a nonzero overlap (faces
-    absent from it are wholly boundary).
+    Candidates are faces of different cells whose circumscribed balls meet
+    (KD-tree), whose outward normals face each other, and whose vertices lie
+    within ``_PAIR_RTOL`` of the smaller face's size of the other face's
+    line/plane: a round-off tolerance at the local mesh size, so nodes written
+    with a few digits still pair. The outer boundary of a conforming mesh has no
+    two faces facing each other, so it is left untouched (bit-for-bit).
+
+    Returns (pairs, leftovers): pairs = [(fa, fb, measure, centre)] with the
+    overlap taken in fa's line/plane, leftovers = {f: [(measure, centre), ...]}
+    for every face with a nonzero overlap (faces absent from it are wholly
+    boundary).
     """
-    if not one:
+    nb = len(owner)
+    if nb == 0:
         return [], {}
-    nrm = np.array([normals[f] for f in one])
-    ctr = np.array([centers[f] for f in one])
-    keys, canon = _cluster_keys(nrm, ctr, scale)
-    groups = defaultdict(list)
-    for k, key in enumerate(keys):
-        groups[key].append(k)
-    tol = 1e-9 * scale
+    owner = np.asarray(owner, dtype=np.int64)
+    N = np.asarray(normals, dtype=float).reshape(nb, dim)
+    X = np.asarray(centers, dtype=float).reshape(nb, dim)
+    A = np.asarray(measures, dtype=float)
+    out = np.einsum("fd,fd->f", N, X - centroid[owner]) < 0.0
+    N = np.where(out[:, None], -N, N)                  # outward from each owner
+    V, nv = _pad_vertices(polys, dim)
+    R = np.sqrt(((V - X[:, None]) ** 2).sum(2)).max(1)
+    h = A if dim == 2 else np.sqrt(A)
+
+    ia, ib = _near_pairs(X, R, X, R)
+    m = (ia < ib) & (owner[ia] != owner[ib])
+    ia, ib = ia[m], ib[m]
+    m = np.einsum("pd,pd->p", N[ia], N[ib]) < -0.5    # cells on opposite sides
+    ia, ib = ia[m], ib[m]
+    tol = _PAIR_RTOL * np.minimum(h[ia], h[ib])
+    da = np.abs(np.einsum("pkd,pd->pk", V[ib] - X[ia][:, None], N[ia])).max(1)
+    db = np.abs(np.einsum("pkd,pd->pk", V[ia] - X[ib][:, None], N[ib])).max(1)
+    m = (da <= tol) & (db <= tol)
+    ia, ib = ia[m], ib[m]
+
     pairs, covered = [], defaultdict(list)
-    for members in groups.values():
-        if len(members) < 2:
-            continue
-        n = canon[members[0]]
-        side = [float(n @ (owner_centroid[one[k]] - ctr[k])) > 0.0 for k in members]
-        if all(side) or not any(side):
-            continue
-        if dim == 2:
-            u = np.array([-n[1], n[0]])                    # direction along the line
-            iv = []
-            for k in members:
-                p, q = polys[one[k]]
-                s0, s1 = sorted((float(u @ p), float(u @ q)))
-                iv.append((s0, s1, k))
-            pos = sorted((iv[m] for m in range(len(members)) if side[m]))
-            neg = sorted((iv[m] for m in range(len(members)) if not side[m]))
-            a = b = 0
-            while a < len(pos) and b < len(neg):
-                lo, hi = max(pos[a][0], neg[b][0]), min(pos[a][1], neg[b][1])
-                if hi - lo > tol:
-                    ka, kb = pos[a][2], neg[b][2]
-                    base = ctr[ka] - (u @ ctr[ka]) * u     # point on the line, s = 0
-                    mid = base + 0.5 * (lo + hi) * u
-                    pairs.append((one[ka], one[kb], hi - lo, mid))
-                    covered[one[ka]].append((lo, hi, u))
-                    covered[one[kb]].append((lo, hi, u))
-                if pos[a][1] < neg[b][1]:
-                    a += 1
-                else:
-                    b += 1
-        else:
-            # Project to in-plane coordinates and clip convex polygons.
+    if dim == 2:
+        u = np.stack([-N[ia, 1], N[ia, 0]], axis=1)    # direction along a's line
+        sa = np.einsum("pkd,pd->pk", V[ia, :2], u)
+        sb = np.einsum("pkd,pd->pk", V[ib, :2], u)
+        lo = np.maximum(sa.min(1), sb.min(1))
+        hi = np.minimum(sa.max(1), sb.max(1))
+        keep = hi - lo > _SLIVER_RTOL * np.minimum(h[ia], h[ib])
+        base = X[ia] - np.einsum("pd,pd->p", u, X[ia])[:, None] * u   # s = 0 on a's line
+        p_lo = base + lo[:, None] * u
+        p_hi = base + hi[:, None] * u
+        for q in np.flatnonzero(keep):
+            fa, fb = int(ia[q]), int(ib[q])
+            pairs.append((fa, fb, float(hi[q] - lo[q]), 0.5 * (p_lo[q] + p_hi[q])))
+            covered[fa].append((p_lo[q], p_hi[q]))
+            covered[fb].append((p_lo[q], p_hi[q]))
+    else:
+        for fa, fb in zip(ia.tolist(), ib.tolist()):
+            # Project both onto a's plane and clip the convex polygons.
+            n = N[fa]
             e1 = np.cross(n, [1.0, 0.0, 0.0])
             if np.linalg.norm(e1) < 0.5:
                 e1 = np.cross(n, [0.0, 1.0, 0.0])
             e1 /= np.linalg.norm(e1)
             e2 = np.cross(n, e1)
-            poly2 = {}
-            for k in members:
-                P = polys[one[k]] @ np.c_[e1, e2]
-                if _polygon_area_centroid_2d(P)[0] < 0.0:
-                    P = P[::-1]
-                poly2[k] = P
-            pos = [k for m, k in enumerate(members) if side[m]]
-            neg = [k for m, k in enumerate(members) if not side[m]]
-            neg_box = sorted((poly2[k][:, 0].min(), poly2[k][:, 0].max(), k) for k in neg)
-            for ka in pos:
-                Pa = poly2[ka]
-                xa0, xa1 = Pa[:, 0].min(), Pa[:, 0].max()
-                ya0, ya1 = Pa[:, 1].min(), Pa[:, 1].max()
-                for x0, x1, kb in neg_box:
-                    if x0 > xa1 - tol:
-                        break
-                    Pb = poly2[kb]
-                    if (x1 < xa0 + tol or Pb[:, 1].max() < ya0 + tol
-                            or Pb[:, 1].min() > ya1 - tol):
-                        continue
-                    clip = _clip_convex(Pa, Pb)
-                    if len(clip) < 3:
-                        continue
-                    A, c2 = _polygon_area_centroid_2d(clip)
-                    if A <= tol * scale:
-                        continue
-                    off = float(n @ ctr[ka])
-                    c3 = c2[0] * e1 + c2[1] * e2 + off * n
-                    pairs.append((one[ka], one[kb], A, c3))
-                    covered[one[ka]].append((A, c3))
-                    covered[one[kb]].append((A, c3))
+            P = []
+            for f in (fa, fb):
+                Q = V[f, :nv[f]] @ np.c_[e1, e2]
+                P.append(Q[::-1] if _polygon_area_centroid_2d(Q)[0] < 0.0 else Q)
+            clip = _clip_convex(P[0], P[1])
+            if len(clip) < 3:
+                continue
+            Ao, c2 = _polygon_area_centroid_2d(clip)
+            if Ao <= _SLIVER_RTOL * min(A[fa], A[fb]):
+                continue
+            c3 = c2[0] * e1 + c2[1] * e2 + float(n @ X[fa]) * n
+            pairs.append((fa, fb, Ao, c3))
+            covered[fa].append((Ao, c3))
+            covered[fb].append((Ao, c3))
 
     leftovers = {}
     for f, parts in covered.items():
         rest = []
         if dim == 2:
-            p, q = polys[f]
-            u = parts[0][2]                    # the line direction the s were taken in
-            s0, s1 = sorted((float(u @ p), float(u @ q)))
+            u = np.array([-N[f, 1], N[f, 0]])
+            p = V[f, 0]
+            s0, s1 = sorted((float(u @ p), float(u @ V[f, 1])))
             base = p - (u @ p) * u
+            cut = _SLIVER_RTOL * h[f]
             cur = s0
-            for lo, hi, _ in sorted(parts, key=lambda iv: iv[0]):
-                if lo - cur > tol:
+            for lo, hi in sorted(sorted((float(u @ a), float(u @ b))) for a, b in parts):
+                if lo - cur > cut:
                     rest.append((lo - cur, base + 0.5 * (cur + lo) * u))
                 cur = max(cur, hi)
-            if s1 - cur > tol:
+            if s1 - cur > cut:
                 rest.append((s1 - cur, base + 0.5 * (cur + s1) * u))
         else:
-            A_left = measures[f] - sum(A for A, _ in parts)
-            if A_left > 1e-9 * measures[f]:
-                c_left = (measures[f] * centers[f]
-                          - sum(A * c for A, c in parts)) / A_left
+            A_left = A[f] - sum(Ao for Ao, _ in parts)
+            if A_left > _SLIVER_RTOL * A[f]:
+                c_left = (A[f] * X[f] - sum(Ao * c for Ao, c in parts)) / A_left
                 rest.append((A_left, c_left))
         leftovers[f] = rest
     return pairs, leftovers
@@ -433,18 +475,15 @@ def _finish_faces(dim, centroid, interior, boundary, nonconf):
     """Common tail of the 2D and 3D assemblers.
 
     interior : [(i, j, measure, unit normal, centre)] conforming shared faces.
-    boundary : [(i, measure, unit normal, centre)] one-cell faces (normal any sign).
+    boundary : [(i, measure, unit normal, centre, vertices, node ids)] one-cell
+               faces (normal any sign).
     nonconf  : True to search the one-cell faces for non-conforming overlaps.
     Orients every normal (owner -> neighbour / outward), splits matched
-    non-conforming faces, and returns the Mesh face lists and geometry arrays.
+    non-conforming faces, and returns the Mesh face lists and geometry arrays,
+    plus the node ids of each boundary face's parent one-cell face (for
+    :func:`_check_internal_boundaries`).
     """
-    # Length scale for the line/plane grouping tolerances: the extent of the
-    # cell and face centres (a single cell has zero centroid extent).
-    pts = np.vstack([centroid] + [np.reshape(f[-2], (1, dim)) for f in interior]
-                    + [np.reshape(b[3], (1, dim)) for b in boundary])
-    scale = float(np.ptp(pts, axis=0).max()) if len(pts) else 0.0
-    scale = scale if scale > 0.0 else 1.0
-    faces, fn, fc, bfaces, bn, bc = [], [], [], [], [], []
+    faces, fn, fc, bfaces, bn, bc, bnodes = [], [], [], [], [], [], []
 
     def add_interior(i, j, A, n, x):
         if n @ (x - centroid[i]) < 0.0:
@@ -454,39 +493,180 @@ def _finish_faces(dim, centroid, interior, boundary, nonconf):
         fn.append(n)
         fc.append(x)
 
-    def add_boundary(i, A, n, x):
+    def add_boundary(i, A, n, x, nodes):
         if n @ (x - centroid[i]) < 0.0:
             n = -n
         di, _ = _side_distances(n, x, i, None, centroid)
         bfaces.append((i, A, di))
         bn.append(n)
         bc.append(x)
+        bnodes.append(nodes)
 
     for i, j, A, n, x in interior:
         add_interior(i, j, A, n, x)
     if nonconf:
-        owner = np.array([b[0] for b in boundary], dtype=np.int64)
+        owner = [b[0] for b in boundary]
         normals = [b[2] for b in boundary]
-        centers = [b[3] for b in boundary]
-        measures = [b[1] for b in boundary]
-        polys = [b[4] for b in boundary]
         pairs, leftovers = _match_nonconforming(
-            list(range(len(boundary))), normals, centers, measures,
-            centroid[owner] if len(owner) else centroid, scale, dim, polys)
-        # (owner_centroid is indexed by position in ``one``, which is identity here.)
+            owner, normals, [b[3] for b in boundary], [b[1] for b in boundary],
+            [b[4] for b in boundary], centroid, dim)
         for fa, fb, A, x in pairs:
             add_interior(int(owner[fa]), int(owner[fb]), A, normals[fa], x)
-        for k, (i, A, n, x, _) in enumerate(boundary):
+        for k, (i, A, n, x, _, nodes) in enumerate(boundary):
             if k in leftovers:
                 for Ar, xr in leftovers[k]:
-                    add_boundary(i, Ar, n, xr)
+                    add_boundary(i, Ar, n, xr, nodes)
             else:
-                add_boundary(i, A, n, x)
+                add_boundary(i, A, n, x, nodes)
     else:
-        for i, A, n, x, _ in boundary:
-            add_boundary(i, A, n, x)
+        for i, A, n, x, _, nodes in boundary:
+            add_boundary(i, A, n, x, nodes)
     as_arr = lambda v: np.array(v, dtype=float).reshape(len(v), dim)
-    return faces, as_arr(fn), as_arr(fc), bfaces, as_arr(bn), as_arr(bc)
+    return faces, as_arr(fn), as_arr(fc), bfaces, as_arr(bn), as_arr(bc), bnodes
+
+
+# Outward probe distance for the internal-boundary check, as a fraction of the
+# owner's centroid-to-face distance: deep enough to clear round-off and any
+# gap the pairing tolerance leaves, shallow enough that only a hole narrower
+# than ~1/20 of a cell (never a modelling choice) could be taken for a missed
+# interface.
+_PROBE_FRACTION = 0.1
+
+
+def _cell_radii(mesh, cells_idx):
+    """Largest centroid-to-vertex distance of each listed cell."""
+    cl = [mesh.cells[c] for c in cells_idx]
+    lens = np.fromiter(map(len, cl), dtype=np.int64, count=len(cl))
+    R = np.zeros(len(cl))
+    for L in np.unique(lens):
+        sel = np.flatnonzero(lens == L)
+        nodes = np.array([cl[s] for s in sel], dtype=np.int64)
+        R[sel] = np.sqrt(((mesh.coords[nodes] - mesh.centroid[cells_idx[sel]][:, None])
+                          ** 2).sum(2)).max(1)
+    return R
+
+
+def _check_internal_boundaries(mesh, bnodes):
+    """Refuse boundary faces lying inside the mesh; warn about enclosed cavities.
+
+    A boundary face gets the outer boundary condition (vacuum by default), so a
+    coarse/fine interface the assembler failed to pair becomes an internal
+    vacuum surface without any other symptom (-33,000 pcm on the rotated 1:3
+    squares of 2026-12-16). Two checks on the assembled boundary faces:
+
+    1. Each face is probed a short distance outside it (``_PROBE_FRACTION`` of
+       its owner's centroid-to-face distance). A probe landing strictly inside
+       another cell, not a neighbour of the owner, means the space behind the
+       face is meshed: an unpaired interface (nodes off by more than
+       ``_PAIR_RTOL`` of the face size) or overlapping cells. No valid mesh does
+       that, so it raises ``ValueError`` with the count and locations.
+       (Neighbours are exempt: the leftover of a 3D face partly covered by a
+       neighbour has one area-weighted centre that may fall on the covered
+       part.)
+    2. Boundary faces are grouped into surfaces through shared nodes. A closed
+       surface (sum of A n ~ 0) whose outward normals point into the volume it
+       encloses (sum of A n.x < 0, the divergence theorem with the sign
+       flipped) bounds a cavity: an unmeshed hole inside the mesh. That can be
+       intended (a void channel left out of the mesh), so it only warns, with
+       the count and the cavity centres; its surface takes the outer boundary
+       condition, which for vacuum is a black absorber, not a void.
+
+    Cost: KD-tree queries and array operations over the boundary faces only,
+    plus one pass over the interior face list when a probe needs a cell's
+    planes. Measured 2026-12-16 (CPU): 0.03 s for 1e6 rotated quads (47 s to
+    assemble), 0.05 s for 1.25e5 rotated hexes (26 s to assemble). Hand-built
+    meshes without face normals are not checked.
+    """
+    nb = len(mesh.bfaces)
+    if nb == 0 or mesh.bface_normal is None or mesh.bface_center is None:
+        return
+    nc = mesh.n_cells
+    bown = np.fromiter((b[0] for b in mesh.bfaces), dtype=np.int64, count=nb)
+    bA = np.fromiter((b[1] for b in mesh.bfaces), dtype=float, count=nb)
+    bdi = np.fromiter((b[2] for b in mesh.bfaces), dtype=float, count=nb)
+    Nb, Xb = mesh.bface_normal, mesh.bface_center
+
+    # 1. Probes just outside each boundary face.
+    d = _PROBE_FRACTION * bdi
+    P = Xb + d[:, None] * Nb
+    U = np.unique(bown)                   # only boundary cells can hold a probe
+    k, ic = _near_pairs(P, np.zeros(nb), mesh.centroid[U], _cell_radii(mesh, U))
+    c = U[ic]
+    m = c != bown[k]
+    k, c = k[m], c[m]
+    if len(k):
+        fij = np.array([(f[0], f[1]) for f in mesh.faces], dtype=np.int64).reshape(-1, 2)
+        inC = np.zeros(nc, dtype=bool)
+        inC[c] = True
+        si, sj, sb = inC[fij[:, 0]], inC[fij[:, 1]], inC[bown]
+        pc = np.concatenate([fij[si, 0], fij[sj, 1], bown[sb]])
+        pn = np.concatenate([mesh.face_normal[si], -mesh.face_normal[sj], Nb[sb]])
+        px = np.concatenate([mesh.face_center[si], mesh.face_center[sj], Xb[sb]])
+        order = np.argsort(pc, kind="stable")
+        pc, pn, px = pc[order], pn[order], px[order]
+        start = np.searchsorted(pc, c, "left")
+        cnt = np.searchsorted(pc, c, "right") - start
+        first = np.cumsum(cnt) - cnt
+        rep = np.repeat(np.arange(len(k)), cnt)
+        idx = np.repeat(start, cnt) + np.arange(int(cnt.sum())) - np.repeat(first, cnt)
+        val = np.einsum("qd,qd->q", pn[idx], P[k[rep]] - px[idx])
+        inside = np.maximum.reduceat(val, first) < -1e-3 * d[k]
+        k, c = k[inside], c[inside]
+        if len(k):
+            keys = np.sort(np.concatenate([fij[:, 0] * nc + fij[:, 1],
+                                           fij[:, 1] * nc + fij[:, 0]]))
+            q = bown[k] * nc + c
+            pos = np.minimum(np.searchsorted(keys, q), max(len(keys) - 1, 0))
+            nbr = (keys[pos] == q) if len(keys) else np.zeros(len(q), dtype=bool)
+            k, c = k[~nbr], c[~nbr]
+        if len(k):
+            bad, first_hit = np.unique(k, return_index=True)
+            where = "; ".join(
+                f"face of cell {int(bown[f])} at {np.round(Xb[f], 6).tolist()} "
+                f"(behind it: cell {int(c[h])})"
+                for f, h in zip(bad[:3], first_hit[:3]))
+            raise ValueError(
+                f"{len(bad)} boundary faces (total measure {bA[bad].sum():.6g}) lie "
+                "inside the mesh: the space just outside each belongs to another "
+                "cell, so they would act as internal vacuum surfaces. Either an "
+                "interface was not paired (its nodes are off the shared "
+                f"line/plane by more than {_PAIR_RTOL:g} of the face size: "
+                "rounded or perturbed coordinates) or cells overlap. "
+                f"First: {where}. Fix the mesh coordinates.")
+
+    # 2. Enclosed cavities (boundary surfaces facing inwards).
+    if bnodes is None or len(bnodes) != nb:
+        return
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    lens = np.fromiter(map(len, bnodes), dtype=np.int64, count=nb)
+    cols = np.fromiter((v for ns in bnodes for v in ns), dtype=np.int64,
+                       count=int(lens.sum()))
+    nn = len(mesh.coords)
+    g = coo_matrix((np.ones(len(cols)), (np.repeat(np.arange(nb), lens), nb + cols)),
+                   shape=(nb + nn, nb + nn))
+    _, lab = connected_components(g, directed=False)
+    _, lab = np.unique(lab[:nb], return_inverse=True)
+    SA = np.bincount(lab, bA)
+    SN = np.stack([np.bincount(lab, bA * Nb[:, a]) for a in range(Nb.shape[1])], 1)
+    x0 = Xb.mean(0)
+    SX = np.bincount(lab, bA * np.einsum("fd,fd->f", Nb, Xb - x0))
+    ext = float(np.ptp(Xb, axis=0).max()) or 1.0
+    cav = (np.sqrt((SN ** 2).sum(1)) <= 1e-3 * SA) & (SX < -1e-9 * SA * ext)
+    if cav.any():
+        sel = cav[lab]
+        cen = np.stack([np.bincount(lab, bA * Xb[:, a]) for a in range(Xb.shape[1])], 1)
+        cen = cen[cav] / SA[cav, None]
+        warnings.warn(
+            f"{int(sel.sum())} boundary faces bound {int(cav.sum())} cavities "
+            "enclosed by the mesh (unmeshed holes); their surface takes the outer "
+            "boundary condition (vacuum by default: a black absorber, not a void). "
+            "Cavity centres: "
+            + "; ".join(str(np.round(x, 4).tolist()) for x in cen[:3])
+            + (" ..." if cav.sum() > 3 else "")
+            + ". Mesh the region (void or a material) if it is not meant to absorb.",
+            stacklevel=3)
 
 
 def assemble_mesh(coords, cells, tags) -> Mesh:
@@ -504,8 +684,16 @@ def assemble_mesh(coords, cells, tags) -> Mesh:
     the overlap length -- the standard conservative two-point-flux treatment.
     That covers 2:1 hanging nodes, 1:3, 1:4, multi-level refinement and
     arbitrary non-matching edges; any uncovered remainder stays a boundary.
-    Conforming meshes are unaffected (their one-cell edges are the outer
-    boundary, with every cell on the inside).
+    "Collinear" allows round-off at the local mesh size: nodes within
+    ``_PAIR_RTOL`` (1e-3) of the smaller edge's length of the other edge's line
+    (a file written with a few decimals). Conforming meshes are unaffected
+    (their one-cell edges are the outer boundary, with every cell on the
+    inside).
+
+    The boundary is then checked (:func:`_check_internal_boundaries`): a
+    boundary edge with another cell just outside it (an interface left unpaired,
+    overlapping cells) raises ``ValueError``; a closed boundary loop enclosing
+    an unmeshed hole warns.
     """
     coords = np.asarray(coords, dtype=float)
     frame = None
@@ -537,14 +725,17 @@ def assemble_mesh(coords, cells, tags) -> Mesh:
         if len(lst) == 2:
             interior.append((lst[0], lst[1], L, n, x))
         elif len(lst) == 1:
-            boundary.append((lst[0], L, n, x, seg))
+            boundary.append((lst[0], L, n, x, seg, e))
         else:
             raise ValueError(f"edge {e} is shared by {len(lst)} cells "
                              "(overlapping or non-manifold mesh)")
-    faces, fn, fc, bfaces, bn, bcen = _finish_faces(2, centroid, interior, boundary, True)
-    return Mesh(coords=coords, cells=cells, cell_tag=np.asarray(tags), centroid=centroid,
-               area=area, faces=faces, bfaces=bfaces, face_normal=fn, face_center=fc,
-               bface_normal=bn, bface_center=bcen, plane_frame=frame)
+    faces, fn, fc, bfaces, bn, bcen, bnodes = _finish_faces(2, centroid, interior,
+                                                            boundary, True)
+    mesh = Mesh(coords=coords, cells=cells, cell_tag=np.asarray(tags), centroid=centroid,
+                area=area, faces=faces, bfaces=bfaces, face_normal=fn, face_center=fc,
+                bface_normal=bn, bface_center=bcen, plane_frame=frame)
+    _check_internal_boundaries(mesh, bnodes)
+    return mesh
 
 
 # Local face node-orderings per 3D element type, keyed by node count. Orientation
@@ -614,7 +805,9 @@ def assemble_mesh_3d(coords, cells, tags) -> Mesh:
     across one or more other one-cell faces (a non-conforming interface from
     local refinement, hanging nodes on faces or edges). Those are clipped
     against each other (convex polygon intersection) and coupled through the
-    overlap area, as the 2D assembler does with collinear edges.
+    overlap area, as the 2D assembler does with collinear edges, with the same
+    round-off tolerance (``_PAIR_RTOL`` of sqrt(face area)) and the same
+    internal-boundary check (raise) and cavity warning.
 
     The returned Mesh carries the same two-point-flux quantities the 2D path
     does -- so `Mesh.area` holds the cell *volume* and each face its *area* and
@@ -648,14 +841,17 @@ def assemble_mesh_3d(coords, cells, tags) -> Mesh:
         if len(lst) == 2:
             interior.append((lst[0][0], lst[1][0], A, n, fcent))
         elif len(lst) == 1:
-            boundary.append((lst[0][0], A, n, fcent, pts))
+            boundary.append((lst[0][0], A, n, fcent, pts, gface))
         else:
             raise ValueError(f"face {lst[0][1]} is shared by {len(lst)} cells "
                              "(non-manifold or overlapping mesh)")
-    faces, fn, fc, bfaces, bn, bcen = _finish_faces(3, centroid, interior, boundary, True)
-    return Mesh(coords=coords, cells=cells, cell_tag=np.asarray(tags),
+    faces, fn, fc, bfaces, bn, bcen, bnodes = _finish_faces(3, centroid, interior,
+                                                            boundary, True)
+    mesh = Mesh(coords=coords, cells=cells, cell_tag=np.asarray(tags),
                 centroid=centroid, area=volume, faces=faces, bfaces=bfaces,
                 face_normal=fn, face_center=fc, bface_normal=bn, bface_center=bcen)
+    _check_internal_boundaries(mesh, bnodes)
+    return mesh
 
 
 @dataclass
