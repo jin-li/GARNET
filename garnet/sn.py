@@ -475,6 +475,12 @@ class SNTransportSolver:
 
     ACCELERATIONS = ("dsa", "dsa-gmres", "gmres", "si")
     OUTER_ACCELERATIONS = ("cmfd", "power")
+    # (set per instance in __init__; class defaults for copies made without it)
+    cmfd_undefined_drift = 0
+    cmfd_switched_off = None
+    #: accelerated outers in a row with no new smallest flux change after
+    #: which solve() switches a stalled CMFD off
+    CMFD_STALL = 5
 
     def __init__(self, grid: Grid, materials, material_map=None,
                  n_polar: int = 3, n_azi: int = 12, bc: str = BC_VACUUM,
@@ -593,6 +599,11 @@ class SNTransportSolver:
         # Lazily built DSA diffusion factorization per group.
         self._dsa_fac = [None] * G
         self._sweep_count = 0
+        # CMFD steps rejected for want of an operator (_cmfd_factor), and the
+        # outer at which a stalled CMFD was switched off (solve), as the 2D/1D
+        # solver's cmfd_undefined_drift
+        self.cmfd_undefined_drift = 0
+        self.cmfd_switched_off = None
 
     def _setup_wavefront(self):
         """Precompute the wavefront sweep's index tables: the ordinate split into
@@ -854,6 +865,16 @@ class SNTransportSolver:
         return self._apply_diff_solver(self._dsa_factor(g), r)
 
     # ---- CMFD outer acceleration ------------------------------------------
+    @staticmethod
+    def _cmfd_drift_defined(p):
+        """True when every interior face's two cell fluxes sum to > 0 and
+        every boundary cell's flux is > 0 (``StackedCMFD.drift_defined``):
+        only then does a drift reproduce each face current."""
+        p = np.asarray(p)
+        return not (np.any(p[:-1, :] + p[1:, :] <= 0.0) or np.any(p[:, :-1] + p[:, 1:] <= 0.0)
+                    or np.any(p[0, :] <= 0.0) or np.any(p[-1, :] <= 0.0)
+                    or np.any(p[:, 0] <= 0.0) or np.any(p[:, -1] <= 0.0))
+
     def _cmfd_factor(self, g, reference_flux, Jx, Jy, shift=0.0):
         """LU of the group-g drift-corrected diffusion operator built from the
         transport flux p and face net currents (Jx, Jy): interior face current
@@ -873,8 +894,18 @@ class SNTransportSolver:
         ``shift`` adds a positive constant to the total cross section (the
         transient's backward-Euler 1/(v dt)), so D = 1/(3(Sigma_t + shift)) and
         the removal picks up the shift -- the coarse operator then matches the
-        *time-shifted* transport balance."""
+        *time-shifted* transport balance.
+
+        Returns None when there is no such operator (the guard of the 2D/1D
+        CMFD, ``StackedCMFD.drift_defined``): a face whose two fluxes sum to
+        <= 0, or a boundary face whose cell flux is <= 0, has no drift that
+        reproduces its current (diamond difference gives such fluxes in
+        optically thick cells), and the matrix built anyway had entries of
+        1e30 -- an LU "Factor is exactly singular", or a CMFD flux that threw
+        the outer off; an LU that fails for another reason is refused too."""
         nx, ny, hx, hy = self.nx, self.ny, self.hx, self.hy
+        if not self._cmfd_drift_defined(reference_flux):
+            return None
         st = asnumpy(self.st[g]) + shift
         D = 1.0 / (3.0 * np.maximum(st, 1e-12))
         rem = st - asnumpy(self.ss_self[g])
@@ -932,7 +963,12 @@ class SNTransportSolver:
         A = sp.csr_matrix((np.concatenate(vals),
                            (np.concatenate(rows), np.concatenate(cols))),
                           shape=(nx * ny, nx * ny))
-        return factorized(A.tocsc())
+        if not np.all(np.isfinite(A.data)):
+            return None
+        try:
+            return factorized(A.tocsc())
+        except RuntimeError:                   # "Factor is exactly singular"
+            return None
 
     def _cmfd_eigen(self, facs, phi0, k0):
         """CMFD eigensolve on the (nx, ny) grid: flattens into the shared
@@ -966,6 +1002,11 @@ class SNTransportSolver:
                                          inc[g], currents=True)
             phi_h[g] = asnumpy(p)
             facs[g] = self._cmfd_factor(g, phi_h[g], asnumpy(Jx), asnumpy(Jy))
+            if facs[g] is None:
+                # no CMFD operator of this iterate (_cmfd_factor): reject the
+                # step, the outer goes on unaccelerated (as StackedCMFD)
+                self.cmfd_undefined_drift += 1
+                return phi_new, k, False
         phi_c, k_c, ok = self._cmfd_eigen(facs, phi_h, k)
         if not ok:
             return phi_new, k, False
@@ -1441,8 +1482,15 @@ class SNTransportSolver:
         p, _, (Jx, Jy) = self._sweep_transient(
             src, self._t_st[g], state, self._t_theta[g] * psi_old,
             want_psi=False, currents=True)
-        return self._cmfd_factor(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
-                                 shift=self._t_theta[g])
+        fac = self._cmfd_factor(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
+                                shift=self._t_theta[g])
+        if fac is None:
+            # no CMFD operator of this iterate (_cmfd_factor): a back-solve of
+            # NaN, which TransientSNSolver._cmfd_step rejects (its non-finite
+            # check, a "negative" event); the step goes on with Anderson
+            self.cmfd_undefined_drift += 1
+            return lambda b: np.full(np.shape(b), np.nan)
+        return fac
 
     def solve(self, tol_k: float = 1e-7, tol_source: float = 1e-7,
               max_outer: int = 500, verbose: bool = False) -> SNResult:
@@ -1472,6 +1520,16 @@ class SNTransportSolver:
         converged = False
         outer = 0
         prev_rel = 1.0
+        # CMFD on optically thick diamond-difference cells can stall in a
+        # period-2 cycle (10 x 10 cells of tau = 10, c = 0.9: k swinging by
+        # 4e-4 for 300 outers, 2026-12-16), where the triangular engine
+        # converges in 7. It is switched off once CMFD_STALL accelerated
+        # outers in a row bring no new smallest change; the outers then run
+        # unaccelerated with Anderson mixing of the fission source, as the
+        # triangular engine's outers whose CMFD is rejected.
+        cmfd = self.outer_acceleration == "cmfd"
+        best_rel, stalled = np.inf, 0
+        hist, prev_err = [], np.inf          # Anderson pairs (source in, source out)
         for outer in range(1, max_outer + 1):
             fs = fiss / k
             # Inner tolerance tracks the outer convergence: loose early, tight
@@ -1492,7 +1550,7 @@ class SNTransportSolver:
                 phi_new[g], inc[g] = self._solve_group(
                     qext, ss_self[g], st[g], phi[g], inc[g], rtol, g)
             cmfd_ok = False
-            if self.outer_acceleration == "cmfd":
+            if cmfd:
                 phi_new, k_cmfd, cmfd_ok = self._cmfd_update(
                     phi_new, inc, fs, st, ss_self, chi, scatter, k)
             fiss_new = sum(nsf[g] * phi_new[g] for g in range(G))
@@ -1502,6 +1560,27 @@ class SNTransportSolver:
             denom = max(max(float(xp.max(p)) for p in phi_new), 1e-30)
             rel = max(float(xp.max(xp.abs(phi_new[g] - phi[g])))
                       for g in range(G)) / denom
+            if cmfd_ok:
+                hist = []                     # stale pairs: CMFD moved the iterate
+                if rel < 0.95 * best_rel:
+                    best_rel, stalled = rel, 0
+                else:
+                    stalled += 1
+                    if stalled >= self.CMFD_STALL:
+                        cmfd = False
+                        self.cmfd_switched_off = outer
+            elif self.outer_acceleration == "cmfd":
+                # CMFD rejected or switched off: Anderson on the fission
+                # source (plain "power" outers stay as they were)
+                if rel > 1.1 * prev_err:
+                    hist = []
+                total_new = float(fiss_new.sum())
+                hist.append((fiss / float(fiss.sum()), fiss_new / total_new))
+                hist = hist[-6:]
+                if len(hist) >= 2:
+                    mixed = _anderson(hist, xp)
+                    fiss_new = mixed * (total_new / float(mixed.sum()))
+                prev_err = rel
             phi, fiss, k = phi_new, fiss_new, k_new
             prev_rel = max(rel, dk)
             k_hist.append(k)

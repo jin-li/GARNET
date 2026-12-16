@@ -59,6 +59,10 @@ class SDPNTransientStepper(KineticsStepper):
 
     # k0 checkpointed: see SNTransientStepper._MARCH_KEYS
     _MARCH_KEYS = ("_U", "_S", "_S_prev", "_C_hist", "_scheme", "_restart_pending", "k0")
+    #: garnet.time_march.march passes the schedule's step ends (``advance(h,
+    #: to=t)``), as to the diffusion stepper: the step ends exactly there, and
+    #: problem_at is evaluated there (review 2.1, 2026-12-16)
+    exact_targets = True
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
@@ -330,9 +334,9 @@ class SDPNTransientStepper(KineticsStepper):
             self._build(float(dt), 1, self._scheme)
         self._start_clock(dt)
         self._times, self._power, self._step_its = [0.0], [1.0], []
-        on_step = getattr(s, "on_step", None)
-        if on_step is not None:
-            on_step(0.0, self.flux, 1.0)
+        # no on_step here: it sees accepted steps only, never the initial
+        # state, as the diffusion transient (docs/transient_api.md; until
+        # 2026-12-16 this stepper also called it at t = 0)
 
     @staticmethod
     def _adopt_steady(eig, initial):
@@ -652,6 +656,7 @@ class SDPNTransientStepper(KineticsStepper):
     def _after_step(self, t, P, sweep, step_t0):
         on_step = getattr(self.solver, "on_step", None)
         if on_step is not None:
+            # self.flux forms phi0 = w . U anew: private arrays, (*grid) each
             on_step(t, self.flux, P)
         if self.verbose:
             print(f"  t = {t:8.4f} s   P/P0 = {P:.5f}   ({sweep} sweeps)")

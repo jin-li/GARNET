@@ -516,6 +516,12 @@ class SN2D1DTransientStepper(SNTransientStepper):
         # the stacked planes: set once the engine exists (t_drift_layout)
         return None
 
+    def _on_step_flux(self):
+        # copies in the stacked-plane layout: the solver's on_step wrapper
+        # maps them to the grid layout (TransientSN2D1DSolver.to_grid); a
+        # callable set on solver.on_step directly gets them as they are
+        return [p.copy() for p in self._phi]
+
     def _after_restore(self):
         # the 2D/1D engine reads k0 from its transient (the nodal axial
         # currents): the restored one, not the replacement's own
@@ -617,7 +623,12 @@ class TransientSN2D1DSolver:
         fission-source iteration is slow near criticality: 116-182 sweeps
         per step on a k0 = 1.002 core (results/time-unify/t6_reference.py,
         24 layers), 120 falling to 12 with these defaults (depth 5 with
-        rebalance: 196 to 35)."""
+        rebalance: 196 to 35; depth 2: 189 to 81, 2026-12-16). A step whose
+        Picard updates fall into a 2-cycle switches to Anderson over two
+        pairs (``SNTransientStepper.CYCLE_SWEEPS``): small leaky prism cores
+        at dt <= 1.25 ms never converged before (200 sweeps), and take 10-11
+        sweeps now; the core above and the 4-layer test cores never switch
+        and are unchanged bit for bit."""
         self._nodal_state = None
         self._chi_refit = None
         return SN2D1DTransientStepper(

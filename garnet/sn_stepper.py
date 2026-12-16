@@ -60,14 +60,17 @@ class SNTransientStepper(KineticsStepper):
     tol_step, max_sweeps, anderson_depth, steady_kwargs, time_scheme,
     time_weight, verbose, rebalance, update_in_place : as for
         :meth:`TransientSNSolver.solve`.
-    variable_dt : allow the step width to change between steps for BDF
-        (variable-coefficient BDF, :meth:`BDF.prepare_step`) and the
-        theta-method (its carried explicit half rescaled to the new width,
-        :meth:`ThetaMethod.prepare_step`). Backward Euler accepts any width
-        without it (its only dt dependence is the collision shift). Off by
-        default because the fixed-width path uses the exact coefficient
-        tables, which the variable-coefficient formula reproduces only to
-        round-off.
+    variable_dt : use the variable-coefficient BDF formula
+        (:meth:`BDF.prepare_step`) on every step, equal widths included.
+        Every scheme accepts a width change without it (since 2026-12-16):
+        BDF takes the variable-coefficient formula on the steps whose
+        history holds another width and the exact coefficient table while
+        the widths are equal (so a constant-width march is bit for bit what
+        it was); the theta-method rescales its carried explicit half to the
+        new width (:meth:`ThetaMethod.prepare_step`). The two differ only in
+        round-off at equal widths (BDF3 and higher; BDF1 and BDF2 agree bit
+        for bit). :func:`garnet.time_march.march` sets it on a list of
+        widths, as before.
     """
 
     # k0: the t = 0 eigenvalue every step divides the fission source by --
@@ -75,7 +78,17 @@ class SNTransientStepper(KineticsStepper):
     # continues the saved march (plan, round item 6)
     _MARCH_KEYS = ("_phi", "_psi", "_S", "_S_prev", "_C_hist", "_state", "_sch_psi",
                    "_sch_phi", "_restart_pending", "_rate_end", "_rate_end_psi", "k0")
-    _WIDTH_HINT = "only backward Euler, or any scheme with variable_dt=True, accepts variable widths"
+    #: garnet.time_march.march passes the schedule's step ends (``advance(h,
+    #: to=t)``), as to the diffusion stepper: the step ends exactly there, and
+    #: problem_at is evaluated there (review 2.1, 2026-12-16)
+    exact_targets = True
+    #: with anderson_depth 1 (plain Picard), the sweeps in a row whose
+    #: fission-source update reverses the previous one (cosine < -1/2) with
+    #: no contraction over the period (change > 0.9 x two sweeps before),
+    #: after which the step switches to Anderson over two pairs (_step)
+    CYCLE_SWEEPS = 3
+    #: steps that made that switch (a diagnostic, not checkpointed)
+    cycle_switches = 0
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
@@ -112,7 +125,6 @@ class SNTransientStepper(KineticsStepper):
                 f"not been derived. Use time_scheme='backward-euler' or 'bdf2' "
                 f"with delayed neutrons (beta != 0).")
         self.scheme = scheme
-        # width changes: backward Euler always, any other scheme with variable_dt
         self._be = type(scheme) is TimeScheme
         self._bdf = isinstance(scheme, BDF)
         # Moving fuel (garnet.precursor_drift), in the engine's cell layout:
@@ -133,7 +145,49 @@ class SNTransientStepper(KineticsStepper):
         return None
 
     def _accepts_width(self, dt) -> bool:
-        return self._be or self.variable_dt
+        # Every scheme takes any width (_prepare_widths). Until 2026-12-16
+        # only backward Euler did unless variable_dt was set, and model
+        # steppers could not set it: a MOOSE cut-back, a rollback retry or a
+        # preCICE remainder sub-step raised under BDF2 and Crank-Nicolson
+        # (review 1.8).
+        return True
+
+    def _prepare_widths(self, n, dt):
+        """Make both scheme copies (psi and phi) ready for step ``n`` of width
+        ``dt``. ``variable_dt``: the variable-coefficient formula on every step
+        (BDF.prepare_step). Otherwise BDF keeps the exact coefficient table
+        while the widths the step's order reaches back over all equal ``dt``,
+        and takes the variable-coefficient formula when one differs. The
+        width is recorded either way (BDF.push files the prepared width), so a
+        later change knows the history. The theta-method's prepare_step is
+        a no-op at an unchanged width and rescales its carried half at a new
+        one; backward Euler has nothing to prepare."""
+        from .timescheme import _BDF_COEFFICIENTS, BDF
+        for sch in (self._sch_psi, self._sch_phi):
+            if self.variable_dt or not isinstance(sch, BDF):
+                sch.prepare_step(n, dt)
+                continue
+            q = sch.order_at(n)
+            back = sch._dt_history[:q - 1]
+            if len(back) < q - 1:
+                # a history without widths: a checkpoint written before
+                # 2026-12-16, when the fixed-width path filed none. Its steps
+                # had the anchored width, the only one it then accepted.
+                if self._dt_anchor is not None and dt != self._dt_anchor:
+                    raise ValueError(
+                        f"step width changed ({self._dt_anchor:g} -> {dt:g}) on a "
+                        "checkpoint without step-width history (written before "
+                        "2026-12-16): restore it on a stepper with variable_dt=True "
+                        "and the same width, or march at its width")
+                back = [dt] * (q - 1)
+            if all(w == dt for w in back):
+                # equal widths: the exact table, bit for bit the former
+                # fixed-width path (the Vandermonde solve differs in round-off
+                # from BDF3 on: 2e-16 to 2e-12, measured 2026-12-16)
+                sch._prepared = (int(n), float(dt),
+                                 tuple(float(a) for a in _BDF_COEFFICIENTS[q]))
+            else:
+                sch.prepare_step(n, dt)
 
     def restart(self) -> None:
         """A discontinuity before the next step (an event: the materials jump
@@ -430,8 +484,9 @@ class SNTransientStepper(KineticsStepper):
         # here, after the steady solve and the seeding sweeps)
         self._sweeps_done, self._sweeps0 = 0, self._eng._sweep_count
         self._start_clock(dt)
-        if s.on_step is not None:
-            s.on_step(0.0, self._phi, 1.0)
+        # no on_step here: it sees accepted steps only, never the initial
+        # state, as the diffusion transient (docs/transient_api.md; until
+        # 2026-12-16 the S_N and 2D/1D steppers also called it at t = 0)
         # equilibrium precursors (moving fuel: the drifting equilibrium)
         if drift is not None and drift.moving(0.0):
             self._C_hist = [drift.initial(self.beta, S)]
@@ -550,9 +605,7 @@ class SNTransientStepper(KineticsStepper):
                   if reseed else None)
         sch_psi, sch_phi = self._sch_psi, self._sch_phi
         scheme = sch_psi                          # precursors use the psi scheme
-        if self.variable_dt:
-            sch_psi.prepare_step(n, dt)
-            sch_phi.prepare_step(n, dt)
+        self._prepare_widths(n, dt)
         theta = self._theta_for(n, dt, scheme)
         bcoef_sum = sum(scheme.precursor_bcoef(n, self.beta, self.lam, dt))
         prob = self._problem_spec(t)
@@ -644,6 +697,9 @@ class SNTransientStepper(KineticsStepper):
         confirming = False
         anderson_used = False
         hist: list = []
+        depth = self.anderson_depth
+        watch = depth < 2                 # plain Picard: watch for a 2-cycle (below)
+        prev_delta, reversals, changes = None, 0, []
         for sweep in range(1, self.max_sweeps + 1):
             sweep_t0 = time.perf_counter()
             rtol = (rtol_floor if sweep == 1
@@ -731,11 +787,38 @@ class SNTransientStepper(KineticsStepper):
                     hist = []      # stale pairs: the map just changed
                     change_prev = change
                     continue
+            if watch:
+                # Picard (depth 1) caught in a 2-cycle: each update reverses
+                # the last. On a small leaky prism core (2D/1D, the clamped
+                # rebalance, dt <= 1.25 ms) it never converged (200 sweeps,
+                # amplitude error 1.1); Anderson over two pairs converges in
+                # 10-11 sweeps. Depth 2 for every step instead doubled the
+                # sweeps of a near-critical 24-layer core (339 -> 765 over 6
+                # steps; depth 3 did not converge), whose Picard updates keep
+                # their direction, so it is switched on only for a step
+                # whose updates reverse CYCLE_SWEEPS sweeps in a row
+                # (2026-12-16).
+                # A reversing update that still contracts over a period is a
+                # converging oscillation, left to Picard: switching those
+                # (a top-half insertion on a 4-layer 2D/1D core, tol_step
+                # 1e-9) stalled Anderson at the amplitude noise level.
+                changes.append(change)
+                if prev_delta is not None:
+                    dot = float(xp.sum(delta * prev_delta))
+                    norms = float(xp.sqrt(xp.sum(delta * delta)
+                                          * xp.sum(prev_delta * prev_delta)))
+                    cycling = (dot < -0.5 * norms and len(changes) >= 3
+                               and change > 0.9 * changes[-3])
+                    reversals = reversals + 1 if cycling else 0
+                    if reversals >= self.CYCLE_SWEEPS:
+                        depth, watch = 2, False
+                        self.cycle_switches += 1
+                prev_delta = delta
             if change > _ANDERSON_RESTART_GROWTH * change_prev:
                 hist = []
             change_prev = change
             hist.append((S, G_S))
-            hist = hist[-self.anderson_depth:]
+            hist = hist[-depth:]
             S = G_S
             if len(hist) >= 2:
                 S = _anderson_mix(hist, S, xp)
@@ -765,10 +848,21 @@ class SNTransientStepper(KineticsStepper):
         self._sch_phi.push(self._phi)
         return float(xp.sum(S)), sweep
 
+    def _on_step_flux(self):
+        """The scalar flux handed to ``on_step``: a private copy per group
+        (the march's own arrays are the BDF history: editing them in place
+        made the next Cartesian step diverge, review 2.15), in the grid
+        layout as documented, (nx, ny, 1) per group for the 2-D Cartesian
+        engine whose march runs on (nx, ny)."""
+        shape = tuple(int(n) for n in self.solver.grid.shape)
+        size = int(np.prod(shape))
+        return [p.reshape(shape).copy() if p.size == size else p.copy()
+                for p in self._phi]
+
     def _after_step(self, t, P, sweep, step_t0):
         s, xp = self.solver, self.xp
         if s.on_step is not None:
-            s.on_step(t, self._phi, P)
+            s.on_step(t, self._on_step_flux(), P)
         if self.verbose:
             synchronize(xp)
             ev = ""
