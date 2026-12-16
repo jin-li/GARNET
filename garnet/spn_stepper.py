@@ -417,10 +417,10 @@ class SDPNTransientStepper(KineticsStepper):
         precursor elimination weights."""
         s, kin, G = self.solver, self.solver.kinetics, self.G
         a0 = scheme.a0(n)
-        self._removed = [float(b) for b in
-                         scheme.precursor_bcoef(n, self.beta, self.lam, dt)]
-        self._w_fis = self._delayed.fission_weights(self._removed, self._fields.chi)
-        self._w_tot = sum(self._w_fis)
+        # the elimination weights (garnet._step_kernel.StepSource, shared with
+        # the S_N stepper), cached with the operators by (dt, a0)
+        self._removed, self._w_fis = self._step_source().weights(scheme, n, dt,
+                                                                 self._fields.chi)
         # a0 * (1/(v dt)), as the S_N stepper and the former loop (a0 = 1)
         self._inv_vdt = [a0 * (1.0 / (kin.velocities[g] * dt)) for g in range(G)]
         self._ops, self._preconds = s._build_ops(self.xp, self._fields, self._inv_vdt, G)
@@ -463,34 +463,21 @@ class SDPNTransientStepper(KineticsStepper):
         if reseed:
             self._reseed_theta(dt)
         fields, ops, preconds = self._fields, self._ops, self._preconds
-        w_fis, w_tot, src_w, inv_vdt = self._w_fis, self._w_tot, self._src_w, self._inv_vdt
+        w_fis, src_w, inv_vdt = self._w_fis, self._src_w, self._inv_vdt
         tw, w_src, p0_row, p0_src = self._tw, self._w_src, self._p0_row, self._p0_src
         phi0_of = self._phi0_of
         state, S = self._U, self._S
 
         # The carried moment state Psi (backward Euler: U^n), fixed in the step.
         carried = scheme.carried(n)
-        drift = self._drift
-        drift_now = drift is not None and drift.needed(t, self._theta)
-        if drift_now:
-            # D(S) = lambda C(S) - (beta - bcoef) S, as in the diffusion step:
-            # D(0) here, the whole D(S) at every sweep
-            if self._theta:
-                drift.prepare_step(t, None, dt, self._C_hist[0], beta, self._removed,
-                                   self._src_w, theta=scheme.w,
-                                   previous=(self._S_prev, beta))
-            else:
-                from .timescheme import BDF
-                history = (scheme._history(self._C_hist, n) if isinstance(scheme, BDF)
-                           else scheme._history(self._C_hist))
-                drift.prepare_step(t, scheme.a0(n), dt, history, beta, self._removed,
-                                   self._src_w)
-            dsrc = drift.delayed(None, fields.chi, self._delayed)
-            w_tot = w_tot + drift.emission_weight
-        else:
-            dsrc = self._delayed.project(
-                scheme.precursor_decayed(n, self._C_hist, self._S_prev, beta, lam, dt),
-                fields.chi)
+        # The delayed source and the total emission weight (moving fuel: its
+        # linear part included), garnet._step_kernel.StepSource; the drift
+        # weighs its sources with the operator's (r-z) source weight
+        source = self._step_source()
+        source.begin(t, n, dt, scheme, self._C_hist, self._S_prev, fields.chi,
+                     removed=self._removed, w_fis=w_fis, theta_method=self._theta,
+                     rhs_weight=self._src_w)
+        drift_now, dsrc, w_tot = source.drift_now, source.dsrc, source.w_tot
         # Exact time source a0 theta * time_weights . Psi per moment row
         # (inv_vdt holds a0 theta), metric-weighted on r-z grids like the
         # operator's time term and q.
@@ -550,7 +537,8 @@ class SDPNTransientStepper(KineticsStepper):
             rtol = (rtol_floor if sweep == 1
                     else min(1e-6, max(1e-3 * change, rtol_floor)))
             if drift_now:
-                dsrc = drift.delayed(S, fields.chi, self._delayed)
+                source.refresh(S)
+                dsrc = source.dsrc
             phi0 = [phi0_of(state[g]) for g in range(G)]
             for _ in range(n_sub):
                 for g in range(G):
@@ -618,14 +606,8 @@ class SDPNTransientStepper(KineticsStepper):
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.
-        if drift_now:
-            C = drift.update(S)
-            drift.commit(t)
-        else:
-            C = scheme.precursor_update(n, self._C_hist, S, self._S_prev, beta, lam, dt)
-            if drift is not None:            # a field at rest: the local path
-                drift.commit_static(t, C)
-        self._C_hist = [C] + self._C_hist[:self._history_limit - 1]
+        self._C_hist = source.finish(t, n, dt, scheme, self._C_hist, S, self._S_prev,
+                                     self._history_limit)
         self._S_prev = S
         self._S = S
         scheme.push([u.copy() for u in state])
