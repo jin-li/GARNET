@@ -141,7 +141,11 @@ def hpmr_pin_core_materials(data: str = "g11", transport_correction: str | None 
     pins = pin_materials_builtin()
     frac = np.array([_ASSEMBLY_VOLUME_FRACTIONS[i] for i in PIN_XS_IDS])
     fuel = blend_materials(pins, frac / frac.sum(), name="hpmr-fuel-flat-mix")
-    core = hpmr_materials_builtin(fuel)
+    # the raw library data (true total, P1 moments, library absorption):
+    # this function applies its own absorption and transport_correction
+    # below, so the builder's default preparation (2026-12-16) must not
+    # run first
+    core = hpmr_materials_builtin(fuel, transport_correction=None, absorption="library")
     if absorption == "net":
         from ..materials import net_absorption
         # the void keeps its zero data; the flat-mix fuel slot is linear in

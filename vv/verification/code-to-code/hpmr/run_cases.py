@@ -298,7 +298,8 @@ def powermap():
     # 2026-12-04 this map filled every fuel hexagon with the bare fuel compact
     flat_mix = hpmr_pin_core_materials(absorption="library")[0][FUEL]
     core = build_hpmr2d(refine=6, drum_angle_deg=180.0, absorber="polar",
-                        materials=hpmr_materials_builtin(flat_mix))
+                        materials=hpmr_materials_builtin(flat_mix, transport_correction=None,
+                                                         absorption="library"))
     r, s = solve(core)
     sites = np.array([hex_site_xy(Rr, C, PITCH) for Rr, C in _FUEL_SITES])
     centres, kinds = vtb_pin_lattice()
@@ -347,7 +348,8 @@ def pinref():
             core, flux = tp._homogenized_core_flux(angle)
         flat_s = t.s
         bare = build_hpmr2d(refine=4, drum_angle_deg=angle, absorber="polar",
-                            materials=hpmr_materials_builtin(compact))
+                            materials=hpmr_materials_builtin(compact, transport_correction=None,
+                                                             absorption="library"))
         rb, bare_s = solve(bare, dict(tol_k=1e-6, tol_source=1e-5))
         k_flat = float(np.asarray(solve(core, dict(tol_k=1e-6, tol_source=1e-5))[0].k_eff))
         models = {}
