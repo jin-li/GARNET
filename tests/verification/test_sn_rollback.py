@@ -457,12 +457,14 @@ def test_broken_fixed_coefficients_on_variable_widths_lose_an_order(monkeypatch)
     assert ratio < 2.6, (ratio, errs)                                   # 2.18
 
 
-def test_widths_change_only_where_the_scheme_allows_it():
+def test_widths_change_under_every_scheme():
+    # since 2026-12-16 (code review wave 2 B) a BDF2 stepper takes a width
+    # change without variable_dt: it switches to the variable coefficients
     st = _slab_stepper("bdf2")                       # variable_dt off
     st.initialize(1e-3)
     st.advance(1e-3)
-    with pytest.raises(ValueError, match="variable_dt"):
-        st.advance(5e-4)
+    st.advance(5e-4)
+    assert st.time == pytest.approx(1.5e-3)
     be = _slab_stepper("backward-euler")             # BE: any width
     be.initialize(1e-3)
     be.advance(1e-3)

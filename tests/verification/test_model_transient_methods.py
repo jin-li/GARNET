@@ -76,8 +76,9 @@ def test_spn_transient_is_the_hand_built_solver(method):
 def test_spn_schemes_widths_and_on_step(method):
     """Since 2026-12-09 sdp1 marches on the shared SDP_N stepper and the
     SP_N/SDP_N transients take on_step: BDF2 on a width list
-    through the model equals the hand-built solver, and on_step sees t = 0
-    and every accepted step with the result's power."""
+    through the model equals the hand-built solver, and on_step sees every
+    accepted step with the result's power (not t = 0: no call there since
+    2026-12-16, as the diffusion loop and docs/transient_api.md)."""
     from garnet import TimeControl
     model = _model()
     seen = []
@@ -97,8 +98,8 @@ def test_spn_schemes_widths_and_on_step(method):
               **kw).solve(0.03, widths, time=TimeControl(scheme="bdf2"),
                           steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
     np.testing.assert_array_equal(result.power, raw.power)
-    np.testing.assert_array_equal([p for _, p, _ in seen], result.power)
-    np.testing.assert_allclose([t for t, _, _ in seen], result.times)
+    np.testing.assert_array_equal([p for _, p, _ in seen], result.power[1:])
+    np.testing.assert_allclose([t for t, _, _ in seen], result.times[1:])
     assert all(n == 2 for _, _, n in seen)
 
 
