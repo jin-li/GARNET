@@ -162,14 +162,12 @@ class SNTransientStepper(KineticsStepper):
         later change knows the history. The theta-method's prepare_step is
         a no-op at an unchanged width and rescales its carried half at a new
         one; backward Euler has nothing to prepare."""
-        from .timescheme import _BDF_COEFFICIENTS, BDF
+        from .timescheme import BDF
         for sch in (self._sch_psi, self._sch_phi):
             if self.variable_dt or not isinstance(sch, BDF):
                 sch.prepare_step(n, dt)
                 continue
-            q = sch.order_at(n)
-            back = sch._dt_history[:q - 1]
-            if len(back) < q - 1:
+            if len(sch.width_history) < sch.order_at(n) - 1:
                 # a history without widths: a checkpoint written before
                 # 2026-12-16, when the fixed-width path filed none. Its steps
                 # had the anchored width, the only one it then accepted.
@@ -179,15 +177,11 @@ class SNTransientStepper(KineticsStepper):
                         "checkpoint without step-width history (written before "
                         "2026-12-16): restore it on a stepper with variable_dt=True "
                         "and the same width, or march at its width")
-                back = [dt] * (q - 1)
-            if all(w == dt for w in back):
-                # equal widths: the exact table, bit for bit the former
-                # fixed-width path (the Vandermonde solve differs in round-off
-                # from BDF3 on: 2e-16 to 2e-12, measured 2026-12-16)
-                sch._prepared = (int(n), float(dt),
-                                 tuple(float(a) for a in _BDF_COEFFICIENTS[q]))
+                sch.prepare_uniform(n, dt)
             else:
-                sch.prepare_step(n, dt)
+                # equal widths: the exact table, bit for bit the former
+                # fixed-width path; after a width change, the formula
+                sch.prepare_step(n, dt, exact_uniform=True)
 
     def restart(self) -> None:
         """A discontinuity before the next step (an event: the materials jump

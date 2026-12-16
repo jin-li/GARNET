@@ -753,13 +753,37 @@ class BDF(TimeScheme):
             return self._prepared[2]
         return tuple(float(a) for a in _BDF_COEFFICIENTS[self.order_at(step)])
 
-    def prepare_step(self, step, dt):
+    @property
+    def width_history(self):
+        """The accepted step widths, newest first (``dt_n, dt_{n-1}, ...``;
+        at most ``max_order`` of them), as a tuple: read-only."""
+        return tuple(self._dt_history)
+
+    def prepare_uniform(self, step, dt):
+        """Use the exact constant-width table for ``step`` at width ``dt``,
+        whatever the width history holds (a caller that knows every step so
+        far had width ``dt``, e.g. a history restored without widths). The
+        width is filed by :meth:`push` as with :meth:`prepare_step`."""
+        step, dt = int(step), float(dt)
+        if not np.isfinite(dt) or dt <= 0.0:
+            raise ValueError("BDF step width must be finite and positive")
+        self._prepared = (step, dt,
+                          tuple(float(a) for a in _BDF_COEFFICIENTS[self.order_at(step)]))
+
+    def prepare_step(self, step, dt, *, exact_uniform=False):
         """Construct variable-step coefficients from accepted step widths.
 
         With nodes measured backwards from the new time and scaled by the
         proposed width, the coefficients satisfy
         ``sum_j a_j x_j**m = delta[m, 1]`` through degree q.  This is the
-        non-uniform-grid BDF formula; equal widths reproduce the exact table.
+        non-uniform-grid BDF formula; equal widths reproduce the exact table
+        up to round-off (2e-16 to 2e-12 from BDF3 on, measured 2026-12-16).
+
+        ``exact_uniform``: when every width the step's order reaches back
+        over equals ``dt``, take the exact table instead (bit for bit a
+        constant-width march), and the formula only after a width change.
+        Off by default: the diffusion loop's coefficients are the formula's
+        at equal widths too, and its recorded results depend on it.
         """
         step, dt = int(step), float(dt)
         if not np.isfinite(dt) or dt <= 0.0:
@@ -767,6 +791,9 @@ class BDF(TimeScheme):
         q = self.order_at(step)
         if len(self._dt_history) < q - 1:
             raise ValueError("insufficient accepted step-width history")
+        if exact_uniform and all(w == dt for w in self._dt_history[:q - 1]):
+            self._prepared = (step, dt, tuple(float(a) for a in _BDF_COEFFICIENTS[q]))
+            return
         nodes = [0.0]
         distance = dt
         for j in range(1, q + 1):
