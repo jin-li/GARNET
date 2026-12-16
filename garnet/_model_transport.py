@@ -338,24 +338,15 @@ def transient_solver(model, method, problem_at, kinetics, device, transport, sol
         name, order = SPN_TRANSIENTS[method]
         if order is not None:
             kw["order"] = order
-        # problem_at goes to the solver as it is: two arrays, or four with the
-        # volume mix (the model's own problem_at carries its mix, a drum
-        # rotation changes the weight), unpacked by the stepper
-        # (spn_stepper.problem_arrays) into Fields as the steady SP_N solvers
-        # do. Until 2026-12-16 a wrapper kept two arrays and refused the mix:
-        # no SP_N/SDP_N transient, stepper or quasi-static run on a drum core
-        # (review 1.1).
-        geometry = model._coupling_geometry()
-        static_mix = (geometry.get("mix_material"), geometry.get("mix_weight"))
-        problem = problem_at
-        if static_mix[0] is not None:
-            def problem(t):
-                # an at(t) of two arrays keeps the model's own mix, as the
-                # diffusion transient (TransientSolver's static blend); dropped,
-                # the drum core of the tests started at k 0.8708, not 0.8517
-                spec = tuple(problem_at(t))
-                return spec + static_mix if len(spec) == 2 else spec
-        return getattr(tr, name)(model.grid, problem, kinetics,
+        # problem_at is the model's (Model._transient_problem): a ProblemState
+        # carrying the model's volume blend for a two-array at(t) (dropped,
+        # the drum core of the tests started at k 0.8708, not 0.8517), which
+        # the stepper (spn_stepper.problem_arrays) takes into Fields as the
+        # steady SP_N solvers do. Until 2026-12-16 a wrapper kept two arrays
+        # and refused the mix: no SP_N/SDP_N transient, stepper or
+        # quasi-static run on a drum core (review 1.1); its blend default
+        # then lived here, for SP_N/SDP_N only.
+        return getattr(tr, name)(model.grid, problem_at, kinetics,
                                  **solver_options(kw, solver_kwargs))
     if method == "sn":
         sn = checked_sn(transport)

@@ -546,8 +546,9 @@ class TransientSN2D1DSolver:
     (``n_polar``, ``n_azi``, ``scheme``, ``axial_bc``, ``axial_solver``,
     ``axial_discretization``, ``device``, ...).
 
-    ``problem_at(t)`` returns ``(materials, material_map)`` or
-    ``(materials, material_map, mix_material, mix_weight)``; the same
+    ``problem_at(t)`` returns ``(materials, material_map)``,
+    ``(materials, material_map, mix_material, mix_weight)``, the same with a
+    fifth entry ``None`` (no bcf) or a :class:`~garnet.ProblemState`; the same
     ``Kinetics`` and ``TransientResult`` as the other transients.
     """
 
@@ -608,10 +609,9 @@ class TransientSN2D1DSolver:
     @staticmethod
     def _problem(spec):
         from .problem_state import normalize_problem
-        return normalize_problem(
-            spec, bcf="none", who="2D/1D", allowed=(2, 4),
-            message="problem_at must return (materials, map) or "
-                    "(materials, map, mix_material, mix_weight)").arrays
+        # 2, 4 or 5 entries (bcf None) or a ProblemState; a non-None bcf is
+        # refused (until 2026-12-16 any 5-entry return was)
+        return normalize_problem(spec, bcf="none", who="2D/1D").arrays
 
     def _engine(self, prob, **extra):
         return _Engine2D1D(self, prob, sigma_t_shift=extra.get("sigma_t_shift"))

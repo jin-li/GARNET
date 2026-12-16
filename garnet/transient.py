@@ -3246,13 +3246,12 @@ class TransientSNSolver:
     @staticmethod
     def _problem(spec):
         """``problem_at(t)`` -> (materials, material_map, mix_material,
-        mix_weight): a 2-tuple, or a 4-tuple with the volume blend of the
-        mixed cells (e.g. a rotating drum's absorber arc); normalized by
-        :func:`~garnet.problem_state.normalize_problem`."""
-        return normalize_problem(
-            spec, bcf="none", who="S_N", allowed=(2, 4),
-            message="problem_at must return (materials, material_map) or "
-                    "(materials, material_map, mix_material, mix_weight)").arrays
+        mix_weight): 2 entries, 4 with the volume blend of the mixed cells
+        (e.g. a rotating drum's absorber arc), 5 with bcf None, or a
+        ProblemState (:func:`~garnet.problem_state.normalize_problem`; a
+        non-None bcf is refused: S_N has no boundary-condition factors).
+        Until 2026-12-16 a 5-entry return was refused even with bcf None."""
+        return normalize_problem(spec, bcf="none", who="S_N").arrays
 
     def _engine(self, prob, **extra):
         mats, mmap, mix_material, mix_weight = prob

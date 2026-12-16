@@ -1,0 +1,145 @@
+"""Refactor Stage 2 (one transient step kernel, 2026-12-16): regression tests.
+
+Design and golden capture: results/code-review-2026-12-15/stage2/
+(DESIGN.md, golden.py). Covered here:
+
+* ProblemState / normalize_problem (garnet/problem_state.py): the one rule
+  set for what problem_at returns; at the model level a two-array at= takes
+  the model's volume blend for every method (S_N and 2D/1D ran a drum core
+  without its absorber before: k0 1.3 % off on the toy lattice), and a
+  five-entry at= with bcf None runs.
+
+Each test records the deliberate break that made it fail (CPU, 2026-12-16).
+"""
+
+from __future__ import annotations
+
+import functools
+
+import numpy as np
+import pytest
+
+import garnet.model as model_module
+from garnet import SN, SN2D1D, HexLattice, Kinetics, Material, ProblemState, Unsupported
+from garnet.problem_state import normalize_problem
+
+FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
+                nu_sigma_f=[0.006, 0.13], sigma_s=[[0.0, 0.02], [0.0, 0.0]], chi=[1.0, 0.0])
+HOT = FUEL.replace(sigma_a=[0.01, 0.0805])
+REFL = Material(name="refl", diffusion=[1.2, 0.3], sigma_a=[0.001, 0.02],
+                nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.025], [0.0, 0.0]])
+ABSORBER = Material(name="absorber", diffusion=[1.0, 0.3], sigma_a=[0.02, 0.5],
+                    nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.01], [0.0, 0.0]])
+KIN = Kinetics(velocities=[1e7, 2e5], beta=[0.0065], decay=[0.08], chi_delayed=[1.0, 0.0])
+T_END, DT, T_EVENT = 0.01, 0.005, 0.005
+TRANSPORT = {"sn": SN(n_polar=1, n_azi=4), "sn-2d1d": SN2D1D(n_polar=1, n_azi=4)}
+
+
+@functools.lru_cache(maxsize=None)
+def _drum_core(three_d):
+    """The capability sweep's drum lattice: a 7-hex fuel disk, one drum at
+    (2, -1) with an absorber arc (a per-cell volume blend)."""
+    lattice = HexLattice(pitch=10.0, refine=2).set_disk(1, FUEL)
+    lattice.set_drum((2, -1), REFL, ABSORBER, 2.0, 4.0, 120.0, angle_deg=0.0)
+    if three_d:
+        lattice.extrude(20.0, 2)
+    lattice.set_kinetics(KIN)
+    return lattice.build()
+
+
+def _at(core, entries, bcf=None):
+    """An at= returning ``entries`` entries (2: materials and map; 4: the
+    core's blend; 5: the blend and ``bcf``), the fuel hot after T_EVENT."""
+    geometry = core._coupling_geometry()
+    base = list(core.materials)
+    hot = [HOT if m.name == "fuel" else m for m in base]
+    blend = (geometry["mix_material"], geometry["mix_weight"])
+
+    def at(t):
+        mats = hot if t > T_EVENT else base
+        spec = (mats, geometry["material_map"])
+        if entries >= 4:
+            spec = spec + blend
+        if entries == 5:
+            spec = spec + (bcf,)
+        return spec
+    return at
+
+
+def _run(method, entries, bcf=None):
+    core = _drum_core(method == "sn-2d1d")
+    return core.transient(T_END, DT, method=method, transport=TRANSPORT[method], device="cpu",
+                          at=_at(core, entries, bcf))
+
+
+# ---- normalize_problem ------------------------------------------------------------------
+def test_normalize_problem_rules():
+    """2 entries take the default blend, 4 get bcf None, 5 are kept, a
+    ProblemState passes through; wrong counts, an unpaired blend, a bcf of
+    the wrong shape and (transport) any bcf are refused. Broken (2 entries
+    ignoring default_mix, as the S_N/2D/1D unpacking before 2026-12-16):
+    the first assertion fails."""
+    mats, cells, mix, weight = ["m"], np.zeros((2, 2), int), np.full((2, 2), -1), np.zeros((2, 2))
+    state = normalize_problem((mats, cells), default_mix=(mix, weight))
+    assert isinstance(state, ProblemState) and state.mix_material is mix
+    assert state.mix_weight is weight and state.bcf is None
+    assert state.arrays == (mats, cells, mix, weight) and type(state.arrays) is tuple
+    assert normalize_problem((mats, cells)).mix_material is None
+    four = normalize_problem((mats, cells, mix, weight))
+    assert four.bcf is None and four.same(ProblemState(mats, cells, mix, weight))
+    bcf = np.ones((2, 2, 2))
+    five = normalize_problem((mats, cells, mix, weight, bcf), grid_shape=(2, 2))
+    assert five.bcf is bcf and normalize_problem(five) is five
+    a, b, c, d, e = five                                   # still the 5-tuple
+    assert e is bcf
+    with pytest.raises(ValueError, match="got 3 elements"):
+        normalize_problem((mats, cells, mix))
+    with pytest.raises(ValueError, match="together"):
+        normalize_problem((mats, cells, mix, None))
+    with pytest.raises(ValueError, match=r"\(G, \*grid.shape\)"):
+        normalize_problem((mats, cells, None, None, np.ones((2, 3))), grid_shape=(2, 2))
+    with pytest.raises(Unsupported, match="S_N transients have no boundary-condition"):
+        normalize_problem(five, bcf="none", who="S_N")
+    assert normalize_problem((mats, cells, mix, weight, None), bcf="none").bcf is None
+
+
+# ---- the model's problem_at: every method takes the blend ------------------------------
+@pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
+def test_two_array_at_keeps_the_drum_blend(method):
+    """A two-array at= on a drum core runs with the core's blend: the march
+    equals the four-array one bit for bit. Before 2026-12-16 S_N and 2D/1D
+    dropped it (k0 0.51800 instead of 0.51152 for S_N, 0.38364 instead of
+    0.37964 for 2D/1D). Broken (test_broken_blend_dropped below): k0 moves
+    by 6.5e-3 (S_N) and 4.0e-3 (2D/1D)."""
+    two, four = _run(method, 2), _run(method, 4)
+    assert float(two.k0) == float(four.k0)
+    assert np.array_equal(np.asarray(two.power), np.asarray(four.power))
+
+
+@pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
+def test_broken_blend_dropped(method, monkeypatch):
+    """The break of the test above: the model's provider without the
+    default blend moves k0 (S_N 0.51152 -> 0.51800)."""
+    original = normalize_problem
+
+    def no_blend(spec, **kwargs):
+        kwargs.pop("default_mix", None)
+        return original(spec, **kwargs)
+    monkeypatch.setattr(model_module, "normalize_problem", no_blend)
+    broken = _run(method, 2)
+    monkeypatch.undo()
+    assert abs(float(broken.k0) - float(_run(method, 4).k0)) > 1e-3
+
+
+def test_five_entries_with_no_bcf_run_and_a_bcf_is_refused():
+    """S_N takes (materials, map, mix, weight, None) as the four entries
+    (it raised ValueError before 2026-12-16) and refuses boundary factors
+    with Unsupported (a ValueError then too). Broken
+    (TransientSNSolver._problem restored to its pre-Stage-2 code, 2 or 4
+    entries only): the first call raises that ValueError."""
+    five, four = _run("sn", 5), _run("sn", 4)
+    assert np.array_equal(np.asarray(five.power), np.asarray(four.power))
+    core = _drum_core(False)
+    factors = np.ones((2,) + tuple(core.grid.shape))
+    with pytest.raises(Unsupported, match="no boundary-condition factors"):
+        _run("sn", 5, bcf=factors)

@@ -56,11 +56,7 @@ def problem_arrays(spec):
     Until 2026-12-16 the model wrapper passed two arrays only and refused
     the mix, so every drum core (review 1.1) was out of reach of the SP_N/SDP_N
     transients although the steady solvers (Fields) take the mix."""
-    return normalize_problem(
-        spec, bcf="none", who="SP_N/SDP_N",
-        message="problem_at must return (materials, material_map) or "
-                "(materials, material_map, mix_material, mix_weight), "
-                "got {n} elements").arrays
+    return normalize_problem(spec, bcf="none", who="SP_N/SDP_N").arrays
 
 
 class SDPNTransientStepper(KineticsStepper):

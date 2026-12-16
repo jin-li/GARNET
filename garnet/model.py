@@ -857,25 +857,31 @@ class _CoupledModel:
             return solver_kwargs
         return dict(solver_kwargs or {}, bcf=self._sph_bcf)
 
-    def _with_sph_bcf(self, problem_at):
-        """``problem_at`` with this model's SPH-DF boundary factors as the 5th
-        element (the TransientSolver route for ``bcf``) where it returns none;
-        a 5-element return is the caller's own and is kept."""
-        bcf = self._sph_bcf
-        if bcf is None:
-            return problem_at
-        geometry = self._coupling_geometry()
-
-        def with_bcf(t):
-            spec = tuple(problem_at(t))
-            if len(spec) == 2:
-                spec = spec + (geometry.get("mix_material"), geometry.get("mix_weight"))
-            return spec + (bcf,) if len(spec) == 4 else spec
-
-        return with_bcf
-
     def _transient_problem(self, materials_at=None, state_at=None, at=None):
-        return self._with_sph_bcf(self._plain_transient_problem(materials_at, state_at, at))
+        """The ``problem_at`` of this model's transients, steppers and
+        quasi-static runs, every method: the caller's ``materials_at``,
+        ``state_at`` or ``at`` normalized once to a
+        :class:`~garnet.problem_state.ProblemState`. A return of two arrays
+        takes the model's volume blend (until 2026-12-16 the S_N and 2D/1D
+        transients ran a drum core without its absorber then, k0 1.3 % off on
+        a toy drum lattice; the other methods had it); an SPH-DF corrected
+        model's boundary factors are added where the return has none (a
+        5-entry return or a ProblemState is the caller's own and is kept)."""
+        raw = self._plain_transient_problem(materials_at, state_at, at)
+        geometry = self._coupling_geometry()
+        blend = (geometry.get("mix_material"), geometry.get("mix_weight"))
+        bcf = self._sph_bcf
+
+        def problem_at(t):
+            spec = raw(t)
+            own = isinstance(spec, ProblemState)
+            if not own:
+                spec = tuple(spec)
+                own = len(spec) == 5
+            state = normalize_problem(spec, default_mix=blend)
+            return state if bcf is None or own else state._replace(bcf=bcf)
+
+        return problem_at
 
     def _plain_transient_problem(self, materials_at=None, state_at=None, at=None):
         callbacks = (materials_at, state_at, at)
@@ -2698,7 +2704,7 @@ class TriReactor(_CoupledModel):
         if self._sph_bcf is not None:
             # SPH-DF: every eigen solve of a coupling context (coupled steady,
             # quasi-static shapes, a transient's t = 0) with the boundary
-            # factors; the steps get them through problem_at (_with_sph_bcf)
+            # factors; the steps get them through problem_at (_transient_problem)
             geometry["solver_cls"] = functools.partial(TriDiffusionEigenSolver,
                                                        bcf=self._sph_bcf)
         return geometry
