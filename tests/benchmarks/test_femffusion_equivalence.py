@@ -61,7 +61,9 @@ def _same_xs(garnet_mats, femffusion_mats):
 def test_iaea_builder_is_femffusions_input():
     prm, xsec = (femffusion_path(p) for p in IAEA)
     xs, fmap = _femffusion_map(prm, xsec)
-    p = build_iaea(1)
+    # layout="femffusion" (2026-12-16): build_iaea now defaults to the
+    # specification rod layout; this test compares with FEMFFUSION's own map.
+    p = build_iaea(1, layout="femffusion")
     _same_xs(p.materials[1:], xs.materials)
     assert np.array_equal(p.material_map, fmap.transpose(1, 0, 2))
     assert np.array_equal(p.active, fmap.transpose(1, 0, 2) > 0)

@@ -228,18 +228,33 @@ def hpmr_endfb8_builtin(three_d: bool = False):
     falls back to nu-weighting and the temperature shape is tilted by the
     local spectrum.
 
-    These materials are not yet prepared for diffusion. They carry the
-    library absorption, which loses the Be (n,2n) gain and so puts diffusion
-    k low by hundreds of pcm: 141 pcm with the drums in and 732 pcm with them
-    out on the refine-4 pin-resolved core (:func:`~garnet.benchmarks.
-    hpmr_core_pins.hpmr_pin_core_materials`), 115 and 537 pcm on the
-    refine-3 2-D core. They also carry no transport correction
-    (D = 1/(3 Sigma_t) with the true total), which errs the other way and by
-    more: on that 2-D core the out-scatter correction lowers k by 2106 pcm
-    drums in and 1024 pcm drums out, and both corrections together by 1942
-    and 386 pcm (measured 2026-12-15). A later change will prepare them, with
-    net absorption (:func:`garnet.materials.net_absorption`) and a transport
-    correction (:func:`garnet.materials.transport_corrected`).
+    The data are prepared for diffusion (since 2026-12-16, the defaults of
+    :func:`~garnet.griffin_xs.volume_homogenize` and
+    :func:`~garnet.benchmarks.hpmr.hpmr_materials_builtin`): every material
+    that carries P1+ moments goes through
+    :func:`garnet.griffin_xs.prepare_material` -- net absorption first
+    (:func:`garnet.materials.net_absorption`: Total minus the P0 out-scatter
+    sum, which keeps the Be (n,2n) gain the library absorption loses), then
+    the out-scatter transport correction
+    (:func:`garnet.materials.transport_corrected`: transport-corrected total,
+    D = 1/(3 Sigma_tr), no moments). On the refine-3 2-D core (polar
+    absorber, diffusion; re-run 2026-12-16) k is 1.066088 with the drums in (0 deg) and
+    1.145856 out (180 deg), a worth of 6530 pcm, against 1.088620,
+    1.150950 and 4975 pcm on the raw library data used until then (library
+    absorption, D = 1/(3 Sigma_t) with the true total). The pin-resolved
+    anisotropic S_N P2 reference (refine 16) gives 1.0159931, 1.1126178 and
+    8548 pcm: what remains is diffusion at the B4C arc and flat-flux
+    homogenization without SPH. Pin powers with the drums in got worse at
+    refine 4 (the raw data had compensating errors), better with them out.
+
+    Measured on the raw data and not re-pinned: the -3.5 pcm/K quoted by
+    :func:`hpmr_tabulated_feedback` and ``FUEL_DENSITY_WORTH_PCM["11-group"]``
+    (7500 pcm). Re-measured 2026-12-16 on these prepared materials (refine 3,
+    drums out, polar absorber, diffusion): the tabulated Doppler is
+    -3.60 pcm/K over 600-1200 K (-4.03 across 600-700 K, -3.37 across
+    1000-1200 K), and the fuel-density worth W = 7596 pcm; the same
+    procedure on the raw data gives back -3.54 pcm/K (-3.98, -3.31) and
+    W = 7500 pcm.
     """
     from ..griffin_xs import volume_homogenize
     from .hpmr import _ASSEMBLY_VOLUME_FRACTIONS, _XS_FUEL_COMPACT, hpmr_materials_builtin

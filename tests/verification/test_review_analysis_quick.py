@@ -197,12 +197,21 @@ def test_sph_on_a_hexlattice_build(hexes):
     and reflector factors, the void at factor 1, and the corrected model
     reproduces out.k_eff. A converged run does not warn. Breaks checked on
     2026-12-15: the old regions (the void counted as region 0) raise "regions
-    [0] have no active cell"."""
+    [0] have no active cell".
+
+    Changed 2026-12-16: the default SPH on this lattice (a 2-D TriReactor with
+    a vacuum edge) is now SPH-DF, so the call passes normalization=
+    "flux-volume", the raw sph_correct's own default it is compared with
+    (without it the factors are SPH-DF's and differ). Breaks re-checked on
+    2026-12-16: the void counted as a region again raises (ValueError from
+    the region check); normalization= dropped (the SPH-DF default) fails the
+    factor comparison."""
     fine, reference, coarse = hexes["fine"], hexes["reference"], hexes["coarse"]
     assert [m.name for m in coarse.materials] == ["void", FUEL.name, REFL.name]
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        out = coarse.sph(reference, fine.material_map, device="cpu", tol=1e-9)
+        out = coarse.sph(reference, fine.material_map, device="cpu", tol=1e-9,
+                         normalization="flux-volume")
     assert not [w for w in caught if "did not converge" in str(w.message)]
     assert out.converged and out.factors.shape == (3, 2)
     np.testing.assert_array_equal(out.factors[0], 1.0)
@@ -266,12 +275,22 @@ def test_sph_refuses_a_non_diffusion_coarse_method(hexes):
                             device="cpu", max_iter=2)
 
 
-@pytest.mark.parametrize("boundary, what", [(None, "SPH"), ([2], "SPH-DF")])
-def test_sph_warns_when_the_factors_do_not_converge(hexes, boundary, what):
+@pytest.mark.parametrize("choice, what", [(dict(normalization="flux-volume"), "SPH"),
+                                          (dict(boundary_regions=[2]), "SPH-DF")])
+def test_sph_warns_when_the_factors_do_not_converge(hexes, choice, what):
     """One coarse solve is not enough (residuals 0.016 and 0.031). Breaks
     checked on 2026-12-15: without the warning out.converged is False and
-    out.model is returned silently (DID NOT WARN)."""
+    out.model is returned silently (DID NOT WARN).
+
+    Changed 2026-12-16: (1) the plain-SPH case passed boundary_regions=None,
+    which on this vacuum-edged TriReactor now selects SPH-DF (the new
+    default); it asks for plain flux-volume SPH explicitly, the path it
+    always tested. (2) Unconverged factors now make out.model raise
+    (RuntimeError) and hand the factors out as out.best_model: the test
+    checks both instead of out.model is not None."""
     with pytest.warns(RuntimeWarning, match=f"{what} did not converge"):
         out = hexes["coarse"].sph(hexes["reference"], hexes["fine"].material_map,
-                                  boundary_regions=boundary, device="cpu", max_iter=1)
-    assert not out.converged and out.model is not None
+                                  device="cpu", max_iter=1, **choice)
+    assert not out.converged and out.best_model is not None
+    with pytest.raises(RuntimeError, match="did not converge"):
+        out.model

@@ -925,9 +925,12 @@ def hpmr_sn_homogenization(refine: int = 6, n_polar: int = 2, n_azi: int = 12,
         above the prepared one, and a D taken from it is low by as much.
     transport_correction=None keeps the true totals: it needs
         ``scattering_order`` >= 1 (an isotropic solve on true totals with P1
-        moments is refused), and the constants are then raw (true total, no
-        moments: :func:`~garnet.sph.flux_weighted_homogenize` does not carry
-        them), good for k_inf and fluxes, not for diffusion.
+        moments is refused), and the constants are not transport-corrected:
+        the true total, the ``absorption`` asked for and the P1+ moments,
+        collapsed like the P0 matrix with the scalar flux
+        (:func:`~garnet.sph.flux_weighted_homogenize` carries them since
+        2026-12-16; it dropped them before) -- data for an anisotropic S_N
+        solve, not for diffusion.
 
     Note this is plain flux weighting, NOT SPH: reaction rates are exact only at
     the reference flux, and a coarse solve has a different one. See

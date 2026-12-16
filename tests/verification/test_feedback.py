@@ -332,31 +332,128 @@ def test_tabulated_feedback_is_monotonic_and_negative():
     assert -6.0 < alpha < -1.5, f"{alpha:+.2f} pcm/K is outside the plausible band"
 
 
-def test_tabulated_feedback_clamps_outside_the_evaluated_range():
-    """Extrapolating a resonance-broadening curve past the evaluated range is
-    not supported by the data, and a coupling iterate can transiently overshoot,
-    so values outside the nodes must clamp rather than run away."""
+def test_tabulated_feedback_extrapolates_outside_the_evaluated_range():
+    """Past the end nodes the tables continue the end interval's line with the
+    law of each field (garnet.feedback.EXTRAPOLATION): sigma_a, nu_sigma_f,
+    sigma_t and 1/D linear in sqrt(T), the group transfers linear in T with
+    zero as their floor. At the end nodes the values are the nodes' own.
+    Outside, one RuntimeWarning per feedback object.
+
+    Changed 2026-12-16: until then this test asserted the clamp (sigma_a at
+    lo - 500 K and hi + 500 K equal to the end nodes'). The clamp froze
+    Doppler above 1200 K, non-conservative for a hot excursion, and Wave 3 B
+    replaced it by the extrapolation; the test now pins that documented
+    behaviour, with the expected values computed here from the raw tables,
+    not by the code under test. It runs at 400 K and 1500 K, the temperatures
+    Wave 3 B measured k at; lo - 500 K = 100 K is beyond what the
+    extrapolation is meant for (a sign change raises).
+
+    Breaks checked on 2026-12-16, each alone in memory (on top of the
+    end-node fix below): the old clamp (T clipped to the nodes) fails
+    sigma_a[0] at 400 K; sqrt(T) for the transfers too fails sigma_s[0->1] at
+    400 K; 1/D linear in T fails diffusion[0] at 400 K; no zero floor fails
+    sigma_s[0->6] at 400 K; the warning on every call fails the count (2).
+
+    Found by this test on 2026-12-16 (garnet/feedback.py, not fixed here):
+    sigma_s[8->6] is exactly 0 at the 600 K node, and _apply's sign test
+    (end != 0 and v * end <= 0) never fires on a zero end node, so at 400 K
+    the transfer runs negative (-9e-9 /cm, -0.19 x its 800 K value) where
+    the documented floor gives 0. The test fails there until that is fixed
+    (e.g. also flooring v < 0 when end == 0)."""
+    import warnings
+
     from garnet.backend import get_backend
-    from garnet.benchmarks.hpmr import build_hpmr2d
+    from garnet.benchmarks.hpmr import FUEL, build_hpmr2d
     from garnet.benchmarks.hpmr_thermal import (hpmr_endfb8_builtin,
                                                hpmr_tabulated_feedback)
+    from garnet.feedback import EXTRAPOLATION
     from garnet.solver import Fields
 
+    # the documented laws, written out so a change to the table is caught too
+    laws = {"sigma_a": "sqrt(T)", "nu_sigma_f": "sqrt(T)", "sigma_t": "sqrt(T)",
+            "diffusion": "sqrt(T) of 1/x", "sigma_s": "T"}
+    assert EXTRAPOLATION == laws
     fb = hpmr_tabulated_feedback()
     p = build_hpmr2d(refine=2, drum_angle_deg=180.0, absorber="polar",
                      materials=hpmr_endfb8_builtin())
     xp = get_backend("cpu")
-    lo, hi = float(fb.temperatures[0]), float(fb.temperatures[-1])
+    nodes = np.asarray(fb.temperatures, float)
+    ref = int(fb.reference)
     common = dict(mix_material=p.mix_material, mix_weight=p.mix_weight)
+    fuel = (np.asarray(p.material_map) == FUEL) & np.asarray(p.active, bool)
+    assert fuel.any()
 
-    def build(T):
+    def build(T=None):
+        hook = None if T is None else fb.hook(np.full(p.grid.shape, T))
         return Fields(xp, p.grid, p.materials, p.material_map, np.float64,
-                      xs_update=fb.hook(np.full(p.grid.shape, T)), **common)
+                      xs_update=hook, **common)
 
-    for inside, outside in ((lo, lo - 500.0), (hi, hi + 500.0)):
-        a, b = build(inside), build(outside)
-        for g in range(a.n_groups):
-            np.testing.assert_allclose(a.sigma_a[g], b.sigma_a[g], rtol=1e-13)
+    def expected(col, law, T):
+        """The end interval's line at T, by the law (independent of _apply)."""
+        i = 0 if T < nodes[0] else len(nodes) - 2
+        lo, hi, a, b = nodes[i], nodes[i + 1], col[i], col[i + 1]
+        if law == "T":
+            w = (T - lo) / (hi - lo)
+        else:
+            w = (np.sqrt(T) - np.sqrt(lo)) / (np.sqrt(hi) - np.sqrt(lo))
+        if law == "sqrt(T) of 1/x":
+            return 1.0 / ((1.0 - w) / a + w / b)
+        v = (1.0 - w) * a + w * b
+        end = b if T > nodes[-1] else a
+        if law == "T" and v * end <= 0.0:          # a transfer's zero floor
+            v = 0.0
+        return v
+
+    plain = build()
+
+    def ratio(f, plain_field, g_field):
+        return np.asarray(g_field)[fuel] / np.asarray(plain_field)[fuel]
+
+    # at the end nodes the data are the nodes' own, and nothing warns
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for k in (0, len(nodes) - 1):
+            f = build(float(nodes[k]))
+            for g in range(f.n_groups):
+                np.testing.assert_allclose(
+                    ratio(f, plain.sigma_a[g], f.sigma_a[g]),
+                    fb.tables["sigma_a"][k, g] / fb.tables["sigma_a"][ref, g], rtol=1e-12)
+
+    moved_off_the_clamp = 0.0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for T in (400.0, 1500.0):
+            f = build(T)
+            end = 0 if T < nodes[0] else len(nodes) - 1
+            for attr in ("sigma_a", "nu_sigma_f", "sigma_t", "diffusion"):
+                tab = fb.tables[attr]
+                for g in range(f.n_groups):
+                    if tab[ref, g] == 0.0:
+                        continue
+                    want = expected(tab[:, g], laws[attr], T) / tab[ref, g]
+                    np.testing.assert_allclose(
+                        ratio(f, getattr(plain, attr)[g], getattr(f, attr)[g]), want,
+                        rtol=1e-11, err_msg=f"{attr}[{g}] at {T} K")
+                    clamp = tab[end, g] / tab[ref, g]
+                    moved_off_the_clamp = max(moved_off_the_clamp, abs(want / clamp - 1.0))
+            s_tab = fb.tables["sigma_s"]
+            for gf in range(f.n_groups):
+                for gt in range(f.n_groups):
+                    col = s_tab[:, gf, gt]
+                    base = plain.sigma_s[gf][gt]
+                    if gf == gt or col[ref] == 0.0 or base is None:
+                        continue
+                    if not np.all(np.asarray(base)[fuel] != 0.0):
+                        continue
+                    want = expected(col, laws["sigma_s"], T) / col[ref]
+                    np.testing.assert_allclose(
+                        ratio(f, base, f.sigma_s[gf][gt]), want, rtol=1e-11, atol=1e-14,
+                        err_msg=f"sigma_s[{gf}->{gt}] at {T} K")
+    # the check discriminates: the extrapolated values are far from the clamp
+    assert moved_off_the_clamp > 1e-3, moved_off_the_clamp
+    extrapolated = [w for w in caught if issubclass(w.category, RuntimeWarning)
+                    and "extrapolated" in str(w.message)]
+    assert len(extrapolated) == 1, [str(w.message) for w in caught]
 
 
 def test_hook_is_inherited_by_the_triangular_and_sp3_solvers():

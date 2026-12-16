@@ -132,7 +132,11 @@ def test_sphdf_reproduces_the_reference_k_and_plain_sph_does_not(sphdf_case):
     ratio = c["hom"].region_flux / (out.factors * corrected.region_flux(c["regions"]))
     assert np.all(np.ptp(ratio, axis=0) < 1e-5 * ratio.mean(axis=0))
     # plain flux-volume SPH with a vacuum boundary does not reproduce k
-    plain = c["coarse"].sph(c["reference"], c["regions"], device="cpu")
+    # (normalization="flux-volume" explicit since 2026-12-16: the default on
+    # this leaking 2-D TriReactor is now SPH-DF, which would compare SPH-DF
+    # with itself)
+    plain = c["coarse"].sph(c["reference"], c["regions"], device="cpu",
+                            normalization="flux-volume")
     k_plain = plain.model.steady(device="cpu", **TOL).k_eff
     assert _pcm(k_plain, c["reference"].k_eff) > 10 * _pcm(corrected.k_eff,
                                                            c["reference"].k_eff)

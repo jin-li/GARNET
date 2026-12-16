@@ -577,7 +577,11 @@ class TabulatedFeedback:
                 v = xp.where(inside, v, 1.0 / xp.where(inverse > 0.0, inverse, 1.0))
             else:
                 end = xp.where(above, b, a)           # the node it continues from
-                bad = outside & (end != 0.0) & (v * end <= 0.0)
+                # a sign change from a nonzero end node, or a value driven
+                # below a zero end node (HP-MR sigma_s[8->6] is exactly 0 at
+                # 600 K and went to -9e-9 /cm at 400 K before 2026-12-16)
+                bad = outside & (((end != 0.0) & (v * end <= 0.0))
+                                 | ((end == 0.0) & (v < 0.0)))
                 if attr == "sigma_s":
                     # Small transfers are noisy from node to node (the HP-MR
                     # fast-to-thermal ones move by up to 100x over the table)

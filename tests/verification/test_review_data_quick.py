@@ -3,9 +3,10 @@
 - ``feedback.scale_to`` / ``calibrate`` rebuilt the law field by field and
   dropped ``sph_factors``, so a calibrated SPH-corrected law lost the 1/mu^2
   transform of its Doppler D update.
-- ``TabulatedFeedback`` clamped temperatures outside its nodes silently, and
-  never checked its ``reference`` index against the number of nodes (a
-  two-node table failed at hook time with an IndexError).
+- ``TabulatedFeedback`` clamped temperatures outside its nodes silently
+  (since 2026-12-16 it extrapolates them, with a warning), and never
+  checked its ``reference`` index against the number of nodes (a two-node
+  table failed at hook time with an IndexError).
 - ``femffusion.read_material_xml`` gave a fissile mix without ``<Chi>`` the
   default spectrum, so every fission neutron was born in group 1.
 
@@ -107,7 +108,7 @@ def test_calibrate_returns_the_sph_factors_it_was_given():
     np.testing.assert_array_equal(cal.sph_factors, MU)
 
 
-# -- TabulatedFeedback: clamping is kept but reported; reference is checked ----
+# -- TabulatedFeedback: extrapolation is reported; reference is checked -------
 
 LINE = Grid(shape=(2, 1, 1), size=(2.0, 1.0, 1.0))
 #: cell 0 fuel (material 1), cell 1 reflector (material 0)
@@ -129,17 +130,33 @@ def _fuel_ratio(feedback, fuel_t, reflector_t=800.0):
     return float(np.ravel(f.sigma_a[0])[0]) / FUEL.sigma_a[0]
 
 
-def test_tabulated_feedback_still_clamps_but_warns_once_per_object():
-    """A table at {600, 800, 1000} K gives the same ratio at 1000, 1500 and
-    2500 K -- kept, but no longer silent: one RuntimeWarning per feedback
-    object, naming the range and the extreme temperature. A reflector cell
-    out of range never reads the table and must stay silent.
+def _sqrt_line(t, t0, t1, r0, r1):
+    """The ratio on the line through (sqrt(t0), r0), (sqrt(t1), r1) at t: the
+    sigma_a extrapolation law (garnet.feedback.EXTRAPOLATION), written out
+    here independently of the code under test."""
+    return r0 + (r1 - r0) * (np.sqrt(t) - np.sqrt(t0)) / (np.sqrt(t1) - np.sqrt(t0))
 
-    Breaks checked on 2026-12-15, each alone: no warning (the former code)
+
+def test_tabulated_feedback_extrapolates_and_warns_once_per_object():
+    """A table at {600, 800, 1000} K: inside, linear in T between the nodes;
+    outside (since 2026-12-16), sigma_a continues the end interval's line in
+    sqrt(T) -- 1.0939 at 1500 K, 1.1951 at 2500 K, 0.9421 at 300 K -- and is
+    no longer silent: one RuntimeWarning per feedback object, naming the
+    range and the extreme temperature. A reflector cell out of range never
+    reads the table and must stay silent.
+
+    Changed 2026-12-16: this test was
+    test_tabulated_feedback_still_clamps_but_warns_once_per_object and
+    expected the end-node ratio (1.03, 0.98) outside the table; Wave 3 B
+    replaced the clamp by the extrapolation, so the expected values are now
+    the extrapolated ones. The warning checks are unchanged.
+
+    Breaks checked on 2026-12-15 (warning): no warning (the former code)
     fails the first pytest.warns, "DID NOT WARN"; warning on every call
     fails the once-per-object block with the 2500 K warning raised as an
     error; testing every cell instead of the table's material fails the
-    reflector check (reflector at 300 K raised)."""
+    reflector check (reflector at 300 K raised). Break checked on 2026-12-16
+    (extrapolation): the old clamp gives 1.03 at 1500 K and fails it."""
     tab = _table()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -148,16 +165,21 @@ def test_tabulated_feedback_still_clamps_but_warns_once_per_object():
         assert _fuel_ratio(tab, 900.0) == pytest.approx(1.015, rel=1e-13)
         _fuel_ratio(tab, 900.0, reflector_t=300.0)     # not the table's cells
 
+    hot = lambda t: _sqrt_line(t, 800.0, 1000.0, 1.0, 1.03)     # noqa: E731
+    cold = lambda t: _sqrt_line(t, 600.0, 800.0, 0.98, 1.0)     # noqa: E731
+    assert hot(1500.0) == pytest.approx(1.0939, abs=1e-4)       # the docstring's numbers
+    assert hot(2500.0) == pytest.approx(1.1951, abs=1e-4)
+    assert cold(300.0) == pytest.approx(0.9421, abs=1e-4)
     with pytest.warns(RuntimeWarning,
                       match=r"outside the tabulated 600-1000 K \(up to 1500 K\)"):
-        assert _fuel_ratio(tab, 1500.0) == pytest.approx(1.03, rel=1e-13)
+        assert _fuel_ratio(tab, 1500.0) == pytest.approx(hot(1500.0), rel=1e-13)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert _fuel_ratio(tab, 2500.0) == pytest.approx(1.03, rel=1e-13)
-        assert _fuel_ratio(tab, 300.0) == pytest.approx(0.98, rel=1e-13)
+        assert _fuel_ratio(tab, 2500.0) == pytest.approx(hot(2500.0), rel=1e-13)
+        assert _fuel_ratio(tab, 300.0) == pytest.approx(cold(300.0), rel=1e-13)
 
     with pytest.warns(RuntimeWarning, match=r"\(down to 300 K\)"):
-        assert _fuel_ratio(_table(), 300.0) == pytest.approx(0.98, rel=1e-13)
+        assert _fuel_ratio(_table(), 300.0) == pytest.approx(cold(300.0), rel=1e-13)
 
 
 def test_tabulated_reference_must_be_a_node_index():
