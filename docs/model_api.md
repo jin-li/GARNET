@@ -425,15 +425,20 @@ prompt production as `chi - sum_i beta_i * chi_delayed[i]` and adds delayed
 emission from the evolving precursor inventories. Omitting `chi_delayed`
 uses each material's `chi` for delayed emission as well. This applies to
 Cartesian, cylindrical, and triangular diffusion transients, including the
-monolithic and group-sweep solution methods. The SP_N/SDP_N transients
-(`TransientSPNSolver`, `TransientSDPNSolver`) use the same delayed-emission
-weights, per-family tables included. The S_N and 2D/1D transients accept one
-shared `chi_delayed` only.
+monolithic and group-sweep solution methods. The SP_N/SDP_N, S_N and 2D/1D
+transients use the same delayed-emission weights, per-family tables
+included (S_N and 2D/1D since 2026-12-16; they accepted one shared
+`chi_delayed` only).
 
 For moving assignments, `state_at(t)` returns cached `Model` frames with the
 same dimensions, physical size and boundaries. The `at=` escape hatch still
-takes a raw `t → (materials, material_map)` callback. Only one of these three
-callbacks may be supplied. `initial_steady=result` reuses a compatible public
+takes a raw `t → (materials, material_map)` callback, which gets the model's
+volume mix (drum cores) for every method, or the four entries with
+`(mix_material, mix_weight)`, or five with a `bcf` (boundary factors,
+diffusion; the transport methods take `None`), or a `garnet.ProblemState`
+holding them by name. Before 2026-12-16 the S_N and 2D/1D transients ran a
+two-array return without the mix and refused five entries. Only one of these
+three callbacks may be supplied. `initial_steady=result` reuses a compatible public
 steady result (or the low-level solver result); it must describe the t=0 state.
 
 `event_times=[...]` lists control-event times strictly inside `(0, t_end)`.
@@ -791,8 +796,8 @@ defaults (0) raise `ValueError` there instead of running.
 
 For moving controls, prebuild a small set of same-shaped `TriReactor` frames and
 pass `state_at(t)` returning a cached frame. `problem_at=` remains available for
-the raw four-array callback used by low-level code (a fifth element is a
-`bcf` field).
+the raw two- or four-array callback used by low-level code (a fifth element is a
+`bcf` field; a `garnet.ProblemState` holds the five by name).
 
 Mixed preconditioning leaves the model state and convergence test in FP64; the
 result's `mixed_precision_fallbacks` reports any automatic return to the native
@@ -1068,9 +1073,9 @@ prisms, drum volume mixes and periodic lattices included), `"sn"`
 `"hybrid-sn"` is steady only. Every transient method takes the same time
 control: backward Euler, BDF2–BDF6, Crank-Nicolson and theta, width lists,
 a graded BDF3/BDF4 start, events and adaptive BDF. What stays diffusion only:
-the FTM schemes and adaptive FTM, and per-material kinetics. S_N and 2D/1D
-take one shared `chi_delayed`; anisotropic scattering does not run in a CPU
-transient; prism S_N transients do not run on the GPU (its `levels` engine
+the FTM schemes and adaptive FTM, and per-material kinetics. A spectrum per
+precursor family runs in every transient method (S_N and 2D/1D since
+2026-12-16); anisotropic scattering does not run in a CPU transient; prism S_N transients do not run on the GPU (its `levels` engine
 does 2-D transients). The cell-by-cell answer is in the
 [capability tables](_generated/capabilities.md) (one table per model kind),
 whose refusals the code raises as `garnet.Unsupported`.

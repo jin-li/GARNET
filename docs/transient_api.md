@@ -45,9 +45,15 @@ keeps the stale operator.
 
 For moving assignments, `state_at(t)` returns a cached model with the same
 grid, physical dimensions, boundaries, active cells and material count. Use
-`at(t)` for the advanced two/four-array problem specification (a fifth
-element is a `bcf` field of boundary factors). These three callbacks are
-mutually exclusive. The
+`at(t)` for the advanced problem specification: `(materials, material_map)`,
+`(materials, material_map, mix_material, mix_weight)` or the same with a
+fifth element, `bcf`, a field of boundary factors (diffusion only; the
+transport methods take `None` there and raise `garnet.Unsupported` for a
+factor field), or a `garnet.ProblemState` with those five fields. A two-array
+return takes the model's volume mix (drum cores), for every method: before
+2026-12-16 the S_N and 2D/1D transients ran it without the mix, silently,
+and refused a five-entry return. These three callbacks are mutually
+exclusive. The
 [complete example](../examples/cylindrical_transient.py) includes a reflector
 and accepts `--device cpu`, `--device gpu`, and `--adaptive`.
 

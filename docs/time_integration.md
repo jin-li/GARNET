@@ -50,8 +50,8 @@ each method runs on:
 - Volume mixing (drum cores) runs in the transients of diffusion and
   SP_N/SDP_N on every model, of S_N on triangular grids (Cartesian S_N has
   none) and of 2D/1D on both of its grids.
-- S_N and 2D/1D take one shared `chi_delayed`; diffusion and SP_N/SDP_N also
-  take a spectrum per precursor family.
+- Every transient method takes one shared `chi_delayed` or a spectrum per
+  precursor family (S_N and 2D/1D since 2026-12-16; they refused it before).
 - `MeshModel` runs `transient()` with diffusion and every time control, the
   FTM family included. It has no `stepper()`, quasi-static march, thermal
   coupling, `state_at`, `initial_steady` or precursor drift.
@@ -78,14 +78,28 @@ Anderson mixing.
 
 The S_N and 2D/1D steps take `tol_step`, `max_sweeps`, `anderson_depth` and
 `rebalance` as well. S_N defaults to Anderson depth 5 without the rebalance
-(the steps of a moving precursor field are rebalanced); 2D/1D, which has no
-step CMFD, to plain Picard (`anderson_depth=1`) with the rebalance on. Under
-plain Picard their step watches for two failure modes. A
-fission-source update that reverses the previous one, without contracting,
-three sweeps in a row is a Picard 2-cycle: the step switches to Anderson over
-two pairs. With the rebalance on, an amplitude error that flips sign every
-sweep while contracting means the rebalance overshoots: the step lowers the
-rebalance weight. Steps that show neither run plain Picard throughout. The
+(the steps of a moving precursor field are rebalanced, even with
+`rebalance=False`); 2D/1D, which has no step CMFD, to plain Picard
+(`anderson_depth=1`) with the rebalance on. SP_N/SDP_N turn the rebalance on
+for a moving field only when `rebalance` is left at None.
+
+The SP_N/SDP_N, S_N and 2D/1D steps share one within-step fixed point
+(`garnet._step_kernel.FixedPointDriver`, since 2026-12-16; diffusion keeps
+its own, with the same restart). Anderson's history restarts when a sweep's
+source change exceeds 1.5 times the previous one (mixing pairs that no
+longer describe the map diverged on C5G7's water). Under plain Picard the
+step also watches for two failure modes. A fission-source update that
+reverses the previous one, without contracting, three sweeps in a row is a
+Picard 2-cycle: the step switches to Anderson over two pairs. With the
+rebalance on, an amplitude error that flips sign every sweep while
+contracting means the rebalance overshoots: the step lowers the rebalance
+weight. Steps that show neither run plain Picard throughout. The constants
+and counters (`CYCLE_SWEEPS`, `REFLECT_RATIO`, `cycle_switches`,
+`rebalance_relaxations`, `anderson_restarts`) are on every transport
+stepper. With the HP-MR settings above, SP3 on a small leaky prism core at
+backward Euler 1.25 ms takes 9-13 sweeps a step, where the SP_N step raised
+`StepNotConverged` before it had these safeguards; SP1 there at 2.5 ms
+takes 89 sweeps over eight steps instead of 322. The
 [2D/1D solver](sn_2d1d_solver.md#transients) has the tests, the constants
 and the measurements.
 

@@ -1133,9 +1133,11 @@ law stays the steady leakage operator:
   (or `initial_steady`), so an unperturbed core stays at P = 1.
 - **Fields** (`flux`, `precursors`, the `on_step` flux) are returned in the
   grid's layout, not the stacked-plane layout.
-- **Not available:** anisotropic scattering, a delayed spectrum per family,
-  per-material kinetics, the FTM schemes, a quasi-static march and an
-  adjoint. Each raises `garnet.Unsupported`; the registry rows are in the
+- **Delayed spectra:** one shared `chi_delayed` or one per precursor family
+  (since 2026-12-16, through the step source the transport steppers share,
+  `garnet._step_kernel.StepSource`; it was refused).
+- **Not available:** anisotropic scattering, per-material kinetics, the FTM
+  schemes, a quasi-static march and an adjoint. Each raises `garnet.Unsupported`; the registry rows are in the
   [`TriReactor` 3-D](_generated/capabilities.md#trireactor-3d) and
   [`Model` 3-D](_generated/capabilities.md#model-3d) tables.
 
@@ -1147,8 +1149,12 @@ iteration contracts slowly: 116–182 sweeps per step on a k0 = 1.002 core of
 whole-core rebalance of every sweep's iterate is on (`rebalance=True`), with
 plain Picard (`anderson_depth=1`). On that core the sweeps per step then fall
 from 120 on the first step to 12 (Anderson depth 5 with the rebalance: 196 to
-35; depth 2: 189 to 81). Two safeguards act under plain Picard. Their
-constants are on `SNTransientStepper`, and the S_N transient shares them:
+35; depth 2: 189 to 81). Two safeguards act under plain Picard. The step's
+fixed point is the one every transport stepper shares
+(`garnet._step_kernel.FixedPointDriver`, since 2026-12-16): the S_N and the
+SP_N/SDP_N steps have the same safeguards, with the same constants
+(`KineticsStepper.CYCLE_SWEEPS`, `REFLECT_RATIO`; `SNTransientStepper.X`
+still resolves), plus Anderson's restart on a growing source change:
 
 - **Picard 2-cycle.** After `CYCLE_SWEEPS = 3` sweeps in a row whose
   fission-source update reverses the previous one (cosine below −1/2)
@@ -1176,7 +1182,11 @@ constants are on `SNTransientStepper`, and the S_N transient shares them:
   (`tol_step` 1e-7 to 1e-9), Crank–Nicolson at T/8 (1e-7, 1e-8) and BDF3 at
   T/8 (default tolerance) stopped with `StepNotConverged` after 200 sweeps
   without the relaxation; with it every step takes at most 17. Steps whose
-  amplitude error keeps its sign never relax.
+  amplitude error keeps its sign never relax. The SP_N/SDP_N step, which
+  had neither safeguard, gained both: SP3 on the same prism core with
+  `rebalance=True, anderson_depth=1` at backward Euler T/16 converges in
+  9-13 sweeps a step (5 cycle switches, 11 relaxations over the march),
+  where it raised `StepNotConverged` (`test_review_stage2_kernel.py`).
 
 ### Transient verification
 
@@ -1259,7 +1269,7 @@ cases.
   ([Thick planes](#thick-planes-stalled-shifted-solves)); fixed.
 - Forward only: no adjoint, hence no effective kinetics or first-order
   worth. The transient ([Transients](#transients)) takes isotropic
-  scattering, one shared `chi_delayed` and global kinetics, has no step CMFD
-  and no quasi-static march.
+  scattering and global kinetics (a shared or per-family `chi_delayed`),
+  has no step CMFD and no quasi-static march.
 - With anisotropic scattering the within-group Krylov vector holds all flux
   moments of all layers: `(1 + J) N` per group, `J = 5` for P2 in 2D.

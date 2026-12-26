@@ -203,7 +203,14 @@ rejected 12 times.
   shape, and a null transient drifted 7e-3). The march is the S_N
   stepper's, in the engine's stacked-plane layout (`DriftCoupling` maps it
   to the grid's cells).
-- **Rebalancing:** the transport steppers rebalance the steps that move.
+- **Rebalancing:** the transport steppers rebalance the steps that move:
+  S_N and 2D/1D always (even with `rebalance=False`), SP_N/SDP_N unless
+  `rebalance=False` is passed (each method keeps its default).
+- **One step kernel:** since 2026-12-16 the SP_N/SDP_N, S_N and 2D/1D
+  steppers take the drift's step set-up, its per-sweep refresh of `D(S)`
+  and its end-of-step update from one shared step source, and run the same
+  within-step fixed point (`garnet._step_kernel`); the drift's arithmetic is
+  unchanged (the per-method source weight, SP_N's r-z metric, stays).
 
 **Rebalance.** The part of D linear in S is added to the rebalance's emission
 weight through one adjoint precursor solve per family, so the whole-core

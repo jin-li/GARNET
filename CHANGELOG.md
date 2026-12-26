@@ -123,6 +123,18 @@ The work plan and its rationale are in
   and `BDF.prepare_step(..., exact_uniform=False)`, for steppers that
   choose between the exact constant-width table and the variable-width
   formula.
+- **`garnet.ProblemState`:** the problem at one time of a transient as a
+  named tuple, `(materials, material_map, mix_material, mix_weight, bcf)`
+  (the last three default to None). A `problem_at` / `at=` callback may
+  return one instead of a 2-, 4- or 5-entry tuple; being a tuple, it unpacks
+  as the 5-entry form wherever one is taken. One rule set
+  (`garnet.problem_state.normalize_problem`) now reads every transient's
+  `problem_at`: two entries take the model's or solver's volume mix, four
+  get `bcf=None`; `mix_material` and `mix_weight` must come together; the
+  transport methods refuse a non-None `bcf` with `garnet.Unsupported`.
+- The transport steppers count `anderson_restarts` (sweeps whose growing
+  source change dropped the Anderson history), next to `cycle_switches` and
+  `rebalance_relaxations`, which the SP_N/SDP_N stepper now has too.
 
 ### Changed
 
@@ -377,6 +389,50 @@ The work plan and its rationale are in
 
 ### Fixed
 
+- **S_N and 2D/1D `at=` returning two arrays on a mixed core** run with the
+  model's volume mix (drum absorbers, `Model.from_grid(mix_material=)`), as
+  diffusion and SP_N/SDP_N do; they ran the core without it, silently (on a
+  small drum lattice k0 0.51800 instead of 0.51152 for S_N, 0.38364 instead
+  of 0.37964 for 2D/1D). The model's initial-state checks and the result's
+  `steady_problem` take the mix too.
+- **S_N and 2D/1D take a five-entry `at=` with `bcf=None`** (the
+  four-entry problem; it raised `ValueError`); a boundary-factor field there
+  raises `garnet.Unsupported` ("the S_N transients have no
+  boundary-condition factors"), as SP_N/SDP_N.
+- **The SP_N/SDP_N within-step fixed point has the S_N steppers'
+  safeguards:** the SP_N, S_N and 2D/1D steps run one shared fixed point
+  (`garnet._step_kernel.FixedPointDriver`), with S_N's constants. Anderson's
+  history restarts when a sweep's source change exceeds 1.5 times the
+  previous one; with `anderson_depth=1` a Picard 2-cycle switches the step
+  to Anderson over two pairs and an overshooting rebalance is relaxed
+  (`CYCLE_SWEEPS`, `REFLECT_RATIO`, now on every transport stepper). With
+  the upscattering-library settings `rebalance=True, anderson_depth=1`, SP3
+  on a small leaky prism core at backward Euler 1.25 ms converges in 9-13
+  sweeps a step, where it raised `StepNotConverged`; SP1 there at 2.5 ms
+  takes 89 sweeps over 8 steps instead of 322, SP3 on the 2-D lattice 179
+  instead of 640 over 16 steps (power within 5e-7). Marches with growing
+  sweeps take another path to the same fixed point: on a super-prompt-critical
+  +2 % step (8x8 core, dt 10 ms) SP3 and SDP3 restart 4 times and take 37 %
+  and 41 % more sweeps, the power within each run's own error against a
+  tight reference. Every other Anderson (depth 5) march is bit-identical.
+  Each method keeps its rebalance default with moving fuel (SP_N/SDP_N: on
+  only when `rebalance` is None; S_N and 2D/1D: always) and its BDF width
+  preparation.
+- **Per-family delayed spectra in the S_N and 2D/1D transients:** a
+  `Kinetics` with one `chi_delayed` per precursor family runs in
+  `TransientSNSolver`, `TransientSN2D1DSolver`, their steppers and
+  `transient(method="sn" / "sn-2d1d")` (it was refused); the elimination
+  weights, the delayed source, the start-up rates, the theta-method
+  re-seed and the S_N quasi-static corrector project each family with its
+  own spectrum. Shared-spectrum and no-spectrum runs are bit-identical.
+  Five capability cells move to "yes".
+- **float32 transients with per-family delayed spectra** keep the projected
+  delayed sources in float32: the per-family projection weighed each family
+  by a NumPy float64 scalar, which promotes float32 arrays under NumPy 2 (the
+  shared-spectrum branch already took a float). A float32 SP_N/SDP_N march
+  now forms its elimination weights in float32 (power moves at the float32
+  noise level, 9e-6 on a small core); float64 runs and the float32
+  diffusion march are unchanged.
 - The coupled Marshak vacuum no longer slows the GPU SP_N/SDP_N solves: the
   term is folded into the block's fused coupling stack instead of a gather,
   batched M x M product and scatter per apply (HP-MR r2 z30, GH200, 8 BDF2
@@ -393,9 +449,9 @@ The work plan and its rationale are in
 - `TriReactor.set_boundary(z=(bottom, top))` takes the pair its docstring
   promises; it raised.
 - Inputs a transient cannot honour are refused where they are given:
-  - the 2D/1D transient refuses per-material kinetics and a per-family
-    `chi_delayed`, as `TransientSNSolver` does (it failed with a NumPy
-    conversion error);
+  - the 2D/1D transient refuses per-material kinetics, as
+    `TransientSNSolver` does (it failed with a NumPy conversion error; a
+    per-family `chi_delayed` runs since, below);
   - `transient(on_step=...)` given both directly and in `solver_kwargs` raises
     on every path (the transport and mesh paths dropped the second one), and
     a non-callable `on_step` raises before anything is solved;
