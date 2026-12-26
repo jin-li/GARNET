@@ -213,6 +213,29 @@ def _step_not_converged(t, sweeps, change, amplitude, amplitude_tol, tol_step,
     return StepNotConverged(message, t=t, sweeps=sweeps)
 
 
+def _non_physical_step(t, iterations, unit, total) -> StepNotConverged | None:
+    """The refusal of a diffusion step whose end-of-step fission source
+    (``total``: the power it implies) is not positive or not finite, else
+    None. The step equations then have no positive solution at this width: a
+    prompt-supercritical step under backward Euler amplifies by
+    1 / (1 - alpha dt), negative once alpha dt > 1. +2.55 $ on the 8x8
+    2-group core at BE 10 ms gave P = -2.714, 1.93, -3.84, 3.33 with the
+    fixed point (rebalance off, the default) and the same to 1e-6 with the
+    monolithic solve (the linear BE system's own solution), where 5 ms steps
+    give 16.4, 174, 1793 (rb-2, 2026-12-26; the transport steppers since
+    rb-0, garnet._step_kernel.FixedPointDriver.solve). Refused as
+    unconverged, so the adaptive BDF march retries narrower and a
+    fixed-width march stops; the message is rb-0's."""
+    if np.isfinite(total) and total > 0.0:
+        return None
+    return StepNotConverged(
+        f"time step at t={t:g} s converged in {iterations} {unit} to a non-physical "
+        f"fission source (total {total:.3e}, not positive): the step equations "
+        f"have no positive solution at this width (a prompt-supercritical step "
+        f"too wide for the time scheme); take a narrower step",
+        t=t, sweeps=iterations)
+
+
 def _n_steps(t_end: float, dt: float) -> int:
     """Return the exact number of constant-width steps requested.
 
@@ -2230,6 +2253,14 @@ class TransientSolver:
                                        else delayed_source_by_group(n, dt_step))
                     last_upd = upd
 
+                # A non-positive endpoint is the BE system's own solution on
+                # a too-wide prompt-supercritical step: refused (rb-2). Not
+                # under adaptive FTM, whose controller already rejects a
+                # trial with a non-positive population (error inf).
+                refusal = (None if ftm_adaptive else _non_physical_step(
+                    t, outer_total, "FGMRES applies", total_power(fission_source)))
+                if refusal is not None:
+                    raise refusal
                 trial_precursors = (drift.update(fission_source) if drift_now else
                                     [xp.asarray(c, dtype=self.dtype) for c in
                                      scheme.precursor_update(
@@ -2542,6 +2573,10 @@ class TransientSolver:
                 raise _step_not_converged(t, max_sweeps, change, amplitude, amplitude_tol,
                                           tol_step, fixed_total, emission_total,
                                           fission_source.dtype)
+            # converged, but possibly to a non-positive source (rb-2)
+            refusal = _non_physical_step(t, sweep, "sweeps", total_power(fission_source))
+            if refusal is not None:
+                raise refusal
 
             accepted_widths.append(dt_step)
             if drift_now:
@@ -3115,13 +3150,15 @@ class TransientSDPNSolver:
         it off. Until 2026-12-26 the default was moving precursors only, as
         for diffusion; the 11-group HP-MR SP3/SDP3 drum transients (dt
         10 ms) then stopped at 200 sweeps 130x and 500x above the amplitude
-        target, and converge in 25-54 sweeps a step with it. The default
-        gives the rebalance up for the rest of a step where it does not
-        apply (Fx - W(delta) <= 0, or its factor clamped
+        target, and converge in 25-54 sweeps a step with it. The rebalance,
+        default or ``rebalance=True``, is given up for the rest of a step
+        where it does not apply (Fx - W(delta) <= 0, or its factor clamped
         ``FALLBACK_CLAMPS`` sweeps in a row: a prompt-supercritical step,
-        where Anderson over the clamped iterates stalled) and restarts
-        Anderson; the stepper counts these steps in ``rebalance_fallbacks``.
-        ``rebalance=True`` keeps it on throughout. A step that converges to
+        where Anderson over the clamped iterates stalled) if
+        ``anderson_depth > 1``; Anderson then restarts, and the stepper
+        counts these steps in ``rebalance_fallbacks``. With
+        ``anderson_depth=1`` it stays on and the step issues one
+        RuntimeWarning. A step that converges to
         a non-positive fission source raises ``StepNotConverged`` (no
         positive solution at that width). On a strongly
         upscattering library take the HP-MR settings of the diffusion step:
@@ -3160,7 +3197,12 @@ class TransientSDP3Solver(TransientSDPNSolver):
     :class:`TransientSDPNSolver`."""
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics, **kwargs):
-        kwargs.pop("order", None)
+        # The order is fixed at 3. order=3 is accepted; any other order raises
+        # (before 2026-12-27 it was dropped silently, so order=1 ran SDP3).
+        order = kwargs.pop("order", 3)
+        if order != 3:
+            raise ValueError(f"TransientSDP3Solver is fixed at order 3, got order={order!r}; "
+                             f"use TransientSDPNSolver(order={order!r}) for another order")
         super().__init__(grid, problem_at, kinetics, order=3, **kwargs)
 
 
@@ -3309,9 +3351,14 @@ class TransientSNSolver:
         current-accumulating transport sweep per group builds it; the coarse
         fixed point on S is then solved with cheap sparse back-solves.
 
+        With ``cmfd_coarsening`` = b > 1 on the engine (Cartesian: b x b
+        cells; triangles: b x b rhombi) the coarse step runs on those blocks
+        instead (the engine's ``t_cmfd_coarse``, one coupled multigroup LU;
+        until 2026-12-27 the triangular option ``cmfd_aggregate``).
+
         Returns the accelerated fission source, or None to fall back."""
         xp, G = self.xp, ctx["G"]
-        if getattr(eng, "cmfd_aggregate", 0) > 1 and hasattr(eng, "t_cmfd_coarse"):
+        if getattr(eng, "cmfd_coarsening", 1) > 1 and hasattr(eng, "t_cmfd_coarse"):
             out = eng.t_cmfd_coarse(S, phi, ctx)
             events = getattr(self, "_cmfd_events", None)
             if events is not None:
@@ -3330,9 +3377,8 @@ class TransientSNSolver:
         if any(f is None for f in facs):
             # an engine with no coarse operator of this iterate (undefined
             # drift, a failed factorization) says so with None: the step goes
-            # on with Anderson. The Cartesian engine (sn.py t_cmfd_factor)
-            # still hands back a NaN back-solve, which the non-finite check
-            # below rejects as a "negative" event (2026-12-16)
+            # on with Anderson (both engines since 2026-12-27; the Cartesian
+            # one returned a NaN back-solve before, a "negative" event)
             events = getattr(self, "_cmfd_events", None)
             if events is not None:
                 events.append(("undefined", 0))

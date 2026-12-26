@@ -109,10 +109,16 @@ def test_per_material_kinetics_follow_a_moving_material_map():
     The two materials have identical diffusion data, so before the fix the
     moving-map result was bit-identical to the static one: only the stale
     kinetic fields could distinguish the cases.
+
+    The step is sigma_a 0.03 -> 0.0299 (delayed supercritical: P 1.89 and
+    1.65 a step later, 1.941 and 1.936 at 0.2 s). It was 0.0290 before
+    rb-2 (2026-12-26): prompt supercritical, so backward Euler at 20 ms had
+    no positive solution and both marches went through P = -0.27 (now
+    refused with StepNotConverged).
     """
     grid = Grid(shape=(8, 1, 1), size=(80.0, 1.0, 1.0))
     base = Material(diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.04])
-    pert = Material(diffusion=[1.3], sigma_a=[0.029], nu_sigma_f=[0.04])
+    pert = Material(diffusion=[1.3], sigma_a=[0.0299], nu_sigma_f=[0.04])
     mats0, mats1 = [base, base], [pert, pert]
     mmap0 = np.zeros(grid.shape, dtype=np.int64)
     mmap1 = mmap0.copy()
@@ -127,6 +133,7 @@ def test_per_material_kinetics_follow_a_moving_material_map():
         at=static, device='cpu', **kw).power
     p_moving = _model(moving, kin, grid=grid).transient(
         at=moving, device='cpu', **kw).power
+    assert np.all(np.asarray(p_static) > 0.0) and np.all(np.asarray(p_moving) > 0.0)
     assert abs(p_moving[-1] - p_static[-1]) > 1e-6
 
 
