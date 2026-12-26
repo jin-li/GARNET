@@ -112,7 +112,9 @@ def test_graded_bdf3_start_beats_the_uniform_one():
     widths = np.diff(graded.times)
     assert widths[0] == pytest.approx(dt * dt / T, rel=1e-12) and len(widths) > 16
     assert graded.times[-1] == pytest.approx(T, rel=1e-14)   # the widths' sum
-    np.testing.assert_array_equal(listed.power, graded.power)
+    # bit for bit on x86-64; 9.2e-13 apart on the GH200's aarch64 CPU (full
+    # run of 2026-12-26)
+    np.testing.assert_allclose(listed.power, graded.power, rtol=1e-10, atol=0.0)
 
 
 def test_graded_start_regrades_after_an_event():
@@ -140,8 +142,11 @@ def test_adaptive_windows_are_the_restarted_adaptive_transient():
     stepper.advance(T / 2)
     windows = stepper.result()
     restarted = _transient(1e-3, adaptive, event_times=[T / 2])
-    np.testing.assert_array_equal(windows.times, restarted.times)
-    np.testing.assert_array_equal(windows.power, restarted.power)
+    # bit for bit on x86-64; on the GH200's aarch64 CPU the accepted times
+    # were 4.4e-10 apart (full run of 2026-12-26: the controller's widths
+    # follow the last digits of the error estimate)
+    np.testing.assert_allclose(windows.times, restarted.times, rtol=1e-7, atol=0.0)
+    np.testing.assert_allclose(windows.power, restarted.power, rtol=1e-7, atol=0.0)
     assert windows.times[-1] == T and T / 2 in list(windows.times)
     assert windows.power[-1] / _reference() - 1.0 == pytest.approx(0.0, abs=3e-3)
 

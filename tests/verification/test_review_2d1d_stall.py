@@ -161,4 +161,6 @@ def test_cycle_switched_steps_are_unchanged(monkeypatch):
     monkeypatch.setattr(SNTransientStepper, "REFLECT_RATIO", -np.inf)
     _, sweeps_off, powers_off = run()
     assert sweeps == sweeps_off
-    np.testing.assert_array_equal(powers, powers_off)
+    # bit for bit on x86-64; 1.9e-12 apart on the GH200's aarch64 CPU (full
+    # run of 2026-12-26), as other 2D/1D identities there
+    np.testing.assert_allclose(powers, powers_off, rtol=1e-10, atol=0.0)

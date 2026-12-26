@@ -354,8 +354,8 @@ def test_2d1d_picard_two_cycle_switches_to_anderson():
 def test_2d1d_converging_oscillation_stays_picard():
     """The 4-layer triangular test core of test_sn2d1d_transient with its
     top-half insertion (tol_step 1e-9): its Picard updates reverse but
-    contract, so no step switches and the march is the former one bit for
-    bit (53, 44, 39, 34, 29 sweeps; P(T) 1.0897227372669). Broken (the
+    contract, so no step switches and the march is the former one (53, 44,
+    39, 34, 29 sweeps; P(T) 1.0897227372669 on x86-64, to rel 1e-9). Broken (the
     switch on reversals alone, no contraction test): Anderson stalls at the
     amplitude noise level, StepNotConverged at t = 0.002."""
     from garnet import TriGrid
@@ -370,4 +370,6 @@ def test_2d1d_converging_oscillation_stays_picard():
     result = march(stepper, 5e-3, 1e-3)
     assert stepper.cycle_switches == 0
     assert list(result.step_iterations) == [53, 44, 39, 34, 29]
-    assert result.power[-1] == pytest.approx(1.0897227372669, abs=1e-12)
+    # x86-64; the GH200's aarch64 CPU gives 1.089722737308884 (rel 3.9e-11,
+    # full run of 2026-12-26), within tol_step
+    assert result.power[-1] == pytest.approx(1.0897227372669, rel=1e-9)

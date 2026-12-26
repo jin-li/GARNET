@@ -115,13 +115,22 @@ def test_normalize_problem_rules():
 @pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
 def test_two_array_at_keeps_the_drum_blend(method):
     """A two-array at= on a drum core runs with the core's blend: the march
-    equals the four-array one bit for bit. Before 2026-12-16 S_N and 2D/1D
-    dropped it (k0 0.51800 instead of 0.51152 for S_N, 0.38364 instead of
-    0.37964 for 2D/1D). Broken (test_broken_blend_dropped below): k0 moves
-    by 6.5e-3 (S_N) and 4.0e-3 (2D/1D)."""
+    equals the four-array one, bit for bit for S_N (x86-64 and aarch64) and
+    for 2D/1D on x86-64; on the GH200's aarch64 CPU the 2D/1D k0 came out
+    6e-15 apart (full run of 2026-12-26: 0.37963791448000184 against
+    0.379637914480008), so 2D/1D is compared to rel 1e-12 (k0) and 1e-9
+    (power). Before 2026-12-16 S_N and 2D/1D dropped the blend (k0 0.51800
+    instead of 0.51152 for S_N, 0.38364 instead of 0.37964 for 2D/1D).
+    Broken (test_broken_blend_dropped below): k0 moves by 6.5e-3 (S_N) and
+    4.0e-3 (2D/1D)."""
     two, four = _run(method, 2), _run(method, 4)
-    assert float(two.k0) == float(four.k0)
-    assert np.array_equal(np.asarray(two.power), np.asarray(four.power))
+    if method == "sn":
+        assert float(two.k0) == float(four.k0)
+        assert np.array_equal(np.asarray(two.power), np.asarray(four.power))
+    else:
+        assert float(two.k0) == pytest.approx(float(four.k0), rel=1e-12)
+        np.testing.assert_allclose(np.asarray(two.power), np.asarray(four.power),
+                                   rtol=1e-9, atol=0.0)
 
 
 @pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
@@ -258,11 +267,16 @@ def _family_march(method, kinetics, step=True):
 def test_per_family_spectra_equal_the_merged_family(method):
     """Two families with one decay constant and their own spectra equal one
     family with the beta-weighted spectrum: S_N P(10 ms) 0.80888 both, max
-    |dP| 0; 2D/1D 0.82288, 1.6e-15. Broken (DelayedEmission.project with
-    family 0's spectrum for every family): the families march as one
-    with spectrum (1, 0), and P differs by 2.3e-2 (S_N)."""
+    |dP| 0; 2D/1D 0.82288, 1.6e-15 on x86-64. On the GH200's aarch64 CPU
+    the 2D/1D pair differed by more than rtol 1e-12 but agreed to the eight
+    printed digits (full run of 2026-12-26), so 2D/1D is compared to rtol
+    1e-7. Broken (DelayedEmission.project with family 0's spectrum for
+    every family): the families march as one with spectrum (1, 0), and P
+    differs by 2.3e-2 (S_N), 3.8e-2 (2D/1D, measured
+    2026-12-26)."""
     families, merged = _family_march(method, "families"), _family_march(method, "merged")
-    assert np.allclose(families, merged, rtol=1e-12, atol=0.0)
+    rtol = 1e-12 if method == "sn" else 1e-7
+    assert np.allclose(families, merged, rtol=rtol, atol=0.0)
 
 
 @pytest.mark.parametrize("method", ["sn", "sn-2d1d"])

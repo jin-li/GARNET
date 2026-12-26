@@ -524,7 +524,12 @@ def p_on_step(ctx):
     r = _pert(ctx, on_step=hook)
     _check(0.0 not in calls, "on_step called at t = 0")
     _check(len(calls) == len(r.times) - 1, f"{len(calls)} calls for {len(r.times) - 1} steps")
-    _check(not _differs(_power(r), _power(_be(ctx)), 1e-12),
+    # 2D/1D: two identical marches differ in the last digits on the GH200's
+    # aarch64 CPU (this cell failed at 1e-12 there, full run of 2026-12-26;
+    # bit for bit on x86-64), and the march's own arrays handed instead of
+    # copies move P by 2.5e-7 (TriReactor-3d, CPU)
+    tol = 1e-10 if ctx.method == "sn-2d1d" else 1e-12
+    _check(not _differs(_power(r), _power(_be(ctx)), tol),
            "zeroing the flux handed to on_step changed the march")
     return f"calls={len(calls)}"
 
