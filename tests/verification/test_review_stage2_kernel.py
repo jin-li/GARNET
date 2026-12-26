@@ -8,6 +8,9 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
   the model's volume blend for every method (S_N and 2D/1D ran a drum core
   without its absorber before: k0 1.3 % off on the toy lattice), and a
   five-entry at= with bcf None runs.
+* The SP_N/SDP_N stepper on the shared FixedPointDriver
+  (garnet/_step_kernel.py) with the S_N loop's safeguards: Anderson's
+  restart on a growing source change.
 
 Each test records the deliberate break that made it fail (CPU, 2026-12-16).
 """
@@ -20,7 +23,8 @@ import numpy as np
 import pytest
 
 import garnet.model as model_module
-from garnet import SN, SN2D1D, HexLattice, Kinetics, Material, ProblemState, Unsupported
+from garnet import (SN, SN2D1D, HexLattice, Kinetics, Material, Model, ProblemState,
+                    Unsupported)
 from garnet.problem_state import normalize_problem
 
 FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
@@ -143,3 +147,38 @@ def test_five_entries_with_no_bcf_run_and_a_bcf_is_refused():
     factors = np.ones((2,) + tuple(core.grid.shape))
     with pytest.raises(Unsupported, match="no boundary-condition factors"):
         _run("sn", 5, bcf=factors)
+
+
+# ---- SP_N on the shared fixed-point driver ------------------------------------------------
+STRONG = FUEL.replace(nu_sigma_f=[0.006, 0.1326])    # +2 % thermal production
+
+
+def _strong_march(method="sp3", **kwargs):
+    """The golden capture's +2 % step on the 8x8 Cartesian core (BE, dt
+    10 ms, four steps; super-prompt-critical, so the source change grows on
+    some sweeps). Returns the stepper and its result."""
+    model = (Model(size=(60.0, 60.0), cells=(8, 8)).fill(REFL)
+             .add_box(FUEL, x=(0, 45), y=(0, 45)).set_boundary("vacuum")).set_kinetics(KIN)
+    stepper = model.stepper(0.04, 0.01, device="cpu", method=method,
+                            materials_at=lambda t: {"fuel": STRONG} if t > T_EVENT else {},
+                            **kwargs)
+    for _ in range(4):
+        stepper.advance(0.01)
+    return stepper, stepper.result()
+
+
+def test_spn_restarts_anderson_on_a_growing_change():
+    """A sweep whose source change exceeds 1.5x the previous one drops the
+    Anderson history (TransientSolver, S_N; the SP_N loop kept it until
+    2026-12-16). SP3 on the strong step restarts 4 times (sweeps 67 -> 92
+    over the march; P(0.04 s) 3.25130 -> 3.25086, a tol_step 1e-10 march
+    gives 3.25170: the default tolerance resolves this super-prompt-critical
+    march to ~1e-4 either way). Broken (restart_growth=False in
+    SDPNTransientStepper._step, the former loop): no restart, the
+    assertion on anderson_restarts fails (0), iterations [15, 16, 20, 16]
+    as before."""
+    stepper, result = _strong_march("sp3")
+    assert stepper.anderson_restarts >= 1
+    _, tight = _strong_march("sp3", tol_step=1e-10)
+    power, reference = np.asarray(result.power), np.asarray(tight.power)
+    assert np.allclose(power, reference, rtol=1e-3, atol=0.0)
