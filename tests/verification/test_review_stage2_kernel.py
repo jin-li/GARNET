@@ -13,7 +13,8 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
   restart on a growing source change, and with anderson_depth 1 the
   rebalance relaxation (and the 2-cycle switch).
 * Per-family delayed spectra in the S_N and 2D/1D transients (refused
-  before 2026-12-16): every spectrum through the shared StepSource.
+  before 2026-12-16): every spectrum through the shared StepSource; the
+  per-family projection keeps float32 fields float32.
 
 Each test records the deliberate break that made it fail (CPU, 2026-12-16).
 """
@@ -298,3 +299,22 @@ def test_per_family_sn_agrees_with_sp3_as_with_a_shared_spectrum():
         return float(np.max(np.abs(march("sn", chi_delayed) - march("sp3", chi_delayed))))
     per_family, shared = gap([[1.0, 0.0], [0.6, 0.4]]), gap([1.0, 0.0])
     assert abs(per_family - shared) < 0.1 * shared
+
+
+def test_per_family_projection_keeps_float32():
+    """DelayedEmission's per-family branch weighs each family with a host
+    float, as the shared branch: a NumPy scalar weight promoted float32
+    fields to float64 under NumPy 2 (DESIGN open question 6, fixed
+    2026-12-26). Moves a float32 SP3 march with per-family spectra (its
+    elimination weights were float64: P(10 ms) 0.7823843 -> 0.7823774 on the
+    4x4 core); diffusion's float32 march was bit-identical (its family
+    sources reach the projection already float64). Broken (the NumPy scalar
+    weight restored): the dtypes are float64."""
+    from garnet._kinetics import DelayedEmission
+    emission = DelayedEmission(FAMILIES, 2)
+    sources = [np.full(3, 1.5, dtype=np.float32), np.full(3, 2.5, dtype=np.float32)]
+    chi = [np.ones(3, dtype=np.float32), np.zeros(3, dtype=np.float32)]
+    projected = emission.project(sources, chi)
+    weights = emission.fission_weights([0.003, 0.0035], chi)
+    assert [a.dtype for a in projected + weights] == [np.dtype(np.float32)] * 4
+    assert np.allclose(projected[1], 0.4 * 2.5) and np.allclose(weights[1], -0.0035 * 0.4)
