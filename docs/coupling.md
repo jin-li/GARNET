@@ -802,10 +802,12 @@ negative control misses by a factor 2 in power).
 
 Exactness: advancing, restoring and advancing again is **bit-identical** to
 never having taken the discarded steps, for in-memory and serialized
-checkpoints, on engines that are rebuilt on a material change. The 2-D levels
-engine updates its sweep tables in place, and a table refreshed in place
-differs from a freshly built one in round-off, so there the identity holds to
-~1e-13 when the discarded iteration changed the materials. Forcing a rebuild
+checkpoints, on engines that are rebuilt on a material change. The levels
+engine updates its sweep tables in place; on 2-D SCB a table refreshed in
+place differs from a freshly built one in round-off (closed-form 3 x 3
+inverses), so there the identity holds to ~1e-13 when the discarded iteration
+changed the materials (on prisms the refresh repeats the build, bit for
+bit). Forcing a rebuild
 on every restore would buy the last bits with a sweep-schedule rebuild per
 coupling iteration.
 

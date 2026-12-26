@@ -331,8 +331,8 @@ class TriSNTransportSolver:
                     anisotropically with the Legendre moments P1..PL of
                     ``Material.sigma_s_moments`` and the TRUE total cross
                     section, as Griffin's ``NA = L``. 2-D lattices and prisms; both engines
-                    (a transient scatters anisotropically on the 2-D 'levels'
-                    engine only).
+                    (a transient scatters anisotropically on the 'levels'
+                    engine only, 2-D and prisms).
                     The flux is carried as real spherical-harmonic moments
                     (in 2-D only those even in the z cosine survive:
                     (L+1)(L+2)/2 of them, scalar flux included), the
@@ -1533,6 +1533,15 @@ class TriSNTransportSolver:
         if not self._lv_group:
             return
         xp, M = self.xp, self.M
+        if self.is3d and self.scheme == "scb":
+            # prism corner blocks (nc = 3 or 6): rebuilt by _scb3d_level_tables
+            # and copied into the cached per-level arrays (level_cache="group"
+            # already refills its one shared table in place)
+            for g, tabs in self._lv_group.items():
+                for tab, new in zip(tabs, self._scb3d_level_tables(g)):
+                    if tab is not new:
+                        tab[...] = new
+            return
         if getattr(self, "_lv_geo", None) is None:
             if self.scheme == "step":
                 out = self._lv_out.reshape(-1)
@@ -2275,16 +2284,17 @@ class TriSNTransportSolver:
     # via sigma_t_shift, see __init__) and a per-ordinate source theta*psi_old.
     # TransientSNSolver drives this through the t_* methods only and never
     # interprets psi -- which matters here because the step scheme's psi lives on
-    # cells (M, N) while SCB's lives on corner sub-volumes (M, K, 3), and the
-    # time source must enter each corner balance with its own value.
+    # cells (M, N) while SCB's lives on corner sub-volumes (M, K, nc) -- nc = 3
+    # on triangles, 3 or 6 on prisms (axial_corners) -- and the time source
+    # must enter each corner balance with its own value.
 
     T_SHIFT_AT_CONSTRUCTION = True    # the operator is prefactored: shift at build
     @property
     def T_CMFD_STEP(self):
-        """Drift-corrected step acceleration (``t_cmfd_factor``): the 2-D
-        level-scheduled engine, whose sweep returns the angular flux the face
-        currents are folded from."""
-        return self.engine == "levels" and not self.is3d
+        """Drift-corrected step acceleration (``t_cmfd_factor``): the
+        level-scheduled engine (2-D and prisms), whose sweep returns the
+        angular flux the face currents are folded from."""
+        return self.engine == "levels"
 
     def _t_require_lu(self):
         if self._aniso:
@@ -2296,14 +2306,17 @@ class TriSNTransportSolver:
 
     def _t_check(self):
         """Which transient path this engine takes: the host LU engine
-        (isotropic, 2-D and 3-D) or the level-scheduled sweep (2-D, isotropic
-        or P_L, numpy or cupy)."""
+        (isotropic, 2-D and prisms) or the level-scheduled sweep (2-D and
+        prisms, step and SCB, isotropic or P_L, numpy or cupy)."""
         if self.adjoint:
             raise Unsupported("adjoint transients are not implemented")
         if self.engine == "levels":
-            if self.is3d:
-                raise Unsupported("transient tri-S_N with engine='levels' "
-                                  "is 2-D only")
+            if self.is3d and (self.cmfd_aggregate > 1 or self.cmfd_two_level > 1):
+                # both coarsen the triangles into b x b rhombus blocks of one
+                # plane (_cmfd_aggregation); prisms take the per-cell CMFD
+                raise Unsupported("cmfd_aggregate / cmfd_two_level (the rhombus-"
+                                  "aggregated transient CMFD) are 2-D only; a prism "
+                                  "transient takes the per-cell step CMFD (leave them 0)")
             return "levels"
         self._t_require_lu()
         return "lu"
@@ -2450,8 +2463,9 @@ class TriSNTransportSolver:
         ``src_dev`` (N,), optional angular scattering source ``ang_dev`` (M, N)
         and -- when ``time_source`` -- the per-ordinate time source already
         written to the IF (SCB) or tsrc (step) buffer by ``t_solve_group``.
-        Returns (phi (N,), psi) as backend arrays; psi is the (M, K, 3) corner
-        (SCB) or (M, N) cell (step) angular flux, a reused buffer."""
+        Returns (phi (N,), psi) as backend arrays; psi is the (M, K, nc) corner
+        (SCB; nc = 3 on triangles, 3 x axial_corners on prisms) or (M, N) cell
+        (step) angular flux, a reused buffer."""
         self._sweep_count += 1
         xp, bufs, M, N = self.xp, self._bufs, self.M, self.N
         meas = self._measure
@@ -2473,23 +2487,23 @@ class TriSNTransportSolver:
             finally:
                 self._ang_src = saved
             return bufs["phiM"].ravel(), bufs["psi"].reshape(M, N)
-        ac, K = self._ac_dev, self._scb["K"]
+        ac, K, nco = self._ac_dev, self._scb["K"], self._scb.get("nc", 3)
         if self._aniso:
             R = bufs["rhs_ang"].reshape(M, K)
             R[...] = xp.take(src_dev, ac)[None, :]
             if ang_dev is not None:
                 R += xp.take(ang_dev, ac, axis=1)
-            R *= (meas / 3.0)
+            R *= (meas / nco)
         else:
             xp.take(src_dev, ac, out=bufs["rhs"])
-            bufs["rhs"] *= (meas / 3.0)
+            bufs["rhs"] *= (meas / nco)
         if not time_source:
             bufs["IF"].fill(0.0)
         self._levels_exec(g, True)
         pf = bufs["phiN"]
         pf.fill(0.0)
         pf[ac] = bufs["phk"].ravel()
-        return pf, bufs["psi"].reshape(M, K, 3)
+        return pf, bufs["psi"].reshape(M, K, nco)
 
     def _t_moments(self, psi):
         """Flux moments (J, N) of a transient sweep's angular flux."""
@@ -2497,7 +2511,7 @@ class TriSNTransportSolver:
         if self.scheme == "step":
             return self._Rw_dev @ psi
         mom = xp.zeros((len(self._mom_l), self.N))
-        mom[:, self._ac_dev] = (self._Rw_dev / 3.0) @ self._bufs["mk"]
+        mom[:, self._ac_dev] = (self._Rw_dev / self._scb.get("nc", 3)) @ self._bufs["mk"]
         return mom
 
     def _t_time_source(self, g, psi_old):
@@ -2509,8 +2523,9 @@ class TriSNTransportSolver:
         if self.scheme == "step":
             self.xp.multiply(psi_old, theta, out=bufs["tsrc"])
         else:
-            bufs["IF"][...] = (psi_old * (theta * self._measure / 3.0)).reshape(
-                self.M * self._scb["K"], 3)
+            nco = self._scb.get("nc", 3)                 # corner measure: cell / nc
+            bufs["IF"][...] = (psi_old * (theta * self._measure / nco)).reshape(
+                self.M * self._scb["K"], nco)
 
     def _t_solve_group_levels(self, g, qext, psi_old, tol, phi0, state):
         xp = self.xp
@@ -2568,9 +2583,9 @@ class TriSNTransportSolver:
 
     def t_cell_to_psi(self, field):
         """A cell field broadcast to the transient angular-flux layout: (M, N)
-        cell values for step, (M, K, 3) corner values for SCB (each corner of
-        an active cell takes the cell's value); on the level engine's backend,
-        on the host for LU."""
+        cell values for step, (M, K, nc) corner values for SCB (each corner of
+        an active cell takes the cell's value; broadcast over the corner
+        axis); on the level engine's backend, on the host for LU."""
         xp = self.xp if self._t_check() == "levels" else np
         f = xp.asarray(field, dtype=float).reshape(-1)
         if self.scheme == "scb":
@@ -2621,9 +2636,11 @@ class TriSNTransportSolver:
         folded into the face currents and the group's drift-corrected coarse
         operator. The operator reads the theta-shifted Sigma_t of this engine,
         so it is the backward-Euler step's coarse balance (TransientSNSolver's
-        ``_cmfd_step``)."""
+        ``_cmfd_step``). On prisms the currents are those of the steady prism
+        CMFD (``_faces_3d``: three lateral faces and two axial caps per cell)
+        and the operator is ``_cmfd_matrix_3d``."""
         if self._t_check() != "levels":
-            raise Unsupported("transient CMFD needs the 2-D levels engine")
+            raise Unsupported("transient CMFD needs the levels engine")
         xp = self.xp
         tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
         t0 = time.perf_counter()
@@ -2634,9 +2651,15 @@ class TriSNTransportSolver:
         phi, psi = self._t_sweep(g, xp.asarray(src, dtype=float).reshape(-1), ang)
         p = asnumpy(phi).copy()
         t1 = time.perf_counter()
-        J6 = self._currents_from_psi_dev(psi.reshape(-1))
-        t2 = time.perf_counter()
-        A = self._cmfd_matrix(g, p, J6)
+        if self.is3d:
+            currents = (self._fold_currents_scb_3d(psi, xp) if self.scheme == "scb"
+                        else self._fold_currents_3d(asnumpy(psi).reshape(self.M, self.N)))
+            t2 = time.perf_counter()
+            A = self._cmfd_matrix_3d(g, p, currents)
+        else:
+            J6 = self._currents_from_psi_dev(psi.reshape(-1))
+            t2 = time.perf_counter()
+            A = self._cmfd_matrix(g, p, J6)
         t3 = time.perf_counter()
         solve = None if self.cmfd_two_level > 1 else factorized(A.tocsc())
         t4 = time.perf_counter()
@@ -2920,8 +2943,9 @@ class TriSNTransportSolver:
         return ((S_out, X) if clip_roundoff_negatives(X) else S_out), its
 
     def t_can_update(self):
-        """Whether ``t_update_materials`` applies (the 2-D levels engine)."""
-        return self.engine == "levels" and not self.is3d and not self.adjoint
+        """Whether ``t_update_materials`` applies (the levels engine, 2-D and
+        prisms)."""
+        return self.engine == "levels" and not self.adjoint
 
     def t_update_materials(self, materials, material_map=None, mix_material=None,
                            mix_weight=None):
@@ -2931,8 +2955,8 @@ class TriSNTransportSolver:
         (refreshed IN PLACE so captured CUDA graphs stay valid) and the DSA
         factors (rebuilt on next use). The level-scheduled engine only: the LU
         engine would have to refactorize every (group, ordinate) operator."""
-        if self.engine != "levels" or self.is3d:
-            raise Unsupported("t_update_materials needs the 2-D levels engine")
+        if self.engine != "levels":
+            raise Unsupported("t_update_materials needs the levels engine")
         if self.adjoint:
             raise Unsupported("adjoint transients are not implemented")
         mats = [materials] if isinstance(materials, Material) else list(materials)
@@ -3731,6 +3755,12 @@ class TriSNTransportSolver:
                 self._act_flat, (src_flat if ang is None else src_flat + ang[m]) * self.vol,
                 0.0)) for m in range(M)])
             phi = (self.w[:, None] * psi_mn).sum(0)
+        return phi, self._fold_currents_3d(psi_mn)
+
+    def _fold_currents_3d(self, psi_mn):
+        """The per-face net current densities of _sweep_currents_3d from a
+        step angular flux (M, N) on the host (also the transient CMFD's)."""
+        M = self.M
         currents = []
         for (src, src_act, nbr, nbr_act, (nx, ny, nz_), Lv, beta, hd) \
                 in self._faces_3d():
@@ -3745,7 +3775,7 @@ class TriSNTransportSolver:
                     continue
                 J += (self.w[m] * c) * np.where(src_act, face, 0.0)
             currents.append(J)
-        return phi, currents
+        return currents
 
     def _sweep_currents_scb_3d(self, g, src_flat, ang=None):
         """CMFD currents for the SCB prism scheme, in the same _faces_3d
@@ -3765,17 +3795,23 @@ class TriSNTransportSolver:
                 phi, psi = asnumpy(phi).copy(), self._bufs["psi"]
             else:
                 phi, psi = self._sweep_levels(g, src_flat)
-            t_fold = time.perf_counter()
-            Jh, Ja = self._scb3d_corner_currents(psi, self.xp)   # on the device
-        else:
-            self._sweep_count += 1
-            psi3 = np.stack([self._lu(g, m)(np.repeat(
-                (src_flat if ang is None else src_flat + ang[m])[ac] * (self.vol / nco), nco)
-            ).reshape(K, nco) for m in range(M)])
-            phi = np.zeros(N)
-            phi[ac] = (self.w[:, None] * psi3.mean(2)).sum(0)
-            t_fold = time.perf_counter()
-            Jh, Ja = self._scb3d_corner_currents(psi3, np)
+            return phi, self._fold_currents_scb_3d(psi, self.xp)   # on the device
+        self._sweep_count += 1
+        psi3 = np.stack([self._lu(g, m)(np.repeat(
+            (src_flat if ang is None else src_flat + ang[m])[ac] * (self.vol / nco), nco)
+        ).reshape(K, nco) for m in range(M)])
+        phi = np.zeros(N)
+        phi[ac] = (self.w[:, None] * psi3.mean(2)).sum(0)
+        return phi, self._fold_currents_scb_3d(psi3, np)
+
+    def _fold_currents_scb_3d(self, psi, xp):
+        """The per-face currents of _sweep_currents_scb_3d from an SCB corner
+        angular flux (M K nc values on the backend ``xp``; also the transient
+        CMFD's)."""
+        N, d = self.N, self._scb
+        ac, K = d["ac"], d["K"]
+        t_fold = time.perf_counter()
+        Jh, Ja = self._scb3d_corner_currents(psi, xp)
         aidx = np.full(N, -1)
         aidx[ac] = np.arange(K)
         cell = self._cell
@@ -3798,7 +3834,7 @@ class TriSNTransportSolver:
             currents.append(J)
         tm = self.__dict__.setdefault("t_cmfd_parts", {})
         tm["host_fold"] = tm.get("host_fold", 0.0) + time.perf_counter() - t_fold
-        return phi, currents
+        return currents
 
     def _scb3d_corner_currents(self, psi, xp):
         """Per-corner net current densities J = sum_m w_m (Omega.n) psi_upwind

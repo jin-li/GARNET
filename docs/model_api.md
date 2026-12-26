@@ -1075,8 +1075,10 @@ control: backward Euler, BDF2–BDF6, Crank-Nicolson and theta, width lists,
 a graded BDF3/BDF4 start, events and adaptive BDF. What stays diffusion only:
 the FTM schemes and adaptive FTM, and per-material kinetics. A spectrum per
 precursor family runs in every transient method (S_N and 2D/1D since
-2026-12-16); anisotropic scattering does not run in a CPU transient; prism S_N transients do not run on the GPU (its `levels` engine
-does 2-D transients). The cell-by-cell answer is in the
+2026-12-16); an anisotropic S_N transient needs the `levels` engine (the GPU
+default, `SN(engine="levels")` on the CPU), on 2-D lattices and prisms alike
+(prism S_N transients run on the GPU since 2026-12-26). The cell-by-cell
+answer is in the
 [capability tables](_generated/capabilities.md) (one table per model kind),
 whose refusals the code raises as `garnet.Unsupported`.
 

@@ -331,17 +331,23 @@ def test_tri_transient_vacuum_leaks_and_stays_steady():
     assert np.allclose(res.power, 1.0, atol=1e-8), np.max(np.abs(res.power - 1))
 
 
-def test_tri_transient_levels_engine_is_2d_only():
+def test_tri_transient_levels_engine_runs_on_prisms():
     """The level-scheduled transient (per-ordinate time source, P_L, in-place
-    updates; tests/verification/test_transient_tri_sn_levels.py) is 2-D only:
-    on extruded prisms refuse clearly rather than drop the time source."""
+    updates, step CMFD) runs on extruded prisms too since 2026-12-26
+    (tests/verification/test_tri_sn_prism_levels_transient.py checks it
+    against the LU engine): a held steady state stays at P = 1. Only the
+    rhombus-aggregated transient CMFD is 2-D only, and refuses on prisms."""
     from garnet.tri_sn import TriSNTransportSolver
 
-    solver = TransientSNSolver(tri_grid(is3d=True), lambda t: ([TRI_MAT], None), KIN,
-                               bc="vacuum", engine_cls=TriSNTransportSolver,
-                               engine="levels", **TRI_QUAD)
+    def solver(**kw):
+        return TransientSNSolver(tri_grid(is3d=True), lambda t: ([TRI_MAT], None), KIN,
+                                 bc="vacuum", engine_cls=TriSNTransportSolver,
+                                 engine="levels", **TRI_QUAD, **kw)
+
+    res = solver().solve(t_end=0.02, dt=0.02)
+    assert np.allclose(res.power, 1.0, atol=1e-8), np.max(np.abs(res.power - 1))
     with pytest.raises(NotImplementedError, match="2-D only"):
-        solver.solve(t_end=0.02, dt=0.02)
+        solver(cmfd_aggregate=2).solve(t_end=0.02, dt=0.02)
 
 
 def test_tri_sigma_t_shift_shifts_only_total_xs():

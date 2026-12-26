@@ -228,7 +228,9 @@ def test_model_kind_of_instances():
         # the solver layer's stand-in: the model's grid
         grid = model._mesh_grid()[0] if geometry == "mesh" else model.grid
         assert caps.model_kind(grid) == kind
-    assert caps.capability(cc.build_geometry("tri3d", toy)[0], "sn", "gpu").status == "partial"
+    tri3d = cc.build_geometry("tri3d", toy)[0]
+    assert caps.capability(tri3d, "sn", "gpu").status == "yes"          # since 2026-12-26
+    assert caps.capability(tri3d, "diffusion", "per_face_boundaries").status == "partial"
 
 
 def test_generated_tables_are_current():

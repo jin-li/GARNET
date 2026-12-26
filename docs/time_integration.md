@@ -58,8 +58,14 @@ each method runs on:
 - A graded start combines neither with adaptive control, which chooses the
   widths itself, nor with `stepper()`, whose host chooses them (call
   `stepper.restart()` at an event).
-- Prism (3-D triangular) S_N transients run on the CPU `lu` engine; on the
-  GPU they raise, since its `levels` engine marches 2-D lattices only.
+- Prism (3-D triangular) S_N transients run on both engines: the CPU `lu`
+  engine (isotropic scattering) and the `levels` engine (the GPU default,
+  `SN(engine="levels")` on the CPU; step and SCB with three or six corners,
+  P_L scattering, the step CMFD and in-place material updates), which agree
+  to the step tolerance
+  (`tests/verification/test_tri_sn_prism_levels_transient.py`). The
+  rhombus-aggregated transient CMFD (`cmfd_aggregate`, `cmfd_two_level`) is
+  2-D only and refuses on prisms.
 
 A combination the registry marks "no" raises `garnet.Unsupported` (a
 `NotImplementedError`) with the registry's reason; nothing is silently

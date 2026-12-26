@@ -400,8 +400,9 @@ RULES = [
     _no("TriReactor-3d", "sn-2d1d", "anisotropic_transient",
         "the 2D/1D transient takes isotropic scattering only", _TM),
     _no(("TriReactor-2d", "TriReactor-3d"), "sn", "anisotropic_transient",
-        "anisotropic S_N transients need engine='levels', which is 2-D and GPU only (the "
-        "CPU 'lu' engine's transient path is isotropic)", _SN),
+        "anisotropic S_N transients need engine='levels' (the GPU default; "
+        "SN(engine='levels') on the CPU): the CPU default 'lu' engine's transient path "
+        "is isotropic", _SN),
     # ---- time control ------------------------------------------------------------
     _no("*", "hybrid-sn", ("initial_steady", "quasistatic_initial_steady"), _HYBRID_STEADY,
         _TM),
@@ -430,9 +431,7 @@ RULES = [
         "first-order perturbation theory (reactivity_worth) is implemented for diffusion",
         _AN),
     # ---- GPU -------------------------------------------------------------------------
-    _partial("TriReactor-3d", "sn", "gpu",
-             "steady S_N runs on the GPU; prism S_N transients raise there (the GPU engine "
-             "'levels' does 2-D transients only; the CPU 'lu' engine runs them)", _SN),
+    # (prism S_N transients run on the GPU's 'levels' engine since 2026-12-26)
 ]
 
 REGISTRY: dict = {}

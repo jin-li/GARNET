@@ -158,8 +158,24 @@ The work plan and its rationale are in
 - The transport steppers count `anderson_restarts` (sweeps whose growing
   source change dropped the Anderson history), next to `cycle_switches` and
   `rebalance_relaxations`, which the SP_N/SDP_N stepper now has too.
+- **Prism S_N transients on the GPU:** the level-scheduled triangular S_N
+  engine (`engine="levels"`, the GPU default) marches extruded prisms, so a
+  3-D `TriReactor` / `HexLattice` runs `transient(method="sn")` and
+  `stepper(method="sn")` on the GPU: step and SCB with three or six corners
+  (`axial_corners`), P_L scattering (`SN(scattering_order=)`), the
+  drift-corrected step CMFD (`step_acceleration="auto"`/`"cmfd"`, on the
+  steady prism CMFD's faces) and in-place material updates (moving blends,
+  checkpoints). On the CPU, `SN(engine="levels")` takes the same path; it
+  equals the `lu` engine's transient to the step tolerance (one group solve
+  to 1e-15). The rhombus-aggregated transient CMFD (`cmfd_aggregate`,
+  `cmfd_two_level`) stays 2-D only and refuses on prisms.
 
 ### Changed
+
+- Capability registry: `TriReactor-3d` / `sn` / `gpu` is `yes` (was
+  `partial`: prism S_N transients raised on the GPU), and the
+  `anisotropic_transient` reason of triangular S_N names the CPU route
+  (`SN(engine="levels")`) instead of calling the levels engine 2-D only.
 
 - **The coupled Marshak vacuum on triangular lattices, and `"sp3"` is the
   U-form SP3:** every triangular SP_N/SDP_N eigen, transient and noise solve

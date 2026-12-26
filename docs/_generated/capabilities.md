@@ -4,7 +4,7 @@
 
 Generated from the capability registry (`garnet/capabilities.py`), which follows the code: a `yes` cell runs in `tests/verification/test_capability_matrix.py`, a `no` cell is a refusal the code raises (`garnet.Unsupported`, a NotImplementedError, with the note's reason as its message). `partial`: a restricted form runs (see the note). `*`: GPU cell, to confirm on the GPU run after 2026-12-26. Numbers in brackets refer to the notes under each table.
 
-Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 methods and 49 features.
+Registry: 3234 cells (1426 yes, 1798 no, 10 partial) over 6 model kinds, 11 methods and 49 features.
 
 ## Model-2d
 
@@ -291,7 +291,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 4. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 5. the hybrid solver's S_N region is isotropic
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
-7. anisotropic S_N transients need engine='levels', which is 2-D and GPU only (the CPU 'lu' engine's transient path is isotropic)
+7. anisotropic S_N transients need engine='levels' (the GPU default; SN(engine='levels') on the CPU): the CPU default 'lu' engine's transient path is isotropic
 8. per-material kinetics (velocities, beta per material) are diffusion only
 9. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
 10. a graded start-up (startup='graded') does not combine with adaptive control (adaptive=AdaptiveBDF(...): the controller chooses the widths)
@@ -358,7 +358,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | SPH (coarse model solved by the method) (`sph`) | yes | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
 | SPH-DF (boundary factors) (`sph_df`) | no [21] | no [20] | no [20] | no [20] | no [20] | no [20] | no [20] |
 | frequency-domain noise (`noise`) | yes | no [22] | yes | no [22] | no [22] | no [22] | no [22] |
-| GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | partial [23]* | yes* | no [1]* |
+| GPU (device='gpu'): steady and a null transient (`gpu`) | yes* | yes* | yes* | yes* | yes* | yes* | no [1]* |
 
 1. the triangular hybrid S_N/diffusion solver is 2-D
 2. the 2D/1D solvers have no adjoint
@@ -366,7 +366,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 4. triangular S_N has vacuum or periodic axial faces only (and a vacuum core edge)
 5. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)
-7. anisotropic S_N transients need engine='levels', which is 2-D and GPU only (the CPU 'lu' engine's transient path is isotropic)
+7. anisotropic S_N transients need engine='levels' (the GPU default; SN(engine='levels') on the CPU): the CPU default 'lu' engine's transient path is isotropic
 8. the 2D/1D transient takes isotropic scattering only
 9. per-material kinetics (velocities, beta per material) are diffusion only
 10. the FTM schemes and adaptive FTM are diffusion only (the frozen diffusion loop garnet.reference.diffusion_loop runs them)
@@ -382,7 +382,6 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 20. SPH corrects a diffusion coarse model (method='diffusion'): the corrected materials scale D and Sigma_t by mu, the transform of the diffusion equation (an SP_N odd-parity equation needs Sigma_t / mu, IGE-335 Eq. 3.46; S_N has no D); the flux-volume normalization is a gauge only under that transform; the SPH-DF boundary factors multiply the diffusion Marshak term; and sph_kinetics' v / mu is the diffusion time derivative
 21. SPH-DF needs a 2-D TriReactor coarse model (the boundary factor law of the triangular diffusion operator)
 22. noise is solved by diffusion or SP3/SP5/SP7 (angular='diffusion', 'sp3', 'sp5', 'sp7')
-23. steady S_N runs on the GPU; prism S_N transients raise there (the GPU engine 'levels' does 2-D transients only; the CPU 'lu' engine runs them)
 
 ## MeshModel
 
