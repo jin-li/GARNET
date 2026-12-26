@@ -355,9 +355,16 @@ def test_2d1d_converging_oscillation_stays_picard():
     """The 4-layer triangular test core of test_sn2d1d_transient with its
     top-half insertion (tol_step 1e-9): its Picard updates reverse but
     contract, so no step switches and the march is the former one (53, 44,
-    39, 34, 29 sweeps; P(T) 1.0897227372669 on x86-64, to rel 1e-9). Broken (the
-    switch on reversals alone, no contraction test): Anderson stalls at the
-    amplitude noise level, StepNotConverged at t = 0.002."""
+    39, 34, 29 sweeps; P(T) 1.0897227372669 on x86-64, to rel 1e-9). From t
+    = 2 ms sweeps 2-4 of each step reverse the update (cosine -0.998 to
+    -1.000) while contracting (change 0.007-0.05 of two sweeps before),
+    measured 2026-12-26. Broken (the switch on reversals alone: in
+    FixedPointDriver.solve ``cycling = dot < -0.5 * norms``, without the
+    contraction clause ``len(changes) >= 3 and change > 0.9 * changes[-3]``):
+    the switch fires at sweep 4, Anderson stalls at the amplitude noise
+    level, StepNotConverged at t = 0.002 (re-run 2026-12-26). Dropping only
+    the 0.9 comparison keeps the length condition, which skips sweep 2, so
+    the run is two reversals and the switch does not fire."""
     from garnet import TriGrid
     from garnet.sn2d1d_stepper import TransientSN2D1DSolver
     from test_sn2d1d_transient import ABSORBER, ACTIVE, FUEL, HOT, KIN, LAYERS, NZ, _typed
