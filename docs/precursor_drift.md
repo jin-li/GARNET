@@ -300,7 +300,10 @@ rejected 12 times.
   to the grid's cells).
 - **Rebalancing:** the transport steppers rebalance the steps that move:
   S_N and 2D/1D always (even with `rebalance=False`), SP_N/SDP_N unless
-  `rebalance=False` is passed (each method keeps its default).
+  `rebalance=False` is passed (each method keeps its default; SP_N/SDP_N
+  rebalance the steps at rest too by default since 2026-12-26, and give the
+  default rebalance up on a step where it does not apply, see
+  [time integration](time_integration.md)).
 - **One step kernel:** since 2026-12-16 the SP_N/SDP_N, S_N and 2D/1D
   steppers take the drift's step set-up, its per-sweep refresh of `D(S)`
   and its end-of-step update from one shared step source, and run the same
@@ -310,7 +313,8 @@ rejected 12 times.
 **Rebalance.** The part of D linear in S is added to the rebalance's emission
 weight through one adjoint precursor solve per family, so the whole-core
 rebalance stays consistent. With `rebalance=None` (the default), rebalancing
-is on for the steps whose field moves: the drift's lagged transport slows the
+is on for the steps whose field moves (SP_N/SDP_N: on every step, moving or
+not, since 2026-12-26): the drift's lagged transport slows the
 amplitude mode, and rebalancing halved the sweeps (372 against 784 on the
 slab of the tests). Without it, one step at `tol_step=1e-10` stalled at the
 inner-solve noise floor. Pass `rebalance=False` to turn it off.

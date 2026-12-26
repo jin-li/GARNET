@@ -172,6 +172,23 @@ The work plan and its rationale are in
 
 ### Changed
 
+- **SP_N/SDP_N transients rebalance every step by default** (`rebalance=None`),
+  with or without moving fuel; `rebalance=False` turns the rebalance off.
+  Before, the default rebalanced a moving precursor field only, as diffusion
+  does, and the 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3
+  stepper stopped at 200 sweeps a step (dt 10 ms, amplitude error 5e-5 and
+  2e-4 against about 3.8e-7). Rebalanced, they converge in 25-54 sweeps a
+  step. On small 2- and 3-group absorption steps the default takes 1.5-4.5
+  times fewer sweeps, at a smaller error; a 2-layer prism core takes about
+  as many. The default rebalance falls back to the plain Anderson step for
+  the rest of a step where it does not apply: a sweep with Fx - W(delta) <= 0
+  (a prompt-supercritical step), or the factor at its clamp three sweeps in
+  a row (`FALLBACK_CLAMPS`). Anderson over the clamped iterates had stalled
+  there (+1.3 $ at backward Euler 10 ms: amplitude error 0.16 after 400
+  sweeps). With the fallback the step converges to the plain step's answer
+  (60 sweeps over four steps, against 81). `rebalance_fallbacks` counts these
+  steps. An explicit `rebalance=True` keeps the rebalance on throughout.
+
 - Capability registry: `TriReactor-3d` / `sn` / `gpu` is `yes` (was
   `partial`: prism S_N transients raised on the GPU), and the
   `anisotropic_transient` reason of triangular S_N names the CPU route

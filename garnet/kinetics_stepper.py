@@ -75,6 +75,14 @@ class KineticsStepper(StateCheckpointMixin):
     #: sweeps whose growing source change dropped the Anderson history (a
     #: diagnostic, not checkpointed; 2026-12-16)
     anderson_restarts = 0
+    #: with the rebalance on by default (SP_N/SDP_N, ``rebalance=None``), the
+    #: sweeps in a row whose rebalance factor sits at its clamp (0.5 or 2)
+    #: after which the step gives the rebalance up (FixedPointDriver)
+    FALLBACK_CLAMPS = 3
+    #: steps that gave the default rebalance up: Fx - W(delta) <= 0, or
+    #: FALLBACK_CLAMPS clamped factors in a row (a diagnostic, not
+    #: checkpointed; 2026-12-26)
+    rebalance_fallbacks = 0
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)

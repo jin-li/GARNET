@@ -3107,11 +3107,24 @@ class TransientSDPNSolver:
         discretization (its ``solver`` and ``raw``, e.g. a model's
         ``steady(method)``) to start from instead of solving one; the
         operators are checked to agree at t = 0.
-        ``scatter_subsweeps``, ``rebalance``: as for
-        :meth:`TransientSolver.solve` (Gauss-Seidel passes over the groups per
-        sweep, 6 by default with upscatter, else 1; whole-core rebalance, by
-        default with moving precursors only). On a strongly upscattering
-        library take the HP-MR settings of the diffusion step:
+        ``scatter_subsweeps``: as for :meth:`TransientSolver.solve`
+        (Gauss-Seidel passes over the groups per sweep, 6 by default with
+        upscatter, else 1). ``rebalance``: the whole-core rebalance of every
+        iterate, as for :meth:`TransientSolver.solve` but on by default here
+        (None), with or without moving precursors; ``rebalance=False`` turns
+        it off. Until 2026-12-26 the default was moving precursors only, as
+        for diffusion; the 11-group HP-MR SP3/SDP3 drum transients (dt
+        10 ms) then stopped at 200 sweeps 130x and 500x above the amplitude
+        target, and converge in 25-54 sweeps a step with it. The default
+        gives the rebalance up for the rest of a step where it does not
+        apply (Fx - W(delta) <= 0, or its factor clamped
+        ``FALLBACK_CLAMPS`` sweeps in a row: a prompt-supercritical step,
+        where Anderson over the clamped iterates stalled) and restarts
+        Anderson; the stepper counts these steps in ``rebalance_fallbacks``.
+        ``rebalance=True`` keeps it on throughout. A step that converges to
+        a non-positive fission source raises ``StepNotConverged`` (no
+        positive solution at that width). On a strongly
+        upscattering library take the HP-MR settings of the diffusion step:
         ``rebalance=True, anderson_depth=1, max_sweeps=4000`` (11-group HP-MR,
         r1 z10, dt 0.1 s: 37 and 27 sweeps for the first two SP1 steps, as
         diffusion, against 1339 and 1119 with the default Anderson step; one

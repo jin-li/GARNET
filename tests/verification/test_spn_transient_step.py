@@ -7,7 +7,9 @@ a function of the incoming flux, not of the source alone, and Anderson loses
 its acceleration: on the 11-group HP-MR an SP1 step did not converge to 1e-8
 in 4000 sweeps. The diffusion step repeats the pass (``scatter_subsweeps``,
 6 by default with upscatter) and can rebalance the whole core
-(``rebalance``); the SP_N/SDP_N step now takes both, with the same defaults:
+(``rebalance``); the SP_N/SDP_N step now takes both (the same subsweep
+default; the rebalance on by default since 2026-12-26, where diffusion
+rebalances a moving field only):
 
 * on a 3-group core with thermal upscatter, one pass per sweep does not
   converge (3000 sweeps, measured on a hexagonal and a Cartesian core) where
@@ -110,8 +112,10 @@ def test_the_rebalanced_step_is_the_same_transient(core, method):
     default, rebalanced = _run(core, method), _run(core, method, **REBALANCED)
     np.testing.assert_allclose(rebalanced.power, default.power, rtol=1e-8)   # 8e-10
     assert max(rebalanced.step_iterations) < 100                          # 15-52
+    # plain Picard without the rebalance: rebalance=False explicitly since the
+    # default rebalances (2026-12-26; left at None, this is rebalanced Picard)
     with pytest.raises(RuntimeError, match="did not converge"):
-        _run(core, method, anderson_depth=1, max_sweeps=300)              # ~2900
+        _run(core, method, anderson_depth=1, max_sweeps=300, rebalance=False)   # ~2900
 
 
 def test_quasi_static_corrector_takes_the_step_settings(core):

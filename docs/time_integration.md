@@ -75,19 +75,39 @@ ignored. The models each method runs on are listed under
 The diffusion and SP_N/SDP_N steps share their fixed-point settings:
 `tol_step`, `max_sweeps`, `anderson_depth`, `scatter_subsweeps` (Gauss-Seidel
 passes over the groups per sweep; 6 by default when the library has
-upscatter, else 1) and `rebalance` (whole-core rebalance; by default only for
-the steps of a moving precursor field). On a strongly upscattering library
+upscatter, else 1) and `rebalance` (whole-core rebalance; diffusion by
+default only for the steps of a moving precursor field, SP_N/SDP_N on every
+step by default since 2026-12-26). On a strongly upscattering library
 (the 11-group HP-MR) take `rebalance=True, anderson_depth=1,
-max_sweeps=4000`: the default Anderson step needs about 35 times the sweeps
-there, for diffusion and SP_N alike, and the rebalance does not combine with
-Anderson mixing.
+max_sweeps=4000`: the plain Anderson step needs about 35 times the sweeps
+there, for diffusion and SP_N alike, and the diffusion rebalance does not
+combine with Anderson mixing (the SP_N/SDP_N default rebalances under
+Anderson depth 5: the HP-MR drum transients converge in 25-54 sweeps a step
+on the GPU, and the fallback below covers the steps where it stalls).
 
 The S_N and 2D/1D steps take `tol_step`, `max_sweeps`, `anderson_depth` and
 `rebalance` as well. S_N defaults to Anderson depth 5 without the rebalance
 (the steps of a moving precursor field are rebalanced, even with
 `rebalance=False`); 2D/1D, which has no step CMFD, to plain Picard
-(`anderson_depth=1`) with the rebalance on. SP_N/SDP_N turn the rebalance on
-for a moving field only when `rebalance` is left at None.
+(`anderson_depth=1`) with the rebalance on. SP_N/SDP_N rebalance every step
+when `rebalance` is left at None, with or without a moving field, and never
+with `rebalance=False`. Until 2026-12-26 they rebalanced a moving field only,
+as diffusion: the 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3
+stepper then stopped at 200 sweeps a step (dt 10 ms, amplitude error 5e-5 and
+2e-4 against a target of about 3.8e-7), and converge in 25-54 sweeps a step
+rebalanced. On small 2- and 3-group absorption steps without drift the
+default takes 1.5-4.5 times fewer sweeps than the plain Anderson step, at a
+smaller error, and about as many on a 2-layer prism core at 1.25 ms
+(SP3 126 against 112 over 16 steps, SDP3 119 against 126).
+The default rebalance falls back to the plain step where it does not apply:
+a sweep with `Fx - W(delta) <= 0` (the step's prompt map gains emission: a
+prompt-supercritical step) or `FALLBACK_CLAMPS` (3) sweeps in a row with the
+factor at its clamp (0.5 or 2) turns it off for the rest of that step and
+restarts Anderson (`rebalance_fallbacks` counts these steps). Without the
+fallback, Anderson over the clamped iterates stalled on a +1.3 $ step at
+backward Euler 10 ms (amplitude error 0.16 after 400 sweeps); with it the
+step converges to the plain step's answer. An explicit `rebalance=True` has
+no fallback.
 
 The SP_N/SDP_N, S_N and 2D/1D steps share one within-step fixed point
 (`garnet._step_kernel.FixedPointDriver`, since 2026-12-16; diffusion keeps
@@ -101,8 +121,15 @@ rebalance on, an amplitude error that flips sign every sweep while
 contracting means the rebalance overshoots: the step lowers the rebalance
 weight. Steps that show neither run plain Picard throughout. The constants
 and counters (`CYCLE_SWEEPS`, `REFLECT_RATIO`, `cycle_switches`,
-`rebalance_relaxations`, `anderson_restarts`) are on every transport
-stepper. With the HP-MR settings above, SP3 on a small leaky prism core at
+`rebalance_relaxations`, `anderson_restarts`, and the SP_N/SDP_N fallback's
+`FALLBACK_CLAMPS`, `rebalance_fallbacks`) are on every transport
+stepper. A step whose fixed point converges to a non-positive total fission
+source raises `StepNotConverged` (since 2026-12-26): the step equations have
+no positive solution at that width. A prompt-supercritical step with growth
+rate alpha amplifies by 1 / (1 - alpha dt) under backward Euler, which is
+negative once alpha dt > 1 (+2.55 $ on a small 2-group core at 10 ms gave
+P = -2.70, then 1.90, -3.79). The adaptive march retries such a step at a
+narrower width; a fixed-width march stops. With the HP-MR settings above, SP3 on a small leaky prism core at
 backward Euler 1.25 ms takes 9-13 sweeps a step, where the SP_N step raised
 `StepNotConverged` before it had these safeguards; SP1 there at 2.5 ms
 takes 89 sweeps over eight steps instead of 322. The
@@ -492,7 +519,7 @@ drift: a `PrecursorFlow` on a `Mesh` or `MeshGrid` raises
   variable or adaptive BDF steps. The FTM family is refused.
 - **Fixed-point steps:** the precursor transport is solved inside the
   fission-source sweep, and the steps whose field moves are rebalanced by
-  default (`rebalance=None`).
+  default (`rebalance=None`; SP_N/SDP_N rebalance every step by default).
 - **Monolithic steps:** the drift's linear part is eliminated into the FGMRES
   operator.
 

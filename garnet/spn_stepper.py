@@ -75,7 +75,10 @@ class SDPNTransientStepper(KineticsStepper):
     solver : a :class:`~garnet.transient.TransientSDPNSolver` (or SPN / SDP3
         subclass) -- grid, kinetics, order, boundary conditions, linear solver.
     tol_step, max_sweeps, anderson_depth, steady_kwargs, verbose,
-    scatter_subsweeps, rebalance : as for :meth:`TransientSDPNSolver.solve`.
+    scatter_subsweeps, rebalance : as for :meth:`TransientSDPNSolver.solve`
+        (``rebalance``: the whole-core rebalance of every iterate, on by
+        default -- None -- with or without moving fuel since 2026-12-26;
+        False turns it off).
     time_scheme, time_weight : the scheme, as for
         :func:`~garnet.timescheme.make_time_scheme` ("backward-euler",
         "bdf1".."bdf6", "crank-nicolson", "theta" with ``time_weight``).
@@ -504,7 +507,7 @@ class SDPNTransientStepper(KineticsStepper):
         source.begin(t, n, dt, scheme, self._C_hist, self._S_prev, fields.chi,
                      removed=self._removed, w_fis=w_fis, theta_method=self._theta,
                      rhs_weight=self._src_w)
-        drift_now, dsrc, w_tot = source.drift_now, source.dsrc, source.w_tot
+        dsrc, w_tot = source.dsrc, source.w_tot
         # Exact time source a0 theta * time_weights . Psi per moment row
         # (inv_vdt holds a0 theta), metric-weighted on r-z grids like the
         # operator's time term and q.
@@ -553,12 +556,20 @@ class SDPNTransientStepper(KineticsStepper):
                             for g in range(G) for gf in range(g + 1, G))
         n_sub = (int(self.scatter_subsweeps) if self.scatter_subsweeps
                  else (_UPSCATTER_SUBSWEEPS if has_upscatter else 1))
-        # The rebalance (whole-core balance of every iterate): by default with
-        # moving fuel only, as the diffusion step (the lagged transport slows
-        # the amplitude mode), and never when rebalance=False -- unlike the
-        # S_N stepper, where moving fuel forces it on; each method keeps its
-        # default (refactor Stage 2, coordinator 2026-12-16).
-        rebalancing = drift_now if self.rebalance is None else bool(self.rebalance)
+        # The rebalance (whole-core balance of every iterate): on by default
+        # (rebalance None), with or without moving fuel, and never when
+        # rebalance=False -- unlike the S_N stepper, where moving fuel forces
+        # it on. Until 2026-12-26 the default was moving fuel only, as the
+        # diffusion step (the lagged transport slows the amplitude mode); the
+        # 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3 stepper
+        # (GPU review, dt 10 ms) then stopped at 200 sweeps with an amplitude
+        # error of 5e-5 / 2e-4 against a target of ~3.8e-7, and converge in
+        # 25-54 sweeps a step rebalanced (maintainer decision 2026-12-26).
+        # The default rebalance falls back to the plain step where it does
+        # not apply (rebalance_fallback: a prompt-supercritical step, where
+        # Anderson over the clamped, rebalanced iterates stalled); an explicit
+        # rebalance=True keeps it on whatever happens.
+        rebalancing = True if self.rebalance is None else self.rebalance
         # The fixed point on the end-of-step fission source
         # (garnet._step_kernel.FixedPointDriver, shared with the S_N stepper
         # since 2026-12-16) with every safeguard of the S_N loop, which the
@@ -571,7 +582,8 @@ class SDPNTransientStepper(KineticsStepper):
                                   anderson_depth=self.anderson_depth)
         S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
                                 emission_total=emission_total, amplitude_tol=amplitude_tol,
-                                rtol_floor=rtol_floor, rebalancing=rebalancing)
+                                rtol_floor=rtol_floor, rebalancing=rebalancing,
+                                rebalance_fallback=self.rebalance is None)
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.

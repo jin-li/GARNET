@@ -182,7 +182,7 @@ class FixedPointDriver:
         self.anderson_depth = anderson_depth
 
     def solve(self, t, S, adapter, source, *, fixed_total, emission_total, amplitude_tol,
-              rtol_floor, rebalancing):
+              rtol_floor, rebalancing, rebalance_fallback=False):
         """The converged end-of-step fission source and the sweeps it took.
 
         ``S``: the warm start (the previous step's source). ``adapter``: the
@@ -197,10 +197,22 @@ class FixedPointDriver:
         ``rtol_floor``: as :func:`garnet.transient._amplitude_tolerance` and
         :func:`~garnet.transient._step_inner_floor` give them.
         ``rebalancing``: the whole-core rebalance of every iterate (each
-        method's own default, the stepper resolves it). Raises
-        :class:`~garnet.transient.StepNotConverged` after ``max_sweeps``,
-        or when the converged end-of-step fission source has a
-        non-positive or non-finite total (below)."""
+        method's own default, the stepper resolves it).
+        ``rebalance_fallback``: give the rebalance up for the rest of the
+        step, with a fresh Anderson history, where it does not apply: a
+        sweep with Fx - W(delta) <= 0 (the step's prompt map does not lose
+        emission, so no factor f = Fx / (Fx - W(delta)) exists), or
+        ``owner.FALLBACK_CLAMPS`` sweeps in a row with f at its clamp. SP_N/
+        SDP_N pass it for their default rebalance (2026-12-26): on a
+        prompt-supercritical step (+1 and +2 % thermal nu-Sigma_f on an 8x8
+        2-group core, BE 10 ms) Anderson over clamped, rebalanced iterates
+        stalled (StepNotConverged at 3000 sweeps, amplitude error 5e-3 and
+        0.4) where the plain Anderson step converges in 15-21 sweeps.
+        Counted in ``owner.rebalance_fallbacks``. An explicit
+        ``rebalance=True`` and the S_N/2D/1D steppers do not pass it.
+        Raises :class:`~garnet.transient.StepNotConverged` after
+        ``max_sweeps``, or when the converged end-of-step fission source
+        has a non-positive or non-finite total (below)."""
         from . import transient as tr
         owner, xp, tol_step = self.owner, adapter.xp, self.tol_step
         change = 1.0
@@ -213,6 +225,7 @@ class FixedPointDriver:
         watch = depth < 2   # plain Picard: watch for a 2-cycle (below)
         prev_delta, reversals, changes = None, 0, []
         omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
+        clamped = 0                                       # rebalance fallback (below)
         for sweep in range(1, self.max_sweeps + 1):
             sweep_t0 = time.perf_counter()
             # Solve well below both the current change and the step tolerance;
@@ -234,7 +247,24 @@ class FixedPointDriver:
                 f = fixed_total / denom
                 if omega != 1.0:
                     f = 1.0 + omega * (f - 1.0)
-                f = min(max(f, 0.5), 2.0)
+                f_clamped = min(max(f, 0.5), 2.0)
+                clamped = clamped + 1 if f_clamped != f else 0
+                f = f_clamped
+            if (rebalancing and rebalance_fallback and fixed_total > 0.0
+                    and (denom <= 0.0 or clamped >= owner.FALLBACK_CLAMPS)):
+                # The rebalance does not apply to this step: with Fx - W(delta)
+                # <= 0 the prompt map does not lose emission (a
+                # prompt-supercritical step), and a factor pinned at its clamp
+                # sweep after sweep is the same step seen from the other side.
+                # Anderson over the clamped iterates finds a fixed point of the
+                # clamped map, not of the step (+2 % nu-Sigma_f, 8x8 2-group,
+                # BE 10 ms: f at 2 two sweeps out of five, amplitude error 0.4
+                # after 3000 sweeps). Give it up for the rest of the step,
+                # this sweep unscaled, and restart Anderson from it.
+                rebalancing = False
+                owner.rebalance_fallbacks += 1
+                hist, omega, reflected = [], 1.0, []
+            elif rebalancing and fixed_total > 0.0 and denom > 0.0:
                 G_S = G_S * f
                 adapter.rescale(f)
                 delta = G_S - S

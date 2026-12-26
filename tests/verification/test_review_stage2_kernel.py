@@ -15,6 +15,9 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
 * rb-0 (2026-12-26): a step whose fixed point converges to a non-positive
   fission source (a prompt-supercritical step too wide for backward Euler)
   is refused (StepNotConverged) instead of returning a negative power.
+* rb-1 (2026-12-26): the SP_N/SDP_N default (rebalance=None) rebalances
+  every step, moving fuel or not, and falls back to the plain step where
+  the rebalance does not apply (rebalance_fallbacks).
 * Per-family delayed spectra in the S_N and 2D/1D transients (refused
   before 2026-12-16): every spectrum through the shared StepSource; the
   per-family projection keeps float32 fields float32.
@@ -32,6 +35,7 @@ import pytest
 import garnet.model as model_module
 from garnet import (SN, SN2D1D, HexLattice, Kinetics, Material, Model, ProblemState,
                     Unsupported)
+from garnet._step_kernel import FixedPointDriver
 from garnet.problem_state import normalize_problem
 from garnet.transient import StepNotConverged
 
@@ -263,6 +267,84 @@ def test_spn_relaxes_an_overshooting_rebalance():
     assert max(result.step_iterations) <= 30
     power = np.asarray(result.power)
     assert np.all(np.isfinite(power)) and 0.5 < power[-1] < 1.0
+
+
+# ---- the SP_N/SDP_N default rebalance and its fallback (rb-1, 2026-12-26) -------------------
+MILD = FUEL.replace(nu_sigma_f=[0.006, 0.1313])      # +1 % thermal production (+1.3 $)
+
+
+def _driver_calls(monkeypatch):
+    """(rebalancing, rebalance_fallback) of every FixedPointDriver.solve."""
+    calls = []
+    solve = FixedPointDriver.solve
+
+    def recording(self, *args, **kwargs):
+        calls.append((kwargs["rebalancing"], kwargs.get("rebalance_fallback", False)))
+        return solve(self, *args, **kwargs)
+
+    monkeypatch.setattr(FixedPointDriver, "solve", recording)
+    return calls
+
+
+@pytest.mark.parametrize("method", ["sp3", "sdp3"])
+def test_spn_rebalances_by_default_without_moving_fuel(method, monkeypatch):
+    """rebalance=None (the default) rebalances every SP_N/SDP_N step, no
+    moving fuel needed, with the fallback armed; rebalance=True rebalances
+    without it, rebalance=False not at all. Until 2026-12-26 the default
+    rebalanced a moving field only, and the 11-group HP-MR SP3/SDP3 drum
+    transients stalled at 200 sweeps (GPU review). On the 8x8 core's -0.6 %
+    absorption step (BE 10 ms) the default is the rebalanced step, sweep for
+    sweep (SP3 [10, 8, 8, 8], SDP3 [10, 8, 9, 8]; the plain step 54 and 52
+    sweeps). Broken (the former default, ``drift_now if self.rebalance is
+    None``, restored in SDPNTransientStepper._step): the default's calls are
+    (False, True) and its sweeps the plain step's; the first assertion
+    fails."""
+    calls = _driver_calls(monkeypatch)
+    runs = {}
+    for label, kwargs in (("default", {}), ("on", {"rebalance": True}),
+                          ("off", {"rebalance": False})):
+        calls.clear()
+        stepper = _box_core().stepper(0.04, 0.01, device="cpu", method=method,
+                                      materials_at=lambda t: {"fuel": HOT} if t > 0 else {},
+                                      **kwargs)
+        for _ in range(4):
+            stepper.advance(0.01)
+        runs[label] = (list(calls), stepper.result(), stepper.rebalance_fallbacks)
+    assert runs["default"][0] == [(True, True)] * 4
+    assert runs["on"][0] == [(True, False)] * 4
+    assert runs["off"][0] == [(False, False)] * 4
+    (_, default, fallbacks), (_, on, _), (_, off, _) = runs["default"], runs["on"], runs["off"]
+    assert fallbacks == 0
+    assert list(default.step_iterations) == list(on.step_iterations)
+    np.testing.assert_array_equal(np.asarray(default.power), np.asarray(on.power))
+    assert sum(default.step_iterations) < sum(off.step_iterations)
+
+
+@pytest.mark.parametrize("method", ["sp3", "sdp3"])
+def test_default_rebalance_falls_back_on_a_prompt_supercritical_step(method):
+    """On a prompt-supercritical step the rebalance does not apply (Fx -
+    W(delta) <= 0: the step's prompt map gains emission) and Anderson over
+    the clamped, rebalanced iterates stalls: +1 % thermal nu-Sigma_f (+1.3 $)
+    at BE 10 ms, rebalance=True: StepNotConverged (SP3: amplitude error
+    0.16 after 400 sweeps). The default rebalance gives itself up there
+    (rebalance_fallbacks) and the step converges to the plain step's march
+    (SP3 [25, 11, 12, 12] against [20, 19, 21, 21], SDP3 [26, 10, 12, 12]
+    against [14, 18, 18, 18]; P(40 ms) 18.99, 5e-7 apart); the later steps
+    stay rebalanced. On the +2 % step at 5 ms it falls back on every step
+    whose power rises. Broken (rebalance_fallback=False passed by
+    SDPNTransientStepper._step): StepNotConverged at the first +1 % step."""
+    stepper, result = _strong_march(method, dt=0.01, fuel=MILD)
+    assert stepper.rebalance_fallbacks >= 1
+    power = np.asarray(result.power)
+    assert np.all(power > 0.0) and power[-1] > 15.0
+    _, plain = _strong_march(method, dt=0.01, fuel=MILD, rebalance=False)
+    np.testing.assert_allclose(power, np.asarray(plain.power), rtol=1e-5)
+    assert sum(result.step_iterations) <= sum(plain.step_iterations)
+    with pytest.raises(StepNotConverged, match="did not converge"):
+        _strong_march(method, dt=0.01, fuel=MILD, rebalance=True)
+    stepper, result = _strong_march(method)          # +2 %, 5 ms
+    assert stepper.rebalance_fallbacks >= 1
+    assert np.all(np.asarray(result.power) > 0.0)
 
 
 # ---- per-family chi_d in S_N and 2D/1D ------------------------------------------------------
