@@ -127,7 +127,12 @@ def test_c5g7_pin_resolved_sp3_example_reproduces_its_record():
     row = _carreno_run("c5g7-pin-SP3-marshak-s4")
     ladder = _record("validation/carreno2024-sdpn/data/summary.json")["c5g7"]["ladder"]["SP3"]
     out = _example("c5g7_sp3_sdp3").run(4, methods=("sp3",))
-    assert out["k"]["sp3"] == pytest.approx(row["k"], abs=1e-9)
+    # the record (2026-10-30) is the dedicated SP3 block; the model's "sp3"
+    # is the U-form since 2026-12-15, the same discretization converged on
+    # its own: 1.1837553178349605 against 1.183755324508925, 6.7e-9 apart
+    # (merlin7 and GH200 full runs of 2026-12-26, which agree to 1e-15), as
+    # the homogenized rows above are 2.3e-9 apart
+    assert out["k"]["sp3"] == pytest.approx(row["k"], abs=2e-8)
     # MCNP: SP3 sits 279 pcm below it at 4 cells per pin and 399 pcm below in
     # the record's mesh limit (k falls as the pins are refined).
     limit_gap = (ladder["kinf"] - out["k_mcnp"]) * 1e5

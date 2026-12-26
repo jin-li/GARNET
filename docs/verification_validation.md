@@ -264,7 +264,7 @@ already pin the new values).
 | Change | Records that move |
 |---|---|
 | HP-MR 11-group data prepared for diffusion by default | the HP-MR SPH V&V study (`vv/verification/code-to-code/hpmr-sph`, S_N homogenization); the HP-MR code-to-code record's `data/pinref.json` and `data/assembly.json` (`vv/verification/code-to-code/hpmr`); studies built on `build_case` or `hpmr_endfb8_builtin` (`transient-acceleration`, `adaptive-bdf-order-selection`, `transient-step-convergence`, `tri-spn-transients`, `neumann-precond-gpu`); `docs/theory/run_cases.py`; the HP-MR rows of the GARNET vs FEMFFUSION report (`export_femffusion` now exports prepared data); the transient bench's absorption-scale worth (+285.6 pcm, was +324.9; its subsweep iteration table not re-measured) |
-| Coupled Marshak vacuum now the default of the triangular `"sp3"`/`"sdp1"` and of SDP1 (dedicated blocks removed) | `vv/verification/code-to-code/hpmr-sph/run_cases.py`, `tools/assess_sph_angle_tables.py`, `tools/hpmr_pin_reference.py`, the SDP1 rows of `tools/assess_carreno2024.py`; the eigen-solver record loses its two block-equivalence rows; the Takeda figure labels (`SP3EigenSolver`, `SDP1EigenSolver` in its recorded data) change when that data is regenerated |
+| Coupled Marshak vacuum now the default of the triangular `"sp3"`/`"sdp1"` and of SDP1 (dedicated blocks removed) | `vv/verification/code-to-code/hpmr-sph/run_cases.py`, `tools/assess_sph_angle_tables.py`, `tools/hpmr_pin_reference.py`, the SDP1 rows of `tools/assess_carreno2024.py`; its SP3 rows (`vv/validation/carreno2024-sdpn`, solved with the removed dedicated block) by a few 1e-9 in `k`, the U-form converged on its own (C5G7: 2.3e-9 homogenized, 6.7e-9 pin-resolved at 4 cells per pin); the eigen-solver record loses its two block-equivalence rows; the Takeda figure labels (`SP3EigenSolver`, `SDP1EigenSolver` in its recorded data) change when that data is regenerated |
 | IAEA-3D rod at (4, 12) by default | `docs/theory/data/iaea.json` and `vv/verification/analytic/eigen-solvers/run_cases.py` (default-layout `k` by ≤ 0.02 pcm, one top node by up to 7 %); the BIBLIS/IAEA report's data and tables are regenerated, its figures are from the earlier run |
 | Step ends snapped to events and restart times | wherever `problem_at` switches strictly after an event that a float sum of widths overshot (SP_N, S_N and 2D/1D with restart times; diffusion where k·dt overshoots; graded starts and width lists with events): `vv/verification/analytic/transient-kinetics/run_cases.py` (a record that also predates the unified time integration of 2026-12-09), `vv/studies/transient-acceleration/*`, `examples/hpmr_bdf_cpu_benchmark.py`, `examples/cylindrical_transient.py`, the LRA driver; adaptive `rejected_*` counts now include non-converged trials |
 | S_N self-scatter rule | Cartesian and spherical S_N `k` on data with an explicit total and a negative within-group term; spherical S_N wherever the σs diagonal differed from σt − removal |
@@ -303,8 +303,9 @@ modules (marked `device` in [tests/README.md](../tests/README.md)) run their
 S_N, SP_N/SDP_N, quasi-static and coupled solves on the GPU and enables the
 capability matrix's GPU cells; without it they run on the CPU. The
 [GPU regression job](../slurm/run_garnet_gpu_regression.sh) checks that CuPy
-can see a device and clears the default slow-test exclusion but does not set
-`GARNET_TEST_DEVICE`, so set it in the job's environment. For CPU/GPU solve comparisons use the
+can see a device, clears the default slow-test exclusion and sets
+`GARNET_TEST_DEVICE=gpu` unless the job's environment already sets it (set
+`GARNET_TEST_DEVICE=cpu` there to run the device-aware modules on the CPU). For CPU/GPU solve comparisons use the
 [benchmark notebook](../notebooks/colab_cpu_gpu_benchmarks.ipynb); for coupled
 transients use the [GPU walkthrough](../notebooks/colab_coupled_transient_gpu_latest.ipynb)
 and [3-D adaptive-BDF notebook](../notebooks/colab_hpmr3d_adaptive_bdf_gpu.ipynb).
