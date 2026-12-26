@@ -96,6 +96,93 @@ class CellFieldMap:
         return out.reshape(self.shape)
 
 
+class FaceFieldMap:
+    """Faces of a structured grid as a coupling vertex set: the face
+    counterpart of :class:`CellFieldMap` (same ``coords`` / ``n`` / ``dim``
+    / ``scatter`` / ``gather`` interface), for a velocity or face flux from a
+    flow code on the same mesh.
+
+    ``coords``: (n, dim) the GARNET face centroids of the host's faces, in
+    the host's order; ``flat_idx``: their indices in GARNET's flat face
+    vector of ``size`` entries (:class:`garnet.coupling.FaceGeometry`);
+    ``normals``: GARNET's unit normals of those faces; ``sign``: per face
+    +1 or -1, the host's orientation against GARNET's, or None when the host
+    orientation is unknown (then only vector values are taken). Built by
+    :func:`garnet.coupling.match_faces` or :meth:`identity`.
+    """
+
+    def __init__(self, coords, flat_idx, size, normals, sign=None):
+        self.coords = np.ascontiguousarray(coords, dtype=float)
+        self.flat_idx = np.asarray(flat_idx, dtype=np.int64)
+        self.size = int(size)
+        self.normals = np.ascontiguousarray(normals, dtype=float)
+        n = len(self.flat_idx)
+        if len(self.coords) != n or self.normals.shape != self.coords.shape:
+            raise ValueError("one coordinate and one normal per face")
+        if n and (self.flat_idx.min() < 0 or self.flat_idx.max() >= self.size
+                  or np.unique(self.flat_idx).size != n):
+            raise ValueError("flat_idx must name distinct faces of the face vector")
+        if sign is not None:
+            sign = np.asarray(sign, dtype=float)
+            if sign.shape != (n,) or not np.all(np.abs(sign) == 1.0):
+                raise ValueError("sign is +1 or -1 per face")
+        self.sign = sign
+
+    @classmethod
+    def identity(cls, geometry, faces=None, orientation=None):
+        """GARNET's own faces (all, or the flat indices ``faces``) in GARNET's
+        order. ``orientation="garnet"``: scalar values come in GARNET's
+        orientation (sign +1); None: vector values only."""
+        if orientation not in (None, "garnet"):
+            raise ValueError('orientation is None or "garnet"')
+        idx = (np.arange(geometry.size) if faces is None
+               else np.asarray(faces, dtype=np.int64).ravel())
+        sign = None if orientation is None else np.ones(idx.size)
+        return cls(geometry.centroids[idx], idx, geometry.size, geometry.normals[idx], sign)
+
+    @property
+    def n(self) -> int:
+        return len(self.flat_idx)
+
+    @property
+    def dim(self) -> int:
+        return self.coords.shape[1]
+
+    def scatter(self, values) -> np.ndarray:
+        """Host values -> GARNET's flat face vector (zero off the map).
+
+        (n,) scalars (normal components in the host's orientation): times
+        ``sign`` (refused without one); (n, dim) vectors (a face velocity, or
+        a flux times the host's unit normal): projected on GARNET's normals,
+        which needs no orientation."""
+        v = np.asarray(asnumpy(values), dtype=float)
+        if not np.all(np.isfinite(v)):
+            raise ValueError("face values must be finite")
+        out = np.zeros(self.size)
+        if v.shape == (self.n,):
+            if self.sign is None:
+                raise ValueError("scalar face values need the host's orientation: match "
+                                 "with host_normals or orientation='garnet', or send vectors")
+            out[self.flat_idx] = self.sign * v
+        elif v.shape == (self.n, self.dim):
+            out[self.flat_idx] = (v * self.normals).sum(axis=1)
+        else:
+            raise ValueError(f"face values of shape {v.shape}: expected ({self.n},) scalars "
+                             f"or ({self.n}, {self.dim}) vectors")
+        return out
+
+    def gather(self, face_vector) -> np.ndarray:
+        """GARNET's flat face vector -> the host's faces: (n,) scalars in the
+        host's orientation, or (n, dim) vectors along GARNET's normals when
+        the map has no orientation."""
+        f = np.asarray(asnumpy(face_vector), dtype=float)
+        if f.shape != (self.size,):
+            raise ValueError(f"face vector shape {f.shape} != ({self.size},)")
+        if self.sign is None:
+            return f[self.flat_idx, None] * self.normals
+        return self.sign * f[self.flat_idx]
+
+
 def fission_rate_density(stepper):
     """Default output: the stepper's fission source per cell (P(0) = 1)."""
     return stepper.fission_rate_density()

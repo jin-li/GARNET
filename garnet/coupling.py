@@ -1254,6 +1254,168 @@ def _tri_faces(grid, raster):
     return _assembled(grid, families, parts)
 
 
+def _refuse_meshes(grid):
+    from .grid import Grid
+    from .tri import TriGrid
+    if isinstance(grid, (Grid, TriGrid)):
+        return
+    from .mesh import Mesh, MeshGrid
+    if isinstance(grid, (Mesh, MeshGrid)):
+        from .capabilities import refuse
+        refuse(grid, "diffusion", "precursor_flow")
+    raise TypeError(f"no identical-mesh rule for {type(grid).__name__}")
+
+
+def _smallest_spacing(grid) -> float:
+    from .tri import TriGrid
+    if isinstance(grid, TriGrid):
+        return min(float(grid.side), float(grid.dz)) if len(grid.shape) == 4 \
+            else float(grid.side)
+    dx, dy, dz = grid.spacing
+    return min(dx, dz) if grid.geometry == "cylindrical" else min(dx, dy, dz)
+
+
+def _host_points(points, dim, length_scale, shift, what):
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != dim:
+        raise ValueError(f"host {what} coordinates of shape {pts.shape}: expected (n, {dim}) "
+                         "(r-z: (r, z); a 2-D lattice: (x, y))")
+    if not np.all(np.isfinite(pts)):
+        raise ValueError(f"host {what} coordinates must be finite")
+    pts = float(length_scale) * pts
+    if shift is not None:
+        shift = np.asarray(shift, dtype=float)
+        if shift.shape != (dim,):
+            raise ValueError(f"shift has shape {shift.shape}, expected ({dim},)")
+        pts = pts + shift
+    return pts
+
+
+def _match_points(garnet_pts, host_pts, tol, h_min, partial, what):
+    """Index of the GARNET point each host point coincides with (within
+    ``tol``), refusing far points, a GARNET point hit twice and, unless
+    ``partial``, a count mismatch."""
+    from scipy.spatial import cKDTree
+    tol = 1e-6 * h_min if tol is None else float(tol)
+    if not 0.0 <= tol < 0.1 * h_min:
+        raise ValueError(f"tol={tol:g} cm: must be below a tenth of the smallest spacing "
+                         f"({0.1 * h_min:g} cm), or points could match a neighbour")
+    dist, idx = cKDTree(garnet_pts).query(host_pts, k=1)
+    far = dist > tol
+    if np.any(far):
+        worst = int(np.argmax(dist))
+        raise ValueError(f"{int(far.sum())} host {what} farther than tol={tol:g} cm from every "
+                         f"GARNET {what} (worst: host {what} {worst}, {dist[worst]:.3g} cm): "
+                         "not the same mesh (units, shift, refinement?)")
+    found, counts = np.unique(idx, return_counts=True)
+    if np.any(counts > 1):
+        j = int(found[np.argmax(counts)])
+        raise ValueError(f"{int((counts > 1).sum())} GARNET {what} matched by more than one "
+                         f"host {what} (GARNET {j}: host {np.flatnonzero(idx == j).tolist()}); "
+                         "e.g. a face written by two ranks")
+    if not partial and len(host_pts) != len(garnet_pts):
+        raise ValueError(f"{len(host_pts)} host {what}, GARNET has {len(garnet_pts)}: pass "
+                         "partial=True for a host mesh covering part of GARNET's")
+    return idx.astype(np.int64)
+
+
+def match_cells(grid, host_centroids, *, raster=None, active=None, length_scale=1.0,
+                shift=None, tol=None, partial=False, fill=0.0):
+    """The identical-mesh hand-shake for cells: a
+    :class:`~garnet.coupling_backends.CellFieldMap` whose vertices are the
+    host's cells IN THE HOST'S ORDER, so ``scatter(host values)`` gives
+    GARNET's cell field by index (no interpolation).
+
+    host_centroids : (n, dim) host cell centroids, ``dim`` as
+        :func:`cell_centroids` (r-z: (r, z); a 2-D lattice: (x, y)); in cm
+        after ``length_scale * x + shift``.
+    active : optional grid-shaped mask of the GARNET cells a host cell may
+        match (and whose count a full match must equal).
+    tol : coincidence tolerance in cm (default 1e-6 x the smallest spacing;
+        refused from a tenth of it).
+    partial : the host covers part of GARNET's cells (e.g. the fuel only);
+        the others take ``fill``.
+    Refused: a host cell off every GARNET cell by more than ``tol``, two
+    host cells on one GARNET cell, a count mismatch unless ``partial``."""
+    from .coupling_backends import CellFieldMap
+    _refuse_meshes(grid)
+    coords = cell_centroids(grid, raster)
+    cand = np.arange(len(coords))
+    if active is not None:
+        active = np.asarray(active, dtype=bool)
+        if active.shape != tuple(grid.shape):
+            raise ValueError(f"active shape {active.shape} != grid shape {tuple(grid.shape)}")
+        cand = np.flatnonzero(active.ravel())
+    host = _host_points(host_centroids, coords.shape[1], length_scale, shift, "cell")
+    flat = cand[_match_points(coords[cand], host, tol, _smallest_spacing(grid), partial,
+                              "cell")]
+    return CellFieldMap(coords[flat], flat, grid.shape, fill)
+
+
+def match_faces(grid, host_centroids, host_normals=None, *, raster=None, host_areas=None,
+                length_scale=1.0, shift=None, tol=None, partial=False, orientation=None):
+    """The identical-mesh hand-shake for faces: a
+    :class:`~garnet.coupling_backends.FaceFieldMap` whose vertices are the
+    host's faces in the host's order, with GARNET's face index and the
+    per-face sign of the host's orientation, so ``scatter(host values)``
+    gives GARNET's flat face vector (:func:`face_geometry`) by index.
+
+    host_centroids : (n, dim) host face centres (frame and units as for
+        :func:`match_cells`).
+    host_normals : (n, dim) host face normals (any length: area vectors do);
+        each must be parallel to GARNET's (|cos| >= 1 - 1e-6, else refused:
+        a wrong face or a skewed host face); its sign is the face's sign.
+        Without them, ``orientation="garnet"`` declares the host's scalars
+        in GARNET's orientation, and None builds a map that takes vector
+        values only (projected on GARNET's normals).
+    host_areas : optional (n,) host face areas, compared with GARNET's at
+        rtol 1e-6 after ``length_scale**2`` (catches m^2 vs cm^2, a 2-D
+        thickness, an r-z wedge: pass full-annulus areas there).
+    tol, partial : as for :func:`match_cells`; faces the host does not cover
+        carry no flow (walls).
+    """
+    from .coupling_backends import FaceFieldMap
+    _refuse_meshes(grid)
+    geo = face_geometry(grid, raster)
+    host = _host_points(host_centroids, geo.dim, length_scale, shift, "face")
+    idx = _match_points(geo.centroids, host, tol, _smallest_spacing(grid), partial, "face")
+    normals = geo.normals[idx]
+    if host_normals is not None:
+        if orientation is not None:
+            raise ValueError("give host_normals or orientation, not both")
+        n = np.asarray(host_normals, dtype=float)
+        if n.shape != host.shape or not np.all(np.isfinite(n)):
+            raise ValueError(f"host_normals of shape {n.shape}: expected finite {host.shape}")
+        length = np.linalg.norm(n, axis=1)
+        if np.any(length == 0.0):
+            raise ValueError("a host normal is zero")
+        cos = np.einsum("ij,ij->i", n / length[:, None], normals)
+        skew = np.abs(cos) < 1.0 - 1e-6
+        if np.any(skew):
+            worst = int(np.argmin(np.abs(cos)))
+            raise ValueError(f"{int(skew.sum())} host normals not parallel to GARNET's "
+                             f"(worst: host face {worst}, |cos| {abs(cos[worst]):.6g})")
+        sign = np.where(cos > 0.0, 1.0, -1.0)
+    elif orientation == "garnet":
+        sign = np.ones(len(idx))
+    elif orientation is None:
+        sign = None
+    else:
+        raise ValueError('orientation is None or "garnet"')
+    if host_areas is not None:
+        a = float(length_scale) ** 2 * np.asarray(host_areas, dtype=float)
+        if a.shape != (len(idx),):
+            raise ValueError(f"host_areas of shape {a.shape}: expected ({len(idx)},)")
+        want = geo.areas[idx]
+        bad = np.abs(a - want) > 1e-6 * want
+        if np.any(bad):
+            worst = int(np.argmax(np.abs(a - want) / np.maximum(want, 1e-300)))
+            raise ValueError(f"{int(bad.sum())} host face areas differ from GARNET's (worst: "
+                             f"host face {worst}, {a[worst]:.6g} vs {want[worst]:.6g} cm^2): "
+                             "units, a 2-D thickness or an r-z wedge?")
+    return FaceFieldMap(geo.centroids[idx], idx, geo.size, normals, sign)
+
+
 def uncoupled_k(ctx: CouplingContext, temperature=None) -> float:
     """k with the feedback evaluated at a frozen temperature -- the reference
     the temperature defect is measured against. ``None`` means each material

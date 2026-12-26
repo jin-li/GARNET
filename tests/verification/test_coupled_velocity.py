@@ -9,8 +9,18 @@ docs/precursor_drift.md, "Coupled to a flow code on the same mesh").
   TriRaster.cell_vertices, independent of the face code and of
   TRI_FACE_NORMALS); split and join are inverse.
 
+* The hand-shake (match_cells, match_faces, FaceFieldMap): GARNET's own
+  cells and faces listed as a host would (permuted, normals flipped, in m
+  and shifted) are matched back exactly; scatter of the host's values gives
+  GARNET's field bit for bit (scalars with the sign; vectors projected:
+  exact on Cartesian/r-z); points off the mesh, duplicates, count
+  mismatches, skewed normals, wrong areas, wrong dimensions and values of
+  the wrong shape are refused.
+
 Broken on purpose (vf-2): the "v" normal flipped; minus and plus of the
-"h" family swapped -- each fails a test here.
+"h" family swapped -- each fails a test here. (vf-3, one run): the sign
+ignored in scatter, the far-point check, the normal-parallel check and the
+value-shape check disabled -- each fails its test.
 """
 
 import math
@@ -19,7 +29,8 @@ import numpy as np
 import pytest
 
 from garnet import Unsupported, assemble_mesh, MeshGrid
-from garnet.coupling import face_geometry
+from garnet.coupling import face_geometry, match_cells, match_faces
+from garnet.coupling_backends import FaceFieldMap
 from garnet.grid import Grid
 from garnet.hexraster import TriRaster
 from garnet.precursor_drift import PrecursorFlow
@@ -146,3 +157,136 @@ def test_face_geometry_refusals():
     mesh = assemble_mesh(np.array([(0., 0.), (0., 1.), (1., 0.), (1., 1.)]), [(0, 2, 3, 1)], [0])
     with pytest.raises(Unsupported, match="precursor drift needs a Grid"):
         face_geometry(MeshGrid(mesh, "reflective"))
+
+
+# ------------------------------------------------------------- the hand-shake
+SCALE = 0.01                    # a host in metres: GARNET cm = SCALE * x + shift
+
+
+def _host_faces(geo, seed=3):
+    """GARNET's faces listed as a host would: permuted, normals flipped at
+    random and scaled like area vectors, in metres and shifted."""
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(geo.size)
+    flip = np.where(rng.random(geo.size) < 0.5, -1.0, 1.0)
+    shift = rng.normal(size=geo.dim)
+    host_c = (geo.centroids[perm] - shift) / SCALE
+    host_n = 3.7 * flip[:, None] * geo.normals[perm]
+    return perm, flip, host_c, host_n, shift
+
+
+@pytest.mark.parametrize("grid,raster", _grids(), ids=GRID_IDS)
+def test_match_faces_recovers_the_permutation_and_sign(grid, raster):
+    geo = face_geometry(grid, raster)
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    fmap = match_faces(grid, host_c, host_n, raster=raster, length_scale=SCALE, shift=shift,
+                       host_areas=geo.areas[perm] / SCALE**2)
+    assert np.array_equal(fmap.flat_idx, perm) and np.array_equal(fmap.sign, flip)
+    truth = np.random.default_rng(4).normal(size=geo.size)    # GARNET-oriented
+    host = flip * truth[perm]                                 # what the host stores
+    assert np.array_equal(fmap.scatter(host), truth)
+    assert np.array_equal(fmap.gather(truth), host)
+    # vectors: the normal component plus a tangential part, projected
+    rng = np.random.default_rng(5)
+    tangent = rng.normal(size=(geo.size, geo.dim))
+    tangent -= np.einsum("ij,ij->i", tangent, geo.normals[perm])[:, None] * geo.normals[perm]
+    if isinstance(grid, Grid):          # axis normals: the tangent is exactly orthogonal
+        tangent[geo.normals[perm] != 0.0] = 0.0
+    vectors = truth[perm][:, None] * geo.normals[perm] + tangent
+    got = fmap.scatter(vectors)
+    if isinstance(grid, Grid):
+        assert np.array_equal(got, truth)
+    else:
+        assert np.abs(got - truth).max() < 1e-14 * np.abs(vectors).max()
+
+
+@pytest.mark.parametrize("grid,raster", _grids(), ids=GRID_IDS)
+def test_match_cells_recovers_the_permutation(grid, raster):
+    from garnet.coupling import cell_centroids
+    cells = cell_centroids(grid, raster)
+    rng = np.random.default_rng(6)
+    perm = rng.permutation(len(cells))
+    cmap = match_cells(grid, cells[perm] / SCALE, raster=raster, length_scale=SCALE)
+    assert np.array_equal(cmap.flat_idx, perm)
+    truth = rng.normal(size=tuple(grid.shape))
+    assert np.array_equal(cmap.scatter(truth.ravel()[perm]), truth)
+    # a host covering the active cells only (partial), the rest at fill
+    active = np.zeros(grid.shape, bool)
+    active.ravel()[::2] = True
+    sub = perm[active.ravel()[perm]]
+    part = match_cells(grid, cells[sub], raster=raster, active=active, fill=-1.0)
+    field = part.scatter(truth.ravel()[sub])
+    assert np.array_equal(field[active], truth[active]) and np.all(field[~active] == -1.0)
+    with pytest.raises(ValueError, match="partial=True"):
+        match_cells(grid, cells[sub], raster=raster)
+    assert np.array_equal(match_cells(grid, cells[sub], raster=raster,
+                                      partial=True).flat_idx, sub)
+
+
+def test_match_refuses_points_off_the_mesh():
+    grid, raster = _grids()[0]
+    geo = face_geometry(grid)
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    h = min(grid.spacing)
+
+    def match(c, **kw):
+        return match_faces(grid, c, host_n[:len(c)], length_scale=SCALE, shift=shift, **kw)
+
+    near = host_c.copy()
+    near[0, 0] += 0.5e-6 * h / SCALE                          # within the default tol
+    assert np.array_equal(match(near).flat_idx, perm)
+    far = host_c.copy()
+    far[0, 0] += 3e-6 * h / SCALE
+    with pytest.raises(ValueError, match="farther than tol"):
+        match(far)
+    dup = host_c.copy()
+    dup[1] = dup[0]
+    with pytest.raises(ValueError, match="more than one host face"):
+        match(dup)
+    with pytest.raises(ValueError, match="partial=True"):
+        match(host_c[:-1])
+    part = match(host_c[:-1], partial=True)                   # the uncovered face: a wall
+    assert part.scatter(flip[:-1] * 1.0)[perm[-1]] == 0.0
+    with pytest.raises(ValueError, match="tenth of the smallest spacing"):
+        match(host_c, tol=0.2 * h)
+
+
+def test_match_faces_refuses_bad_normals_areas_and_frames():
+    grid, raster = _grids()[2]                                # a 2-D lattice
+    geo = face_geometry(grid, raster)
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    kw = dict(raster=raster, length_scale=SCALE, shift=shift)
+    skew = host_n.copy()
+    c, sn = math.cos(0.01), math.sin(0.01)                   # turned by 0.01 rad
+    skew[0] = [c * host_n[0, 0] - sn * host_n[0, 1], sn * host_n[0, 0] + c * host_n[0, 1]]
+    with pytest.raises(ValueError, match="not parallel"):
+        match_faces(grid, host_c, skew, **kw)
+    with pytest.raises(ValueError, match="areas differ"):
+        match_faces(grid, host_c, host_n, host_areas=1.01 * geo.areas[perm] / SCALE**2, **kw)
+    with pytest.raises(ValueError, match="not both"):
+        match_faces(grid, host_c, host_n, orientation="garnet", **kw)
+    with pytest.raises(ValueError, match=r"expected \(n, 2\)"):
+        match_faces(grid, np.c_[host_c, np.zeros(len(host_c))], **kw)
+    mesh = assemble_mesh(np.array([(0., 0.), (0., 1.), (1., 0.), (1., 1.)]), [(0, 2, 3, 1)], [0])
+    for fn in (match_faces, match_cells):
+        with pytest.raises(Unsupported, match="precursor drift needs a Grid"):
+            fn(MeshGrid(mesh, "reflective"), np.zeros((1, 2)))
+
+
+def test_face_map_refuses_values_it_cannot_place():
+    grid, raster = _grids()[0]
+    geo = face_geometry(grid)
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    blind = match_faces(grid, host_c, length_scale=SCALE, shift=shift)   # no orientation
+    with pytest.raises(ValueError, match="orientation"):
+        blind.scatter(np.ones(geo.size))
+    assert blind.scatter(geo.normals[perm]).sum() == geo.size              # vectors: fine
+    assert np.array_equal(match_faces(grid, host_c, length_scale=SCALE, shift=shift,
+                                      orientation="garnet").scatter(np.arange(geo.size) + 0.0)[perm],
+                          np.arange(geo.size) + 0.0)
+    signed = FaceFieldMap.identity(geo, orientation="garnet")
+    for bad in (np.ones(geo.size + 1), np.ones((geo.size, 2)), np.ones((1, geo.size))):
+        with pytest.raises(ValueError, match="expected"):
+            signed.scatter(bad)
+    with pytest.raises(ValueError, match="finite"):
+        signed.scatter(np.full(geo.size, np.nan))
