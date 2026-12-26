@@ -21,7 +21,9 @@ have none: a `PrecursorFlow` on a `Mesh` or `MeshGrid` raises
   "Future: moving precursors for liquid-fuelled reactors". Status is at the
   end of this page.
 - **Tests:** `tests/verification/test_precursor_drift.py`; triangular grids
-  and 2D/1D: `tests/verification/test_precursor_drift_tri_2d1d.py`.
+  and 2D/1D: `tests/verification/test_precursor_drift_tri_2d1d.py`; coupled
+  input on an identical mesh: `tests/verification/test_coupled_velocity.py`
+  and `tests/benchmarks/test_precice_face_velocity.py` (real preCICE).
 
 ## Use
 
@@ -56,6 +58,10 @@ zero in a reflector.
   - `face_velocity=(ux, uy, uz)` gives the normal velocities on the faces
     instead, shapes `(nx+1, ny, nz)` and so on. A field that is discretely
     divergence-free stays so this way.
+  - `face_flow=(qx, qy, qz)` gives the signed face flows in cm^3/s instead
+    (a finite-volume code's volumetric fluxes), same shapes, used as they
+    are: `face_flow=u * A` is `face_velocity=u` bit for bit. The r = 0 axis
+    of an r-z grid has zero area and must carry no flow.
 - **Walls:** `fluid` marks the cells the fuel occupies. A face between a fluid
   and a non-fluid cell carries no flow.
 - **Inlet and outlet:** domain-boundary faces with inflow form the inlet, and
@@ -106,6 +112,95 @@ app = model.moose_app(stepper, fields_in={"vel_x": "velocity_x",
 - **Units and velocity-only coupling:** `coupled_flow(..., scale=100.0)` takes
   a host's velocities in m/s. With `with_inputs=True` and only a coupled
   `precursor_flow`, `materials_at` may be omitted.
+
+### Coupled to a flow code on the same mesh
+
+When the flow code runs on GARNET's own mesh, its velocity or face flux is
+taken by index: no interpolation, and a discretely divergence-free field
+stays divergence-free (a cell-centred field averaged to faces does not).
+
+1. **GARNET's faces.** `garnet.coupling.face_geometry(grid, raster)` (or
+   `model.face_geometry()`) lists the faces in the order of one flat face
+   vector: the families of the `face_velocity` layout, each C-raveled,
+   concatenated. It gives their centroids (in the frame of
+   `cell_centroids`), unit normals, areas and the `minus`/`plus` cell of
+   each face (the normal points from minus to plus; -1 outside):
+
+   | Grid | Families (shapes) | Normals | Areas |
+   |---|---|---|---|
+   | Cartesian | x `(nx+1,ny,nz)`, y `(nx,ny+1,nz)`, z `(nx,ny,nz+1)` | +x, +y, +z | `dy dz`, `dx dz`, `dx dy` |
+   | r-z, frame (r, z) | x `(nx+1,1,nz)`, z `(nx,1,nz+1)` (no y) | +r, +z | `2 pi r dz`, `pi (r1^2 - r0^2)` |
+   | triangular, frame of the raster | hyp `(nr,nc[,nz])`, v `(nr+1,nc[,nz])`, h `(nr,nc+1[,nz])` | `TRI_FACE_NORMALS` | `h dz` |
+   | prisms | + z `(nr,nc,2,nz+1)` | +z | `sqrt(3)/4 h^2` |
+
+   The low-side domain faces point into the domain, unlike a finite-volume
+   code's outward boundary normals: the sign hand-shake below covers it.
+2. **The hand-shake, once.** `garnet.coupling.match_faces(grid, host_centres,
+   host_normals, raster=..., length_scale=0.01, shift=..., host_areas=...)`
+   matches the host's face centres (its order, its units: cm =
+   `length_scale * x + shift`) to GARNET's within `tol` (default 1e-6 of the
+   smallest spacing) and returns a `FaceFieldMap`: GARNET's index and the
+   sign of the host's orientation per host face. It refuses a host face off
+   every GARNET face, two host faces on one GARNET face (a face written by
+   two ranks), a count mismatch unless `partial=True` (a host mesh covering
+   part of GARNET's, e.g. the fuel; uncovered faces carry no flow), normals
+   not parallel to GARNET's, and areas off by more than 1e-6. Without host
+   normals, `orientation="garnet"` declares GARNET's orientation, or the map
+   takes vectors only. `match_cells` does the same for cells (a
+   `CellFieldMap` in the host's order, `fill` off the host's cells).
+3. **Every transfer.** `fmap.scatter(values)` gives GARNET's flat face
+   vector: scalars times the sign, or `(n, dim)` vectors (a face velocity,
+   or a flux times the host's unit normal) projected on GARNET's normals
+   (exact on Cartesian and r-z faces). `scatter(..., signed=False)` copies a
+   property without direction (a face density). The stepper input is that
+   vector, always in GARNET's order.
+4. **The flow.** `coupled_flow(grid, "face_flow", location="face",
+   quantity=...)` builds the field from that one input:
+
+   ```python
+   from garnet.coupling import match_faces
+   from garnet.precursor_drift import coupled_flow
+
+   fmap = match_faces(model.grid, host_centres, host_normals, length_scale=0.01)
+   flow_at = coupled_flow(model.grid, "phi", location="face", quantity="flux",
+                          scale=1e6, fluid=fuel, loop=ExternalLoop(volume=v),
+                          initial=fmap.scatter(phi_steady) * 1e6)
+   stepper = model.stepper(t_end, dt, with_inputs=True, precursor_flow=flow_at)
+   stepper.set_input("phi", fmap.scatter(phi_now))          # each transfer
+   ```
+
+   - `quantity="velocity"`: normal velocities (cm/s after `scale`).
+   - `quantity="flux"`: volumetric face fluxes (cm^3/s after `scale`, e.g.
+     OpenFOAM's `phi` in m^3/s with `scale=1e6`), taken as the face flows.
+   - `quantity="mass_flux"`: mass fluxes over `density` (a positive float, a
+     flat face array, or the name of a face input), then `scale` (kg/s over
+     kg/m^3: `1e6`). Faces without flow need no density.
+   - `initial`: the face vector of the t = 0 state (cm/s or cm^3/s, not
+     scaled), or None for fuel at rest.
+   - **Fluxes are GARNET's faces' flows:** full annuli on r-z (a wedge of
+     angle theta carries theta / 2 pi: `scale = 2 pi / theta`), and per
+     GARNET's slab thickness on a 2-D grid. `host_areas` catches both.
+   - **Walls:** a nonzero host flow on a face the `fluid` mask makes a wall
+     is refused. The inlet and outlet of a `PrecursorFlow` are
+     domain-boundary faces; an inlet inside GARNET's domain is not
+     supported.
+   - The input must be the flat face vector exactly (size, one dimension,
+     finite). The flow is cached while it is unchanged; checkpoints hold
+     the inputs, so a restore rebuilds the same flow.
+5. **Backends.** preCICE: `model.precice_participant(..., face_reads={"Phi":
+   "phi"}, face_mesh="GARNET-Faces", host_face_mesh="Fluid-Faces")`. GARNET
+   provides its face centres as a mesh and the configuration maps the flow
+   code's face mesh onto it nearest-neighbour, a copy at coincident points.
+   The flow code's mesh, also received with `api-access="true"`, is checked
+   to coincide with GARNET's after `initialize` (refused otherwise). Send
+   vector data: face normals do not cross preCICE. preCICE 3.5's
+   just-in-time mapping (`map_and_read_data`) is experimental API, so GARNET
+   does not use it. MOOSE: `model.moose_app(..., maps={"mdot": fmap, "T":
+   cmap}, unsigned=("rho",))` takes host-ordered face and cell variables.
+   MOOSE transfers carry no face data, so face fields need the C++ wrapper to
+   pass the face geometry once and a flat face vector per step.
+
+The cell path (`location="cell"`, the default) is unchanged.
 
 ## Method
 
@@ -234,7 +329,7 @@ start from rest matches the solver without flow until the pump starts.
 | Step solvers | diffusion: fixed point and monolithic, implicit feedback included |
 | Devices | CPU and GPU (the precursor solve runs on the host; fields move each sweep or product) |
 | Refused (`garnet.Unsupported`, with the reason) | the FTM family; the adjoint, Wielandt shift and CMFD in the eigenproblem with drift (the S_N transients switch their t = 0 solve to power iteration; 2D/1D keeps its CMFD through chi_eff); the S_N step CMFD on moving steps (explicit `"cmfd"`); `initial_steady` with a moving field (S_N, 2D/1D); a `PrecursorFlow` on an unstructured mesh |
-| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; missing `chi_delayed` |
+| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; missing `chi_delayed`; coupled face input: a face vector of the wrong shape, host flow on fluid-mask walls, a host mesh that does not match (off by more than `tol`, duplicates, counts, skewed normals, areas) |
 | Not yet | unstructured meshes (`MeshModel`), IQS, beta_eff and perturbation theory with drift |
 
 ## Verification
@@ -358,8 +453,9 @@ Case: `garnet.benchmarks.msfr_cavity`; tests: `tests/benchmarks/test_msfr_cavity
   the adaptive start's own limit, not the drift's; ramps work.
 - **Interpolated velocities:** a cell-centred field interpolated to faces is
   not discretely divergence-free, and its divergence acts as a spurious
-  source or sink of concentration. Pass `face_velocity` when the host code has
-  conservative face fluxes.
+  source or sink of concentration. Pass `face_velocity` or `face_flow` (or
+  `coupled_flow(location="face", quantity="flux")` from a flow code on the
+  same mesh) when the host code has conservative face fluxes.
 - **Unbalanced boundary flows:** when the inflow and outflow differ
   (`flow.imbalance`), the loop returns what left, `q_in C_in = q_out C_out`
   decayed (`flow.return_ratio`), and a warning is issued above 0.1 %. An

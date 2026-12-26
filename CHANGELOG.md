@@ -8,6 +8,29 @@ The work plan and its rationale are in
 
 ### Added
 
+- **Coupled velocity input on an identical mesh:** a flow code on GARNET's
+  own mesh hands over its velocity or face flux by index, without
+  interpolation, and a discretely divergence-free field stays so
+  ([docs/precursor_drift.md](docs/precursor_drift.md#coupled-to-a-flow-code-on-the-same-mesh)).
+  - `coupled_flow(..., location="face", quantity="velocity"|"flux"|"mass_flux",
+    density=)` builds the flow from one flat face-vector input;
+    `location="cell"` (the default) is unchanged.
+  - `PrecursorFlow(face_flow=)` / `TriPrecursorFlow(face_flow=)` take signed
+    face flows in cm^3/s as they are.
+  - `garnet.coupling.face_geometry` (and `Model.face_geometry()`) lists
+    GARNET's faces with centroids, normals, areas and sides.
+    `match_faces` / `match_cells` match a host's face or cell centres within
+    a tolerance and return a `FaceFieldMap` (new, in
+    `garnet.coupling_backends`) or a `CellFieldMap` in the host's order,
+    with the per-face sign. They refuse meshes that do not match.
+  - `PreciceAdapter` / `Model.precice_participant(face_reads=, face_mesh=,
+    host_face_mesh=, ...)` read face data on a provided face mesh and check
+    the flow code's coordinates; `MooseExternalApp` / `Model.moose_app(maps=,
+    unsigned=)` take variables on other vertex sets.
+  - Grids: Cartesian, r-z, triangular 2-D and prisms, with every method that
+    takes `precursor_flow`; unstructured meshes are refused
+    (`garnet.Unsupported`).
+
 - **Moving precursors (liquid fuel):** `PrecursorFlow` and `ExternalLoop`
   carry delayed-neutron precursors with a velocity field and return them
   through a delay-line loop, in the diffusion steady state and transient

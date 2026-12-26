@@ -162,7 +162,8 @@ FEATURES = {
                                      "set_kinetics with per-material rows"),
     "chi_per_family": Feature("transient", "a delayed spectrum per family",
                               "Kinetics(chi_delayed=(families, groups))"),
-    "precursor_flow": Feature("transient", "precursor drift (moving fuel)",
+    "precursor_flow": Feature("transient", "precursor drift (moving fuel; cell or face "
+                              "velocity input)",
                               "solver_kwargs=dict(precursor_flow=PrecursorFlow(...))"),
     "state_at": Feature("transient", "state_at (cached models)", "state_at=lambda t: model"),
     # stepper()

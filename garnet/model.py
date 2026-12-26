@@ -1137,14 +1137,16 @@ class _CoupledModel:
         new object).
 
         ``precursor_flow``: moving fuel (diffusion, SP_N/SDP_N, S_N on
-        2-D Cartesian and triangular grids, and 2D/1D), a
+        2-D Cartesian grids and triangular lattices (2-D and prisms), and
+        2D/1D: the ``precursor_flow`` cells of the capability registry), a
         :class:`~garnet.precursor_drift.PrecursorFlow` (on a triangular
         lattice built with the grid's TriGrid), a callable
         ``t -> PrecursorFlow`` or, with ``with_inputs=True``, ``(t, inputs)
         -> PrecursorFlow`` (a velocity from the host code, e.g. MOOSE
-        variables mapped to inputs by ``moose_app(fields_in=...)``). Return
-        the SAME object while the field is unchanged. See
-        docs/precursor_drift.md.
+        variables mapped to inputs by ``moose_app(fields_in=...)``, or a
+        face velocity or flux of a flow code on the same mesh:
+        ``coupled_flow(location="face")``). Return the SAME object while the
+        field is unchanged. See docs/precursor_drift.md.
         """
         method = _checked_transient_method(method, self, "stepper")
         self._sph_method(method, "stepper")

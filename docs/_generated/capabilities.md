@@ -22,7 +22,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | yes | yes | yes | yes | yes | no [1] | no [8] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [9] | no [9] | no [9] | no [9] | no [1] | no [8] |
 | a delayed spectrum per family (`chi_per_family`) | yes | yes | yes | yes | yes | no [1] | no [8] |
-| precursor drift (moving fuel) (`precursor_flow`) | yes | yes | yes | yes | yes | no [1] | no [8] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | yes | yes | yes | yes | yes | no [1] | no [8] |
 | state_at (cached models) (`state_at`) | yes | yes | yes | yes | yes | no [1] | no [8] |
 | backward Euler (`scheme_be`) | yes | yes | yes | yes | yes | no [1] | no [8] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | yes | yes | yes | yes | no [1] | no [8] |
@@ -99,7 +99,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | yes | yes | yes | yes | no [1] | yes | no [1] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [7] | no [7] | no [7] | no [1] | no [7] | no [6] |
 | a delayed spectrum per family (`chi_per_family`) | yes | yes | yes | yes | no [1] | yes | no [6] |
-| precursor drift (moving fuel) (`precursor_flow`) | yes | yes | yes | yes | no [1] | yes | no [6] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | yes | yes | yes | yes | no [1] | yes | no [6] |
 | state_at (cached models) (`state_at`) | yes | yes | yes | yes | no [1] | yes | no [6] |
 | backward Euler (`scheme_be`) | yes | yes | yes | yes | no [1] | yes | no [6] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | yes | yes | yes | no [1] | yes | no [6] |
@@ -174,7 +174,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | yes | yes | yes | yes | no [1] | no [2] | no [1] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [5] | no [5] | no [5] | no [1] | no [2] | no [4] |
 | a delayed spectrum per family (`chi_per_family`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
-| precursor drift (moving fuel) (`precursor_flow`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
 | state_at (cached models) (`state_at`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
 | backward Euler (`scheme_be`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | yes | yes | yes | no [1] | no [2] | no [4] |
@@ -247,7 +247,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | yes | yes | yes | yes | yes | no [1] | no [6] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [8] | no [8] | no [8] | no [8] | no [1] | no [6] |
 | a delayed spectrum per family (`chi_per_family`) | yes | yes | yes | yes | yes | no [1] | no [6] |
-| precursor drift (moving fuel) (`precursor_flow`) | yes | yes | yes | yes | yes | no [1] | no [6] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | yes | yes | yes | yes | yes | no [1] | no [6] |
 | state_at (cached models) (`state_at`) | yes | yes | yes | yes | yes | no [1] | no [6] |
 | backward Euler (`scheme_be`) | yes | yes | yes | yes | yes | no [1] | no [6] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | yes | yes | yes | yes | no [1] | no [6] |
@@ -322,7 +322,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | yes | yes | yes | yes | yes | yes | no [1] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [9] | no [9] | no [9] | no [9] | no [9] | no [6] |
 | a delayed spectrum per family (`chi_per_family`) | yes | yes | yes | yes | yes | yes | no [6] |
-| precursor drift (moving fuel) (`precursor_flow`) | yes | yes | yes | yes | yes | yes | no [6] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | yes | yes | yes | yes | yes | yes | no [6] |
 | state_at (cached models) (`state_at`) | yes | yes | yes | yes | yes | yes | no [6] |
 | backward Euler (`scheme_be`) | yes | yes | yes | yes | yes | yes | no [6] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | yes | yes | yes | yes | yes | no [6] |
@@ -400,7 +400,7 @@ Registry: 3234 cells (1425 yes, 1798 no, 11 partial) over 6 model kinds, 11 meth
 | initial_steady reused (`initial_steady`) | no [4] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | per-material kinetics (`per_material_kinetics`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | a delayed spectrum per family (`chi_per_family`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
-| precursor drift (moving fuel) (`precursor_flow`) | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] |
+| precursor drift (moving fuel; cell or face velocity input) (`precursor_flow`) | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] | no [5] |
 | state_at (cached models) (`state_at`) | no [6] | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | backward Euler (`scheme_be`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |
 | BDF2-BDF6 (`scheme_bdf`) | yes | no [1] | no [1] | no [1] | no [1] | no [1] | no [1] |

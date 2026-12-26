@@ -862,6 +862,25 @@ most `max_step` inside a window (preCICE's `get_max_time_step_size` bounds
 them from above). The existing steady preCICE example keeps working
 unchanged; it has no state to roll back.
 
+Face reads (a flow code on GARNET's mesh, the coupled velocity of
+[precursor_drift.md](precursor_drift.md#coupled-to-a-flow-code-on-the-same-mesh)):
+`face_reads={data: input}` on a second mesh `face_mesh` that GARNET provides
+with the vertices of a `FaceFieldMap` (default: every face of
+`model.face_geometry()`). The configuration maps the flow code's face mesh
+onto it with `nearest-neighbor`, which copies values between coincident
+points. `host_face_mesh` names the flow code's mesh, also received with
+`api-access="true"`. The adapter sets its access region before `initialize`,
+and after it checks that the received coordinates coincide one to one with
+GARNET's face centres (`FaceFieldMap.check_coincident`, refused otherwise).
+This closes the gap noted in section 5: a drifted mesh is refused instead of
+mapped to wrong faces. Vector data are projected on GARNET's normals, which
+needs no orientation; names in `face_unsigned` (a density) are copied
+without sign. preCICE 3.5's just-in-time mapping (`map_and_read_data` on the
+received mesh) works but is experimental API (it needs
+`<precice-configuration experimental="true">`), so the adapter does not use
+it. `tests/benchmarks/test_precice_face_velocity.py` runs both sides through
+real preCICE.
+
 ### MOOSE: `MooseExternalApp`
 
 Under MOOSE the parent owns the time loop, so the adapter is the Python face
@@ -896,7 +915,12 @@ precursors. Map its velocity variables to stepper inputs with
 loop=ExternalLoop(...))` and `with_inputs=True` (diffusion, SP_N/SDP_N,
 S_N and 2D/1D, where the model takes them: the `precursor_flow` rows of the
 [capability tables](_generated/capabilities.md)). The backup bytes include the
-loop's delay line. See
+loop's delay line. Variables on another vertex set go through `maps={MOOSE
+variable: map}`: a cell field in MOOSE's element order with
+`garnet.coupling.match_cells`, or a face field with `match_faces`
+(`unsigned=` for a face density). A face field needs the C++ wrapper, which
+passes the face centres, normals and areas once and a flat face vector per
+step: MOOSE transfers carry no face data. See
 [precursor_drift.md](precursor_drift.md).
 
 ### Steady state: pseudo-time steppers (`garnet.steady_steppers`)
