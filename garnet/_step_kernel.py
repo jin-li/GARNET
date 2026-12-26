@@ -32,6 +32,7 @@ widths are equal) and its checkpoint keys.
 from __future__ import annotations
 
 import time
+import warnings
 
 import numpy as np
 
@@ -182,7 +183,8 @@ class FixedPointDriver:
         self.anderson_depth = anderson_depth
 
     def solve(self, t, S, adapter, source, *, fixed_total, emission_total, amplitude_tol,
-              rtol_floor, rebalancing, rebalance_fallback=False):
+              rtol_floor, rebalancing, rebalance_fallback=False,
+              rebalance_warning=False):
         """The converged end-of-step fission source and the sweeps it took.
 
         ``S``: the warm start (the previous step's source). ``adapter``: the
@@ -208,8 +210,14 @@ class FixedPointDriver:
         2-group core, BE 10 ms) Anderson over clamped, rebalanced iterates
         stalled (StepNotConverged at 3000 sweeps, amplitude error 5e-3 and
         0.4) where the plain Anderson step converges in 15-21 sweeps.
-        Counted in ``owner.rebalance_fallbacks``. An explicit
-        ``rebalance=True`` and the S_N/2D/1D steppers do not pass it.
+        Counted in ``owner.rebalance_fallbacks``. The SP_N/SDP_N stepper
+        arms it whenever its rebalance is on (default or explicit) with
+        ``anderson_depth > 1`` (maintainer rule, 2026-12-26); the S_N and
+        2D/1D steppers never do.
+        ``rebalance_warning``: on the same triggers keep the rebalance and
+        issue one RuntimeWarning for the step instead (SP_N/SDP_N with the
+        rebalance on and ``anderson_depth=1``: under plain Picard the
+        rebalance is what converges the HP-MR steps, and it is kept).
         Raises :class:`~garnet.transient.StepNotConverged` after
         ``max_sweeps``, or when the converged end-of-step fission source
         has a non-positive or non-finite total (below)."""
@@ -225,7 +233,7 @@ class FixedPointDriver:
         watch = depth < 2   # plain Picard: watch for a 2-cycle (below)
         prev_delta, reversals, changes = None, 0, []
         omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
-        clamped = 0                                       # rebalance fallback (below)
+        clamped, warned = 0, False                        # rebalance fallback (below)
         for sweep in range(1, self.max_sweeps + 1):
             sweep_t0 = time.perf_counter()
             # Solve well below both the current change and the step tolerance;
@@ -250,8 +258,13 @@ class FixedPointDriver:
                 f_clamped = min(max(f, 0.5), 2.0)
                 clamped = clamped + 1 if f_clamped != f else 0
                 f = f_clamped
-            if (rebalancing and rebalance_fallback and fixed_total > 0.0
-                    and (denom <= 0.0 or clamped >= owner.FALLBACK_CLAMPS)):
+            trigger = None
+            if rebalancing and fixed_total > 0.0 and (rebalance_fallback or rebalance_warning):
+                if denom <= 0.0:
+                    trigger = "Fx - W(delta) <= 0: the step's prompt map gains emission"
+                elif clamped >= owner.FALLBACK_CLAMPS:
+                    trigger = f"rebalance factor at its clamp {clamped} sweeps in a row"
+            if trigger is not None and rebalance_fallback:
                 # The rebalance does not apply to this step: with Fx - W(delta)
                 # <= 0 the prompt map does not lose emission (a
                 # prompt-supercritical step), and a factor pinned at its clamp
@@ -264,10 +277,21 @@ class FixedPointDriver:
                 rebalancing = False
                 owner.rebalance_fallbacks += 1
                 hist, omega, reflected = [], 1.0, []
-            elif rebalancing and fixed_total > 0.0 and denom > 0.0:
-                G_S = G_S * f
-                adapter.rescale(f)
-                delta = G_S - S
+            else:
+                if trigger is not None and not warned:
+                    # plain Picard keeps the rebalance (rebalance_warning):
+                    # say once per step that it does not apply here
+                    warned = True
+                    warnings.warn(
+                        f"SP_N/SDP_N step at t={t:g} s: the whole-core rebalance does not "
+                        f"apply ({trigger}, sweep {sweep}) and stays on under plain Picard "
+                        f"(anderson_depth=1); the step may stall. Take a smaller dt, or "
+                        f"anderson_depth > 1 (the rebalance then falls back to the plain "
+                        f"Anderson step).", RuntimeWarning, stacklevel=3)
+                if rebalancing and fixed_total > 0.0 and denom > 0.0:
+                    G_S = G_S * f
+                    adapter.rescale(f)
+                    delta = G_S - S
             adapter.trace(sweep, change, amplitude, sweep_t0)
             if change < tol_step and amplitude < amplitude_tol:
                 if anderson_used and not confirming:

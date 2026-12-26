@@ -28,6 +28,7 @@ Each test records the deliberate break that made it fail (CPU, 2026-12-16).
 from __future__ import annotations
 
 import functools
+import warnings
 
 import numpy as np
 import pytest
@@ -274,12 +275,14 @@ MILD = FUEL.replace(nu_sigma_f=[0.006, 0.1313])      # +1 % thermal production (
 
 
 def _driver_calls(monkeypatch):
-    """(rebalancing, rebalance_fallback) of every FixedPointDriver.solve."""
+    """(rebalancing, rebalance_fallback, rebalance_warning) of every
+    FixedPointDriver.solve."""
     calls = []
     solve = FixedPointDriver.solve
 
     def recording(self, *args, **kwargs):
-        calls.append((kwargs["rebalancing"], kwargs.get("rebalance_fallback", False)))
+        calls.append((kwargs["rebalancing"], kwargs.get("rebalance_fallback", False),
+                      kwargs.get("rebalance_warning", False)))
         return solve(self, *args, **kwargs)
 
     monkeypatch.setattr(FixedPointDriver, "solve", recording)
@@ -289,35 +292,76 @@ def _driver_calls(monkeypatch):
 @pytest.mark.parametrize("method", ["sp3", "sdp3"])
 def test_spn_rebalances_by_default_without_moving_fuel(method, monkeypatch):
     """rebalance=None (the default) rebalances every SP_N/SDP_N step, no
-    moving fuel needed, with the fallback armed; rebalance=True rebalances
-    without it, rebalance=False not at all. Until 2026-12-26 the default
+    moving fuel needed; rebalance=False not at all. Whenever the rebalance is
+    on (default or rebalance=True) its fallback is armed if and only if
+    anderson_depth > 1; under plain Picard (depth 1) the step warns instead
+    (rb-3, maintainer rule 2026-12-26). Until 2026-12-26 the default
     rebalanced a moving field only, and the 11-group HP-MR SP3/SDP3 drum
     transients stalled at 200 sweeps (GPU review). On the 8x8 core's -0.6 %
     absorption step (BE 10 ms) the default is the rebalanced step, sweep for
     sweep (SP3 [10, 8, 8, 8], SDP3 [10, 8, 9, 8]; the plain step 54 and 52
-    sweeps). Broken (the former default, ``drift_now if self.rebalance is
-    None``, restored in SDPNTransientStepper._step): the default's calls are
-    (False, True) and its sweeps the plain step's; the first assertion
-    fails."""
+    sweeps), and nothing triggers: no fallback, no warning. Broken (the
+    former default, ``drift_now if self.rebalance is None``, restored in
+    SDPNTransientStepper._step): the default's calls are (False, ...); and
+    (arming by ``self.rebalance is None`` as in rb-1): the rebalance=True
+    and default depth-1 calls differ from the expected; each fails the
+    first assertion that checks them."""
     calls = _driver_calls(monkeypatch)
     runs = {}
     for label, kwargs in (("default", {}), ("on", {"rebalance": True}),
+                          ("default-1", {"anderson_depth": 1}),
+                          ("on-1", {"rebalance": True, "anderson_depth": 1}),
                           ("off", {"rebalance": False})):
         calls.clear()
         stepper = _box_core().stepper(0.04, 0.01, device="cpu", method=method,
                                       materials_at=lambda t: {"fuel": HOT} if t > 0 else {},
                                       **kwargs)
-        for _ in range(4):
-            stepper.advance(0.01)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)     # no rebalance warning here
+            for _ in range(4):
+                stepper.advance(0.01)
         runs[label] = (list(calls), stepper.result(), stepper.rebalance_fallbacks)
-    assert runs["default"][0] == [(True, True)] * 4
-    assert runs["on"][0] == [(True, False)] * 4
-    assert runs["off"][0] == [(False, False)] * 4
-    (_, default, fallbacks), (_, on, _), (_, off, _) = runs["default"], runs["on"], runs["off"]
-    assert fallbacks == 0
-    assert list(default.step_iterations) == list(on.step_iterations)
-    np.testing.assert_array_equal(np.asarray(default.power), np.asarray(on.power))
-    assert sum(default.step_iterations) < sum(off.step_iterations)
+    armed, picard = (True, True, False), (True, False, True)
+    assert runs["default"][0] == [armed] * 4
+    assert runs["on"][0] == [armed] * 4
+    assert runs["default-1"][0] == [picard] * 4
+    assert runs["on-1"][0] == [picard] * 4
+    assert runs["off"][0] == [(False, False, False)] * 4
+    assert all(fallbacks == 0 for _, _, fallbacks in runs.values())
+    for a, b in (("default", "on"), ("default-1", "on-1")):
+        assert list(runs[a][1].step_iterations) == list(runs[b][1].step_iterations)
+        np.testing.assert_array_equal(np.asarray(runs[a][1].power),
+                                      np.asarray(runs[b][1].power))
+    assert sum(runs["default"][1].step_iterations) < sum(runs["off"][1].step_iterations)
+
+
+@pytest.mark.parametrize("method", ["sp3", "sdp3"])
+def test_plain_picard_keeps_the_rebalance_and_warns(method):
+    """With anderson_depth=1 the rebalance is not given up where it does not
+    apply (rb-3, 2026-12-26): the step warns once, with the step time, the
+    trigger and the remedy (a smaller dt or anderson_depth > 1), and keeps
+    the rebalance. On the +2 % step at BE 5 ms each step whose power rises
+    has its factor clamped from sweep 1 to 3 (one warning at t = 10, 15 and
+    20 ms), and rebalanced Picard converges there anyway (SP3 41, 44, 52
+    sweeps; P(20 ms) 1905.73, 1.4e-6 from the plain Anderson march), default
+    or rebalance=True alike. (On the +1 % step at 10 ms plain Picard
+    converges with no trigger at all: 31, 16, 11, 28 sweeps, no warning.)
+    Broken (the fallback armed at depth 1 too): no warning, 3 fallbacks;
+    pytest.warns fails."""
+    _, plain = _strong_march(method, rebalance=False)
+    for kwargs in ({"anderson_depth": 1}, {"anderson_depth": 1, "rebalance": True}):
+        # every warning must match (pytest re-emits the others after the block)
+        with pytest.warns(RuntimeWarning, match=r"s: the whole-core rebalance does not "
+                          r"apply \(.*\).*smaller dt, or anderson_depth > 1") as record:
+            stepper, result = _strong_march(method, **kwargs)
+        times = [str(w.message).split(" s:")[0] for w in record
+                 if "whole-core rebalance does not apply" in str(w.message)]
+        assert times == ["SP_N/SDP_N step at t=0.01", "SP_N/SDP_N step at t=0.015",
+                         "SP_N/SDP_N step at t=0.02"]          # once per step, not per sweep
+        assert stepper.rebalance_fallbacks == 0
+        power = np.asarray(result.power)
+        assert np.all(power > 0.0)
+        np.testing.assert_allclose(power, np.asarray(plain.power), rtol=1e-5)
 
 
 @pytest.mark.parametrize("method", ["sp3", "sdp3"])
@@ -325,8 +369,9 @@ def test_default_rebalance_falls_back_on_a_prompt_supercritical_step(method):
     """On a prompt-supercritical step the rebalance does not apply (Fx -
     W(delta) <= 0: the step's prompt map gains emission) and Anderson over
     the clamped, rebalanced iterates stalls: +1 % thermal nu-Sigma_f (+1.3 $)
-    at BE 10 ms, rebalance=True: StepNotConverged (SP3: amplitude error
-    0.16 after 400 sweeps). The default rebalance gives itself up there
+    at BE 10 ms, without the fallback: StepNotConverged (SP3: amplitude error
+    0.16 after 400 sweeps). With anderson_depth > 1 (the default 5) the
+    rebalance, default or rebalance=True (rb-3), gives itself up there
     (rebalance_fallbacks) and the step converges to the plain step's march
     (SP3 [25, 11, 12, 12] against [20, 19, 21, 21], SDP3 [26, 10, 12, 12]
     against [14, 18, 18, 18]; P(40 ms) 18.99, 5e-7 apart); the later steps
@@ -340,8 +385,9 @@ def test_default_rebalance_falls_back_on_a_prompt_supercritical_step(method):
     _, plain = _strong_march(method, dt=0.01, fuel=MILD, rebalance=False)
     np.testing.assert_allclose(power, np.asarray(plain.power), rtol=1e-5)
     assert sum(result.step_iterations) <= sum(plain.step_iterations)
-    with pytest.raises(StepNotConverged, match="did not converge"):
-        _strong_march(method, dt=0.01, fuel=MILD, rebalance=True)
+    explicit, on = _strong_march(method, dt=0.01, fuel=MILD, rebalance=True)
+    assert explicit.rebalance_fallbacks >= 1
+    assert list(on.step_iterations) == list(result.step_iterations)
     stepper, result = _strong_march(method)          # +2 %, 5 ms
     assert stepper.rebalance_fallbacks >= 1
     assert np.all(np.asarray(result.power) > 0.0)

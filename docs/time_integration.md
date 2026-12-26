@@ -83,7 +83,8 @@ max_sweeps=4000`: the plain Anderson step needs about 35 times the sweeps
 there, for diffusion and SP_N alike, and the diffusion rebalance does not
 combine with Anderson mixing (the SP_N/SDP_N default rebalances under
 Anderson depth 5: the HP-MR drum transients converge in 25-54 sweeps a step
-on the GPU, and the fallback below covers the steps where it stalls).
+on the GPU, and the fallback below covers the steps where Anderson over the
+rebalance stalls).
 
 The S_N and 2D/1D steps take `tol_step`, `max_sweeps`, `anderson_depth` and
 `rebalance` as well. S_N defaults to Anderson depth 5 without the rebalance
@@ -99,15 +100,25 @@ rebalanced. On small 2- and 3-group absorption steps without drift the
 default takes 1.5-4.5 times fewer sweeps than the plain Anderson step, at a
 smaller error, and about as many on a 2-layer prism core at 1.25 ms
 (SP3 126 against 112 over 16 steps, SDP3 119 against 126).
-The default rebalance falls back to the plain step where it does not apply:
+Sometimes the SP_N/SDP_N rebalance does not apply. That is the case after
 a sweep with `Fx - W(delta) <= 0` (the step's prompt map gains emission: a
-prompt-supercritical step) or `FALLBACK_CLAMPS` (3) sweeps in a row with the
-factor at its clamp (0.5 or 2) turns it off for the rest of that step and
-restarts Anderson (`rebalance_fallbacks` counts these steps). Without the
-fallback, Anderson over the clamped iterates stalled on a +1.3 $ step at
-backward Euler 10 ms (amplitude error 0.16 after 400 sweeps); with it the
-step converges to the plain step's answer. An explicit `rebalance=True` has
-no fallback.
+prompt-supercritical step), or after `FALLBACK_CLAMPS` (3) sweeps in a row
+with the factor at its clamp (0.5 or 2). What happens then depends on
+`anderson_depth`, whether the rebalance is on by default or by
+`rebalance=True`:
+
+- With `anderson_depth > 1` (the default 5), the step falls back. It turns
+  the rebalance off for the rest of that step and restarts Anderson, and
+  `rebalance_fallbacks` counts these steps. Without the fallback, Anderson
+  over the clamped iterates stalled on a +1.3 $ step at backward Euler
+  10 ms (amplitude error 0.16 after 400 sweeps); with it the step converges
+  to the plain step's answer.
+- With `anderson_depth=1` (plain Picard, the HP-MR settings), the rebalance
+  stays on, because it is what converges those steps. The step issues one
+  `RuntimeWarning`, which names the step time, the trigger and the remedy
+  (a smaller `dt`, or `anderson_depth > 1`).
+
+The S_N and 2D/1D steppers have no such fallback.
 
 The SP_N/SDP_N, S_N and 2D/1D steps share one within-step fixed point
 (`garnet._step_kernel.FixedPointDriver`, since 2026-12-16; diffusion keeps
@@ -129,7 +140,10 @@ no positive solution at that width. A prompt-supercritical step with growth
 rate alpha amplifies by 1 / (1 - alpha dt) under backward Euler, which is
 negative once alpha dt > 1 (+2.55 $ on a small 2-group core at 10 ms gave
 P = -2.70, then 1.90, -3.79). The adaptive march retries such a step at a
-narrower width; a fixed-width march stops. With the HP-MR settings above, SP3 on a small leaky prism core at
+narrower width; a fixed-width march stops. The diffusion transient refuses
+such a step too, with its fixed point and with `step_solver="monolithic"`.
+The monolithic solve gives the same -2.71, so the negative power is the BE
+system's own solution, not an unconverged iterate. With the HP-MR settings above, SP3 on a small leaky prism core at
 backward Euler 1.25 ms takes 9-13 sweeps a step, where the SP_N step raised
 `StepNotConverged` before it had these safeguards; SP1 there at 2.5 ms
 takes 89 sweeps over eight steps instead of 322. The

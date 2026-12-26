@@ -301,8 +301,9 @@ rejected 12 times.
 - **Rebalancing:** the transport steppers rebalance the steps that move:
   S_N and 2D/1D always (even with `rebalance=False`), SP_N/SDP_N unless
   `rebalance=False` is passed (each method keeps its default; SP_N/SDP_N
-  rebalance the steps at rest too by default since 2026-12-26, and give the
-  default rebalance up on a step where it does not apply, see
+  rebalance the steps at rest too by default since 2026-12-26; with
+  `anderson_depth > 1` they give the rebalance up on a step where it does
+  not apply, and with `anderson_depth=1` they warn instead, see
   [time integration](time_integration.md)).
 - **One step kernel:** since 2026-12-16 the SP_N/SDP_N, S_N and 2D/1D
   steppers take the drift's step set-up, its per-sweep refresh of `D(S)`

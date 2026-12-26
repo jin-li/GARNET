@@ -565,10 +565,11 @@ class SDPNTransientStepper(KineticsStepper):
         # (GPU review, dt 10 ms) then stopped at 200 sweeps with an amplitude
         # error of 5e-5 / 2e-4 against a target of ~3.8e-7, and converge in
         # 25-54 sweeps a step rebalanced (maintainer decision 2026-12-26).
-        # The default rebalance falls back to the plain step where it does
-        # not apply (rebalance_fallback: a prompt-supercritical step, where
-        # Anderson over the clamped, rebalanced iterates stalled); an explicit
-        # rebalance=True keeps it on whatever happens.
+        # Where the rebalance does not apply (a prompt-supercritical step:
+        # Anderson over the clamped, rebalanced iterates stalled) it falls
+        # back to the plain step if anderson_depth > 1, whether it is on by
+        # default or by rebalance=True; under plain Picard (anderson_depth 1)
+        # it stays on and the step warns once (maintainer rule, 2026-12-26).
         rebalancing = True if self.rebalance is None else self.rebalance
         # The fixed point on the end-of-step fission source
         # (garnet._step_kernel.FixedPointDriver, shared with the S_N stepper
@@ -583,7 +584,8 @@ class SDPNTransientStepper(KineticsStepper):
         S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
                                 emission_total=emission_total, amplitude_tol=amplitude_tol,
                                 rtol_floor=rtol_floor, rebalancing=rebalancing,
-                                rebalance_fallback=self.rebalance is None)
+                                rebalance_fallback=rebalancing and self.anderson_depth > 1,
+                                rebalance_warning=rebalancing and self.anderson_depth <= 1)
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.

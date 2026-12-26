@@ -180,14 +180,19 @@ The work plan and its rationale are in
   2e-4 against about 3.8e-7). Rebalanced, they converge in 25-54 sweeps a
   step. On small 2- and 3-group absorption steps the default takes 1.5-4.5
   times fewer sweeps, at a smaller error; a 2-layer prism core takes about
-  as many. The default rebalance falls back to the plain Anderson step for
-  the rest of a step where it does not apply: a sweep with Fx - W(delta) <= 0
-  (a prompt-supercritical step), or the factor at its clamp three sweeps in
-  a row (`FALLBACK_CLAMPS`). Anderson over the clamped iterates had stalled
-  there (+1.3 $ at backward Euler 10 ms: amplitude error 0.16 after 400
-  sweeps). With the fallback the step converges to the plain step's answer
-  (60 sweeps over four steps, against 81). `rebalance_fallbacks` counts these
-  steps. An explicit `rebalance=True` keeps the rebalance on throughout.
+  as many. Sometimes the rebalance does not apply: after a sweep with
+  Fx - W(delta) <= 0 (a prompt-supercritical step), or with the factor at its
+  clamp three sweeps in a row (`FALLBACK_CLAMPS`). With `anderson_depth > 1`
+  (the default 5), the step then falls back to the plain Anderson step for
+  the rest of that step, whether the rebalance is on by default or by
+  `rebalance=True`. Anderson over the clamped iterates had stalled there
+  (+1.3 $ at backward Euler 10 ms: amplitude error 0.16 after 400 sweeps).
+  With the fallback the step converges to the plain step's answer (60 sweeps
+  over four steps, against 81). `rebalance_fallbacks` counts these steps.
+  With `anderson_depth=1` (plain Picard), the rebalance stays on and the
+  step issues one `RuntimeWarning` naming the step time, the trigger and the
+  remedy (a smaller dt, or `anderson_depth > 1`). The S_N and 2D/1D steppers
+  have no fallback.
 
 - Capability registry: `TriReactor-3d` / `sn` / `gpu` is `yes` (was
   `partial`: prism S_N transients raised on the GPU), and the
@@ -455,6 +460,17 @@ The work plan and its rationale are in
   amplifies a prompt-supercritical step by 1 / (1 - alpha dt), which is
   negative once alpha dt > 1. At 5 ms the same march gives 16.8, 182 and
   1906.
+
+- **A diffusion step with no positive solution is refused** too
+  (`TransientSolver`'s march, so `Model.transient` and the diffusion
+  stepper): with the fixed point and with `step_solver="monolithic"`, a step
+  whose end-of-step fission source is not positive or not finite raises
+  `StepNotConverged`, with the transport steppers' message. Adaptive BDF
+  retries it narrower; adaptive FTM already rejected such a trial. Before,
+  the same 10 ms backward-Euler step returned P = -2.714, 1.93, -3.84, 3.33.
+  The monolithic solve gives the same to 1e-6, so this is the linear BE
+  system's own solution. theta 0.75 (-5.36) and BDF2's first step are
+  refused too. Crank-Nicolson stays positive (16.4, 332, ...).
 
 - **S_N and 2D/1D `at=` returning two arrays on a mixed core** run with the
   model's volume mix (drum absorbers, `Model.from_grid(mix_material=)`), as
