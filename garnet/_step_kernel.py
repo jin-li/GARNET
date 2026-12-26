@@ -140,23 +140,20 @@ class FixedPointDriver:
         ``rebalance_relaxations`` and ``anderson_restarts`` incremented
         (:class:`~garnet.kinetics_stepper.KineticsStepper` defines them).
     tol_step, max_sweeps, anderson_depth : the stepper's settings.
-    restart_growth, cycle_watch : the restart of the Anderson history on a
-        growing change, and the Picard watch (2-cycle switch and rebalance
-        relaxation, with ``anderson_depth`` 1); kept switchable only while
-        the SP_N/SDP_N stepper moves onto the driver (refactor Stage 2).
+
+    Every safeguard applies to every method (refactor Stage 2: the SP_N/SDP_N
+    loop gained the restart-on-growth, the 2-cycle switch and the rebalance
+    relaxation, with the S_N constants).
 
     The helpers live in :mod:`garnet.transient` (the diffusion step uses
     them too) and are looked up there at every step, so a test or a probe
     that replaces one (``_amplitude_error``) sees every call."""
 
-    def __init__(self, owner, *, tol_step, max_sweeps, anderson_depth,
-                 restart_growth=True, cycle_watch=True):
+    def __init__(self, owner, *, tol_step, max_sweeps, anderson_depth):
         self.owner = owner
         self.tol_step = tol_step
         self.max_sweeps = max_sweeps
         self.anderson_depth = anderson_depth
-        self.restart_growth = restart_growth
-        self.cycle_watch = cycle_watch
 
     def solve(self, t, S, adapter, source, *, fixed_total, emission_total, amplitude_tol,
               rtol_floor, rebalancing):
@@ -185,7 +182,7 @@ class FixedPointDriver:
         anderson_used = False
         hist: list = []
         depth = self.anderson_depth
-        watch = self.cycle_watch and depth < 2   # plain Picard: watch for a 2-cycle (below)
+        watch = depth < 2   # plain Picard: watch for a 2-cycle (below)
         prev_delta, reversals, changes = None, 0, []
         omega, prev_w_delta, reflected = 1.0, None, []   # rebalance relaxation (below)
         for sweep in range(1, self.max_sweeps + 1):
@@ -302,7 +299,7 @@ class FixedPointDriver:
                         reflected = []
                 prev_delta = delta
                 prev_w_delta = w_delta
-            if self.restart_growth and change > tr._ANDERSON_RESTART_GROWTH * change_prev:
+            if change > tr._ANDERSON_RESTART_GROWTH * change_prev:
                 # A growing change means the stored sweeps no longer
                 # describe the current fixed-point map (a sweep is a
                 # stateful function of the flux iterate with upscatter or

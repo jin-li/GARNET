@@ -10,7 +10,8 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
   five-entry at= with bcf None runs.
 * The SP_N/SDP_N stepper on the shared FixedPointDriver
   (garnet/_step_kernel.py) with the S_N loop's safeguards: Anderson's
-  restart on a growing source change.
+  restart on a growing source change, and with anderson_depth 1 the
+  rebalance relaxation (and the 2-cycle switch).
 
 Each test records the deliberate break that made it fail (CPU, 2026-12-16).
 """
@@ -182,3 +183,39 @@ def test_spn_restarts_anderson_on_a_growing_change():
     _, tight = _strong_march("sp3", tol_step=1e-10)
     power, reference = np.asarray(result.power), np.asarray(tight.power)
     assert np.allclose(power, reference, rtol=1e-3, atol=0.0)
+
+
+@functools.lru_cache(maxsize=None)
+def _prism_core():
+    """The capability sweep's prism core: a 7-hex fuel disk, 20 cm, two
+    layers (where the 2D/1D rebalance overshoots, f4-C)."""
+    lattice = HexLattice(pitch=10.0, refine=2).set_disk(1, FUEL)
+    lattice.extrude(20.0, 2)
+    lattice.set_kinetics(KIN)
+    return lattice.build()
+
+
+def test_spn_relaxes_an_overshooting_rebalance():
+    """SP3 on the prism core with the settings TransientSDPNSolver.solve
+    recommends for upscattering libraries (rebalance=True, anderson_depth=1),
+    BE at 1.25 ms after a +0.6 % thermal absorption step at t = 0: the
+    clamped rebalance overshoots (W(delta)/Fx reverses with a ratio below
+    -1/2 sweep after sweep) and the step raised StepNotConverged (200 sweeps,
+    amplitude 1.07 vs 3.4e-7) before the SP_N loop had the relaxation
+    (2026-12-16); now 9-13 sweeps a step, 11 relaxations, 5 cycle
+    switches (the first steps are 2-cycles, the later ones overshoots),
+    P(20 ms) 0.61569. Broken (REFLECT_RATIO -inf on SDPNTransientStepper:
+    the relaxation never fires): the 2-cycle switch alone still converges,
+    in 74-165 sweeps a step from step 6 on, and both assertions fail
+    (relaxations 0); with CYCLE_SWEEPS 10**9 as well (neither safeguard)
+    StepNotConverged at the first step, as before."""
+    stepper = _prism_core().stepper(0.02, 0.00125, device="cpu", method="sp3",
+                                    materials_at=lambda t: {"fuel": HOT} if t > 0 else {},
+                                    rebalance=True, anderson_depth=1)
+    for _ in range(16):
+        stepper.advance(0.00125)
+    result = stepper.result()
+    assert stepper.rebalance_relaxations >= 1
+    assert max(result.step_iterations) <= 30
+    power = np.asarray(result.power)
+    assert np.all(np.isfinite(power)) and 0.5 < power[-1] < 1.0

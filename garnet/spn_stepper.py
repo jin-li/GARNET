@@ -531,14 +531,14 @@ class SDPNTransientStepper(KineticsStepper):
         rebalancing = drift_now if self.rebalance is None else bool(self.rebalance)
         # The fixed point on the end-of-step fission source
         # (garnet._step_kernel.FixedPointDriver, shared with the S_N stepper
-        # since 2026-12-16), with its Anderson restart on a growing change
-        # (refactor Stage 2, step 7; the SP_N loop had none); cycle_watch:
-        # switched on in the next step.
+        # since 2026-12-16) with every safeguard of the S_N loop, which the
+        # SP_N loop lacked: Anderson's restart on a growing change, and with
+        # anderson_depth 1 the 2-cycle switch to Anderson(2) and the rebalance
+        # relaxation (refactor Stage 2, steps 7-8).
         adapter = _SDPNStepAdapter(self, fields, ops, preconds, w_fis, w_tot, rs, tsrc,
                                    n_sub)
         driver = FixedPointDriver(self, tol_step=tol_step, max_sweeps=self.max_sweeps,
-                                  anderson_depth=self.anderson_depth,
-                                  restart_growth=True, cycle_watch=False)
+                                  anderson_depth=self.anderson_depth)
         S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
                                 emission_total=emission_total, amplitude_tol=amplitude_tol,
                                 rtol_floor=rtol_floor, rebalancing=rebalancing)
