@@ -698,3 +698,24 @@ def test_sdp3_transient_tracks_point_kinetics():
     # Most of the prompt jump toward beta/(beta-rho) = 2 develops in-window
     # (the approach time constant is (beta-rho)/Lambda ~ 0.04 s).
     assert res.power[-1] > 1.8
+
+
+def test_sdp3_transient_refuses_a_conflicting_order():
+    """TransientSDP3Solver is fixed at order 3: order=3 is accepted and runs
+    exactly the default solver, and any other order raises. Before 2026-12-27
+    the order was dropped silently, so order=1 (SDP1 asked for) ran SDP3."""
+    from garnet import TransientSDP3Solver
+
+    grid = Grid(shape=(4, 4, 4), size=(30.0, 30.0, 30.0))
+    for order in (1, 2, 0):
+        with pytest.raises(ValueError, match="fixed at order 3"):
+            TransientSDP3Solver(grid, lambda t: ([BASE], None), KIN, order=order,
+                                device="cpu")
+    problem = absorption_step_problem(1e-4)
+    ref = TransientSDP3Solver(grid, problem, KIN, device="cpu")
+    same = TransientSDP3Solver(grid, problem, KIN, order=3, device="cpu")
+    assert same.order == ref.order == 3
+    a = ref.solve(t_end=2e-3, dt=1e-3)
+    b = same.solve(t_end=2e-3, dt=1e-3)
+    assert np.array_equal(a.power, b.power)
+    assert a.power[-1] > 1.0                # the step was taken (positive reactivity)

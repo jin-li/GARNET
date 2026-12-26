@@ -450,6 +450,25 @@ The work plan and its rationale are in
 
 ### Fixed
 
+- **`TransientSDP3Solver` refuses a conflicting `order=`.** The class is
+  fixed at order 3, but it dropped an `order` argument silently, so
+  `TransientSDP3Solver(..., order=1)` ran SDP3 where SDP1 was asked for. Any
+  order other than 3 now raises ValueError (pointing to
+  `TransientSDPNSolver(order=...)`); `order=3` is accepted. `Model.transient`
+  builds `TransientSDPNSolver` with the method's order and was not affected.
+  The other fixed-order classes (the steady SP_N/SDP_N subclasses, Cartesian,
+  tri and mesh) already raised TypeError on `order=`.
+- **Cartesian 2D/1D keeps a negative self-scatter on a mixed cell only by the
+  tri S_N rule** (`CartSN2D1DSolver`). The within-group scatter (total minus
+  removal) is kept below zero only where the cell material has an explicit
+  total and so does its mix partner (or the cell has no partner, or weight
+  0); elsewhere it is clipped at 0, as in `TriSNSolver`. Before, only the
+  cell's own material was checked, so a cell with an explicit total mixed
+  with a partner whose total is 1/(3D) kept a negative value that tri S_N
+  clips. Sigma_t and the removal were already the volume blend. Only data
+  that mix explicit and 1/(3D) totals with a negative blended self-scatter
+  change; the Cartesian benchmarks (C5G7, C5G7-TD, Takeda, Langenbuch) give
+  every material an explicit total and do not move.
 - **A transport step with no positive solution is refused** (SP_N/SDP_N, S_N
   and 2D/1D: `garnet._step_kernel.FixedPointDriver`). Such a step's fixed
   point converges to a non-positive total fission source, and the step now
