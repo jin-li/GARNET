@@ -65,8 +65,7 @@ class ProblemState(NamedTuple):
 
 
 def normalize_problem(spec, *, default_mix=(None, None), grid_shape=None,
-                      bcf: str = "allow", who: str = "these", allowed=(2, 4, 5),
-                      message: str | None = None) -> ProblemState:
+                      bcf: str = "allow", who: str = "these") -> ProblemState:
     """The :class:`ProblemState` of what a ``problem_at`` returned.
 
     ``spec``: a :class:`ProblemState` (taken as it is) or a sequence of 2
@@ -76,9 +75,8 @@ def normalize_problem(spec, *, default_mix=(None, None), grid_shape=None,
     of the model or solver the problem belongs to. ``grid_shape``: when
     given, a non-None ``bcf`` must be ``(G, *grid_shape)``. ``bcf="none"``:
     a non-None ``bcf`` raises :class:`~garnet.capabilities.Unsupported`
-    (``who`` names the transients in the message). ``allowed`` / ``message``:
-    the entry counts accepted and the ValueError text otherwise (``{n}``:
-    the count).
+    (``who`` names the transients in the message). Any other entry count
+    raises one ValueError naming the three forms.
 
     Checked for every caller: ``mix_material`` and ``mix_weight`` are given
     together."""
@@ -87,10 +85,8 @@ def normalize_problem(spec, *, default_mix=(None, None), grid_shape=None,
     else:
         spec = tuple(spec)
         n = len(spec)
-        if n not in allowed or n not in (2, 4, 5):
-            text = message if message is not None else (
-                "problem_at must return " + FORMS + ", got {n} elements")
-            raise ValueError(text.format(n=n))
+        if n not in (2, 4, 5):
+            raise ValueError(f"problem_at must return {FORMS}, got {n} elements")
         if n == 2:
             state = ProblemState(spec[0], spec[1], default_mix[0], default_mix[1], None)
         else:

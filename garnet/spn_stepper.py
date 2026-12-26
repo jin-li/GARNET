@@ -30,6 +30,15 @@ Psi = U^n, and reduces to the former loop operation for operation. BDF
 coefficients come from :meth:`BDF.prepare_step` on every step (variable
 widths), as in the diffusion transient; the theta-method rescales its carried
 explicit half to a new width (:meth:`ThetaMethod.prepare_step`).
+
+The step's shared parts live in :mod:`garnet._step_kernel` (refactor Stage
+2, 2026-12-16): the precursor elimination weights, the delayed source and
+the precursor update (:class:`~garnet._step_kernel.StepSource`), and the
+within-step fixed point with every safeguard of the S_N loop
+(:class:`~garnet._step_kernel.FixedPointDriver`, driven through
+:class:`_SDPNStepAdapter`). What stays here: the moment-block operators, the
+time source per moment row, the P0 row balance functional and the BDF width
+preparation.
 """
 
 from __future__ import annotations
@@ -267,9 +276,8 @@ class SDPNTransientStepper(KineticsStepper):
         precursors). ``dt``: build the step operators for this width now (as
         the former fixed-step loop did); otherwise the first advance does."""
         from .solver import SDPNEigenSolver
-        from .transient import _volume_weights
         s, xp, kin = self.solver, self.xp, self.solver.kinetics
-        beta, lam = self.beta, self.lam
+        beta = self.beta
         synchronize(xp)
         self._t_start = time.perf_counter()
         prob = problem_arrays(self._raw_problem(0.0))
@@ -287,7 +295,7 @@ class SDPNTransientStepper(KineticsStepper):
                       symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum,
                       mix_material=mix, mix_weight=weight)
         G = self.G = eig.n_groups
-        M = self.M = s.order + 1
+        self.M = s.order + 1
         if len(kin.velocities) != G:
             raise ValueError("kinetics.velocities must have one entry per group")
         drift = self._drift
@@ -304,8 +312,30 @@ class SDPNTransientStepper(KineticsStepper):
                 DRIFT_STEADY_TOLERANCE if moving else dict(tol_k=1e-8, tol_source=1e-7))))
         if not steady.converged:
             raise RuntimeError(f"initial steady state did not converge: {steady}")
+        self._seed(eig, prob, [x.copy() for x in eig.state], steady.k_eff, steady, dt)
+        # no on_step here: it sees accepted steps only, never the initial
+        # state, as the diffusion transient (docs/transient_api.md; until
+        # 2026-12-16 this stepper also called it at t = 0)
+
+    def _seed(self, eig, prob, state, k0, steady, dt, precursors=None):
+        """Start the march at t = 0 from the eigen solver ``eig`` of the
+        problem ``prob`` (its fields and moment weights), the moment state
+        ``state`` (G, M, *grid; scaled in place), the critical adjustment
+        ``k0`` and the steady result ``steady`` reported for the march:
+        normalize to P(0) = 1, then the precursors -- at equilibrium (moving
+        fuel: the drifting equilibrium), or ``precursors`` (I, *grid) scaled
+        with the flux -- the scheme, the operators for the first width ``dt``
+        (None: the first :meth:`advance` builds them) and the clock. Returns
+        the scale. :meth:`initialize` and the IQS corrector's started
+        stepper (``garnet._qs_shapes.started_sdpn_stepper``) share it
+        (refactor Stage 2; the corrector carried a copy). ``self.G`` and
+        ``self.M`` are set by the caller."""
+        from .transient import _volume_weights
+        s, xp, kin = self.solver, self.xp, self.solver.kinetics
+        beta, lam, G = self.beta, self.lam, self.G
+        drift = self._drift
         self.steady = steady
-        self.k0 = k0 = steady.k_eff
+        self.k0 = k0
         self._vol_w = _volume_weights(s.grid, xp, s.dtype)
 
         fields = eig.fields
@@ -323,15 +353,17 @@ class SDPNTransientStepper(KineticsStepper):
                                        np.array(self._w_phi, dtype=float))
         self._p0_src = float(self._p0_row @ np.array(self._w_src, dtype=float))
 
-        state = [x.copy() for x in eig.state]          # (M, *grid) per group
-        phi0 = [self._phi0_of(state[g]) for g in range(G)]
+        phi0 = [self._phi0_of(state[g]) for g in range(G)]     # state: (M, *grid) per group
         S = fields.fission_source(phi0) / k0
         scale = 1.0 / self._total_power(S)            # P(0) = 1
         for g in range(G):
             state[g] *= scale
         S = S * scale
         self._U, self._S, self._S_prev = state, S, S
-        if drift is not None and drift.moving(0.0):
+        if precursors is not None:
+            self._C_hist = [[xp.asarray(precursors[i], dtype=s.dtype) * scale
+                             for i in range(kin.n_families)]]
+        elif drift is not None and drift.moving(0.0):
             self._C_hist = [drift.initial([float(b) for b in beta], S)]
         else:
             self._C_hist = [[(beta[i] / lam[i]) * S for i in range(kin.n_families)]]
@@ -349,9 +381,7 @@ class SDPNTransientStepper(KineticsStepper):
             self._build(float(dt), 1, self._scheme)
         self._start_clock(dt)
         self._times, self._power, self._step_its = [0.0], [1.0], []
-        # no on_step here: it sees accepted steps only, never the initial
-        # state, as the diffusion transient (docs/transient_api.md; until
-        # 2026-12-16 this stepper also called it at t = 0)
+        return scale
 
     @staticmethod
     def _adopt_steady(eig, initial):

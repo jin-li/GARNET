@@ -264,44 +264,19 @@ def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **steppe
 
     class _Started(SDPNTransientStepper):
         def initialize(self, dt=None):
-            from ._kinetics import DelayedEmission
             from .backend import synchronize
-            from .transient import _volume_weights
             import time
-            s, xp, kin = self.solver, self.xp, self.solver.kinetics
+            s, xp = self.solver, self.xp
             synchronize(xp)
             self._t_start = time.perf_counter()
             prob = problem_arrays(self._raw_problem(0.0))
             eig = sdpn_eigen_solver(s, *prob)
             G = self.G = eig.n_groups
             self.M = s.order + 1
-            self.steady, self.k0 = steady, float(k0)
-            self._vol_w = _volume_weights(s.grid, xp, s.dtype)
-            fields = eig.fields
-            self._w_phi = eig.ops[0].phi0_weights
-            self._w_src = eig.ops[0].src_weights
-            tw = self._tw = eig.ops[0].time_weights
-            self._p0_row = np.linalg.solve(np.array(tw, dtype=float).T,
-                                           np.array(self._w_phi, dtype=float))
-            self._p0_src = float(self._p0_row @ np.array(self._w_src, dtype=float))
             state = [xp.asarray(U[g], dtype=s.dtype).copy() for g in range(G)]
-            S = fields.fission_source([self._phi0_of(state[g]) for g in range(G)]) / self.k0
-            scale = self.start_scale = 1.0 / self._total_power(S)
-            for g in range(G):
-                state[g] *= scale
-            S = S * scale
-            self._U, self._S, self._S_prev = state, S, S
-            self._C_hist = [[xp.asarray(precursors[i], dtype=s.dtype) * scale
-                             for i in range(kin.n_families)]]
-            self._scheme.start([u.copy() for u in state])
-            self._restart_pending = False
-            self._delayed = DelayedEmission(kin, G)
-            self._fields, self._ops_prob, self._ops_key = fields, prob, None
-            if dt is not None:
-                self._scheme.prepare_step(1, float(dt))
-                self._build(float(dt), 1, self._scheme)
-            self._start_clock(dt)
-            self._times, self._power, self._step_its = [0.0], [1.0], []
+            # the rest as SDPNTransientStepper.initialize, with these precursors
+            self.start_scale = self._seed(eig, prob, state, float(k0), steady, dt,
+                                          precursors=precursors)
 
     stepper = _Started(transient, **stepper_kwargs)
     stepper.initialize(dt)
@@ -705,36 +680,15 @@ def started_sn_stepper(transient, shape, precursors, k0, steady, dt=None, **step
             self._sweeps_done, self._sweeps0 = 0, eng._sweep_count
             self._load_fields()
             layout = np.shape(eng.st[0])
-            self._phi = [xp.asarray(shape.phi[g]).reshape(layout).copy() for g in range(G)]
-            self._psi = [xp.asarray(p).copy() for p in shape.psi]
-            self._state = eng.t_state0()
-            if dt is not None:
-                self._dt_anchor = float(dt)
-                self._configure(self._theta_for(1, float(dt)))
-            S = self._fission_source(self._phi) / self.k0
-            scale = self.start_scale = 1.0 / float(xp.sum(S))
-            self._rescale(scale)
-            S = S * scale
-            self._S = S
-            self._sweeps_done, self._sweeps0 = 0, self._eng._sweep_count
-            self._start_clock(dt)
-            self._C_hist = [[xp.asarray(precursors[i]).reshape(layout) * scale
-                             for i in range(kin.n_families)]]
-            self._history_limit = int(getattr(self.scheme, "max_order", 1))
-            self._S_prev = S
-            self._sch_psi, self._sch_phi = self.scheme, _copy_scheme(self.scheme)
-            self._sch_psi.start(self._psi)
-            self._sch_phi.start([p.copy() for p in self._phi])
-            self._restart_pending = False
-            self._rate_end = [0.0] * G
-            self._rate_end_psi = None
-            self._times, self._power, self._step_its = [0.0], [1.0], []
+            phi = [xp.asarray(shape.phi[g]).reshape(layout).copy() for g in range(G)]
+            psi = [xp.asarray(p).copy() for p in shape.psi]
+            S = self._fission_source(phi) / self.k0
+            # the rest as SNTransientStepper.initialize, with these precursors
+            self.start_scale = self._seed(
+                phi, psi, eng.t_state0(), S, dt,
+                precursors=[xp.asarray(precursors[i]).reshape(layout)
+                            for i in range(kin.n_families)])
 
     stepper = _Started(transient, **stepper_kwargs)
     stepper.initialize(dt)
     return stepper
-
-
-def _copy_scheme(scheme):
-    import copy as _copy
-    return _copy.deepcopy(scheme)

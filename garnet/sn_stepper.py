@@ -34,6 +34,14 @@ What it does *not* hold is the transport engine itself (operators, sweep
 schedules, factorizations): those are a function of the materials and the
 time-step shift, and the stepper re-synchronizes the engine to the restored
 state before the next step (see :meth:`_sync_engine`).
+
+The step's shared parts live in :mod:`garnet._step_kernel` (refactor Stage
+2, 2026-12-16): the precursor elimination weights, the delayed source (one
+delayed spectrum per family included), the local emission of the start-up
+rates and the theta re-seed, and the precursor update
+(:class:`~garnet._step_kernel.StepSource`), and the within-step fixed point
+(:class:`~garnet._step_kernel.FixedPointDriver`, driven through
+:class:`_SNStepAdapter`), which the SP_N/SDP_N stepper shares.
 """
 
 from __future__ import annotations
@@ -453,8 +461,25 @@ class SNTransientStepper(KineticsStepper):
                     qext = qext + sc * phi[gf]
             psi_g, state[g] = eng.t_seed_psi(g, ss[g] * phi[g] + qext, state[g])
             psi.append(psi_g)
-        self._phi, self._psi, self._state = phi, psi, state
+        self._seed(phi, psi, state, S, dt)
+        # no on_step here: it sees accepted steps only, never the initial
+        # state, as the diffusion transient (docs/transient_api.md; until
+        # 2026-12-16 the S_N and 2D/1D steppers also called it at t = 0)
 
+    def _seed(self, phi, psi, state, S, dt, precursors=None):
+        """Start the march at t = 0 from the scalar flux ``phi``, the angular
+        flux ``psi`` (the engine's layout), the engine ``state`` and their
+        fission source ``S`` = F phi / k0 (the engine loaded, k0 set):
+        configure the engine for the first width ``dt`` (None: the first
+        :meth:`advance` does), normalize to P(0) = 1, then the precursors --
+        at equilibrium with S (moving fuel: the drifting equilibrium), or
+        ``precursors`` (one field per family, the engine's cell layout)
+        scaled with the flux -- the carried fields, the clock and the
+        records. Returns the scale. :meth:`initialize` and the IQS
+        corrector's started stepper (``garnet._qs_shapes.started_sn_stepper``)
+        share it (refactor Stage 2; the corrector carried a copy)."""
+        xp, drift = self.xp, self._drift
+        self._phi, self._psi, self._state = phi, psi, state
         if dt is not None:
             self._dt_anchor = float(dt)
             self._configure(self._theta_for(1, float(dt)))
@@ -467,15 +492,14 @@ class SNTransientStepper(KineticsStepper):
         # here, after the steady solve and the seeding sweeps)
         self._sweeps_done, self._sweeps0 = 0, self._eng._sweep_count
         self._start_clock(dt)
-        # no on_step here: it sees accepted steps only, never the initial
-        # state, as the diffusion transient (docs/transient_api.md; until
-        # 2026-12-16 the S_N and 2D/1D steppers also called it at t = 0)
+        if precursors is not None:
+            self._C_hist = [[c * scale for c in precursors]]
         # equilibrium precursors (moving fuel: the drifting equilibrium)
-        if drift is not None and drift.moving(0.0):
+        elif drift is not None and drift.moving(0.0):
             self._C_hist = [drift.initial(self.beta, S)]
         else:
             self._C_hist = [[(self.beta[i] / self.lam[i]) * S
-                             for i in range(kin.n_families)]]
+                             for i in range(self.solver.kinetics.n_families)]]
             if drift is not None:            # at rest: the local equilibrium
                 drift.start_from(self._C_hist[0])
         self._history_limit = int(getattr(self.scheme, "max_order", 1))
@@ -490,9 +514,10 @@ class SNTransientStepper(KineticsStepper):
         # (1/v) dphi/dt per group at the current state: 0 at the critical
         # steady state; after a step, the step's own identity a0 theta (phi -
         # Phi_carried) (see startup_prediction)
-        self._rate_end = [0.0] * G
+        self._rate_end = [0.0] * self.G
         self._rate_end_psi = None                      # 0: the steady state
         self._times, self._power, self._step_its = [0.0], [1.0], []
+        return scale
 
     # ---- engine bookkeeping -----------------------------------------------------
     def _load_fields(self):
@@ -567,14 +592,6 @@ class SNTransientStepper(KineticsStepper):
         return [a0 * (1.0 / (float(kin.velocities[g]) * dt)) for g in range(self.G)]
 
     # ---- one step ------------------------------------------------------------------
-    def _target_time(self, dt):
-        """End time of the next step. At a constant width it is anchor + m dt
-        (so a fixed-step march hits n dt exactly, as the former loop did); a
-        width change re-anchors at the current time."""
-        if self._dt_anchor is None or dt != self._dt_anchor:
-            return self._t + dt, True
-        return self._t_anchor + (self._n - self._n_anchor + 1) * dt, False
-
     def _step(self, t, n, dt):
         """One step of width ``dt`` to time ``t`` (step index ``n``)."""
         s, xp, G = self.solver, self.xp, self.G

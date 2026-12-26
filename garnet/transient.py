@@ -3115,7 +3115,13 @@ class TransientSDPNSolver:
         ``rebalance=True, anderson_depth=1, max_sweeps=4000`` (11-group HP-MR,
         r1 z10, dt 0.1 s: 37 and 27 sweeps for the first two SP1 steps, as
         diffusion, against 1339 and 1119 with the default Anderson step; one
-        pass per sweep did not converge in 4000)."""
+        pass per sweep did not converge in 4000). The within-step fixed point
+        is the S_N steppers' (garnet._step_kernel.FixedPointDriver, since
+        2026-12-16): Anderson's history restarts on a growing source change,
+        and with ``anderson_depth=1`` a Picard 2-cycle switches the step to
+        Anderson over two pairs and an overshooting rebalance is relaxed
+        (SP3 on a small prism core at BE 1.25 ms: 9-13 sweeps a step, where
+        it raised StepNotConverged before)."""
         from .spn_stepper import SDPNTransientStepper
         from .time_march import march
         stepper = SDPNTransientStepper(self, tol_step=tol_step, max_sweeps=max_sweeps,
