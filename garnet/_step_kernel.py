@@ -198,7 +198,9 @@ class FixedPointDriver:
         :func:`~garnet.transient._step_inner_floor` give them.
         ``rebalancing``: the whole-core rebalance of every iterate (each
         method's own default, the stepper resolves it). Raises
-        :class:`~garnet.transient.StepNotConverged` after ``max_sweeps``."""
+        :class:`~garnet.transient.StepNotConverged` after ``max_sweeps``,
+        or when the converged end-of-step fission source has a
+        non-positive or non-finite total (below)."""
         from . import transient as tr
         owner, xp, tol_step = self.owner, adapter.xp, self.tol_step
         change = 1.0
@@ -345,4 +347,21 @@ class FixedPointDriver:
         else:
             raise tr._step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
                                          tol_step, fixed_total, emission_total, S.dtype)
+        total = float(xp.sum(S))
+        if not (np.isfinite(total) and total > 0.0):
+            # The fixed point converged, but to a non-physical source: the
+            # step equations themselves have no positive solution at this
+            # width. A prompt-supercritical step (growth rate alpha) under
+            # backward Euler amplifies by 1 / (1 - alpha dt), negative once
+            # alpha dt > 1: +2.55 $ on an 8x8 2-group core at BE 10 ms gave
+            # P = -2.70 (the same to 1e-6 at tol_step 1e-11), then 1.90,
+            # -3.79, 3.25, where 5 ms steps give 16.8, 182, 1906 (rb-0,
+            # 2026-12-26). Refused as unconverged, so the adaptive march
+            # retries narrower and a fixed-width march stops.
+            raise tr.StepNotConverged(
+                f"time step at t={t:g} s converged in {sweep} sweeps to a non-physical "
+                f"fission source (total {total:.3e}, not positive): the step equations "
+                f"have no positive solution at this width (a prompt-supercritical step "
+                f"too wide for the time scheme); take a narrower step",
+                t=t, sweeps=sweep)
         return S, sweep

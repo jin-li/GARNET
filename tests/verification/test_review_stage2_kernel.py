@@ -12,6 +12,9 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
   (garnet/_step_kernel.py) with the S_N loop's safeguards: Anderson's
   restart on a growing source change, and with anderson_depth 1 the
   rebalance relaxation (and the 2-cycle switch).
+* rb-0 (2026-12-26): a step whose fixed point converges to a non-positive
+  fission source (a prompt-supercritical step too wide for backward Euler)
+  is refused (StepNotConverged) instead of returning a negative power.
 * Per-family delayed spectra in the S_N and 2D/1D transients (refused
   before 2026-12-16): every spectrum through the shared StepSource; the
   per-family projection keeps float32 fields float32.
@@ -30,6 +33,7 @@ import garnet.model as model_module
 from garnet import (SN, SN2D1D, HexLattice, Kinetics, Material, Model, ProblemState,
                     Unsupported)
 from garnet.problem_state import normalize_problem
+from garnet.transient import StepNotConverged
 
 FUEL = Material(name="fuel", diffusion=[1.3, 0.4], sigma_a=[0.01, 0.08],
                 nu_sigma_f=[0.006, 0.13], sigma_s=[[0.0, 0.02], [0.0, 0.0]], chi=[1.0, 0.0])
@@ -166,35 +170,63 @@ def test_five_entries_with_no_bcf_run_and_a_bcf_is_refused():
 STRONG = FUEL.replace(nu_sigma_f=[0.006, 0.1326])    # +2 % thermal production
 
 
-def _strong_march(method="sp3", **kwargs):
-    """The golden capture's +2 % step on the 8x8 Cartesian core (BE, dt
-    10 ms, four steps; super-prompt-critical, so the source change grows on
-    some sweeps). Returns the stepper and its result."""
-    model = (Model(size=(60.0, 60.0), cells=(8, 8)).fill(REFL)
-             .add_box(FUEL, x=(0, 45), y=(0, 45)).set_boundary("vacuum")).set_kinetics(KIN)
-    stepper = model.stepper(0.04, 0.01, device="cpu", method=method,
-                            materials_at=lambda t: {"fuel": STRONG} if t > T_EVENT else {},
-                            **kwargs)
-    for _ in range(4):
-        stepper.advance(0.01)
+def _box_core():
+    return (Model(size=(60.0, 60.0), cells=(8, 8)).fill(REFL)
+            .add_box(FUEL, x=(0, 45), y=(0, 45)).set_boundary("vacuum")).set_kinetics(KIN)
+
+
+def _strong_march(method="sp3", dt=0.005, fuel=STRONG, steps=4, **kwargs):
+    """The golden capture's +2 % step (+2.55 $, prompt-supercritical) on the
+    8x8 Cartesian core under BE, ``steps`` steps of ``dt``, the source change
+    growing on some sweeps. The golden capture took dt 10 ms, where the step
+    equations have no positive solution (test below); 5 ms by default since
+    2026-12-26. Returns the stepper and its result."""
+    stepper = _box_core().stepper(steps * dt, dt, device="cpu", method=method,
+                                  materials_at=lambda t: {"fuel": fuel} if t > T_EVENT else {},
+                                  **kwargs)
+    for _ in range(steps):
+        stepper.advance(dt)
     return stepper, stepper.result()
 
 
 def test_spn_restarts_anderson_on_a_growing_change():
     """A sweep whose source change exceeds 1.5x the previous one drops the
     Anderson history (TransientSolver, S_N; the SP_N loop kept it until
-    2026-12-16). SP3 on the strong step restarts 4 times (sweeps 67 -> 92
-    over the march; P(0.04 s) 3.25130 -> 3.25086, a tol_step 1e-10 march
-    gives 3.25170: the default tolerance resolves this super-prompt-critical
-    march to ~1e-4 either way). Broken (restart_growth=False in
-    SDPNTransientStepper._step, the former loop): no restart, the
-    assertion on anderson_restarts fails (0), iterations [15, 16, 20, 16]
-    as before."""
-    stepper, result = _strong_march("sp3")
+    2026-12-16). The plain Anderson step (rebalance off) on the strong step:
+    the capture's SP3 march at dt 10 ms restarted 4 times but went through
+    P = -2.70 and -3.79 (refused since rb-0, 2026-12-26, test below); SDP3 at
+    5 ms restarts 2 times (iterations [1, 15, 31, 30]; P 1, 16.79, 181.8,
+    1909.0, the tol_step 1e-10 march 3e-7 apart), every step's power
+    positive. Broken (restart_growth=False in SDPNTransientStepper._step, the
+    former loop, 2026-12-16): no restart, the assertion on anderson_restarts
+    fails (0)."""
+    stepper, result = _strong_march("sdp3", rebalance=False)
     assert stepper.anderson_restarts >= 1
-    _, tight = _strong_march("sp3", tol_step=1e-10)
-    power, reference = np.asarray(result.power), np.asarray(tight.power)
-    assert np.allclose(power, reference, rtol=1e-3, atol=0.0)
+    power = np.asarray(result.power)
+    assert np.all(np.isfinite(power)) and np.all(power > 0.0)
+    assert power[-1] > 1000.0                      # 1909: the excursion is marched
+    _, tight = _strong_march("sdp3", rebalance=False, tol_step=1e-10)
+    assert np.allclose(power, np.asarray(tight.power), rtol=1e-3, atol=0.0)
+
+
+@pytest.mark.parametrize("method", ["sp3", "sdp3"])
+def test_a_step_with_no_positive_solution_is_refused(method):
+    """rb-0 (2026-12-26). +2.55 $ under backward Euler amplifies by
+    1 / (1 - alpha dt), negative once alpha dt > 1: at dt 10 ms the first
+    step's equations have the solution P = -2.70 (the same to 1e-6 at
+    tol_step 1e-11 with Anderson depth 20: a converged fixed point, not an
+    accepted iterate), and the plain Anderson step returned it, then 1.90,
+    -3.79 and 3.25 (5 ms steps give 16.8, 182, 1906). The step now refuses a
+    non-positive end-of-step source with StepNotConverged (the adaptive
+    march retries it narrower), with the rebalance on or off; at 5 ms every
+    step is positive. Broken (the non-positive check removed from
+    FixedPointDriver.solve): the 10 ms march returns P = -2.70 and the
+    pytest.raises fails."""
+    for kwargs in ({"rebalance": False}, {}):
+        with pytest.raises(StepNotConverged, match="non-physical fission source"):
+            _strong_march(method, dt=0.01, **kwargs)
+    _, result = _strong_march(method, dt=0.005, rebalance=False)
+    assert np.all(np.asarray(result.power) > 0.0)
 
 
 @functools.lru_cache(maxsize=None)

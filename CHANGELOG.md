@@ -428,6 +428,17 @@ The work plan and its rationale are in
 
 ### Fixed
 
+- **A transport step with no positive solution is refused** (SP_N/SDP_N, S_N
+  and 2D/1D: `garnet._step_kernel.FixedPointDriver`). Such a step's fixed
+  point converges to a non-positive total fission source, and the step now
+  raises `StepNotConverged` (the adaptive march retries it narrower). Before,
+  the stepper returned it: +2.55 $ on an 8x8 2-group core at backward Euler
+  10 ms gave P = -2.70, 1.90, -3.79, 3.25. That is the solution of the step
+  equations: it is the same to 1e-6 at `tol_step` 1e-11. Backward Euler
+  amplifies a prompt-supercritical step by 1 / (1 - alpha dt), which is
+  negative once alpha dt > 1. At 5 ms the same march gives 16.8, 182 and
+  1906.
+
 - **S_N and 2D/1D `at=` returning two arrays on a mixed core** run with the
   model's volume mix (drum absorbers, `Model.from_grid(mix_material=)`), as
   diffusion and SP_N/SDP_N do; they ran the core without it, silently (on a
