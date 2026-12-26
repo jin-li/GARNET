@@ -42,6 +42,7 @@ from ._kinetics import DelayedEmission
 from .backend import synchronize
 from .capabilities import refuse
 from .kinetics_stepper import KineticsStepper
+from ._step_kernel import FixedPointDriver
 from .problem_state import normalize_problem
 from .timescheme import TimeScheme
 
@@ -447,10 +448,7 @@ class SDPNTransientStepper(KineticsStepper):
 
     # ---- one step ------------------------------------------------------------------
     def _step(self, t, n, dt):
-        from .transient import (_UPSCATTER_SUBSWEEPS,
-                                _amplitude_error, _amplitude_tolerance, _anderson_mix,
-                                _step_not_converged,
-                                _step_inner_floor)
+        from .transient import _UPSCATTER_SUBSWEEPS, _amplitude_tolerance, _step_inner_floor
         xp, kin, G, M = self.xp, self.solver.kinetics, self.G, self.M
         beta, lam = self.beta, self.lam
         tol_step = self.tol_step
@@ -464,8 +462,7 @@ class SDPNTransientStepper(KineticsStepper):
             self._reseed_theta(dt)
         fields, ops, preconds = self._fields, self._ops, self._preconds
         w_fis, src_w, inv_vdt = self._w_fis, self._src_w, self._inv_vdt
-        tw, w_src, p0_row, p0_src = self._tw, self._w_src, self._p0_row, self._p0_src
-        phi0_of = self._phi0_of
+        tw, p0_row, p0_src = self._tw, self._p0_row, self._p0_src
         state, S = self._U, self._S
 
         # The carried moment state Psi (backward Euler: U^n), fixed in the step.
@@ -526,83 +523,24 @@ class SDPNTransientStepper(KineticsStepper):
                             for g in range(G) for gf in range(g + 1, G))
         n_sub = (int(self.scatter_subsweeps) if self.scatter_subsweeps
                  else (_UPSCATTER_SUBSWEEPS if has_upscatter else 1))
-        rebalance = drift_now if self.rebalance is None else self.rebalance
-
-        change = 1.0
-        amplitude = np.inf
-        confirming = False
-        anderson_used = False
-        hist: list = []
-        for sweep in range(1, self.max_sweeps + 1):
-            rtol = (rtol_floor if sweep == 1
-                    else min(1e-6, max(1e-3 * change, rtol_floor)))
-            if drift_now:
-                source.refresh(S)
-                dsrc = source.dsrc
-            phi0 = [phi0_of(state[g]) for g in range(G)]
-            for _ in range(n_sub):
-                for g in range(G):
-                    # Isotropic external source into phi0 (fission + delayed +
-                    # in-scatter), distributed over the moment rows by the
-                    # first column of c^(1); each row also carries its exact
-                    # backward-Euler time source theta * time_weights . U_old.
-                    q = w_fis[g] * S + dsrc[g]
-                    for gf in range(G):
-                        sg = fields.sigma_s[gf][g]
-                        if gf != g and sg is not None:
-                            q += sg * phi0[gf]
-                    if src_w is not None:
-                        q = q * src_w
-                    rhs = xp.empty_like(state[g])
-                    for i in range(M):
-                        rhs[i] = w_src[i] * q
-                        if tsrc[g][i] is not None:
-                            rhs[i] += tsrc[g][i]
-                    state[g], n_it = self.solver._linsolve(
-                        ops[g].apply, rhs, state[g], ops[g].inv_diag, xp,
-                        rtol=rtol, precond=preconds[g])
-                    self.inner_total += n_it
-                    phi0[g] = phi0_of(state[g])
-            G_S = fields.fission_source(phi0) / self.k0
-            delta = G_S - S
-            change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
-            w_delta = float(xp.sum(w_tot * delta * rs))
-            amplitude = _amplitude_error(fixed_total, w_delta)
-            if rebalance and fixed_total > 0.0 and fixed_total - w_delta > 0.0:
-                # whole-core rebalance, as the diffusion step (by default with
-                # drift only: the lagged transport slows the amplitude mode)
-                f = min(max(fixed_total / (fixed_total - w_delta), 0.5), 2.0)
-                G_S = G_S * f
-                for g in range(G):
-                    state[g] *= f
-                delta = G_S - S
-            if change < tol_step and amplitude < amplitude_tol:
-                if anderson_used and not confirming:
-                    # Confirm with a clean Picard sweep, as in
-                    # TransientSolver.solve: the Anderson iterates make
-                    # W(delta) change sign, and a sweep landing on the
-                    # zero crossing passed both tests while the step was
-                    # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
-                    # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
-                    # next sweep; power error 2.7e-7 instead of 2.6e-8).
-                    # A failed confirmation keeps the Anderson history,
-                    # as in TransientSolver.solve (study 2026-12-05).
-                    # Ported from main ed10404 (TransientSDPNSolver.solve).
-                    confirming = True
-                    S = G_S
-                    continue
-                S = G_S
-                break
-            confirming = False
-            hist.append((S, G_S))
-            hist = hist[-self.anderson_depth:]
-            S = G_S
-            if len(hist) >= 2:
-                S = _anderson_mix(hist, S, xp)
-                anderson_used = True
-        else:
-            raise _step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
-                                      tol_step, fixed_total, emission_total, S.dtype)
+        # The rebalance (whole-core balance of every iterate): by default with
+        # moving fuel only, as the diffusion step (the lagged transport slows
+        # the amplitude mode), and never when rebalance=False -- unlike the
+        # S_N stepper, where moving fuel forces it on; each method keeps its
+        # default (refactor Stage 2, coordinator 2026-12-16).
+        rebalancing = drift_now if self.rebalance is None else bool(self.rebalance)
+        # The fixed point on the end-of-step fission source
+        # (garnet._step_kernel.FixedPointDriver, shared with the S_N stepper
+        # since 2026-12-16). restart_growth / cycle_watch: switched on in the
+        # following steps of refactor Stage 2.
+        adapter = _SDPNStepAdapter(self, fields, ops, preconds, w_fis, w_tot, rs, tsrc,
+                                   n_sub)
+        driver = FixedPointDriver(self, tol_step=tol_step, max_sweeps=self.max_sweeps,
+                                  anderson_depth=self.anderson_depth,
+                                  restart_growth=False, cycle_watch=False)
+        S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
+                                emission_total=emission_total, amplitude_tol=amplitude_tol,
+                                rtol_floor=rtol_floor, rebalancing=rebalancing)
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.
@@ -637,3 +575,65 @@ class SDPNTransientStepper(KineticsStepper):
             # the per-step record every method's result carries (T7, 2026-12-11)
             **self._march_record(), **self._drift_traces(),
         )
+
+
+class _SDPNStepAdapter:
+    """One SP_N/SDP_N step's side of the shared
+    :class:`~garnet._step_kernel.FixedPointDriver`: a sweep is ``n_sub``
+    Gauss-Seidel passes over the groups, each group's moment block solved
+    with the isotropic source distributed over the moment rows and the exact
+    time source ``a0 theta T . Psi`` per row; the balance functional the P0
+    combination of the moment rows (``rs``); no coarse step. Built per step;
+    holds the step's operators and sources."""
+
+    def __init__(self, stepper, fields, ops, preconds, w_fis, w_tot, rs, tsrc, n_sub):
+        self.stepper, self.xp = stepper, stepper.xp
+        self.fields, self.ops, self.preconds = fields, ops, preconds
+        self.w_fis, self.w_tot, self.rs, self.tsrc, self.n_sub = w_fis, w_tot, rs, tsrc, n_sub
+
+    def sweep(self, S, dsrc, rtol):
+        """Every group with the fission source S; the moment state U is
+        updated in place (the iterate). Returns G(S) = nuSigma_f phi0 / k0."""
+        st, xp, G, M = self.stepper, self.xp, self.stepper.G, self.stepper.M
+        fields, ops, preconds, tsrc = self.fields, self.ops, self.preconds, self.tsrc
+        w_fis, src_w, w_src = self.w_fis, st._src_w, st._w_src
+        state, phi0_of = st._U, st._phi0_of
+        phi0 = [phi0_of(state[g]) for g in range(G)]
+        for _ in range(self.n_sub):
+            for g in range(G):
+                # Isotropic external source into phi0 (fission + delayed +
+                # in-scatter), distributed over the moment rows by the
+                # first column of c^(1); each row also carries its exact
+                # backward-Euler time source theta * time_weights . U_old.
+                q = w_fis[g] * S + dsrc[g]
+                for gf in range(G):
+                    sg = fields.sigma_s[gf][g]
+                    if gf != g and sg is not None:
+                        q += sg * phi0[gf]
+                if src_w is not None:
+                    q = q * src_w
+                rhs = xp.empty_like(state[g])
+                for i in range(M):
+                    rhs[i] = w_src[i] * q
+                    if tsrc[g][i] is not None:
+                        rhs[i] += tsrc[g][i]
+                state[g], n_it = st.solver._linsolve(
+                    ops[g].apply, rhs, state[g], ops[g].inv_diag, xp,
+                    rtol=rtol, precond=preconds[g])
+                st.inner_total += n_it
+                phi0[g] = phi0_of(state[g])
+        return fields.fission_source(phi0) / st.k0
+
+    def emission(self, x):
+        return float(self.xp.sum(self.w_tot * x * self.rs))
+
+    def rescale(self, factor):
+        state = self.stepper._U
+        for g in range(self.stepper.G):
+            state[g] *= factor
+
+    def coarse(self, G_S, change):
+        return None
+
+    def trace(self, sweep, change, amplitude, t0):
+        pass
