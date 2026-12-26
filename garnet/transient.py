@@ -256,10 +256,11 @@ def _require_global_kinetics(kin: Kinetics, who: str, *,
                              per_family_chi_delayed: bool = False, grid=None, method=None):
     """Per-material kinetics (2D velocities/beta) are implemented only by the
     diffusion TransientSolver. Per-family (2D) chi_delayed additionally needs
-    the DelayedEmission projection, which the SP_N/SDP_N solvers use and the
-    S_N driver does not (``per_family_chi_delayed`` says which). Refused
-    through the capability registry (``grid`` and the registry ``method``
-    of the solver ``who``)."""
+    the DelayedEmission projection, which every transport transient takes
+    since 2026-12-16 (SP_N/SDP_N, S_N and 2D/1D through
+    garnet._step_kernel.StepSource); ``per_family_chi_delayed=False`` refuses
+    it for a solver without. Refused through the capability registry
+    (``grid`` and the registry ``method`` of the solver ``who``)."""
     if kin.per_material:
         refuse(grid, method, "per_material_kinetics",
                otherwise=f"{who} supports only global kinetics data; per-material "
@@ -3176,8 +3177,10 @@ class TransientSNSolver:
     Parameters
     ----------
     grid, problem_at, kinetics : as for :class:`TransientSolver`. Only global
-        kinetics data is supported (per-material velocities/beta and per-family
-        chi_delayed remain diffusion-only).
+        kinetics data is supported (per-material velocities/beta remain
+        diffusion-only); chi_delayed may be shared or one spectrum per family
+        (garnet._step_kernel.StepSource projects each family with its own,
+        since 2026-12-16).
     engine_cls : the steady S_N solver class used as the transport engine --
         :class:`~garnet.sn.SNTransportSolver` (2D Cartesian) or
         :class:`~garnet.tri_sn.TriSNTransportSolver` (triangles and extruded
@@ -3212,7 +3215,8 @@ class TransientSNSolver:
                  device: str = "cpu", dtype=np.float64,
                  step_acceleration: str = "auto", on_step=None, precursor_flow=None,
                  **engine_kwargs):
-        _require_global_kinetics(kinetics, "TransientSNSolver", grid=grid, method="sn")
+        _require_global_kinetics(kinetics, "TransientSNSolver", per_family_chi_delayed=True,
+                                 grid=grid, method="sn")
         # the hybrid S_N/diffusion engine has no transient adapter (removed
         # 2026-12-16 as unused): refuse here, not with an AttributeError mid-run
         from .hybrid_sn import HybridSNDiffusionSolver

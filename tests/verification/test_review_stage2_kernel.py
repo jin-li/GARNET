@@ -12,6 +12,8 @@ Design and golden capture: results/code-review-2026-12-15/stage2/
   (garnet/_step_kernel.py) with the S_N loop's safeguards: Anderson's
   restart on a growing source change, and with anderson_depth 1 the
   rebalance relaxation (and the 2-cycle switch).
+* Per-family delayed spectra in the S_N and 2D/1D transients (refused
+  before 2026-12-16): every spectrum through the shared StepSource.
 
 Each test records the deliberate break that made it fail (CPU, 2026-12-16).
 """
@@ -219,3 +221,80 @@ def test_spn_relaxes_an_overshooting_rebalance():
     assert max(result.step_iterations) <= 30
     power = np.asarray(result.power)
     assert np.all(np.isfinite(power)) and 0.5 < power[-1] < 1.0
+
+
+# ---- per-family chi_d in S_N and 2D/1D ------------------------------------------------------
+# Two families with one decay constant: C_i stays proportional to beta_i, so
+# the march equals one family with beta_1 + beta_2 and the beta-weighted
+# spectrum, to round-off (an identity independent of the projection code)
+FAMILIES = Kinetics(velocities=[1e7, 2e5], beta=[0.003, 0.0035], decay=[0.08, 0.08],
+                    chi_delayed=[[1.0, 0.0], [0.6, 0.4]])
+MERGED = Kinetics(velocities=[1e7, 2e5], beta=[0.0065], decay=[0.08],
+                  chi_delayed=[(0.003 + 0.0035 * 0.6) / 0.0065, 0.0035 * 0.4 / 0.0065])
+CORE_OF = {"sn": False, "sn-2d1d": True}       # method -> prisms
+KINETICS = {"families": FAMILIES, "merged": MERGED}
+
+
+@functools.lru_cache(maxsize=None)
+def _lattice(three_d, kinetics):
+    lattice = HexLattice(pitch=10.0, refine=2).set_disk(1, FUEL)
+    if three_d:
+        lattice.extrude(20.0, 2)
+    lattice.set_kinetics(KINETICS[kinetics])
+    return lattice.build()
+
+
+def _family_march(method, kinetics, step=True):
+    """P(t) of the 7-hex lattice (prisms for 2D/1D) with ``kinetics``
+    ("families" or "merged"), the fuel hot after T_EVENT if ``step``."""
+    core = _lattice(CORE_OF[method], kinetics)
+    at = {"materials_at": lambda t: {"fuel": HOT} if t > T_EVENT else {}} if step else {}
+    return np.asarray(core.transient(T_END, DT, method=method, transport=TRANSPORT[method],
+                                     device="cpu", **at).power)
+
+
+@pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
+def test_per_family_spectra_equal_the_merged_family(method):
+    """Two families with one decay constant and their own spectra equal one
+    family with the beta-weighted spectrum: S_N P(10 ms) 0.80888 both, max
+    |dP| 0; 2D/1D 0.82288, 1.6e-15. Broken (DelayedEmission.project with
+    family 0's spectrum for every family): the families march as one
+    with spectrum (1, 0), and P differs by 2.3e-2 (S_N)."""
+    families, merged = _family_march(method, "families"), _family_march(method, "merged")
+    assert np.allclose(families, merged, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("method", ["sn", "sn-2d1d"])
+def test_per_family_null_transient_stays_critical(method):
+    """No perturbation: the critical state with equilibrium precursors stays
+    at P = 1 with per-family spectra (|P - 1| <= 3e-10 measured): the
+    elimination weights and the delayed source use the same spectra.
+    Broken (DelayedEmission.fission_weights with family 0's spectrum, the
+    decay source per family): P drifts to 1.23 (S_N), 1.34 (2D/1D) at
+    10 ms."""
+    power = _family_march(method, "families", step=False)
+    assert np.max(np.abs(power - 1.0)) < 1e-7
+
+
+def test_per_family_sn_agrees_with_sp3_as_with_a_shared_spectrum():
+    """S_N and SP3 on the small Cartesian core differ by the method
+    difference whatever the spectra: max |P_SN - P_SP3| 0.01254 with
+    per-family spectra, 0.01313 with the shared (1, 0) one (the per-family
+    spectra themselves move P(10 ms) by 1 %). Broken (the S_N stepper's
+    step source with family 0's spectrum for both families, SP_N
+    untouched): the gaps no longer match, the test fails."""
+    def march(method, chi_delayed):
+        kinetics = Kinetics(velocities=[1e7, 2e5], beta=[0.003, 0.0035], decay=[0.05, 0.5],
+                            chi_delayed=chi_delayed)
+        model = (Model(size=(40.0, 40.0), cells=(4, 4)).fill(REFL)
+                 .add_box(FUEL, x=(0, 30), y=(0, 30)).set_boundary("vacuum"))
+        model.set_kinetics(kinetics)
+        extra = {"transport": TRANSPORT[method]} if method in TRANSPORT else {}
+        return np.asarray(model.transient(
+            T_END, DT, method=method, device="cpu",
+            materials_at=lambda t: {"fuel": HOT} if t > T_EVENT else {}, **extra).power)
+
+    def gap(chi_delayed):
+        return float(np.max(np.abs(march("sn", chi_delayed) - march("sp3", chi_delayed))))
+    per_family, shared = gap([[1.0, 0.0], [0.6, 0.4]]), gap([1.0, 0.0])
+    assert abs(per_family - shared) < 0.1 * shared

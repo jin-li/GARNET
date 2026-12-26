@@ -241,7 +241,7 @@ class SNTransientStepper(KineticsStepper):
         materials at the flux ``phi`` and precursors ``C``: the isotropic part
         is self-scatter + in-scatter + prompt fission + delayed emission, the
         same on every ordinate; Sigma_t without the engine's time shift."""
-        xp, G, kin = self.xp, self.G, self.solver.kinetics
+        xp, G = self.xp, self.G
         st = [xp.asarray(eng.st[g]) for g in range(G)]
         shift = getattr(eng, "sigma_t_shift", None)
         if shift is not None:        # the tri engine folds the time shift into st
@@ -250,16 +250,13 @@ class SNTransientStepper(KineticsStepper):
         nsf = [xp.asarray(eng.nsf[g]) for g in range(G)]
         chi = [xp.asarray(eng.chi[g]) for g in range(G)]
         source = sum(nsf[g] * phi[g] for g in range(G)) / self.k0
-        beta_total = sum(self.beta)
-        delayed = sum(lam * c for lam, c in zip(self.lam, C))
+        # prompt fission + precursor decay, every delayed spectrum (one per
+        # family included) through the step source; with no delayed spectrum
+        # in the factored form this stepper always used
+        emission = self._step_source().local_emission(source, C, chi, factored=True)
         rates = []
         for g in range(G):
-            if kin.chi_delayed is not None:
-                cd = float(kin.chi_delayed[g])
-                emission = (chi[g] - cd * beta_total) * source + cd * delayed
-            else:
-                emission = chi[g] * ((1.0 - beta_total) * source + delayed)
-            r = emission + ss[g] * phi[g]
+            r = emission[g] + ss[g] * phi[g]
             for gf in range(G):
                 sc = eng.scatter[gf][g]
                 if gf != g and sc is not None:

@@ -410,9 +410,6 @@ RULES = [
         "(adaptive=AdaptiveBDF(...): the controller chooses the widths)", _TI),
     _no("*", TRANSPORT, "per_material_kinetics",
         "per-material kinetics (velocities, beta per material) are diffusion only", _TI),
-    _no("*", ("sn", "sn-2d1d"), "chi_per_family",
-        "S_N and 2D/1D take one shared chi_delayed (per-family spectra: diffusion and "
-        "SP_N/SDP_N)", _TM),
     # ---- quasi-static -------------------------------------------------------------
     # (on the 3-D kinds the 2D/1D steady runs; its quasi-static march refuses)
     _no("*", "sn-2d1d", "quasistatic_initial_steady", _QS_2D1D, _TM),

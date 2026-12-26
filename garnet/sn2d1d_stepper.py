@@ -566,10 +566,10 @@ class TransientSN2D1DSolver:
                             "t -> PrecursorFlow")
         #: moving fuel (garnet.precursor_drift), on ``grid``
         self.precursor_flow = precursor_flow
-        # the march is SNTransientStepper's: one beta per family, one shared
-        # chi_delayed (as TransientSNSolver)
-        _require_global_kinetics(kinetics, "TransientSN2D1DSolver", grid=grid,
-                                 method="sn-2d1d")
+        # the march is SNTransientStepper's: one beta per family, chi_delayed
+        # shared or per family (as TransientSNSolver)
+        _require_global_kinetics(kinetics, "TransientSN2D1DSolver",
+                                 per_family_chi_delayed=True, grid=grid, method="sn-2d1d")
         if solver_kwargs.get("scattering_order", 0):
             refuse(grid, "sn-2d1d", "anisotropic_transient",
                    otherwise="the 2D/1D transient takes isotropic scattering only")

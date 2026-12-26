@@ -112,6 +112,32 @@ class StepSource:
         if self.drift_now:
             self.dsrc = self.drift.delayed(S, self.chi, self.emission)
 
+    def local_emission(self, S, C, chi, *, factored=False):
+        """The per-group neutron emission of the fission source ``S`` and the
+        precursors ``C`` (one field per family) at one instant: prompt
+        fission and precursor decay,
+        ``(chi - sum_i chi_d,i beta_i) S + sum_i chi_d,i lambda_i C_i``, every
+        delayed spectrum (none, shared, per family) through
+        :class:`~garnet._kinetics.DelayedEmission`. The local terms of the
+        adaptive start-up rates, of the theta-method re-seed at an event and
+        of the S_N quasi-static corrector's end-shape loss.
+
+        ``factored``: with no delayed spectrum (the materials' chi for the
+        delayed emission too) form it as ``chi ((1 - beta) S + sum_i lambda_i
+        C_i)``, the S_N stepper's arithmetic; the expanded form differs from
+        it in the last bit (both kept, so each stepper's numbers stay as they
+        were; refactor Stage 2)."""
+        emission = self.emission
+        beta = [float(b) for b in self.beta]
+        decay = [float(lam) * c for lam, c in zip(self.lam, C)]
+        if factored and emission.spectra is None:
+            beta_total, delayed = sum(beta), sum(decay)
+            return [chi[g] * ((1.0 - beta_total) * S + delayed)
+                    for g in range(emission.groups)]
+        prompt = emission.fission_weights(beta, chi)
+        delayed = emission.project(decay, chi)
+        return [prompt[g] * S + delayed[g] for g in range(emission.groups)]
+
     def finish(self, t, n, dt, scheme, C_hist, S, S_prev, history_limit):
         """The precursor history after the step: the end-of-step families
         for the converged source ``S`` (with the step index the flux solve

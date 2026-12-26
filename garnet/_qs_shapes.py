@@ -662,22 +662,17 @@ class SNShapeFamily:
         if not np.isfinite(predicted) or predicted <= 0.0:
             raise RuntimeError("IQS corrector produced invalid amplitude")
         xp, G, grid = stepper.xp, stepper.G, ctx.grid.shape
-        kin = ctx.kinetics
         eng = stepper._eng
         F = self._fields_of(eng, grid)
         phi = xp.stack([xp.asarray(p).reshape(grid) for p in stepper._phi])
         S = xp.asarray(stepper._S).reshape(grid)
         C = [xp.asarray(c).reshape(grid) for c in stepper._C_hist[0]]
-        beta_total = float(sum(stepper.beta))
-        delayed = sum(lam * c for lam, c in zip(stepper.lam, C))
+        # prompt fission + precursor decay (every delayed spectrum, one per
+        # family included), in the S_N stepper's own arithmetic
+        emission = stepper._step_source().local_emission(S, C, F["chi"], factored=True)
         loss = []
         for g in range(G):
-            if kin.chi_delayed is not None:
-                cd = float(kin.chi_delayed[g])
-                emission = (F["chi"][g] - cd * beta_total) * S + cd * delayed
-            else:
-                emission = F["chi"][g] * ((1.0 - beta_total) * S + delayed)
-            loss.append(emission - xp.asarray(stepper._rate_end[g]).reshape(grid))
+            loss.append(emission[g] - xp.asarray(stepper._rate_end[g]).reshape(grid))
         shape = SNShape(phi, [p.copy() for p in stepper._psi], xp.stack(loss),
                         stepper._eng_prob)
         return (result, shape / predicted, xp.stack(C) / predicted, predicted)
