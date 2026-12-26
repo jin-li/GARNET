@@ -28,6 +28,14 @@ docs/precursor_drift.md, "Coupled to a flow code on the same mesh").
   Cartesian and r-z grids (an r-z flux is the annulus flow of
   u = Q / area).
 
+* Through a stepper (Model.stepper(with_inputs=True)): a discretely
+  divergence-free face flux (a stream function plus a uniform axial flow)
+  handed over in a permuted, sign-flipped host order stays divergence-free
+  and is the t = 0 field bit for bit (diffusion, 3-D Cartesian); a
+  checkpoint round trip (save_state and state_to_bytes) with a new face
+  input repeats a step bit for bit, and the input matters (S_N, 2-D
+  lattice).
+
 Broken on purpose (vf-2): the "v" normal flipped; minus and plus of the
 "h" family swapped -- each fails a test here. (vf-3, one run): the sign
 ignored in scatter, the far-point check, the normal-parallel check and the
@@ -36,7 +44,8 @@ face vector reversed before the split, the shape check replaced by a
 reshape, the wall check removed, the cell default names changed -- each
 fails its test. (vf-5, one run): the mass flux multiplied by the density;
 the flux divided by GARNET's areas; signed=False ignored -- each fails its
-test.
+test. (vf-6): the sign ignored in scatter; the face flow cache never
+rebuilt -- each fails its stepper test.
 """
 
 import math
@@ -44,7 +53,8 @@ import math
 import numpy as np
 import pytest
 
-from garnet import Unsupported, assemble_mesh, MeshGrid
+from garnet import (ExternalLoop, Kinetics, Material, MeshGrid, Model, TriReactor,
+                    Unsupported, assemble_mesh)
 from garnet.coupling import face_geometry, match_cells, match_faces
 from garnet.coupling_backends import FaceFieldMap
 from garnet.grid import Grid
@@ -466,3 +476,93 @@ def test_mass_flux_refusals_and_an_unsigned_density_map():
                          "rho": rho}).face_flows[0].ravel()[1] == 2.0
     with pytest.raises(ValueError, match="unsigned face values"):
         fmap.scatter(np.ones((geo.size, 3)), signed=False)
+
+
+# ------------------------------------------------------------- through a stepper
+SALT = Material(name="salt", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
+                nu_sigma_f=[0.0062, 0.130], sigma_s=[[0.0, 0.018], [0.0, 0.0]],
+                chi=[1.0, 0.0])
+KIN2 = Kinetics(velocities=[1e7, 2e5], beta=[0.0012, 0.0024], decay=[0.08, 1.2],
+                chi_delayed=[1.0, 0.0])
+
+
+def _stream_flux(grid):
+    """A discretely divergence-free face flux, exact in floating point: an
+    integer stream function on the x-y nodes (zero on the boundary: no flow
+    through the side faces) plus the same upward flow through every z face."""
+    nx, ny, nz = grid.shape
+    i, j = np.meshgrid(np.arange(nx + 1), np.arange(ny + 1), indexing="ij")
+    psi = (i * (nx - i) * j * (ny - j)).astype(float)
+    qx = np.repeat((psi[:, 1:] - psi[:, :-1])[:, :, None], nz, axis=2)
+    qy = np.repeat((-(psi[1:, :] - psi[:-1, :]))[:, :, None], nz, axis=2)
+    qz = np.full((nx, ny, nz + 1), 50.0)
+    return face_geometry(grid).join((2.0 * qx, 2.0 * qy, qz))
+
+
+def test_a_divergence_free_flux_stays_so_through_a_stepper():
+    model = (Model(size=(30.0, 30.0, 30.0), cells=(5, 5, 4)).fill(SALT)
+             .set_boundary("vacuum").set_kinetics(KIN2))
+    grid = model.grid
+    q = _stream_flux(grid)
+    flow_at = coupled_flow(grid, "phi", location="face", quantity="flux", initial=q)
+    stepper = model.stepper(0.2, 0.1, device="cpu", with_inputs=True,
+                            precursor_flow=flow_at, tol_step=1e-10)
+    start = flow_at(0.0, {})
+    assert start.has_flow
+    geo = model.face_geometry()
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    fmap = match_faces(grid, host_c, host_n, length_scale=SCALE, shift=shift)
+    stepper.set_input("phi", fmap.scatter(flip * q[perm]))     # the host's view
+    stepper.advance(0.1)
+    flow = flow_at(0.1, stepper.inputs)
+    assert flow is start                     # the same field, bit for bit: not rebuilt
+    v_min = grid.cell_volumes.min()
+    assert np.abs(flow.divergence).max() < 1e-13 * np.abs(q).max() / v_min
+    assert flow.imbalance < 1e-13
+    # a null transient (measured 1.2e-8: the drift's t = 0 eigen tolerance)
+    assert abs(stepper.result().power[-1] - 1.0) < 1e-7
+
+
+def _tri_band_reactor():
+    nr, nc, h = 6, 6, 4.0
+    mm = np.ones((nr, nc, 2), int)
+    mm[:, 2:4, :] = 0                                   # a fuel band along +y
+    grid = TriGrid(mm.shape, h, 1.0)
+    st = np.array([0.22, 1.0])
+
+    def mat(st, ss, nsf):
+        st, ss = np.array(st), np.array(ss)
+        return Material(diffusion=1 / (3 * st), sigma_a=st - ss.sum(axis=1),
+                        nu_sigma_f=np.array(nsf), sigma_s=ss, total=st,
+                        chi=np.array([1.0, 0.0]))
+    fuel = mat(st, [[0.19, 0.022], [0.0, 0.88]], [0.009, 0.29])
+    refl = mat([0.085, 0.22], [[0.068, 6e-5], [0.0, 0.035]], [0.0, 0.0])
+    reactor = TriReactor(grid, [fuel, refl], mm).set_kinetics(KIN2)
+    return reactor, grid, mm == 0, _raster(nr, nc, h)
+
+
+def test_checkpoint_round_trip_with_a_face_input():
+    reactor, grid, fluid, raster = _tri_band_reactor()
+    geo = face_geometry(grid, raster)
+    f = fluid.ravel()
+    ok = (np.where(geo.minus >= 0, f[geo.minus], True)
+          & np.where(geo.plus >= 0, f[geo.plus], True))
+    v = np.where(ok, 30.0 * geo.normals[:, 1], 0.0)     # 30 cm/s along +y in the band
+    flow_at = coupled_flow(grid, "u", location="face", fluid=fluid,
+                           loop=ExternalLoop(transit_time=2.0), initial=v)
+    stepper = reactor.stepper(0.1, 0.025, device="cpu", method="sn", with_inputs=True,
+                              precursor_flow=flow_at, tol_step=1e-9,
+                              steady_kwargs=dict(tol_k=1e-11, tol_source=1e-10))
+    stepper.advance(0.025)
+    saved = stepper.save_state()
+    blob = stepper.state_to_bytes(saved)
+
+    def step(snapshot, u):
+        stepper.restore_state(snapshot)
+        stepper.set_input("u", u)
+        stepper.advance(0.025)
+        return stepper.result().power[-1]
+    coast = step(saved, 0.5 * v)                       # a pump coast-down
+    assert step(saved, 0.5 * v) == coast
+    assert step(stepper.state_from_bytes(blob), 0.5 * v) == coast
+    assert step(saved, v) != coast                     # the input matters
