@@ -89,6 +89,61 @@ def test_null_worth_and_rho_vanish_under_bcf(bcf_pair):
                .first_order_pcm) < 1e-3
 
 
+def test_an_omitted_adjoint_is_solved_on_the_forwards_device(bcf_pair, monkeypatch):
+    """GH200 full run of 2026-12-26: with a CPU forward and the default
+    device="auto", the omitted adjoint was solved on the GPU and
+    first_order_reactivity raised CuPy's "Implicit conversion to a NumPy
+    array is not allowed". The adjoint now follows the forward's device
+    (checked here by the device the adjoint solve is asked for). Broken (the
+    adjoint solved with device=device, as before): ['auto'] != ['cpu']."""
+    model, forward = bcf_pair["model"], bcf_pair["forward"]
+    devices = []
+    real = type(model).steady
+
+    def spy(self, *args, **kwargs):
+        devices.append(kwargs.get("device"))
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(type(model), "steady", spy)
+    worth = model.reactivity_worth(model.with_materials({}), forward=forward)
+    assert devices == ["cpu"]
+    assert abs(worth.first_order_pcm) < 1e-3
+
+
+class _DeviceArray:
+    """Stands in for a CuPy array on the CPU: ``get()`` copies to the host,
+    an implicit NumPy conversion raises as CuPy's does."""
+
+    def __init__(self, values):
+        self._values = np.array(values)
+
+    def get(self):
+        return self._values.copy()
+
+    def __array__(self, *args, **kwargs):
+        raise TypeError("Implicit conversion to a NumPy array is not allowed")
+
+
+def test_first_order_reactivity_takes_device_results_on_a_cpu_solver(bcf_pair):
+    """A forward/adjoint pair held on another device than the NumPy solvers
+    (a GPU result with CPU operators) reaches them through an explicit host
+    copy: the same rho as from the host arrays. Broken (xp.asarray on the
+    result's arrays, as before): TypeError "Implicit conversion"."""
+    from types import SimpleNamespace
+
+    from garnet.perturbation import first_order_reactivity
+    model, options = bcf_pair["model"], bcf_pair["options"]
+    forward, adjoint = bcf_pair["forward"].raw, bcf_pair["adjoint"].raw
+    hot = FUEL.replace(sigma_a=np.asarray(FUEL.sigma_a) * 1.01)
+    perturbed = model.with_materials({FUEL.name: hot})
+    reference = model._eigen_solver("diffusion", "cpu", options)
+    changed = perturbed._eigen_solver("diffusion", "cpu", options)
+    rho = first_order_reactivity(reference, forward, adjoint, changed)
+    on_device = [SimpleNamespace(flux=[_DeviceArray(f) for f in r.flux], k_eff=r.k_eff)
+                 for r in (forward, adjoint)]
+    assert first_order_reactivity(reference, *on_device, changed) == rho
+    assert rho < -1e-4                                      # a real perturbation
+
+
 def test_null_worth_vanishes_under_cartesian_adf():
     """The same on a Cartesian core solved with ADFs (GMRES). Break checked on
     2026-12-16 (_solve_options returning {}): the operators are then built

@@ -182,7 +182,11 @@ def reactivity_worth(model, perturbed, forward=None, adjoint=None, exact=False,
         forward = model.steady(device=device, tol_k=tol_k, tol_source=tol_source)
     options = _solve_options(forward)
     if adjoint is None:
-        adjoint = model.steady(device=device, adjoint=True, tol_k=tol_k, tol_source=tol_source,
+        # on the forward's device, with its options: device="auto" solved it
+        # on the GPU when the forward was a CPU solve, and the pair then
+        # mixed NumPy and CuPy arrays (TypeError, GH200 full run 2026-12-26)
+        on = _device_of(forward.raw) if forward.method == "diffusion" else device
+        adjoint = model.steady(device=on, adjoint=True, tol_k=tol_k, tol_source=tol_source,
                                solver_kwargs=options or None)
     _check_pair(forward, adjoint, model)
     if forward.method != "diffusion":

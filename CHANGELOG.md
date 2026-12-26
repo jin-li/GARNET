@@ -627,6 +627,12 @@ The work plan and its rationale are in
   (nodes rounded to 1e-4 cm: 1:3 squares rotated by 30 degrees -33,241 pcm,
   now +0.07 pcm; HP-MR drum band at refine 3 -840 pcm, now +0.003 pcm).
   Conforming meshes are bit-identical.
+- **`reactivity_worth` with a CPU forward on a GPU machine:** an omitted
+  adjoint is solved on the forward's device (it took `device`, "auto" by
+  default, so a CPU forward got a GPU adjoint and the worth raised CuPy's
+  "Implicit conversion to a NumPy array is not allowed"), and
+  `garnet.perturbation.first_order_reactivity` copies results held on
+  another device than its solvers explicitly.
 
 ## 2026-12-11
 

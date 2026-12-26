@@ -1629,7 +1629,7 @@ class _CoupledModel:
         second eigenvalue solve. ``forward``/``adjoint`` are this model's
         converged diffusion solves (an unconverged one raises), solved with
         the same ``solver_kwargs``; computed when omitted (an omitted adjoint
-        with the forward's ``solver_kwargs``). Both operators, and the
+        on the forward's device, with its ``solver_kwargs``). Both operators, and the
         ``exact`` solve, are built with the forward's ``solver_kwargs``
         (``bcf``, ``df``, ``adf``, ``xs_update``, ...), so a null perturbation
         reads 0; the ``exact`` solve must converge. Periodic lattices work.
