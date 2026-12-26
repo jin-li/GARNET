@@ -1273,7 +1273,9 @@ class _CoupledModel:
         return stepper
 
     def precice_participant(self, participant, stepper, *, mesh, reads=None, writes=None,
-                            write_scale=1.0, max_step=None, on_window=None):
+                            write_scale=1.0, max_step=None, on_window=None,
+                            face_reads=None, face_mesh=None, face_map=None,
+                            face_unsigned=(), host_face_mesh=None, face_tol=None):
         """GARNET as a preCICE participant on this model's active cells
         (:class:`garnet.coupling_backends.PreciceAdapter`; ``run()`` it).
 
@@ -1283,25 +1285,41 @@ class _CoupledModel:
         reads       : {preCICE data name: stepper input name}.
         writes      : {preCICE data name: callable(stepper) -> cell field}
                       (default: ``{"Power": fission_rate_density}``).
+        face_reads  : {preCICE data name: stepper input name} on the face mesh
+                      ``face_mesh`` GARNET provides (``face_map``, default every
+                      face of :meth:`face_geometry`, vector data), mapped
+                      nearest-neighbour from the flow code's face mesh;
+                      ``host_face_mesh`` (that mesh, received with
+                      ``api-access="true"``) turns on the coincidence check.
+                      ``face_unsigned``: data copied without sign (a density).
+                      See :class:`~garnet.coupling_backends.PreciceAdapter`.
         Implicit coupling rolls the stepper back through its checkpoints.
         """
-        from .coupling_backends import PreciceAdapter, fission_rate_density
+        from .coupling_backends import FaceFieldMap, PreciceAdapter, fission_rate_density
+        if face_reads and face_map is None:
+            face_map = FaceFieldMap.identity(self.face_geometry())
         return PreciceAdapter(
             participant, self._checked_stepper(stepper), mesh, self.field_map(),
             reads=dict(reads or {}),
             writes=dict(writes) if writes is not None else {"Power": fission_rate_density},
-            write_scale=write_scale, max_step=max_step, on_window=on_window)
+            write_scale=write_scale, max_step=max_step, on_window=on_window,
+            face_reads=dict(face_reads or {}), face_mesh=face_mesh, face_map=face_map,
+            face_unsigned=tuple(face_unsigned), host_face_mesh=host_face_mesh,
+            face_tol=face_tol)
 
     def moose_app(self, stepper, *, fields_in=None, fields_out=None, out_scale=1.0,
-                  max_step=None):
+                  max_step=None, maps=None, unsigned=()):
         """GARNET as a MOOSE MultiApp sub-application on this model's active
         cells (:class:`garnet.coupling_backends.MooseExternalApp`): the Python
         face of an ``ExternalProblem`` wrapper (solve, transfers, backup and
-        restore as bytes)."""
+        restore as bytes). ``maps``: {MOOSE variable: CellFieldMap or
+        FaceFieldMap} for variables on another vertex set (MOOSE's element
+        order, faces); ``unsigned``: face variables without direction."""
         from .coupling_backends import MooseExternalApp
         return MooseExternalApp(self._checked_stepper(stepper), self.field_map(),
                                 fields_in=fields_in, fields_out=fields_out,
-                                out_scale=out_scale, max_step=max_step)
+                                out_scale=out_scale, max_step=max_step, maps=maps,
+                                unsigned=unsigned)
 
     _QUASISTATIC_OPTIONS = frozenset((
         "initial_steady", "steady_kwargs", "shape_kwargs", "adjoint_kwargs", "adjoint_every",

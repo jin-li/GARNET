@@ -36,6 +36,14 @@ docs/precursor_drift.md, "Coupled to a flow code on the same mesh").
   input repeats a step bit for bit, and the input matters (S_N, 2-D
   lattice).
 
+* Backends: PreciceAdapter face reads (an in-process fake of a flow code
+  writing vector face data on its own mesh, mapped nearest-neighbour onto
+  GARNET's provided face mesh; its mesh also received with api-access)
+  deliver GARNET's face vector bit for bit, and a shifted flow-code mesh is
+  refused by the coincidence gate; MooseExternalApp(maps=, unsigned=) takes
+  a host-ordered face mass flux, an unsigned face density and a
+  host-ordered cell field.
+
 Broken on purpose (vf-2): the "v" normal flipped; minus and plus of the
 "h" family swapped -- each fails a test here. (vf-3, one run): the sign
 ignored in scatter, the far-point check, the normal-parallel check and the
@@ -45,7 +53,9 @@ reshape, the wall check removed, the cell default names changed -- each
 fails its test. (vf-5, one run): the mass flux multiplied by the density;
 the flux divided by GARNET's areas; signed=False ignored -- each fails its
 test. (vf-6): the sign ignored in scatter; the face flow cache never
-rebuilt -- each fails its stepper test.
+rebuilt -- each fails its stepper test. (vf-7, one run): the adapter's
+face scatter skipped; MooseExternalApp ignoring maps -- each fails its
+test.
 """
 
 import math
@@ -566,3 +576,130 @@ def test_checkpoint_round_trip_with_a_face_input():
     assert step(saved, 0.5 * v) == coast
     assert step(stepper.state_from_bytes(blob), 0.5 * v) == coast
     assert step(saved, v) != coast                     # the input matters
+
+
+# ------------------------------------------------------------- backends
+class FakeFlowCode:
+    """In-process stand-in for a preCICE v3 Participant: an explicit scheme
+    with a flow code that writes vector data on its own face mesh
+    ("Fluid-Faces", vertices in its own order), mapped nearest-neighbour
+    onto GARNET's provided "GARNET-Faces" (a copy at coincident points);
+    "Fluid-Faces" is also received with api-access (coordinates only)."""
+
+    def __init__(self, host_coords, vectors, window=0.1):
+        self.host_coords = np.asarray(host_coords, float)
+        self.vectors, self.window = vectors, window      # one (n, dim) array per window
+        self.meshes, self.box, self.written = {}, None, []
+
+    def get_mesh_dimensions(self, mesh):
+        return 3
+
+    def set_mesh_vertices(self, mesh, coords):
+        self.meshes[mesh] = np.asarray(coords, float)
+        return np.arange(len(coords))
+
+    def set_mesh_access_region(self, mesh, box):
+        assert mesh == "Fluid-Faces" and not hasattr(self, "w")
+        self.box = np.asarray(box)
+
+    def get_mesh_vertex_ids_and_coordinates(self, mesh):
+        assert mesh == "Fluid-Faces" and self.box is not None and hasattr(self, "w")
+        return np.arange(len(self.host_coords)), self.host_coords.copy()
+
+    def requires_initial_data(self):
+        return False
+
+    def initialize(self):
+        self.w = 0
+
+    def is_coupling_ongoing(self):
+        return self.w < len(self.vectors)
+
+    def requires_writing_checkpoint(self):
+        return False
+
+    def requires_reading_checkpoint(self):
+        return False
+
+    def is_time_window_complete(self):
+        return True
+
+    def get_max_time_step_size(self):
+        return self.window
+
+    def read_data(self, mesh, name, ids, dt):
+        from scipy.spatial import cKDTree
+        assert mesh == "GARNET-Faces" and name == "FaceVelocity"
+        nn = cKDTree(self.host_coords).query(self.meshes[mesh][ids])[1]
+        return self.vectors[self.w][nn].copy()
+
+    def write_data(self, mesh, name, ids, values):
+        self.written.append((mesh, name, np.array(values)))
+
+    def advance(self, dt):
+        self.w += 1
+
+    def finalize(self):
+        pass
+
+
+def _small_model():
+    return (Model(size=(20.0, 20.0), cells=(4, 4)).fill(SALT).set_boundary("vacuum")
+            .set_kinetics(KIN2))
+
+
+def test_precice_face_reads_arrive_by_index_and_the_gate_refuses_a_shift():
+    model = _small_model()
+    grid, geo = model.grid, model.face_geometry()
+    perm = np.random.default_rng(9).permutation(geo.size)
+    speeds = (10.0, 12.0, 14.0)
+    vectors = [np.tile([u, 0.0, 0.0], (geo.size, 1)) for u in speeds]   # +x everywhere
+
+    def run(host_coords):
+        stepper = model.stepper(0.3, 0.1, device="cpu", with_inputs=True, tol_step=1e-9,
+                                precursor_flow=coupled_flow(grid, "face_u", location="face"))
+        fake = FakeFlowCode(host_coords, vectors)
+        model.precice_participant(fake, stepper, mesh="GARNET-Cells",
+                                  face_reads={"FaceVelocity": "face_u"},
+                                  face_mesh="GARNET-Faces", host_face_mesh="Fluid-Faces").run()
+        return stepper, fake
+    stepper, fake = run(geo.centroids[perm])
+    want = np.zeros(geo.size)
+    want[geo.offsets[0]:geo.offsets[1]] = speeds[-1]
+    assert np.array_equal(stepper.inputs["face_u"], want)
+    assert len(fake.written) == 3 and stepper.time == pytest.approx(0.3)
+    lo, hi = fake.box[0::2], fake.box[1::2]
+    assert np.all(lo < geo.centroids.min(axis=0)) and np.all(hi > geo.centroids.max(axis=0))
+    shifted = geo.centroids[perm].copy()
+    shifted[0, 1] += 3e-6 * 5.0
+    with pytest.raises(ValueError, match="farther than tol"):
+        run(shifted)
+
+
+def test_moose_maps_take_host_ordered_face_and_cell_fields():
+    from garnet.coupling import cell_centroids
+    model = _small_model()
+    grid, geo = model.grid, model.face_geometry()
+    q = np.zeros(geo.size)
+    q[geo.offsets[0]:geo.offsets[1]] = 40.0                 # +x volumetric flux
+    rho = 2.0
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    fmap = match_faces(grid, host_c, host_n, length_scale=SCALE, shift=shift)
+    cells = cell_centroids(grid)
+    cperm = np.random.default_rng(10).permutation(len(cells))
+    cmap = match_cells(grid, cells[cperm])
+    stepper = model.stepper(0.2, 0.1, device="cpu", with_inputs=True, tol_step=1e-9,
+                            precursor_flow=coupled_flow(grid, location="face",
+                                                        quantity="mass_flux", density="rho"))
+    app = model.moose_app(stepper, fields_in={"mdot": "face_flow", "rho_f": "rho",
+                                              "T": "temperature"},
+                          maps={"mdot": fmap, "rho_f": fmap, "T": cmap},
+                          unsigned=("rho_f",))
+    app.sync_to_app("mdot", flip * (rho * q)[perm])          # the host's orientation
+    app.sync_to_app("rho_f", np.full(geo.size, rho))
+    temperature = np.arange(len(cells), dtype=float)
+    app.sync_to_app("T", temperature[cperm])
+    app.external_solve(0.1)
+    assert np.array_equal(stepper.inputs["face_flow"], rho * q)
+    assert np.all(stepper.inputs["rho"] == rho)
+    assert np.array_equal(stepper.inputs["temperature"].ravel(), temperature)
