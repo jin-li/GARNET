@@ -1013,24 +1013,55 @@ class DriftCoupling:
         self._step = None
 
 
-def coupled_flow(grid: Grid, names=("velocity_x", "velocity_y", "velocity_z"), *,
-                 fluid=None, loop: ExternalLoop | None = None, initial=None,
-                 scale: float = 1.0):
+def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
+                 quantity: str = "velocity", density=None, fluid=None,
+                 loop: ExternalLoop | None = None, initial=None, scale: float = 1.0):
     """``flow_at(t, inputs)`` for ``Model.stepper(precursor_flow=...,
     with_inputs=True)``: the velocity from a host code's coupled inputs (for
     MOOSE, ``moose_app(fields_in={"vel_x": "velocity_x", ...})``).
 
+    location : ``"cell"`` (default) or ``"face"``.
+
+    ``location="cell"``:
+
     names : the input names of the x, y, z cell velocities (cm/s); None for a
-        component the problem does not have (zero).
-    fluid, loop : as for :class:`PrecursorFlow`.
-    scale : multiplies the inputs into cm/s (100 for a host code in m/s).
+        component the problem does not have (zero). Default
+        ``("velocity_x", "velocity_y", "velocity_z")``.
     initial : the cell velocity (3, nx, ny, nz) in cm/s before the inputs arrive --
         the t = 0 steady state of ``stepper()`` is computed before the first
         transfer -- or None for fuel at rest.
 
+    ``location="face"`` (a flow code on the same mesh: no interpolation, a
+    discretely divergence-free field stays so):
+
+    names : ONE input name (default ``"face_flow"``): the flat face vector of
+        :func:`garnet.coupling.face_geometry` (its families in order, each
+        C-raveled), in GARNET's orientation -- what
+        :func:`garnet.coupling.match_faces`' map ``scatter`` gives from the
+        host's values. Exactly that size, one-dimensional, finite.
+    quantity : ``"velocity"`` (normal velocities, cm/s after ``scale``).
+    initial : the flat face vector before the inputs arrive (in the units of
+        the quantity after ``scale``), or None for fuel at rest.
+    A nonzero flow on a face that ``fluid`` makes a wall is refused (the inlet
+    and outlet of a PrecursorFlow are domain-boundary faces).
+
+    fluid, loop : as for :class:`PrecursorFlow`.
+    scale : multiplies the inputs into GARNET's units (100 for a host
+        velocity in m/s).
+
     One :class:`PrecursorFlow` per distinct field (the previous one is
     returned while the inputs are unchanged, so nothing is rebuilt).
     """
+    if location == "face":
+        return _coupled_face_flow(grid, names, quantity, density, fluid, loop, initial,
+                                  scale)
+    if location != "cell":
+        raise ValueError('location is "cell" or "face"')
+    if quantity != "velocity" or density is not None:
+        raise ValueError("quantity and density apply to location='face': cell inputs are "
+                         "velocities")
+    if names is None:
+        names = ("velocity_x", "velocity_y", "velocity_z")
     names = tuple(names)
     if len(names) != 3:
         raise ValueError("names lists the x, y and z velocity inputs (None: zero)")
@@ -1060,3 +1091,110 @@ def coupled_flow(grid: Grid, names=("velocity_x", "velocity_y", "velocity_z"), *
             cache["key"] = key
         return cache["flow"]
     return flow_at
+
+
+def _face_families(grid):
+    """(families, shapes) of the flat face vector of a structured grid (the
+    order of :func:`garnet.coupling.face_geometry`)."""
+    from .tri import TriGrid
+    if isinstance(grid, TriGrid):
+        shape = tuple(int(n) for n in grid.shape)
+        nr, nc = shape[:2]
+        tail = shape[3:]
+        shapes = [(nr, nc) + tail, (nr + 1, nc) + tail, (nr, nc + 1) + tail]
+        families = ["hyp", "v", "h"]
+        if tail:
+            shapes.append((nr, nc, 2, tail[0] + 1))
+            families.append("z")
+        return tuple(families), tuple(shapes)
+    if isinstance(grid, Grid):
+        nx, ny, nz = (int(n) for n in grid.shape)
+        if grid.geometry == "cylindrical":
+            return ("x", "z"), ((nx + 1, ny, nz), (nx, ny, nz + 1))
+        return ("x", "y", "z"), ((nx + 1, ny, nz), (nx, ny + 1, nz), (nx, ny, nz + 1))
+    from .mesh import Mesh, MeshGrid
+    if isinstance(grid, (Mesh, MeshGrid)):
+        from .capabilities import refuse
+        refuse(grid, "diffusion", "precursor_flow")
+    raise TypeError("a face input needs a garnet.grid.Grid or a garnet.tri.TriGrid")
+
+
+def _split_faces(grid, shapes, vector):
+    """The flat face vector -> PrecursorFlow's per-family tuple."""
+    out, start = [], 0
+    for shape in shapes:
+        n = int(np.prod(shape))
+        out.append(vector[start:start + n].reshape(shape))
+        start += n
+    if isinstance(grid, Grid) and grid.geometry == "cylindrical":
+        nx, ny, nz = grid.shape
+        out.insert(1, np.zeros((nx, ny + 1, nz)))
+    return tuple(out)
+
+
+def _flat_flows(flow, shapes):
+    """A flow's face_flows in the flat face-vector order."""
+    flows = list(flow.face_flows)
+    if isinstance(flow.grid, Grid) and flow.grid.geometry == "cylindrical":
+        flows = [flows[0], flows[2]]
+    return np.concatenate([np.asarray(q).ravel() for q in flows[:len(shapes)]])
+
+
+def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scale):
+    _, shapes = _face_families(grid)
+    size = sum(int(np.prod(s)) for s in shapes)
+    name = "face_flow" if name is None else name
+    if not isinstance(name, str):
+        raise TypeError("location='face' takes ONE input name: the flat face vector "
+                        "(garnet.coupling.face_geometry)")
+    if quantity != "velocity":
+        raise ValueError(f"quantity {quantity!r}: 'velocity'")
+    if density is not None:
+        raise ValueError("density applies to quantity='mass_flux'")
+    if initial is not None:
+        initial = _face_vector(initial, size, "initial")
+    cache = {}
+
+    def flow_at(t, inputs):
+        if name in inputs:
+            values = float(scale) * _face_vector(inputs[name], size, f"face input {name!r}")
+        elif initial is not None:
+            values = initial
+        else:
+            values = np.zeros(size)
+        key = values.tobytes()
+        if cache.get("key") != key:
+            flow = PrecursorFlow(grid, face_velocity=_split_faces(grid, shapes, values),
+                                 fluid=fluid, loop=loop)
+            _no_flow_into_walls(flow, shapes, values)
+            cache["flow"], cache["key"] = flow, key
+        return cache["flow"]
+    return flow_at
+
+
+def _face_vector(value, size, what):
+    v = np.asarray(value, dtype=float)
+    if v.shape != (size,):
+        raise ValueError(f"{what} of shape {v.shape}: expected ({size},), the flat face "
+                         "vector (garnet.coupling.face_geometry)")
+    if not np.all(np.isfinite(v)):
+        raise ValueError(f"{what} must be finite")
+    return v
+
+
+def _no_flow_into_walls(flow, shapes, values):
+    """Refuse host flow on faces the fluid mask makes walls (an inlet or
+    outlet of the host's domain inside GARNET's is not supported)."""
+    got = _flat_flows(flow, shapes)
+    lost = (values != 0.0) & (got == 0.0)
+    if isinstance(flow.grid, Grid) and np.any(lost):
+        areas = list(flow._face_areas())
+        if flow.grid.geometry == "cylindrical":
+            areas = [areas[0], areas[2]]
+        lost &= np.concatenate([a.ravel() for a in areas]) > 0.0    # not the r = 0 axis
+    if np.any(lost) and np.abs(values[lost]).max() > 1e-12 * np.abs(values).max():
+        raise ValueError(f"{int(lost.sum())} face(s) with host flow are walls of the fluid "
+                         "mask (a face between a fluid and a non-fluid cell, or a domain "
+                         "face of a non-fluid cell): an inlet or outlet inside GARNET's "
+                         "domain is not supported -- PrecursorFlow's inlet and outlet are "
+                         "domain-boundary faces")

@@ -17,10 +17,18 @@ docs/precursor_drift.md, "Coupled to a flow code on the same mesh").
   mismatches, skewed normals, wrong areas, wrong dimensions and values of
   the wrong shape are refused.
 
+* coupled_flow(location="face"): the flow of a flat face input is
+  PrecursorFlow(face_velocity=...) bit for bit on every grid; it is cached
+  while the input is unchanged; inputs of the wrong shape and host flow on
+  fluid-mask walls are refused; the cell path is unchanged bit for bit.
+
 Broken on purpose (vf-2): the "v" normal flipped; minus and plus of the
 "h" family swapped -- each fails a test here. (vf-3, one run): the sign
 ignored in scatter, the far-point check, the normal-parallel check and the
-value-shape check disabled -- each fails its test.
+value-shape check disabled -- each fails its test. (vf-4, one run): the
+face vector reversed before the split, the shape check replaced by a
+reshape, the wall check removed, the cell default names changed -- each
+fails its test.
 """
 
 import math
@@ -33,7 +41,7 @@ from garnet.coupling import face_geometry, match_cells, match_faces
 from garnet.coupling_backends import FaceFieldMap
 from garnet.grid import Grid
 from garnet.hexraster import TriRaster
-from garnet.precursor_drift import PrecursorFlow
+from garnet.precursor_drift import PrecursorFlow, coupled_flow
 from garnet.tri import TriGrid
 
 S3 = math.sqrt(3.0)
@@ -290,3 +298,86 @@ def test_face_map_refuses_values_it_cannot_place():
             signed.scatter(bad)
     with pytest.raises(ValueError, match="finite"):
         signed.scatter(np.full(geo.size, np.nan))
+
+
+# ------------------------------------------------------------- coupled_flow, faces
+def _same_operator(a, b):
+    for name in ("diag", "inlet", "outlet", "divergence"):
+        assert np.array_equal(getattr(a, name), getattr(b, name)), name
+    assert all(np.array_equal(x, y) for x, y in zip(a.face_flows, b.face_flows))
+    assert (a.offdiag != b.offdiag).nnz == 0 and a.q_out == b.q_out
+
+
+@pytest.mark.parametrize("grid,raster", _grids(), ids=GRID_IDS)
+def test_face_input_is_face_velocity_bit_for_bit(grid, raster):
+    geo = face_geometry(grid, raster)
+    v = np.random.default_rng(7).normal(size=geo.size)
+    flow = coupled_flow(grid, "u_f", location="face")(0.0, {"u_f": v})
+    _same_operator(flow, PrecursorFlow(grid, face_velocity=geo.split(v)))
+
+
+def test_face_input_caches_and_checks_its_shape():
+    grid = Grid((3, 2, 2), (3.0, 2.0, 2.0))
+    geo = face_geometry(grid)
+    start = np.zeros(geo.size)
+    start[geo.offsets[2]:] = 1.0                                   # upward
+    flow_at = coupled_flow(grid, location="face", initial=start)
+    first = flow_at(0.0, {})
+    assert first.has_flow and flow_at(0.1, {}) is first
+    v = 2.0 * start
+    moving = flow_at(0.2, {"face_flow": v})
+    assert moving is not first and flow_at(0.3, {"face_flow": v.copy()}) is moving
+    assert moving.q_out == pytest.approx(2.0 * first.q_out)
+    assert not coupled_flow(grid, location="face")(0.0, {}).has_flow      # at rest
+    in_m = coupled_flow(grid, location="face", scale=100.0)(0.0, {"face_flow": start})
+    assert in_m.q_out == pytest.approx(100.0 * first.q_out)
+    for bad in (np.zeros(geo.size + 1), np.zeros((geo.size, 1)), np.zeros((1, geo.size))):
+        with pytest.raises(ValueError, match="flat face vector"):
+            flow_at(0.4, {"face_flow": bad})
+    with pytest.raises(ValueError, match="finite"):
+        flow_at(0.4, {"face_flow": np.full(geo.size, np.inf)})
+    with pytest.raises(ValueError, match="flat face vector"):
+        coupled_flow(grid, location="face", initial=np.zeros((3,) + grid.shape))
+    with pytest.raises(TypeError, match="ONE input name"):
+        coupled_flow(grid, ("a", "b", "c"), location="face")
+    with pytest.raises(ValueError, match="location"):
+        coupled_flow(grid, location="edge")
+    with pytest.raises(ValueError, match="apply to location='face'"):
+        coupled_flow(grid, quantity="flux")
+
+
+def test_face_input_refuses_flow_on_walls():
+    grid = Grid((4, 1, 3), (4.0, 1.0, 3.0))
+    geo = face_geometry(grid)
+    fluid = np.zeros(grid.shape, bool)
+    fluid[:2] = True                                     # x < 2 cm: the fuel
+    v = np.zeros(geo.size)
+    z = geo.split(v)[2].copy()
+    z[:2] = 5.0                                          # upward in the fuel only
+    v = geo.join((np.zeros((5, 1, 3)), np.zeros((4, 2, 3)), z))
+    flow_at = coupled_flow(grid, location="face", fluid=fluid)
+    _same_operator(flow_at(0.0, {"face_flow": v}),
+                   PrecursorFlow(grid, face_velocity=geo.split(v), fluid=fluid))
+    x = np.zeros((5, 1, 3))
+    x[2] = 1.0                                           # through the fuel/solid interface
+    with pytest.raises(ValueError, match="walls of the fluid mask"):
+        flow_at(0.1, {"face_flow": geo.join((x, np.zeros((4, 2, 3)), z))})
+    # the r = 0 axis of an r-z grid carries no flow but is no wall
+    rz = Grid((3, 1, 2), (3.0, 1.0, 2.0), geometry="cylindrical")
+    w = np.zeros(face_geometry(rz).size)
+    w[0] = 1.0                                           # an x face at r = 0
+    assert not coupled_flow(rz, location="face")(0.0, {"face_flow": w}).has_flow
+
+
+@pytest.mark.parametrize("grid,raster", _grids()[:3], ids=GRID_IDS[:3])
+def test_cell_input_is_unchanged(grid, raster):
+    """location="cell" (the default) is today's path: PrecursorFlow(grid,
+    velocity) from the three named inputs, default names velocity_x/y/z."""
+    rng = np.random.default_rng(8)
+    v = rng.normal(size=(3,) + tuple(grid.shape))
+    if isinstance(grid, TriGrid) or grid.geometry == "cylindrical":
+        v[2 if isinstance(grid, TriGrid) else 1] = 0.0
+    inputs = {"velocity_x": v[0], "velocity_y": v[1], "velocity_z": v[2]}
+    _same_operator(coupled_flow(grid)(0.0, inputs), PrecursorFlow(grid, v))
+    _same_operator(coupled_flow(grid, ("velocity_x", "velocity_y", "velocity_z"),
+                                location="cell")(0.0, inputs), PrecursorFlow(grid, v))
