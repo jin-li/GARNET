@@ -45,6 +45,9 @@ PER_MATERIAL = {
     "beta (M, 1)": Kinetics(velocities=V, beta=[[0.0065], [0.0065]], decay=[0.08]),
     "velocities (M, G)": Kinetics(velocities=[V, V], beta=[0.0065], decay=[0.08]),
 }
+# One chi_delayed per family is no longer refused: it runs in S_N and 2D/1D
+# since 2026-12-26 (refactor Stage 2, s2-9), checked in
+# test_review_stage2_kernel.py.
 PER_FAMILY_CHI = Kinetics(velocities=V, beta=[0.0030, 0.0035], decay=[0.08, 0.5],
                           chi_delayed=[[1.0, 0.0], [0.9, 0.1]])
 
@@ -56,9 +59,8 @@ def _cart_2d1d():
 
 
 @pytest.mark.parametrize("kinetics, message", [
-    *[(kin, "per-material kinetics .* are diffusion only") for kin in PER_MATERIAL.values()],
-    (PER_FAMILY_CHI, "one shared chi_delayed"),
-], ids=[*PER_MATERIAL, "chi_delayed (I, G)"])
+    (kin, "per-material kinetics .* are diffusion only") for kin in PER_MATERIAL.values()
+], ids=[*PER_MATERIAL])
 def test_2d1d_transient_refuses_kinetics_its_march_lacks(kinetics, message):
     """As TransientSNSolver, whose stepper it marches with: by hand and from
     the model, before anything is solved (the capability registry's reason,
@@ -71,6 +73,19 @@ def test_2d1d_transient_refuses_kinetics_its_march_lacks(kinetics, message):
     with pytest.raises(NotImplementedError, match=message):
         model.transient(2 * T2D.DT, T2D.DT, method="sn-2d1d", device=DEVICE,
                         transport=SN2D1D(n_polar=2, n_azi=8))
+
+
+def test_2d1d_transient_takes_per_family_chi_delayed():
+    """One chi_delayed per family was refused here ("one shared chi_delayed")
+    until refactor Stage 2 step 9 (2026-12-26) made the 2D/1D march project
+    each family with its own spectrum: the solver is built with each
+    family's spectrum kept. That the march with it is right is checked in
+    test_review_stage2_kernel.py (two families with one decay constant equal
+    the merged family; a null transient stays at P = 1)."""
+    grid, materials, layers = _cart_2d1d()
+    solver = TransientSN2D1DSolver(grid, lambda t: (materials, layers), PER_FAMILY_CHI,
+                                   axial_bc="vacuum", n_polar=2, n_azi=8, device=DEVICE)
+    np.testing.assert_array_equal(solver.kinetics.chi_delayed, PER_FAMILY_CHI.chi_delayed)
 
 
 # ------------------------------------------------------- on_step, every path

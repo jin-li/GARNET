@@ -181,8 +181,11 @@ def test_prismatic_periodic_laws_are_the_hand_built_engine(spec, engine_bc):
      dict(method="sn"), "every in-plane face"),
     (lambda: _periodic((4, 4, 2, 3), bc=("vacuum", "vacuum", ("periodic", "vacuum"))),
      dict(method="sn"), "both z faces"),
-    (lambda: _periodic((4, 4, 2), bc="periodic", mask_bc="periodic"),
+    (lambda: _periodic((4, 4, 2), bc="periodic", mask_bc="reflective"),
      dict(method="sn"), "vacuum core edge only"),
+    # "periodic" is a lattice wrap, not a core-edge law: refused when built
+    (lambda: _periodic((4, 4, 2), bc="periodic", mask_bc="periodic"),
+     dict(method="sn"), "core-edge boundary 'periodic'"),
     (lambda: _periodic((4, 4, 2), bc="periodic"),
      dict(method="hybrid-sn", transport_region=["medium"]), "periodic lattice is a boundary"),
     (lambda: _periodic((4, 4, 2, 3), bc="periodic"),

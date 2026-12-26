@@ -263,12 +263,29 @@ def test_broken_fixed_coefficients_on_variable_widths_lose_an_order(monkeypatch)
     assert _bdf2_error_ratio() < 2.5
 
 
-def test_theta_refuses_a_width_change():
+def test_theta_takes_a_width_change_as_solve_does():
+    """The theta-method takes any widths since 2026-12-16 (review wave 2
+    follow-up F1: the stepper refused a width change with ValueError
+    "theta"): through the stepper a march with width changes is solve on
+    the same width list, bit for bit, as the constant-width march is
+    (test_the_stepper_is_solve). The order of the rescaled carried half on
+    changing widths is checked in test_review_cn_widths.py. Broken (the
+    refusal restored in memory): ValueError at the first width change."""
+    widths = [DT, DT / 2, DT / 2, DT]
     st = _stepper("theta07")
-    st.initialize(DT)
-    st.advance(DT)
-    with pytest.raises(ValueError, match="theta"):
-        st.advance(DT / 2)
+    st.initialize(widths[0])
+    for w in widths:
+        st.advance(w)
+    s, mmap = _solver()
+    s.problem_at = lambda t: R._step_problem(t, {}, mmap)
+    ref = s.solve(t_end=float(np.sum(widths)), dt=np.array(widths), **OPTS,
+                  **SCHEMES["theta07"])
+    got = st.result()
+    assert st.time == pytest.approx(3 * DT, rel=1e-14)
+    assert np.array_equal(got.times, ref.times)
+    assert np.array_equal(got.power, ref.power)
+    assert np.array_equal(asnumpy(got.flux), asnumpy(ref.flux))
+    assert np.array_equal(asnumpy(got.precursors), asnumpy(ref.precursors))
 
 
 def test_schedule_driving_options_are_refused():

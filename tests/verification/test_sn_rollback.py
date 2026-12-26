@@ -452,7 +452,8 @@ def test_variable_width_bdf2_converges_at_second_order():
 
 def test_broken_fixed_coefficients_on_variable_widths_lose_an_order(monkeypatch):
     from garnet.timescheme import BDF
-    monkeypatch.setattr(BDF, "prepare_step", lambda self, step, dt: None)
+    # every keyword of the interface too (exact_uniform, since w2-F3)
+    monkeypatch.setattr(BDF, "prepare_step", lambda self, step, dt, **kw: None)
     ratio, errs = _bdf2_error_ratio()
     assert ratio < 2.6, (ratio, errs)                                   # 2.18
 
