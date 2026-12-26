@@ -3252,6 +3252,13 @@ class TransientSNSolver:
         self.xp = get_backend(device)
         self.device = device_name(self.xp)
         self.dtype = np.dtype(dtype)
+        # The S_N engines sweep in float64 only (they take no dtype): refuse
+        # another precision here instead of marching in float64 under a
+        # float32 request (found by refactor Stage 2, 2026-12-26).
+        if self.dtype != np.float64:
+            raise Unsupported(f"the S_N transients run in float64 only; dtype={self.dtype} "
+                              "was requested (use method='spn'/'sdpn' or diffusion for "
+                              "float32 transients)")
 
     @staticmethod
     def _problem(spec):

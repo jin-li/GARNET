@@ -433,6 +433,11 @@ The work plan and its rationale are in
   now forms its elimination weights in float32 (power moves at the float32
   noise level, 9e-6 on a small core); float64 runs and the float32
   diffusion march are unchanged.
+- **S_N and 2D/1D transients refuse float32** with `garnet.Unsupported`:
+  `TransientSNSolver(dtype=np.float32)` (also reached through the model's
+  `solver_kwargs={"dtype": ...}`) stored the dtype and marched in float64,
+  since the S_N engines take no dtype; the 2D/1D transient handed it to its
+  engine. An explicit float64 is still accepted by both.
 - The coupled Marshak vacuum no longer slows the GPU SP_N/SDP_N solves: the
   term is folded into the block's fused coupling stack instead of a gather,
   batched M x M product and scatter per apply (HP-MR r2 z30, GH200, 8 BDF2

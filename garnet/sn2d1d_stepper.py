@@ -58,7 +58,7 @@ from __future__ import annotations
 import numpy as np
 
 from .backend import asnumpy, get_backend
-from .capabilities import refuse
+from .capabilities import Unsupported, refuse
 from .materials import Kinetics
 from .sn_stepper import SNTransientStepper
 from .transient import _time_typed
@@ -583,6 +583,12 @@ class TransientSN2D1DSolver:
         self.on_step = (None if on_step is None
                         else lambda t, phi, power: on_step(t, self.to_grid(phi), power))
         self.solver_kwargs = dict(solver_kwargs)
+        # float64 only, as TransientSNSolver: refuse another precision (the
+        # 2D/1D engine takes no dtype); an explicit float64 is accepted
+        dtype = np.dtype(self.solver_kwargs.pop("dtype", np.float64))
+        if dtype != np.float64:
+            raise Unsupported(f"the 2D/1D transients run in float64 only; dtype={dtype} "
+                              "was requested")
         self.step_acceleration = "none"
         self.engine_cls = _Engine2D1D
         self.device_arg = solver_kwargs.get("device", "cpu")

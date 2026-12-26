@@ -100,3 +100,38 @@ def test_transient_sdpn_symmetrize_keeps_the_default_marshak_vacuum():
     s = TransientSDPNSolver(grid, problem, KIN, order=2, bc=closed, device="cpu",
                             symmetrize=True)
     assert s._symmetrize and not s.marshak_vacuum
+
+
+def test_sn_transients_refuse_float32():
+    """Found by refactor Stage 2 (2026-12-26): TransientSNSolver took
+    dtype=np.float32 and marched in float64 (the S_N engines take no dtype),
+    so a float32 request through the model's solver_kwargs ran silently in
+    float64; the 2D/1D transient passed the dtype on to its engine. Both now
+    raise Unsupported for any precision but float64 and accept an explicit
+    float64. Break: the two refusals removed -> the float32 S_N construction
+    passes and the model run reports float64 fluxes."""
+    from garnet.sn2d1d_stepper import TransientSN2D1DSolver
+    from garnet.transient import TransientSNSolver
+
+    grid = Grid((6, 6, 1), (12.0, 12.0, 1.0))
+
+    def problem(_t):
+        return [FUEL], np.zeros(grid.shape, dtype=np.int64)
+
+    _refused(lambda: TransientSNSolver(grid, problem, KIN, device="cpu", dtype=np.float32),
+             "float64 only")
+    assert TransientSNSolver(grid, problem, KIN, device="cpu",
+                             dtype=np.float64).dtype == np.float64
+    grid3 = Grid((4, 4, 3), (8.0, 8.0, 6.0))
+
+    def problem3(_t):
+        return [FUEL], np.zeros(grid3.shape, dtype=np.int64)
+
+    _refused(lambda: TransientSN2D1DSolver(grid3, problem3, KIN, dtype=np.float32),
+             "float64 only")
+    s = TransientSN2D1DSolver(grid3, problem3, KIN, dtype=np.float64)
+    assert "dtype" not in s.solver_kwargs
+    model = Model(size=(12.0, 12.0), cells=(6, 6)).fill(FUEL)
+    _refused(lambda: model.transient(0.01, 0.005, method="sn", device="cpu", transport=QUAD,
+                                     kinetics=KIN, solver_kwargs={"dtype": np.float32}),
+             "float64 only")
