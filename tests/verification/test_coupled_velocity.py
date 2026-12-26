@@ -22,13 +22,21 @@ docs/precursor_drift.md, "Coupled to a flow code on the same mesh").
   while the input is unchanged; inputs of the wrong shape and host flow on
   fluid-mask walls are refused; the cell path is unchanged bit for bit.
 
+* quantity="flux" / "mass_flux": the face flows are the host's fluxes
+  (times scale), or mass fluxes over the density (a float, a face array or
+  a face input through an unsigned map), against hand computations on
+  Cartesian and r-z grids (an r-z flux is the annulus flow of
+  u = Q / area).
+
 Broken on purpose (vf-2): the "v" normal flipped; minus and plus of the
 "h" family swapped -- each fails a test here. (vf-3, one run): the sign
 ignored in scatter, the far-point check, the normal-parallel check and the
 value-shape check disabled -- each fails its test. (vf-4, one run): the
 face vector reversed before the split, the shape check replaced by a
 reshape, the wall check removed, the cell default names changed -- each
-fails its test.
+fails its test. (vf-5, one run): the mass flux multiplied by the density;
+the flux divided by GARNET's areas; signed=False ignored -- each fails its
+test.
 """
 
 import math
@@ -381,3 +389,80 @@ def test_cell_input_is_unchanged(grid, raster):
     _same_operator(coupled_flow(grid)(0.0, inputs), PrecursorFlow(grid, v))
     _same_operator(coupled_flow(grid, ("velocity_x", "velocity_y", "velocity_z"),
                                 location="cell")(0.0, inputs), PrecursorFlow(grid, v))
+
+
+# ------------------------------------------------------------- flux and mass flux
+def test_flux_and_mass_flux_against_hand_computations():
+    grid = Grid((2, 1, 1), (2.0, 1.0, 1.0))
+    geo = face_geometry(grid)                    # x (3,1,1), y (2,2,1), z (2,1,2)
+    phi = np.array([3.0, 5.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, -2.5, 0.0])   # cm^3/s
+    flow = coupled_flow(grid, "phi", location="face", quantity="flux")(0.0, {"phi": phi})
+    assert np.array_equal(flow.face_flows[0].ravel(), [3.0, 5.0, 4.0])
+    assert np.array_equal(flow.face_flows[2].ravel(), [0.0, 1.5, -2.5, 0.0])
+    # a host in m^3/s: scale 1e6
+    big = coupled_flow(grid, "phi", location="face", quantity="flux", scale=1e6)
+    assert np.array_equal(big(0.0, {"phi": phi * 1e-6}).face_flows[0].ravel(),
+                          [3.0, 5.0, 4.0])
+    # mass flux (g/s) over density (g/cm^3): float, face array, input name
+    mdot = 2.0 * phi
+    for density, extra in ((2.0, {}), (np.full(geo.size, 2.0), {}), ("rho", {"rho": np.full(geo.size, 2.0)})):
+        got = coupled_flow(grid, "m", location="face", quantity="mass_flux",
+                           density=density)(0.0, {"m": mdot, **extra})
+        assert np.array_equal(got.face_flows[0].ravel(), [3.0, 5.0, 4.0])
+    # kg/s over kg/m^3: scale 1e6; faces without flow need no density (0)
+    rho = np.where(phi != 0.0, 1000.0 + 10.0 * np.arange(geo.size), 0.0)   # kg/m^3
+    mdot = phi * 1e-6 * rho                                                # kg/s
+    got = coupled_flow(grid, "m", location="face", quantity="mass_flux", density="rho",
+                       scale=1e6)(0.0, {"m": mdot, "rho": rho})
+    flows = np.concatenate([q.ravel() for q in got.face_flows])
+    assert np.allclose(flows, phi, rtol=1e-14, atol=0.0)
+
+
+def test_rz_flux_is_the_annulus_flow():
+    """Q through an r-z face = u times the full-annulus area: 2 pi r dz on
+    an r face, pi (r1^2 - r0^2) on a z face."""
+    grid = Grid((2, 1, 2), (2.0, 1.0, 2.0), geometry="cylindrical")
+    geo = face_geometry(grid)                    # x (3,1,2), z (2,1,3)
+    q = np.zeros(geo.size)
+    q[geo.offsets[0] + 2] = 7.0                   # the r = 1 face of layer 0 (i=1, k=0)
+    q[geo.offsets[1]:] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    flux = coupled_flow(grid, "q", location="face", quantity="flux")(0.0, {"q": q})
+    u = q.copy()
+    u[geo.offsets[0] + 2] = 7.0 / (2.0 * math.pi * 1.0 * 1.0)
+    ring = np.repeat([math.pi * 1.0, math.pi * (4.0 - 1.0)], 3)
+    u[geo.offsets[1]:] = q[geo.offsets[1]:] / ring
+    hand = PrecursorFlow(grid, face_velocity=geo.split(u))
+    for a, b in zip(flux.face_flows, hand.face_flows):
+        assert np.allclose(a, b, rtol=1e-15, atol=0.0)
+    q[0] = 1.0                                   # through the axis
+    with pytest.raises(ValueError, match="zero area"):
+        coupled_flow(grid, "q", location="face", quantity="flux")(0.0, {"q": q})
+
+
+def test_mass_flux_refusals_and_an_unsigned_density_map():
+    grid = Grid((2, 1, 1), (2.0, 1.0, 1.0))
+    geo = face_geometry(grid)
+    m = np.zeros(geo.size)
+    m[1] = 4.0
+    with pytest.raises(ValueError, match="needs density"):
+        coupled_flow(grid, location="face", quantity="mass_flux")
+    with pytest.raises(ValueError, match="positive"):
+        coupled_flow(grid, location="face", quantity="mass_flux", density=-1.0)
+    with pytest.raises(ValueError, match="applies to quantity='mass_flux'"):
+        coupled_flow(grid, location="face", quantity="flux", density=1.0)
+    with pytest.raises(ValueError, match="'velocity', 'flux' or 'mass_flux'"):
+        coupled_flow(grid, location="face", quantity="momentum")
+    by_name = coupled_flow(grid, "m", location="face", quantity="mass_flux", density="rho")
+    with pytest.raises(ValueError, match="missing"):
+        by_name(0.0, {"m": m})
+    with pytest.raises(ValueError, match="positive on every face with flow"):
+        by_name(0.0, {"m": m, "rho": np.zeros(geo.size)})
+    # the density through a host map with flipped faces: unsigned
+    perm, flip, host_c, host_n, shift = _host_faces(geo)
+    fmap = match_faces(grid, host_c, host_n, length_scale=SCALE, shift=shift)
+    rho = fmap.scatter(np.full(geo.size, 2.0), signed=False)
+    assert np.all(rho == 2.0)
+    assert by_name(0.0, {"m": fmap.scatter(flip * m[perm]),
+                         "rho": rho}).face_flows[0].ravel()[1] == 2.0
+    with pytest.raises(ValueError, match="unsigned face values"):
+        fmap.scatter(np.ones((geo.size, 3)), signed=False)

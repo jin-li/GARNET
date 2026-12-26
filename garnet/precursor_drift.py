@@ -1039,9 +1039,22 @@ def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
         C-raveled), in GARNET's orientation -- what
         :func:`garnet.coupling.match_faces`' map ``scatter`` gives from the
         host's values. Exactly that size, one-dimensional, finite.
-    quantity : ``"velocity"`` (normal velocities, cm/s after ``scale``).
-    initial : the flat face vector before the inputs arrive (in the units of
-        the quantity after ``scale``), or None for fuel at rest.
+    quantity : ``"velocity"`` (normal velocities, cm/s after ``scale``);
+        ``"flux"`` (volumetric face fluxes, cm^3/s after ``scale``, e.g.
+        OpenFOAM's incompressible ``phi``: taken as the face flows, no
+        division by GARNET's areas); ``"mass_flux"`` (face mass fluxes
+        divided by ``density``, then times ``scale`` into cm^3/s: kg/s over
+        kg/m^3 needs ``scale=1e6``). On r-z the flows are full annuli (an
+        axisymmetric wedge of angle theta carries theta / 2 pi of them:
+        ``scale = 2 pi / theta``); on a 2-D grid they are per GARNET's slab
+        thickness.
+    density : ``"mass_flux"`` only: a positive float, a flat face array, or
+        the NAME of a face input (a flat face vector like the flux, through
+        an unsigned map: ``FaceFieldMap.scatter(values, signed=False)``).
+        Faces without flow need no density.
+    initial : the flat face vector before the inputs arrive (cm/s for
+        "velocity", cm^3/s for "flux" and "mass_flux": the volumetric flux,
+        not scaled), or None for fuel at rest.
     A nonzero flow on a face that ``fluid`` makes a wall is refused (the inlet
     and outlet of a PrecursorFlow are domain-boundary faces).
 
@@ -1147,9 +1160,22 @@ def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scal
     if not isinstance(name, str):
         raise TypeError("location='face' takes ONE input name: the flat face vector "
                         "(garnet.coupling.face_geometry)")
-    if quantity != "velocity":
-        raise ValueError(f"quantity {quantity!r}: 'velocity'")
-    if density is not None:
+    if quantity not in ("velocity", "flux", "mass_flux"):
+        raise ValueError(f"quantity {quantity!r}: 'velocity', 'flux' or 'mass_flux'")
+    rho_name = rho_value = None
+    if quantity == "mass_flux":
+        if density is None:
+            raise ValueError("quantity='mass_flux' needs density= (a float, a flat face "
+                             "array or a face input name)")
+        if isinstance(density, str):
+            rho_name = density
+        else:
+            rho_value = np.asarray(density, dtype=float)
+            if rho_value.ndim:
+                rho_value = _face_vector(rho_value, size, "density")
+            if not np.all(rho_value > 0.0) or not np.all(np.isfinite(rho_value)):
+                raise ValueError("density must be positive and finite")
+    elif density is not None:
         raise ValueError("density applies to quantity='mass_flux'")
     if initial is not None:
         initial = _face_vector(initial, size, "initial")
@@ -1157,19 +1183,41 @@ def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scal
 
     def flow_at(t, inputs):
         if name in inputs:
-            values = float(scale) * _face_vector(inputs[name], size, f"face input {name!r}")
+            values = _face_vector(inputs[name], size, f"face input {name!r}")
+            if quantity == "mass_flux":
+                values = _per_density(values, inputs, rho_name, rho_value, size)
+            values = float(scale) * values
         elif initial is not None:
             values = initial
         else:
             values = np.zeros(size)
         key = values.tobytes()
         if cache.get("key") != key:
-            flow = PrecursorFlow(grid, face_velocity=_split_faces(grid, shapes, values),
-                                 fluid=fluid, loop=loop)
+            faces = _split_faces(grid, shapes, values)
+            if quantity == "velocity":
+                flow = PrecursorFlow(grid, face_velocity=faces, fluid=fluid, loop=loop)
+            else:
+                flow = PrecursorFlow(grid, face_flow=faces, fluid=fluid, loop=loop)
             _no_flow_into_walls(flow, shapes, values)
             cache["flow"], cache["key"] = flow, key
         return cache["flow"]
     return flow_at
+
+
+def _per_density(mass, inputs, rho_name, rho_value, size):
+    """Mass fluxes / face density (faces without flow need none)."""
+    if rho_name is not None:
+        if rho_name not in inputs:
+            raise ValueError(f"density input {rho_name!r} missing (quantity='mass_flux')")
+        rho = _face_vector(inputs[rho_name], size, f"density input {rho_name!r}")
+    else:
+        rho = np.broadcast_to(rho_value, (size,))
+    moving = mass != 0.0
+    if not np.all(rho[moving] > 0.0):
+        raise ValueError("the density must be positive on every face with flow")
+    out = np.zeros(size)
+    out[moving] = mass[moving] / rho[moving]
+    return out
 
 
 def _face_vector(value, size, what):

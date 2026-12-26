@@ -148,17 +148,24 @@ class FaceFieldMap:
     def dim(self) -> int:
         return self.coords.shape[1]
 
-    def scatter(self, values) -> np.ndarray:
+    def scatter(self, values, *, signed: bool = True) -> np.ndarray:
         """Host values -> GARNET's flat face vector (zero off the map).
 
         (n,) scalars (normal components in the host's orientation): times
         ``sign`` (refused without one); (n, dim) vectors (a face velocity, or
         a flux times the host's unit normal): projected on GARNET's normals,
-        which needs no orientation."""
+        which needs no orientation. ``signed=False``: (n,) values of a face
+        property that has no direction (a face density), copied as they are."""
         v = np.asarray(asnumpy(values), dtype=float)
         if not np.all(np.isfinite(v)):
             raise ValueError("face values must be finite")
         out = np.zeros(self.size)
+        if not signed:
+            if v.shape != (self.n,):
+                raise ValueError(f"unsigned face values of shape {v.shape}: expected "
+                                 f"({self.n},)")
+            out[self.flat_idx] = v
+            return out
         if v.shape == (self.n,):
             if self.sign is None:
                 raise ValueError("scalar face values need the host's orientation: match "
