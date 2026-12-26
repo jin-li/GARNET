@@ -93,6 +93,32 @@ def test_a_uniform_in_plane_field_is_divergence_free(angle):
     assert abs(per_face.offdiag - flow.offdiag).max() < 1e-14 * abs(flow.offdiag).max()
 
 
+@pytest.mark.parametrize("shape", [(3, 4, 2), (3, 4, 2, 3)])
+def test_face_flow_is_face_velocity_times_area_bit_for_bit(shape):
+    """TriPrecursorFlow(face_flow=u A) is face_velocity=u bit for bit, 2-D
+    and prisms, walls included (vf-1; broken on purpose: the areas applied
+    to face_flow too -> fails)."""
+    rng = np.random.default_rng(2)
+    g = TriGrid(shape, 1.5, 6.0)
+    nr, nc = shape[:2]
+    tail = shape[3:]
+    u = [rng.normal(size=(nr, nc) + tail), rng.normal(size=(nr + 1, nc) + tail),
+         rng.normal(size=(nr, nc + 1) + tail)]
+    if len(shape) == 4:
+        u.append(rng.normal(size=(nr, nc, 2, shape[3] + 1)))
+    fluid = np.ones(shape, bool)
+    fluid[1, 1, 0] = False
+    ref = PrecursorFlow(g, face_velocity=u, fluid=fluid)
+    h, dz = g.side, g.dz
+    areas = [h * dz] * 3 + [0.25 * S3 * h * h]
+    flux = PrecursorFlow(g, face_flow=[f * a for f, a in zip(u, areas)], fluid=fluid)
+    for name in ("diag", "inlet", "outlet", "divergence"):
+        assert np.array_equal(getattr(flux, name), getattr(ref, name)), name
+    assert (flux.offdiag != ref.offdiag).nnz == 0
+    with pytest.raises(ValueError, match="exactly one of"):
+        PrecursorFlow(g, face_velocity=u, face_flow=u)
+
+
 def test_axial_flow_on_prisms_is_the_cartesian_column():
     nz, H, lam, beta, tau = 40, 120.0, 0.3, 0.002, 4.0
     src = np.linspace(0.5, 1.5, nz)

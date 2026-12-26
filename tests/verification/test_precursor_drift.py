@@ -114,6 +114,53 @@ def test_rz_areas_and_walls():
         PrecursorFlow(grid, _uniform(grid, 1.0, axis=1))
 
 
+def _same_operator(a, b):
+    """Two flows with the same operator, loop weights and checks, bit for bit."""
+    for name in ("diag", "inlet", "outlet", "divergence"):
+        assert np.array_equal(getattr(a, name), getattr(b, name)), name
+    assert all(np.array_equal(x, y) for x, y in zip(a.face_flows, b.face_flows))
+    assert (a.offdiag != b.offdiag).nnz == 0 and a.q_out == b.q_out
+
+
+@pytest.mark.parametrize("geometry", ["cartesian", "cylindrical"])
+def test_face_flow_is_face_velocity_times_area_bit_for_bit(geometry):
+    """face_flow takes conservative face fluxes as they are: Q = u A gives
+    the flow of face_velocity=u bit for bit (walls included). Broken on
+    purpose (vf-1): the area applied to face_flow too -> fails."""
+    rng = np.random.default_rng(1)
+    if geometry == "cartesian":
+        grid = Grid((4, 3, 5), (8.0, 3.0, 10.0))
+    else:
+        grid = Grid((4, 1, 5), (8.0, 1.0, 10.0), geometry="cylindrical")
+    nx, ny, nz = grid.shape
+    u = [rng.normal(size=(nx + 1, ny, nz)), rng.normal(size=(nx, ny + 1, nz)),
+         rng.normal(size=(nx, ny, nz + 1))]
+    if geometry == "cylindrical":
+        u[1][:] = 0.0
+    fluid = np.ones(grid.shape, bool)
+    fluid[0, 0, 0] = False
+    ref = PrecursorFlow(grid, face_velocity=u, fluid=fluid)
+    areas = ref._face_areas()
+    flux = PrecursorFlow(grid, face_flow=[f * a for f, a in zip(u, areas)], fluid=fluid)
+    _same_operator(flux, ref)
+
+
+def test_face_flow_refusals():
+    grid = Grid((3, 1, 2), (3.0, 1.0, 2.0), geometry="cylindrical")
+    q = [np.zeros((4, 1, 2)), np.zeros((3, 2, 2)), np.zeros((3, 1, 3))]
+    q[0][0, 0, 0] = 1.0                                  # through the r = 0 axis
+    with pytest.raises(ValueError, match="zero area"):
+        PrecursorFlow(grid, face_flow=q)
+    q[0][:] = 0.0
+    q[1][1, 1, 1] = 1.0
+    with pytest.raises(ValueError, match="no y flow"):
+        PrecursorFlow(grid, face_flow=q)
+    with pytest.raises(ValueError, match="exactly one of"):
+        PrecursorFlow(grid, face_velocity=q, face_flow=q)
+    with pytest.raises(ValueError, match=r"face_flow\[2\] shape"):
+        PrecursorFlow(grid, face_flow=[q[0], q[1], np.zeros((3, 1, 2))])
+
+
 def test_delay_line_follows_the_pumped_volume():
     loop = ExternalLoop(volume=100.0)
     line = DelayLine(loop, [1.0], q_out0=10.0)       # tau = 10 s at the start

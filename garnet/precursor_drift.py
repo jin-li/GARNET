@@ -99,6 +99,24 @@ class ExternalLoop:
         return f"ExternalLoop(volume={self.volume!r})"
 
 
+def _one_field(velocity, face_velocity, face_flow):
+    """The per-face input of exactly one of the three forms, and its name."""
+    given = [v is not None for v in (velocity, face_velocity, face_flow)]
+    if sum(given) != 1:
+        raise ValueError("give exactly one of velocity, face_velocity and face_flow")
+    if face_flow is not None:
+        return face_flow, "face_flow"
+    return face_velocity, "face_velocity"
+
+
+def _no_flow_on_zero_areas(flows, areas):
+    for a, (q, area) in enumerate(zip(flows, areas)):
+        bad = (area == 0.0) & (q != 0.0)
+        if np.any(bad):
+            raise ValueError(f"face_flow[{a}]: {int(bad.sum())} face(s) of zero area carry "
+                             "flow (the r = 0 axis of an r-z grid)")
+
+
 class PrecursorFlow:
     """A velocity field carrying precursors on a structured grid.
 
@@ -114,6 +132,11 @@ class PrecursorFlow:
     face_velocity : instead, the normal velocity on every face, a tuple
         (ux (nx+1, ny, nz), uy (nx, ny+1, nz), uz (nx, ny, nz+1)) along +x,
         +y, +z: a discretely divergence-free field stays so.
+    face_flow : instead, the signed face flows Q (cm^3/s, e.g. a finite-volume
+        code's volumetric face fluxes) in the layout of ``face_velocity``,
+        used as they are (no division by the face areas): ``face_flow=u * A``
+        builds the flow of ``face_velocity=u`` bit for bit. A face of zero
+        area (the r = 0 axis of an r-z grid) must carry no flow.
     fluid : optional (nx, ny, nz) bool mask of the cells the fuel occupies.
         Faces between a fluid and a non-fluid cell carry no flow (a wall),
         nor do domain-boundary faces of non-fluid cells. Default: every cell.
@@ -132,7 +155,7 @@ class PrecursorFlow:
         return super().__new__(cls)
 
     def __init__(self, grid: Grid, velocity=None, *, face_velocity=None,
-                 fluid=None, loop: ExternalLoop | None = None):
+                 face_flow=None, fluid=None, loop: ExternalLoop | None = None):
         if not isinstance(grid, Grid):
             from .mesh import Mesh, MeshGrid
             if isinstance(grid, (Mesh, MeshGrid)):
@@ -141,8 +164,7 @@ class PrecursorFlow:
                 refuse(grid, "diffusion", "precursor_flow")
             raise TypeError("PrecursorFlow needs a garnet.grid.Grid or a garnet.tri.TriGrid "
                             "(unstructured meshes: not yet)")
-        if (velocity is None) == (face_velocity is None):
-            raise ValueError("give exactly one of velocity and face_velocity")
+        per_face, label = _one_field(velocity, face_velocity, face_flow)
         if loop is not None and not isinstance(loop, ExternalLoop):
             raise TypeError("loop must be an ExternalLoop or None")
         self.grid, self.loop = grid, loop
@@ -165,16 +187,16 @@ class PrecursorFlow:
                 raise ValueError("velocity must be finite")
             faces = [self._faces_from_cells(velocity[a], a) for a in range(3)]
         else:
-            if len(face_velocity) != 3:
-                raise ValueError("face_velocity is a tuple (ux, uy, uz)")
+            if len(per_face) != 3:
+                raise ValueError(f"{label} is a tuple (ux, uy, uz)")
             faces = []
-            for a, u in enumerate(face_velocity):
+            for a, u in enumerate(per_face):
                 expected = tuple(n + (1 if b == a else 0) for b, n in enumerate(shape))
                 u = np.asarray(u, dtype=float)
                 if u.shape != expected:
-                    raise ValueError(f"face_velocity[{a}] shape {u.shape} != {expected}")
+                    raise ValueError(f"{label}[{a}] shape {u.shape} != {expected}")
                 if not np.all(np.isfinite(u)):
-                    raise ValueError("face_velocity must be finite")
+                    raise ValueError(f"{label} must be finite")
                 faces.append(u.copy())
         for a in range(3):
             faces[a] = faces[a] * self._wall_mask(a)
@@ -183,7 +205,11 @@ class PrecursorFlow:
         self.volumes = np.asarray(grid.cell_volumes, dtype=float)
         areas = self._face_areas()
         #: signed face flows Q (cm^3/s) along +x, +y, +z
-        self.face_flows = tuple(f * a for f, a in zip(faces, areas))
+        if face_flow is not None:
+            _no_flow_on_zero_areas(faces, areas)
+            self.face_flows = tuple(faces)
+        else:
+            self.face_flows = tuple(f * a for f, a in zip(faces, areas))
         self._assemble()
 
     # ---- geometry --------------------------------------------------------------------
@@ -493,18 +519,20 @@ class TriPrecursorFlow(PrecursorFlow):
         :data:`TRI_FACE_NORMALS` (u_v[a]: from up (a-1, b) to down (a, b);
         rows 0 and nr are the lattice's lower and upper edges, likewise the
         columns of u_h) and +z.
+    face_flow : instead, the signed face flows Q (cm^3/s) in the layout of
+        ``face_velocity``, used as they are (``face_flow=u * A`` is
+        ``face_velocity=u`` bit for bit).
     fluid, loop : as for :class:`PrecursorFlow` (fluid on grid.shape). The
         lattice edges (and the z ends) are the inlet and outlet faces; the
         flow does not wrap around a periodic lattice.
     """
 
-    def __init__(self, grid, velocity=None, *, face_velocity=None, fluid=None,
-                 loop: ExternalLoop | None = None):
+    def __init__(self, grid, velocity=None, *, face_velocity=None, face_flow=None,
+                 fluid=None, loop: ExternalLoop | None = None):
         from .tri import TriGrid
         if not isinstance(grid, TriGrid):
             raise TypeError("TriPrecursorFlow needs a garnet.tri.TriGrid")
-        if (velocity is None) == (face_velocity is None):
-            raise ValueError("give exactly one of velocity and face_velocity")
+        per_face, label = _one_field(velocity, face_velocity, face_flow)
         if loop is not None and not isinstance(loop, ExternalLoop):
             raise TypeError("loop must be an ExternalLoop or None")
         self.grid, self.loop = grid, loop
@@ -536,20 +564,20 @@ class TriPrecursorFlow(PrecursorFlow):
                                  "must be zero")
             faces = self._faces_from_cells(u)
         else:
-            face_velocity = tuple(face_velocity)
-            if len(face_velocity) != (4 if self._prisms else 3):
-                raise ValueError("face_velocity is a tuple (u_hyp, u_v, u_h"
+            per_face = tuple(per_face)
+            if len(per_face) != (4 if self._prisms else 3):
+                raise ValueError(f"{label} is a tuple (u_hyp, u_v, u_h"
                                  + (", u_z)" if self._prisms else ")"))
             faces = []
-            for f, (u, exp) in enumerate(zip(face_velocity, expected)):
+            for f, (u, exp) in enumerate(zip(per_face, expected)):
                 u = np.asarray(u, dtype=float)
                 want = exp if self._prisms else exp[:-1]
                 if f == 3:
                     want = shape[:3] + (nz + 1,)
                 if u.shape != want:
-                    raise ValueError(f"face_velocity[{f}] shape {u.shape} != {want}")
+                    raise ValueError(f"{label}[{f}] shape {u.shape} != {want}")
                 if not np.all(np.isfinite(u)):
-                    raise ValueError("face_velocity must be finite")
+                    raise ValueError(f"{label} must be finite")
                 faces.append(u.reshape(exp).copy())
             if len(faces) == 3:
                 faces.append(np.zeros(expected[3]))
@@ -572,8 +600,11 @@ class TriPrecursorFlow(PrecursorFlow):
         self.volumes = np.full(shape, area_z * dz)
         #: signed face flows Q (cm^3/s) of the families hyp, v, h, z (the
         #: (nr, nc, 2, nz) layout's: a trailing nz axis also in 2-D)
-        self.face_flows = (faces[0] * area_xy, faces[1] * area_xy, faces[2] * area_xy,
-                           faces[3] * area_z)
+        if face_flow is not None:
+            self.face_flows = tuple(faces)
+        else:
+            self.face_flows = (faces[0] * area_xy, faces[1] * area_xy, faces[2] * area_xy,
+                               faces[3] * area_z)
         self._assemble()
 
     def _faces_from_cells(self, u):
