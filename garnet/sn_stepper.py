@@ -389,8 +389,8 @@ class SNTransientStepper(KineticsStepper):
         elif accel == "cmfd" and not can_cmfd:
             raise ValueError(
                 "step_acceleration='cmfd' needs an engine that accumulates face "
-                "currents in its transient sweep (the Cartesian wavefront sweep; "
-                "transient CMFD on the tri/prism mesh is Phase 3b)")
+                "currents in its transient sweep (the Cartesian wavefront sweep, or "
+                "the triangular/prism engine='levels'; the LU engine has no step CMFD)")
         drift = self._drift
         if drift is not None and s.step_acceleration == "cmfd":
             # the step CMFD's coarse balance carries a fixed delayed source;

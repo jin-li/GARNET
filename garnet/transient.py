@@ -3486,7 +3486,7 @@ class TransientSNSolver:
             change understates the amplitude error. Use with
             ``anderson_depth=1``.
         update_in_place : when ``problem_at`` changes, update an engine that
-            offers ``t_update_materials`` (the 2-D level-scheduled tri engine)
+            offers ``t_update_materials`` (the level-scheduled tri engine, 2-D and prisms)
             instead of rebuilding it -- for a moving control the rebuild redoes
             the sweep schedule and corner geometry every step.
 
