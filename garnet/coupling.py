@@ -1036,6 +1036,224 @@ def coupling_vertices(problem):
     return np.ascontiguousarray(coords[idx]), idx
 
 
+# ---- identical-mesh hand-shake (coupled velocity input) -------------------------
+@dataclass(frozen=True, eq=False)
+class FaceGeometry:
+    """The faces of a structured grid in the order of a flat face vector.
+
+    ``families`` in order, each in its ``shapes`` layout (the layout of
+    :class:`~garnet.precursor_drift.PrecursorFlow`'s ``face_velocity``),
+    C-raveled and concatenated: family f holds entries ``offsets[f]:
+    offsets[f + 1]``. The families: Cartesian ("x", "y", "z"); r-z ("x",
+    "z": r and z, no y faces); triangular ("hyp", "v", "h") plus "z" on
+    prisms. ``centroids`` and ``normals`` are in the frame of
+    :func:`cell_centroids` (r-z (r, z), a 2-D lattice (x, y), else 3-D);
+    each unit normal points from the ``minus`` cell to the ``plus`` cell
+    (flat C-order cell indices, -1 outside the domain: the low-side domain
+    faces point into the domain). ``areas`` (cm^2) are those of the flow
+    (full annuli on r-z; the slab thickness of a 2-D grid).
+    """
+
+    grid: object
+    families: tuple
+    shapes: tuple
+    offsets: np.ndarray
+    centroids: np.ndarray
+    normals: np.ndarray
+    areas: np.ndarray
+    minus: np.ndarray
+    plus: np.ndarray
+
+    @property
+    def size(self) -> int:
+        return int(self.offsets[-1])
+
+    @property
+    def dim(self) -> int:
+        return int(self.centroids.shape[1])
+
+    @property
+    def _rz(self) -> bool:
+        return getattr(self.grid, "geometry", None) == "cylindrical"
+
+    def split(self, vector) -> tuple:
+        """A flat face vector -> the per-family tuple PrecursorFlow takes
+        (``face_velocity`` / ``face_flow``; r-z: a zero y family inserted)."""
+        vector = np.asarray(vector, dtype=float)
+        if vector.shape != (self.size,):
+            raise ValueError(f"face vector shape {vector.shape} != ({self.size},)")
+        out = [vector[a:b].reshape(shape) for a, b, shape
+               in zip(self.offsets[:-1], self.offsets[1:], self.shapes)]
+        if self._rz:
+            nx, ny, nz = self.grid.shape
+            out.insert(1, np.zeros((nx, ny + 1, nz)))
+        return tuple(out)
+
+    def join(self, faces) -> np.ndarray:
+        """The per-family tuple (PrecursorFlow's layout) -> a flat face vector."""
+        faces = [np.asarray(f, dtype=float) for f in faces]
+        if self._rz:
+            if len(faces) != 3:
+                raise ValueError("an r-z face tuple is (ux, uy, uz)")
+            if np.any(faces[1] != 0.0):
+                raise ValueError("an r-z grid has no y flow: the y faces must be zero")
+            faces = [faces[0], faces[2]]
+        if len(faces) != len(self.shapes):
+            raise ValueError(f"{len(faces)} face families, the grid has {len(self.shapes)}")
+        for f, (u, shape) in enumerate(zip(faces, self.shapes)):
+            if u.shape != tuple(shape):
+                raise ValueError(f"face family {self.families[f]!r} shape {u.shape} != {shape}")
+        return np.concatenate([u.ravel() for u in faces])
+
+
+def face_geometry(grid, raster=None) -> FaceGeometry:
+    """The :class:`FaceGeometry` of a :class:`~garnet.grid.Grid` (Cartesian
+    or r-z) or a :class:`~garnet.tri.TriGrid` (``raster`` required: the
+    lattice's frame, as for :func:`cell_centroids`). Unstructured meshes are
+    refused through the capability registry (the ``precursor_flow`` cell)."""
+    from .grid import Grid
+    from .tri import TriGrid
+
+    if isinstance(grid, TriGrid):
+        return _tri_faces(grid, raster)
+    if isinstance(grid, Grid):
+        return _grid_faces(grid)
+    from .mesh import Mesh, MeshGrid
+    if isinstance(grid, (Mesh, MeshGrid)):
+        from .capabilities import refuse
+        refuse(grid, "diffusion", "precursor_flow")
+    raise TypeError(f"no face rule for {type(grid).__name__}")
+
+
+def _assembled(grid, families, parts):
+    """FaceGeometry from per-family (shape, centroids, normal, areas, minus, plus)."""
+    shapes = tuple(tuple(int(n) for n in p[0]) for p in parts)
+    sizes = [int(np.prod(sh)) for sh in shapes]
+    offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+    dim = parts[0][1].shape[-1]
+    cen = np.concatenate([p[1].reshape(-1, dim) for p in parts])
+    nrm = np.concatenate([np.broadcast_to(np.asarray(p[2], float), (n, dim))
+                          for p, n in zip(parts, sizes)])
+    area = np.concatenate([np.broadcast_to(p[3], sh).ravel() for p, sh in zip(parts, shapes)])
+    minus = np.concatenate([p[4].ravel() for p in parts]).astype(np.int64)
+    plus = np.concatenate([p[5].ravel() for p in parts]).astype(np.int64)
+    return FaceGeometry(grid, tuple(families), shapes, offsets, np.ascontiguousarray(cen),
+                        np.ascontiguousarray(nrm), np.ascontiguousarray(area, dtype=float),
+                        minus, plus)
+
+
+def _sides(index, axis):
+    """(minus, plus) cell indices of the faces normal to ``axis`` of a cell
+    index array (-1 outside)."""
+    pad = [(0, 0)] * index.ndim
+    pad[axis] = (1, 1)
+    padded = np.pad(index, pad, constant_values=-1)
+    n = index.shape[axis]
+    lo = [slice(None)] * index.ndim
+    hi = [slice(None)] * index.ndim
+    lo[axis], hi[axis] = slice(0, n + 1), slice(1, n + 2)
+    return padded[tuple(lo)], padded[tuple(hi)]
+
+
+def _grid_faces(grid):
+    nx, ny, nz = (int(n) for n in grid.shape)
+    dx, dy, dz = grid.spacing
+    index = np.arange(nx * ny * nz).reshape(nx, ny, nz)
+    edges = [np.arange(n + 1) * d for n, d in zip((nx, ny, nz), (dx, dy, dz))]
+    centres = [grid.cell_centers(a) for a in range(3)]
+    if grid.geometry == "cylindrical":
+        # (r, z) frame; ny == 1; the areas of PrecursorFlow._face_areas
+        r = np.arange(nx + 1) * dx
+        ax = (2.0 * np.pi * r * dz).reshape(-1, 1, 1) * np.ones((1, ny, nz))
+        ring = np.pi * np.diff(r**2)
+        az = ring.reshape(-1, 1, 1) * np.ones((1, ny, nz + 1))
+        rr, zz = np.meshgrid(edges[0], centres[2], indexing="ij")
+        cx = np.stack([rr, zz], -1)[:, None]
+        rr, zz = np.meshgrid(centres[0], edges[2], indexing="ij")
+        cz = np.stack([rr, zz], -1)[:, None]
+        mx, px = _sides(index, 0)
+        mz, pz = _sides(index, 2)
+        return _assembled(grid, ("x", "z"), [
+            ((nx + 1, ny, nz), cx, (1.0, 0.0), ax, mx, px),
+            ((nx, ny, nz + 1), cz, (0.0, 1.0), az, mz, pz)])
+    parts = []
+    areas = (dy * dz, dx * dz, dx * dy)
+    for a in range(3):
+        coords = [edges[b] if b == a else centres[b] for b in range(3)]
+        cen = np.stack(np.meshgrid(*coords, indexing="ij"), -1)
+        normal = [0.0, 0.0, 0.0]
+        normal[a] = 1.0
+        m, p = _sides(index, a)
+        parts.append((cen.shape[:3], cen, tuple(normal), areas[a], m, p))
+    return _assembled(grid, ("x", "y", "z"), parts)
+
+
+def _tri_faces(grid, raster):
+    from .precursor_drift import TRI_FACE_NORMALS
+    if raster is None:
+        raise ValueError("triangular faces need the problem's raster (its lattice origin "
+                         "and side); pass the model's raster")
+    shape = tuple(int(n) for n in grid.shape)
+    nr, nc = shape[:2]
+    prisms = len(shape) == 4
+    nz = shape[3] if prisms else 1
+    mshape = np.asarray(raster.material_map).shape[:2]
+    if tuple(mshape) != (nr, nc) or float(raster.side) != float(grid.side):
+        raise ValueError(f"the raster ({mshape}, side {raster.side}) is not the grid's "
+                         f"({(nr, nc)}, side {grid.side})")
+    h = float(grid.side)
+    av = np.array([h * np.sqrt(3.0) / 2.0, h * 0.5])
+    bv = np.array([0.0, h])
+    i0, j0 = raster.origin
+
+    def origin(a, b):                      # O(a, b) of pin_power.tri_cell_centroids
+        aa, bb = np.meshgrid(a, b, indexing="ij")
+        return (i0 + aa - 1)[..., None] * bv + (j0 + bb - 1)[..., None] * av
+
+    idx = np.arange(nr * nc * 2 * nz).reshape(nr, nc, 2, nz)
+    down, up = idx[:, :, 0], idx[:, :, 1]                    # (nr, nc, nz)
+    out = -np.ones((1, nc, nz), np.int64)
+    m_v = np.concatenate([out, up])                          # up (a-1, b)
+    p_v = np.concatenate([down, out])                        # down (a, b)
+    outc = -np.ones((nr, 1, nz), np.int64)
+    m_h = np.concatenate([outc, up], axis=1)                 # up (a, b-1)
+    p_h = np.concatenate([down, outc], axis=1)               # down (a, b)
+    xy_hyp = origin(np.arange(nr), np.arange(nc)) + (av + bv) / 2.0
+    xy_v = origin(np.arange(nr + 1), np.arange(nc)) + av / 2.0
+    xy_h = origin(np.arange(nr), np.arange(nc + 1)) + bv / 2.0
+    area_xy, area_z = h * float(grid.dz), 0.25 * np.sqrt(3.0) * h * h
+    zc = (np.arange(nz) + 0.5) * grid.dz
+
+    def layered(xy):                                         # (..., 2) -> (..., nz, 2|3)
+        xy = np.repeat(xy[..., None, :], nz, axis=-2)
+        if not prisms:
+            return xy
+        z = np.broadcast_to(zc[:, None], xy.shape[:-1] + (1,))
+        return np.concatenate([xy, z], -1)
+
+    def normal(key):
+        n = TRI_FACE_NORMALS[key]
+        return (n[0], n[1], 0.0) if prisms else (n[0], n[1])
+
+    def fam(xy, key, m, p):
+        sh = xy.shape[:2] + ((nz,) if prisms else ())
+        return (sh, layered(xy), normal(key), area_xy, m, p)
+
+    parts = [fam(xy_hyp, "hyp", down, up), fam(xy_v, "v", m_v, p_v),
+             fam(xy_h, "h", m_h, p_h)]
+    families = ["hyp", "v", "h"]
+    if prisms:
+        from .pin_power import tri_cell_centroids
+        cxy = tri_cell_centroids(raster)                     # (nr, nc, 2, 2)
+        cen = np.empty((nr, nc, 2, nz + 1, 3))
+        cen[..., :2] = cxy[:, :, :, None, :]
+        cen[..., 2] = np.arange(nz + 1) * grid.dz
+        mz, pz = _sides(idx, 3)
+        parts.append(((nr, nc, 2, nz + 1), cen, (0.0, 0.0, 1.0), area_z, mz, pz))
+        families.append("z")
+    return _assembled(grid, families, parts)
+
+
 def uncoupled_k(ctx: CouplingContext, temperature=None) -> float:
     """k with the feedback evaluated at a frozen temperature -- the reference
     the temperature defect is measured against. ``None`` means each material

@@ -1255,6 +1255,13 @@ class _CoupledModel:
         from .coupling_backends import CellFieldMap
         return CellFieldMap.from_problem(self, fill)
 
+    def face_geometry(self):
+        """The faces of this model's grid as a flat face vector's geometry
+        (:func:`garnet.coupling.face_geometry`: centroids, normals, areas,
+        sides; the identical-mesh hand-shake of a coupled velocity)."""
+        from .coupling import face_geometry
+        return face_geometry(self.grid, getattr(self, "raster", None))
+
     def _checked_stepper(self, stepper):
         from .rollback import Steppable
         if not isinstance(stepper, Steppable):
