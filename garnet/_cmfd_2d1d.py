@@ -537,3 +537,20 @@ def prism_families(p):
         axial = n[2] != 0.0
         dist = 0.5 * p.dz if axial else p.h / (2.0 * np.sqrt(3.0))
         yield (src, src_act, nbr, nbr_act, Lv, beta_fn, hd, dist)
+
+
+def cartesian_families(nx, ny, nz, hx, hy):
+    """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
+    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j."""
+    idx = np.arange(nx * ny * nz).reshape(nz, nx, ny)
+    ii = np.broadcast_to(np.arange(nx)[None, :, None], idx.shape)
+    jj = np.broadcast_to(np.arange(ny)[None, None, :], idx.shape)
+    out = []
+    for axis, step, h in ((1, 1, hx), (1, -1, hx), (2, 1, hy), (2, -1, hy)):
+        n_axis = nx if axis == 1 else ny
+        pos = ii if axis == 1 else jj
+        nbr_act = (pos + step >= 0) & (pos + step < n_axis)
+        nbr = np.roll(idx, -step, axis=axis)
+        out.append((idx, np.ones(idx.shape, bool), nbr, nbr_act, 1.0 / h,
+                    (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h, 0.5 * h))
+    return out

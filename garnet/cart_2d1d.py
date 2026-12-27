@@ -26,7 +26,7 @@ import types
 import numpy as np
 import scipy.sparse as sp
 
-from ._cmfd_2d1d import cartesian_families  # noqa: F401  (moved there)
+from ._cmfd_2d1d import cartesian_families   # moved there (2026-12-27)
 from .backend import asnumpy, get_backend
 from .grid import Grid
 from .sn import _QUADS, diffusion_matrix, quadrature_2d

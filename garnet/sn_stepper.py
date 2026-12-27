@@ -758,6 +758,7 @@ class _SNStepAdapter:
         self.w_fis, self.w_tot, self.psi_old = w_fis, w_tot, psi_old
         self.accel, self.ctx = accel, ctx
         self.scatter = stepper._scatter
+        self._amplitudes = []            # per sweep (trace), for coarse()
 
     def sweep(self, S, dsrc, rtol):
         """Every group with the fission source S (Gauss-Seidel over the
@@ -796,6 +797,8 @@ class _SNStepAdapter:
             return None
         st, xp, eng, G = self.stepper, self.xp, self.eng, self.stepper.G
         s = st.solver
+        amp = self._amplitudes
+        finishing = change < st.tol_step and len(amp) >= 2 and amp[-1] > 0.5 * amp[-2]
         cmfd_t0 = time.perf_counter()
         # coarse accuracy well below the current transport change
         self.ctx["coarse_rtol"] = max(1e-12, min(1e-6, 1e-3 * change))
@@ -810,6 +813,24 @@ class _SNStepAdapter:
                 tm.clear()
         if isinstance(S_c, tuple):
             S_c, X = S_c
+            if finishing:
+                # Finishing: the change test already passes and the amplitude
+                # error has stopped falling. The coarse flux reproduces the
+                # transport balance only to round-off of the drift fit (~1e-11
+                # relative), and as the iterate that bias reaches the
+                # amplitude test magnified by W / Fx: the 2-group Cartesian
+                # step at tol_step 1e-10 (W / Fx = 129) sat at an amplitude
+                # error of 8e-10 for 200 sweeps once its step CMFD took the
+                # GMRES path (cc-1, 2026-12-27; a tighter coarse solve and the
+                # angular integral of psi_old as the time source did not
+                # move it). The fission source alone is damped by the
+                # transport sweep that follows (1 - k_prompt), so the step
+                # finishes on the transport flux, with a coarse source held
+                # to the core balance (_cmfd_krylov). (Dropping the coarse
+                # flux as soon as change < tol_step cost 8 -> 20 sweeps per
+                # step with cmfd_coarsening = 2 on a 7-group core; skipping
+                # the coarse step instead failed bl20 at tol_step 1e-11.)
+                return S_c
             new_phi = [xp.asarray(X[g].reshape(st._phi[g].shape)) for g in range(G)]
             if hasattr(eng, "t_prolong"):
                 eng.t_prolong(st._state, st._phi, new_phi)
@@ -817,6 +838,7 @@ class _SNStepAdapter:
         return S_c
 
     def trace(self, sweep, change, amplitude, t0):
+        self._amplitudes.append(amplitude)
         verbose = self.stepper.verbose
         if verbose and verbose > 1:
             print(f"    sweep {sweep:3d}: change {change:.2e}, amplitude "

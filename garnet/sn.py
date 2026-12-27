@@ -98,6 +98,7 @@ import scipy.sparse as sp
 from scipy.linalg import solve_banded
 from scipy.sparse.linalg import factorized
 
+from ._coarse_cmfd import CoarseGroupFactor
 from .backend import asnumpy, get_backend
 from .capabilities import Unsupported
 from .linalg import gmres as gmres_dev
@@ -472,6 +473,27 @@ class SNTransportSolver:
                     diffusion solve. Ignored on CPU, which uses an exact sparse
                     LU. DSA accelerates the fixed point rather than defining
                     it, so a loose solve costs outer iterations, not accuracy.
+    cmfd_coarsening : b (default 1): the CMFD on blocks of b x b cells (partial
+                    at the lattice edge) instead of one CMFD cell per transport
+                    cell, as the triangular engine's option of the same name:
+                    :class:`garnet._coarse_cmfd.CoarseMeshCMFD` (flux-weighted
+                    restriction, area-averaged face currents, drift-corrected
+                    coarse operator, flux-ratio prolongation), its own
+                    Wielandt-shifted eigensolve; in a transient also the step
+                    CMFD (:meth:`t_cmfd_coarse`). Same fixed point as b = 1:
+                    the coarsening changes the convergence rate only. The
+                    coarse blocks also average out the negative diamond-
+                    difference fluxes that leave the per-cell drift undefined
+                    (every per-cell CMFD step then rejected). Needs
+                    ``outer_acceleration="cmfd"``.
+    cmfd_coarse_backend : "auto" (host up to
+                    :data:`garnet._coarse_cmfd.HOST_MAX_CELLS` coarse cells,
+                    else the device), "host" or "device" (steady CMFD; the
+                    transient coarse step always solves on the host).
+    cmfd_shift, cmfd_precond ("auto", "amg", "lu"), cmfd_options : the coarse
+                    Wielandt eigensolve's relative shift, device group
+                    preconditioner and :class:`garnet._cmfd_2d1d.StackedCMFD`
+                    options, as on the triangular engine.
     """
 
     ACCELERATIONS = ("dsa", "dsa-gmres", "gmres", "si")
@@ -479,6 +501,8 @@ class SNTransportSolver:
     # (set per instance in __init__; class defaults for copies made without it)
     cmfd_undefined_drift = 0
     cmfd_switched_off = None
+    cmfd_coarsening = 1
+    _ccmfd = _t_ccmfd = None
     #: accelerated outers in a row with no new smallest flux change after
     #: which solve() switches a stalled CMFD off
     CMFD_STALL = 5
@@ -490,7 +514,10 @@ class SNTransportSolver:
                  outer_acceleration: str | None = None,
                  sweep: str = "wavefront", device: str = "cpu",
                  max_inner: int = 800, dsa_on_device: bool = True,
-                 dsa_rtol: float = 1e-4, dsa_maxiter: int = 100):
+                 dsa_rtol: float = 1e-4, dsa_maxiter: int = 100,
+                 cmfd_coarsening: int = 1, cmfd_coarse_backend: str = "auto",
+                 cmfd_shift: float = 0.03, cmfd_precond: str = "auto",
+                 cmfd_options: dict | None = None):
         if grid.shape[2] != 1:
             raise ValueError("SNTransportSolver is 2D: grid must have nz == 1")
         # normalize_bc speaks the 6-face (3-axis) language of the 3D stencils;
@@ -516,8 +543,31 @@ class SNTransportSolver:
         if sweep == "rows" and outer_acceleration == "cmfd":
             raise ValueError("outer_acceleration='cmfd' needs the wavefront "
                              "sweep (face-current accumulation)")
+        b = int(cmfd_coarsening)
+        if b < 1:
+            raise ValueError("cmfd_coarsening must be >= 1")
+        if b > 1 and outer_acceleration != "cmfd":
+            raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd'")
+        if cmfd_coarse_backend not in ("auto", "host", "device"):
+            raise ValueError("cmfd_coarse_backend must be 'auto', 'host' or 'device'")
+        if not np.isfinite(cmfd_shift) or cmfd_shift <= 0.0:
+            raise ValueError("cmfd_shift must be positive")
+        if cmfd_precond == "auto":
+            try:
+                import pyamg  # noqa: F401
+                cmfd_precond = "amg"
+            except ImportError:
+                cmfd_precond = "lu"
+        if cmfd_precond not in ("amg", "lu"):
+            raise ValueError("cmfd_precond must be 'auto', 'amg' or 'lu'")
+        self.cmfd_coarsening, self.cmfd_coarse_backend = b, cmfd_coarse_backend
+        self.cmfd_shift, self.cmfd_precond = float(cmfd_shift), cmfd_precond
+        self.cmfd_options = dict(cmfd_options or {})
+        self.cmfd_retries = self.cmfd_iterations = 0
+        self._ccmfd = self._t_ccmfd = None
         self.grid = grid
         self.nx, self.ny = grid.shape[0], grid.shape[1]
+        self.N = self.nx * self.ny          # cells (flat index i ny + j)
         self.hx, self.hy = grid.spacing[0], grid.spacing[1]
         self.bc = bc_faces
         # Per-face reflection flags in _FACES order, and the cheap "any face
@@ -877,7 +927,20 @@ class SNTransportSolver:
                     or np.any(p[:, 0] <= 0.0) or np.any(p[:, -1] <= 0.0))
 
     def _cmfd_factor(self, g, reference_flux, Jx, Jy, shift=0.0):
-        """LU of the group-g drift-corrected diffusion operator built from the
+        """LU back-solve of :meth:`_cmfd_matrix` (None when there is no
+        operator, or its LU fails, e.g. "Factor is exactly singular")."""
+        A = self._cmfd_matrix(g, reference_flux, Jx, Jy, shift)
+        return None if A is None else self._cmfd_lu(A)
+
+    @staticmethod
+    def _cmfd_lu(A):
+        try:
+            return factorized(A.tocsc())
+        except RuntimeError:                   # "Factor is exactly singular"
+            return None
+
+    def _cmfd_matrix(self, g, reference_flux, Jx, Jy, shift=0.0):
+        """The group-g drift-corrected diffusion operator (host CSR) built from the
         transport flux p and face net currents (Jx, Jy): interior face current
         model J = -beta (phi_R - phi_L) + gamma (phi_R + phi_L) with beta the
         harmonic-D coupling and gamma fitted so the model reproduces the
@@ -903,7 +966,8 @@ class SNTransportSolver:
         reproduces its current (diamond difference gives such fluxes in
         optically thick cells), and the matrix built anyway had entries of
         1e30 -- an LU "Factor is exactly singular", or a CMFD flux that threw
-        the outer off; an LU that fails for another reason is refused too."""
+        the outer off (:meth:`_cmfd_factor` also refuses an LU that fails for
+        another reason)."""
         nx, ny, hx, hy = self.nx, self.ny, self.hx, self.hy
         if not self._cmfd_drift_defined(reference_flux):
             return None
@@ -966,10 +1030,33 @@ class SNTransportSolver:
                           shape=(nx * ny, nx * ny))
         if not np.all(np.isfinite(A.data)):
             return None
-        try:
-            return factorized(A.tocsc())
-        except RuntimeError:                   # "Factor is exactly singular"
-            return None
+        return A
+
+    def _coarse_fmap(self):
+        """Coarse cell of every cell: b x b blocks (partial at the edge)."""
+        b = self.cmfd_coarsening
+        i, j = np.indices((self.nx, self.ny))
+        return ((i // b) * -(-self.ny // b) + j // b).ravel()
+
+    def _coarse_cmfd(self):
+        """The coarse-mesh CMFD of ``cmfd_coarsening`` > 1 (steady; built on
+        first use): :class:`garnet._coarse_cmfd.CoarseMeshCMFD` on b x b cell
+        blocks over the Cartesian face families (+x, -x, +y, -y)."""
+        if self._ccmfd is None:
+            from ._cmfd_2d1d import cartesian_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            self._ccmfd = CoarseMeshCMFD(
+                self, self, self._coarse_fmap(),
+                cartesian_families(self.nx, self.ny, 1, self.hx, self.hy),
+                backend=self.cmfd_coarse_backend)
+        return self._ccmfd
+
+    @staticmethod
+    def _family_currents(Jx, Jy):
+        """Face net currents (Jx (nx+1, ny), Jy (nx, ny+1)) as the outward
+        current of every cell per face family (+x, -x, +y, -y), on the
+        arrays' backend."""
+        return [Jx[1:, :], -Jx[:-1, :], Jy[:, 1:], -Jy[:, :-1]]
 
     def _cmfd_eigen(self, facs, phi0, k0):
         """CMFD eigensolve on the (nx, ny) grid: flattens into the shared
@@ -985,14 +1072,18 @@ class SNTransportSolver:
             return phi0, k0, False
         return [p.reshape(nx, ny) for p in phi], k, True
 
-    def _cmfd_update(self, phi_new, inc, fs, st, ss_self, chi, scatter, k):
+    def _cmfd_update(self, phi_new, inc, fs, st, ss_self, chi, scatter, k,
+                     prev_rel=1.0):
         """One CMFD step after a transport outer: for each group, one
         current-accumulating sweep of the converged within-group source yields
         a consistent (flux, face-current) pair; the drift-corrected diffusion
         eigenproblem built from them is solved and its (flux, k) returned as
-        the new outer iterate (transport iterate on fallback)."""
+        the new outer iterate (transport iterate on fallback). With
+        ``cmfd_coarsening`` > 1 the coarse-mesh CMFD solves it instead
+        (Wielandt, tolerance tied to the outer residual ``prev_rel``)."""
         xp, G = self.xp, self.G
         phi_h, facs = [None] * G, [None] * G
+        coarse = self.cmfd_coarsening > 1
         for g in range(G):
             q = chi[g] * fs
             for gf in range(G):
@@ -1001,6 +1092,11 @@ class SNTransportSolver:
                     q = q + s * phi_new[gf]
             p, _, (Jx, Jy) = self._sweep(ss_self[g] * phi_new[g] + q, st[g],
                                          inc[g], currents=True)
+            if coarse:
+                # the coarse CMFD restricts on the fluxes' backend; its own
+                # drift check (coarse flux sums) replaces the per-cell one
+                phi_h[g], facs[g] = p, self._family_currents(Jx, Jy)
+                continue
             phi_h[g] = asnumpy(p)
             facs[g] = self._cmfd_factor(g, phi_h[g], asnumpy(Jx), asnumpy(Jy))
             if facs[g] is None:
@@ -1008,6 +1104,13 @@ class SNTransportSolver:
                 # step, the outer goes on unaccelerated (as StackedCMFD)
                 self.cmfd_undefined_drift += 1
                 return phi_new, k, False
+        if coarse:
+            tol_c = min(1e-4, max(1e-10, 0.01 * prev_rel))
+            phi_c, k_c, ok = self._coarse_cmfd().update(phi_h, facs, k, tol_c,
+                                                        self.cmfd_shift)
+            if not ok:
+                return phi_new, k, False
+            return [xp.asarray(p).reshape(self.nx, self.ny) for p in phi_c], k_c, True
         phi_c, k_c, ok = self._cmfd_eigen(facs, phi_h, k)
         if not ok:
             return phi_new, k, False
@@ -1442,6 +1545,7 @@ class SNTransportSolver:
         self._t_dsa = [self._dsa_factor_transient(g, self._t_theta[g])
                        if self.acceleration in ("dsa", "dsa-gmres") else None
                        for g in range(self.G)]
+        self._t_ccmfd = None             # the coarse step CMFD reads the shift
 
     def t_state0(self):
         """Per-group boundary state carried across sweeps and steps."""
@@ -1479,19 +1583,80 @@ class SNTransportSolver:
 
     def t_cmfd_factor(self, g, src, psi_old, state):
         """One current-accumulating transient sweep, folded into the group's
-        theta-shifted drift-corrected coarse operator (a callable back-solve)."""
+        theta-shifted drift-corrected coarse operator: a
+        :class:`~garnet._coarse_cmfd.CoarseGroupFactor` (its LU back-solve and
+        its matrix), as the triangular engine's, so that
+        TransientSNSolver._cmfd_step solves the coupled multigroup step by
+        GMRES (``_cmfd_krylov``) and takes the coarse flux as the iterate.
+
+        Until 2026-12-27 this returned the bare back-solve: the step then took
+        the fixed point on the fission source, which stalls near criticality
+        on a core with upscatter, and returned a NaN back-solve for an
+        undefined drift. None now says "no operator of this iterate" (an
+        undefined drift, see :meth:`_cmfd_matrix`, or a failed LU): the step
+        records an "undefined" event and goes on with Anderson."""
         p, _, (Jx, Jy) = self._sweep_transient(
             src, self._t_st[g], state, self._t_theta[g] * psi_old,
             want_psi=False, currents=True)
-        fac = self._cmfd_factor(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
-                                shift=self._t_theta[g])
-        if fac is None:
-            # no CMFD operator of this iterate (_cmfd_factor): a back-solve of
-            # NaN, which TransientSNSolver._cmfd_step rejects (its non-finite
-            # check, a "negative" event); the step goes on with Anderson
+        A = self._cmfd_matrix(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
+                              shift=self._t_theta[g])
+        solve = None if A is None else self._cmfd_lu(A)
+        if solve is None:
             self.cmfd_undefined_drift += 1
-            return lambda b: np.full(np.shape(b), np.nan)
-        return fac
+            return None
+        return CoarseGroupFactor(solve, A)
+
+    def _t_coarse_cmfd(self):
+        """The coarse-mesh CMFD of the transient step (``cmfd_coarsening`` >
+        1; built on first use after each :meth:`t_setup`): the steady one's
+        b x b blocks and face families on a view of the cell data with the
+        step's collision shift Sigma_t + theta, so the coarse D and removal
+        are those of the backward-Euler step (the triangular engine is built
+        shifted). Always on the host: the step is one direct LU."""
+        if self._t_ccmfd is None:
+            import types
+
+            from ._cmfd_2d1d import cartesian_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            theta = np.asarray(self._t_theta, float)[:, None, None]
+            view = types.SimpleNamespace(
+                xp=self.xp, G=self.G, N=self.N, st=np.asarray(self.st) + theta,
+                ss_self=self.ss_self, nsf=self.nsf, chi=self.chi, scatter=self.scatter)
+            self._t_ccmfd = CoarseMeshCMFD(
+                self, view, self._coarse_fmap(),
+                cartesian_families(self.nx, self.ny, 1, self.hx, self.hy), backend="host")
+        return self._t_ccmfd
+
+    def t_cmfd_coarse(self, S, phi, ctx):
+        """One step CMFD on b x b cell blocks (``cmfd_coarsening`` = b > 1),
+        the Cartesian side of the triangular engine's ``t_cmfd_coarse``: one
+        current-accumulating transient sweep per group with the current
+        scattering and fission sources and the time source, then the shared
+        coarse step :meth:`garnet._coarse_cmfd.CoarseMeshCMFD.transient_step`
+        (flux-weighted restriction, area-averaged face currents with a fitted
+        drift and the thick-cell damping, one coupled multigroup LU,
+        multiplicative prolongation). Returns (fission source, fine scalar
+        flux (G, N)) or None (skip)."""
+        xp, G = self.xp, self.G
+        P, J = [], []
+        for g in range(G):
+            q = ctx["w_fis"][g] * S + ctx["dsrc"][g]
+            for gf in range(G):
+                sc = ctx["scatter"][gf][g]
+                if gf != g and sc is not None:
+                    q = q + sc * phi[gf]
+            p, _, (Jx, Jy) = self._sweep_transient(
+                ctx["ss"][g] * phi[g] + q, self._t_st[g], ctx["state"][g],
+                self._t_theta[g] * ctx["psi_old"][g], want_psi=False, currents=True)
+            P.append(asnumpy(p))
+            J.append([asnumpy(j) for j in self._family_currents(Jx, Jy)])
+        coarse = self._t_coarse_cmfd()
+        out = coarse.transient_step(P, J, ctx)
+        self.t_cmfd_reject = coarse.reject
+        if out is None:
+            return None
+        S_new, X = out
+        return xp.asarray(S_new.reshape(asnumpy(S).shape)), X
 
     def solve(self, tol_k: float = 1e-7, tol_source: float = 1e-7,
               max_outer: int = 500, verbose: bool = False) -> SNResult:
@@ -1553,7 +1718,7 @@ class SNTransportSolver:
             cmfd_ok = False
             if cmfd:
                 phi_new, k_cmfd, cmfd_ok = self._cmfd_update(
-                    phi_new, inc, fs, st, ss_self, chi, scatter, k)
+                    phi_new, inc, fs, st, ss_self, chi, scatter, k, prev_rel)
             fiss_new = sum(nsf[g] * phi_new[g] for g in range(G))
             k_new = (k_cmfd if cmfd_ok
                      else k * float(fiss_new.sum()) / float(fiss.sum()))

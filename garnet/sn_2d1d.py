@@ -859,8 +859,8 @@ class TriSN2D1DSolver:
         self.cmfd_coarsening = r
         self._coarse = None
         if r > 1:
-            if cmfd_eigen != "wielandt":
-                raise ValueError("cmfd_coarsening > 1 needs cmfd_eigen='wielandt'")
+            # coarsened: the coarse class's own Wielandt solve, whatever
+            # cmfd_eigen says (until 2026-12-27 a ValueError for "power")
             if self.axial_coupling != "implicit":
                 raise ValueError("cmfd_coarsening > 1 needs axial_coupling='implicit'")
             from ._coarse_cmfd import AggregatedCMFD

@@ -3362,8 +3362,11 @@ class TransientSNSolver:
             out = eng.t_cmfd_coarse(S, phi, ctx)
             events = getattr(self, "_cmfd_events", None)
             if events is not None:
+                # a rejection says why (CoarseMeshCMFD.transient_step:
+                # "undefined", "singular" or "negative")
                 events.append(("ok", "aggregated") if out is not None
-                              else ("negative", "aggregated"))
+                              else (getattr(eng, "t_cmfd_reject", None) or "negative",
+                                    "aggregated"))
             return out
         facs = []
         for g in range(G):
@@ -3498,6 +3501,18 @@ class TransientSNSolver:
                         restart=40, maxiter=10,
                         callback=lambda _: counter.__setitem__(0, counter[0] + 1),
                         callback_type="pr_norm")
+        # Whole-core balance of the coarse solution, as the fission-source
+        # fixed point used before enforced with its own amplitude test: the
+        # GMRES residual (rtol >= 1e-12) left in the amplitude mode reaches
+        # the step's amplitude test magnified by W / Fx (bl20 at tol_step
+        # 1e-11: 1.9e-11 against 1e-11 for 200 sweeps; cc-1, 2026-12-27).
+        # The cell rows have equal volumes and conserve the face currents, so
+        # their sum is the core balance; a round-off-sized factor only.
+        if info == 0:
+            loss = float(np.sum(matvec(x)))
+            f = float(np.sum(b)) / loss if loss != 0.0 else np.nan
+            if np.isfinite(f) and abs(f - 1.0) < 1e-6:
+                x = x * f
         self._gmres_seconds = time.perf_counter() - t_gmres
         events = getattr(self, "_cmfd_events", None)
         X = x.reshape(G, N)

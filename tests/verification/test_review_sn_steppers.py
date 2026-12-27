@@ -310,10 +310,12 @@ def test_cmfd_refuses_an_undefined_drift():
 
 
 def test_transient_step_cmfd_without_an_operator_falls_back(monkeypatch):
-    """The transient step CMFD (t_cmfd_factor) with no operator returns a
-    back-solve of NaN, which the step CMFD rejects ("negative" event): the
-    step converges unaccelerated to the same power. Broken (t_cmfd_factor
-    passing on _cmfd_factor's None): TypeError in TransientSNSolver._cmfd_step."""
+    """The transient step CMFD (t_cmfd_factor) with no operator returns None
+    (until 2026-12-27 a back-solve of NaN, a "negative" event), which the
+    step CMFD records as an "undefined" event: the step converges
+    unaccelerated to the same power. Broken (t_cmfd_factor building a factor
+    regardless): a SuperLU solve of the undefined drift, events "ok" or a
+    different power."""
     def run(undefined):
         grid = Grid(shape=(6, 6, 1), size=(30.0, 30.0, 1.0))
         mat = Material(name="m", diffusion=[1.0], sigma_a=[0.08], nu_sigma_f=[0.09])
@@ -333,7 +335,7 @@ def test_transient_step_cmfd_without_an_operator_falls_back(monkeypatch):
     p_ok, ev_ok = run(False)
     p_nan, ev_nan = run(True)
     assert ev_ok and all(e[0] == "ok" for e in ev_ok)
-    assert ev_nan and all(e[0] == "negative" for e in ev_nan)
+    assert ev_nan and all(e[0] == "undefined" for e in ev_nan)
     assert p_nan == pytest.approx(p_ok, rel=1e-6)
 
 
