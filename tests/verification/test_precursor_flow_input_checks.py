@@ -8,23 +8,27 @@ loose ends, results/code-review-2026-12-15/loose-ends/drift/).
   (ny, nx, nz) ran as a scrambled velocity.
 * Symmetry planes. A domain face of a PrecursorFlow is an inlet or outlet
   whatever the neutron boundary condition (the reflective slabs of
-  test_precursor_drift.py rely on it). The Cartesian 2D/1D transient's
-  reflective radial sides are symmetry planes by construction, so a flow
-  through one is refused (DriftCoupling, the solver's
-  ``drift_symmetry_faces``); ``PrecursorFlow(symmetry=...)`` declares mirror
-  faces: a cell velocity is mirrored there (zero normal flow, the full
-  model's face mean), a face input must carry none. A symmetry part with
-  flow parallel to its planes, or with the mirrored field, marches the full
-  model's transient.
+  test_precursor_drift.py, solver classes called with bc=, rely on it). A
+  Cartesian Model's reflective x/y faces are symmetry planes for every
+  method (Model._drift_symmetry_faces, precursor_drift.symmetry_checked),
+  and so are the Cartesian 2D/1D solver's reflective radial sides (its
+  ``drift_symmetry_faces``, checked by DriftCoupling): a flow through one is
+  refused. Reflective z faces stay open. ``PrecursorFlow(symmetry=...)``
+  declares mirror faces: a cell velocity is mirrored there (zero normal
+  flow, the full model's face mean), a face input must carry none. A
+  symmetry part with flow parallel to its planes, or with the mirrored
+  field, marches the full model's transient (2D/1D; diffusion for the
+  mirrored field).
 
 Models (2D/1D): the 60 x 40 x 40 cm box of test_model_cart2d1d_radial_bc.py
 (6 x 4 x 4 cells, vacuum outside) with a fuel slab y 10-30 through the box
 along x and z (the 2D/1D drift keeps precursors in fissile cells).
 
 Broken on purpose (loose-ends/drift/breaks.log), each failing the tests named
-there: the cell shape check removed (old reshape), the 2D/1D refusal removed,
-the cell velocity's mirror on a symmetry face removed, the face-input
-symmetry check removed.
+there: the cell shape check removed (old reshape), the model's symmetry faces
+dropped, the 2D/1D solver's dropped or ignored by DriftCoupling, the cell
+velocity's mirror on a symmetry face removed, the face-input symmetry check
+removed.
 """
 
 import os
@@ -37,6 +41,7 @@ from garnet import Kinetics, Material, Model, SN2D1D, Unsupported
 from garnet.grid import Grid
 from garnet.precursor_drift import (DriftCoupling, ExternalLoop, PrecursorFlow,
                                     coupled_flow)
+from garnet.sn2d1d_stepper import TransientSN2D1DSolver
 
 DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
 # cell-centred fields are not divergence-free: the loop's imbalance warning
@@ -214,12 +219,12 @@ def _hot(t):
     return {"fuel": FUEL_HOT} if t > 0.005 else {}
 
 
-def _transient(model, flow):
+def _transient(model, flow, method="sn-2d1d"):
     warnings.filterwarnings("ignore")
-    return model.transient(0.01, 0.005, method="sn-2d1d", device=DEVICE,
-                           transport=SN2D1D(n_polar=1, n_azi=8), materials_at=_hot,
-                           event_times=[0.005], tol_step=1e-11, steady_kwargs=TIGHT,
-                           solver_kwargs=dict(precursor_flow=flow))
+    transport = SN2D1D(n_polar=1, n_azi=8) if method == "sn-2d1d" else None
+    return model.transient(0.01, 0.005, method=method, device=DEVICE, transport=transport,
+                           materials_at=_hot, event_times=[0.005], tol_step=1e-11,
+                           steady_kwargs=TIGHT, solver_kwargs=dict(precursor_flow=flow))
 
 
 def _part_flow(sides, velocity, fluid, **kw):
@@ -262,11 +267,12 @@ def _inward_up(grid, fluid):
     return v * fluid
 
 
-def test_half_with_a_mirrored_in_plane_field_is_the_full_transient():
+@pytest.mark.parametrize("method", ["sn-2d1d", "diffusion"])
+def test_half_with_a_mirrored_in_plane_field_is_the_full_transient(method):
     """The half (reflective x_lo) of a mirror field with symmetry="x_lo"
     marches the full transient. Built without it the half's x_lo face is an
     outlet the full core does not have (the boundary cell's own u_x), and the
-    2D/1D transient refuses it."""
+    model refuses it (and the 2D/1D solver, test below)."""
     full_model = _model((None, None, None))
     fluid = _fuel()
     v = _inward_up(full_model.grid, fluid)
@@ -275,19 +281,85 @@ def test_half_with_a_mirrored_in_plane_field_is_the_full_transient():
     sides = ("lo", None, None)
     part, mirrored = _part_flow(sides, v, fluid, symmetry="x_lo",
                                 loop=ExternalLoop(transit_time=2.0))
-    full, half = _transient(full_model, full_flow), _transient(part, mirrored)
+    full = _transient(full_model, full_flow, method)
+    half = _transient(part, mirrored, method)
     _equivalent(full, half)
     _, plain = _part_flow(sides, v, fluid, loop=ExternalLoop(transit_time=2.0))
     with pytest.raises(ValueError, match="crosses the reflective x_lo face"):
-        _transient(part, plain)
+        _transient(part, plain, method)
 
 
-@pytest.mark.parametrize("axis,face", [(0, "x_lo"), (1, "y_lo")])
-def test_2d1d_refuses_flow_through_a_reflective_radial_face(axis, face):
-    """Uniform flow in the fuel through the quarter's reflective face."""
+def _uniform_through(axis):
     fluid = _fuel()
     v = np.zeros((3,) + fluid.shape)
     v[axis][fluid] = 25.0
-    part, flow = _part_flow(("lo", "lo", None), v, fluid)
-    with pytest.raises(ValueError, match=f"crosses the reflective {face} face"):
-        _transient(part, flow)
+    return _part_flow(("lo", "lo", None), v, fluid)
+
+
+@pytest.mark.parametrize("axis,face", [(0, "x_lo"), (1, "y_lo")])
+def test_2d1d_solver_refuses_flow_through_a_reflective_radial_face(axis, face):
+    """TransientSN2D1DSolver(radial_bc=...) directly, without the model:
+    uniform flow in the fuel through the quarter's reflective face."""
+    part, flow = _uniform_through(axis)
+    mmap = np.asarray(part._map).reshape(part.grid.shape)
+    solver = TransientSN2D1DSolver(
+        part.grid, lambda t: (part.materials, mmap), KIN1, precursor_flow=flow,
+        radial_bc=(("reflective", "vacuum"), ("reflective", "vacuum")), axial_bc="vacuum",
+        n_polar=1, n_azi=8, device=DEVICE)
+    with pytest.raises(ValueError, match=f"crosses the reflective {face} face, a symmetry "
+                                         "plane of this solver"):
+        solver.solve(t_end=0.005, dt=0.005, steady_kwargs=TIGHT)
+
+
+@pytest.mark.parametrize("method", ["diffusion", "sp3", "sn-2d1d"])
+@pytest.mark.parametrize("axis,face", [(0, "x_lo"), (1, "y_lo")])
+def test_model_refuses_flow_through_its_reflective_faces(method, axis, face):
+    """A Cartesian model's reflective x/y faces are symmetry planes for every
+    method: a fixed flow or a callable's flow through one is refused."""
+    part, flow = _uniform_through(axis)
+    match = f"crosses the reflective {face} face, a symmetry plane of the Model"
+    with pytest.raises(ValueError, match=match):
+        _transient(part, flow, method)
+    with pytest.raises(ValueError, match=match):
+        _transient(part, lambda t: flow, method)
+
+
+def test_model_stepper_refuses_a_coupled_field_through_its_reflective_face():
+    """The MOOSE route: a symmetric host cell field on the half, through
+    coupled_flow. At rest it runs; the field arriving through set_input is
+    refused (its boundary cells' u_x), and with symmetry="x_lo" it runs."""
+    full_grid = _model((None, None, None)).grid
+    fluid = _fuel()
+    v = _inward_up(full_grid, fluid)[:, 3:]
+    part = _model(("lo", None, None))
+
+    def stepper(**kw):
+        flow_at = coupled_flow(part.grid, ("u", None, "w"), fluid=fluid[3:],
+                               loop=ExternalLoop(transit_time=2.0), **kw)
+        s = part.stepper(0.01, 0.005, device=DEVICE, with_inputs=True,
+                         precursor_flow=flow_at, tol_step=1e-10)
+        s.set_input("u", v[0])
+        s.set_input("w", v[2])
+        s.advance(0.005)
+        return s
+    warnings.filterwarnings("ignore")
+    with pytest.raises(ValueError, match="crosses the reflective x_lo face"):
+        stepper()
+    assert stepper(symmetry="x_lo").result().power[-1] > 0.0
+
+
+def test_z_faces_and_solver_level_faces_stay_open():
+    """Reflective z ends carry axial flow (an inlet or outlet), and a
+    CylindricalModel declares no symmetry planes."""
+    from garnet import CylindricalModel
+    part = _model((None, None, "lo"))                        # reflective z_lo
+    assert part._drift_symmetry_faces() == ()
+    v = np.zeros((3,) + tuple(part.grid.shape))
+    v[2][_fuel()[:, :, 2:]] = 40.0
+    flow = PrecursorFlow(part.grid, v, fluid=_fuel()[:, :, 2:],
+                         loop=ExternalLoop(transit_time=2.0))
+    assert flow.q_in > 0.0
+    assert _transient(part, flow, "diffusion").k0 > 0.0
+    assert _model(("lo", "lo", None))._drift_symmetry_faces() == ("x_lo", "y_lo")
+    rz = CylindricalModel(40.0, 40.0, (4, 4)).set_boundary(r="reflective", z="reflective")
+    assert rz._drift_symmetry_faces() == ()

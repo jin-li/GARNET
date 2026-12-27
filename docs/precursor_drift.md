@@ -78,13 +78,22 @@ zero in a reflector.
     `SYMMETRY_RTOL` (1e-9) of its largest face value is refused.
   - Without `symmetry`, a symmetric cell field gets an inlet or outlet on the
     plane (the boundary cell's own normal velocity). With a loop, that inlet
-    re-injects precursors: in a 2D/1D half model, k was 152 pcm off the full
-    model's.
-  - The Cartesian 2D/1D transient's reflective radial faces are symmetry
-    planes by construction (`radial_bc`, at most one per axis). A flow with a
-    normal component through one is refused with a `ValueError` that names
-    the face. Its reflective z ends, and the reflective faces of the other
-    solvers, stay open to the flow.
+    re-injects precursors: in a half model, k was 152 pcm off the full
+    model's (2D/1D and diffusion alike).
+  - Refused (`ValueError` naming the face): a flow with a normal component
+    through a reflective x or y face of a Cartesian `Model`, for every method
+    (`transient`, `stepper`, a fixed flow or each new flow of a callable or
+    of `coupled_flow`). The model API presents those faces as symmetry
+    halves and quarters. The Cartesian 2D/1D solver refuses it on its own as
+    well, because its reflective radial sides (`radial_bc`, at most one per
+    axis) are symmetry planes by construction.
+  - Still open to the flow: reflective z faces (a 2-D model's are an
+    infinite-height idealization; axial flow through a reflective end is
+    tested), `CylindricalModel` and `TriReactor` faces, and the solver
+    classes called directly with `bc=` (`TransientSolver`,
+    `TransientSPNSolver`, `TransientSNSolver`). There a reflective face is a
+    neutron mirror with the fuel passing through, the idealization of the
+    analytic slab tests.
   - `coupled_flow(..., symmetry=...)` passes it on. A triangular lattice
     takes none (`Unsupported`).
 - **r-z grids:** the x axis is r and the y velocity must be zero. Volumes and
@@ -362,7 +371,7 @@ start from rest matches the solver without flow until the pump starts.
 | Step solvers | diffusion: fixed point and monolithic, implicit feedback included |
 | Devices | CPU and GPU (the precursor solve runs on the host; fields move each sweep or product) |
 | Refused (`garnet.Unsupported`, with the reason) | the FTM family; the adjoint, Wielandt shift and CMFD in the eigenproblem with drift (the S_N transients switch their t = 0 solve to power iteration; 2D/1D keeps its CMFD through chi_eff); the S_N step CMFD on moving steps (explicit `"cmfd"`); `initial_steady` with a moving field (S_N, 2D/1D); a `PrecursorFlow` on an unstructured mesh |
-| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells, flow through a reflective radial face (a symmetry plane); a face input through a declared `symmetry` face; missing `chi_delayed`; coupled cell input not of the grid's shape or its flat C-ordered vector; coupled face input: a face vector of the wrong shape, host flow on fluid-mask walls, a host mesh that does not match (off by more than `tol`, duplicates, counts, skewed normals, areas) |
+| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; flow through a reflective x/y face of a Cartesian `Model` or a reflective radial side of the 2D/1D solver (symmetry planes); a face input through a declared `symmetry` face; missing `chi_delayed`; coupled cell input not of the grid's shape or its flat C-ordered vector; coupled face input: a face vector of the wrong shape, host flow on fluid-mask walls, a host mesh that does not match (off by more than `tol`, duplicates, counts, skewed normals, areas) |
 | Not yet | unstructured meshes (`MeshModel`), IQS, beta_eff and perturbation theory with drift |
 
 ## Verification
@@ -418,14 +427,20 @@ Input checks (`tests/verification/test_precursor_flow_input_checks.py`):
   are refused.
 - **Symmetry planes:** a mirrored cell field on a half grid is the full
   field's faces bit for bit.
-- **2D/1D parts:** a quarter with axial flow and a loop marches the full
-  model's transient: k0 to 7e-12 and power to 1.2e-9 (drift 348 pcm). A half
-  with fuel entering through both x faces and leaving at the top, with
-  `symmetry="x_lo"`, matches to 1e-12 and 1.2e-10. Without `symmetry` that
-  half was 152 pcm off, and it is now refused. Flow through a reflective
-  x_lo or y_lo face is refused too.
+- **Symmetry parts:**
+  - A 2D/1D quarter with axial flow and a loop marches the full model's
+    transient: k0 to 7e-12 and power to 1.2e-9 (drift 348 pcm).
+  - A half with fuel entering through both x faces and leaving at the top,
+    with `symmetry="x_lo"`, matches the full model: 2D/1D to 1e-12 (k0) and
+    1.2e-10 (power), diffusion to 1.8e-11 and 2.7e-9. Without `symmetry`
+    that half was 152 pcm off, and it is now refused.
+- **Refusals:** flow through a reflective x_lo or y_lo face, by the model
+  (diffusion, SP3, 2D/1D; a fixed flow and a callable), by the 2D/1D solver
+  directly, and as a coupled host field arriving through `set_input`. A
+  reflective z end still takes axial flow.
 - **Broken on purpose:** each of these fails tests:
   - the old reshape restored in the cell path;
+  - the model's symmetry faces dropped;
   - the 2D/1D solver's symmetry faces dropped, or ignored by the drift
     coupling;
   - the mirror or the face-input check of `symmetry` removed.

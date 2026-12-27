@@ -827,6 +827,22 @@ class _NoInputsYet:
 class _CoupledModel:
     """Common thermal-coupling API for Cartesian and triangular models."""
 
+    def _drift_symmetry_faces(self):
+        """Domain faces ("x_lo", ...) a precursor flow must not cross: none
+        (Model: its reflective x/y faces)."""
+        return ()
+
+    def _drift_symmetry_checked(self, solver_kwargs):
+        """``solver_kwargs`` with its ``precursor_flow`` refused through the
+        model's symmetry planes (garnet.precursor_drift.symmetry_checked)."""
+        faces = self._drift_symmetry_faces()
+        if not faces or (solver_kwargs or {}).get("precursor_flow") is None:
+            return solver_kwargs
+        from .precursor_drift import symmetry_checked
+        return dict(solver_kwargs, precursor_flow=symmetry_checked(
+            solver_kwargs["precursor_flow"], faces,
+            f"of the {type(self).__name__} (reflective faces of set_boundary)"))
+
     # A model returned by sph() as ``out.model`` (2026-12-16). Its materials
     # carry diffusion's SPH transform (garnet.capabilities, the sph cells), so a
     # solve by another method refuses instead of running on them; after
@@ -1007,6 +1023,7 @@ class _CoupledModel:
         """
         method = _checked_transient_method(method, self, "transient")
         self._sph_method(method, "transient")
+        solver_kwargs = self._drift_symmetry_checked(solver_kwargs)
         solve_kwargs = _time_options(type(self).__name__, time, solve_kwargs,
                                      quasistatic_ok=True)
         qs = _quasistatic_choice("transient", time, quasistatic, shape_dt, shape_method)
@@ -1185,6 +1202,7 @@ class _CoupledModel:
                 def precursor_flow(t):
                     return coupled_flow(t, holder["stepper"].inputs)
             solver_kwargs["precursor_flow"] = precursor_flow
+        solver_kwargs = self._drift_symmetry_checked(solver_kwargs)
         if method == "diffusion":
             if transport is not None:
                 refuse(self, method, "anisotropic_transient")
@@ -1960,6 +1978,19 @@ class Model(_CoupledModel):
 
     def _full_bc(self):
         return tuple(self._bc[ax] if ax < self.ndim else "reflective" for ax in range(3))
+
+    def _drift_symmetry_faces(self):
+        # a Cartesian model's reflective x/y faces are symmetry planes (a
+        # half or quarter core): moving fuel must not cross them. Not its z
+        # faces (a 2-D model's are an infinite-height idealization, a 3-D
+        # model's reflective end carries axial flow in tests) nor an axis a
+        # lower dimension collapses; CylindricalModel: none (r = 0 has no area)
+        if self.grid.geometry != "cartesian":
+            return ()
+        from .stencil import normalize_bc
+        bc = normalize_bc(self._full_bc())
+        return tuple(f"{ax}_{side}" for a, ax in enumerate("xy") if a < self.ndim
+                     for side, spec in zip(("lo", "hi"), bc[a]) if spec == "reflective")
 
     @property
     def boundary_conditions(self):

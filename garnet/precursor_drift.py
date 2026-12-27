@@ -186,8 +186,9 @@ class PrecursorFlow:
         ``velocity`` is mirrored (the face mean of the cell and its image:
         zero normal flow); a ``face_velocity`` / ``face_flow`` must carry
         none there (refused beyond ``SYMMETRY_RTOL`` of its largest face
-        value). The Cartesian 2D/1D transient refuses a flow through its
-        reflective radial faces, which are symmetry planes.
+        value). A Cartesian Model refuses a flow through its reflective x/y
+        faces, and the Cartesian 2D/1D transient through its reflective
+        radial sides: they are symmetry planes (:func:`symmetry_checked`).
 
     Return the SAME object from a ``precursor_flow(t)`` callable while the
     field does not change: the sweep levels and factorizations are cached on
@@ -888,18 +889,7 @@ class DriftCoupling:
             raise ValueError("the PrecursorFlow was built on another grid")
         if self.active is not None and np.any(flow.moving & ~self.active):
             raise ValueError("the precursor flow reaches cells outside the active region")
-        if self.symmetry and isinstance(flow, TriPrecursorFlow):
-            from .capabilities import Unsupported
-            raise Unsupported("symmetry planes with a triangular precursor flow")
-        for name, peak, scale in _crossing(flow.face_flows, self.symmetry):
-            raise ValueError(
-                f"the precursor flow crosses the reflective {name} face, a symmetry plane "
-                f"of this solver: normal face flow up to {peak:.3g} cm^3/s, "
-                f"{peak / scale:.2g} of the largest face flow (a domain face is otherwise an "
-                "inlet or outlet). A mirror-symmetric field has none there: build the "
-                f"PrecursorFlow (or coupled_flow) with symmetry={self.symmetry!r} -- a "
-                "cell-centred velocity is then mirrored on the plane -- or model the "
-                "full core")
+        check_symmetry_planes(flow, self.symmetry, "of this solver")
         if (self.delay is not None) != (flow.loop is not None) and self._checked is not None:
             raise ValueError("an external loop cannot appear or vanish during a transient")
         self._checked = flow
@@ -1091,6 +1081,50 @@ class DriftCoupling:
         self.inlet_trace, self.outlet_trace = state["inlet"], state["outlet"]
         self._old_rate = state["old_rate"]
         self._step = None
+
+
+def check_symmetry_planes(flow, faces, where=""):
+    """Refuse a flow with a normal component through the domain ``faces``
+    ("x_lo", ...) that are symmetry planes ``where`` (for the message): more
+    than ``SYMMETRY_RTOL`` of its largest face flow, a ValueError naming the
+    face. A domain face is otherwise an inlet or outlet."""
+    faces = _symmetry_faces(faces)
+    if not faces:
+        return
+    if isinstance(flow, TriPrecursorFlow):
+        from .capabilities import Unsupported
+        raise Unsupported("symmetry planes with a triangular precursor flow")
+    for name, peak, scale in _crossing(flow.face_flows, faces):
+        raise ValueError(
+            f"the precursor flow crosses the reflective {name} face, a symmetry plane "
+            f"{where}: normal face flow up to {peak:.3g} cm^3/s, {peak / scale:.2g} of the "
+            "largest face flow (a domain face is otherwise an inlet or outlet). A "
+            "mirror-symmetric field has none there: build the PrecursorFlow (or "
+            f"coupled_flow) with symmetry={faces!r} -- a cell-centred velocity is then "
+            "mirrored on the plane -- or model the full core")
+
+
+def symmetry_checked(spec, faces, where=""):
+    """``precursor_flow`` (a PrecursorFlow, or a callable returning one) with
+    :func:`check_symmetry_planes` applied: a PrecursorFlow is checked now and
+    returned as it is; a callable is wrapped so that every new flow it
+    returns is checked (the same objects are returned)."""
+    faces = _symmetry_faces(faces)
+    if not faces or spec is None:
+        return spec
+    if isinstance(spec, PrecursorFlow) or not callable(spec):
+        check_symmetry_planes(spec, faces, where)
+        return spec
+    last = []
+
+    def checked(*args):
+        flow = spec(*args)
+        if not last or flow is not last[0]:
+            if isinstance(flow, PrecursorFlow):
+                check_symmetry_planes(flow, faces, where)
+            last[:] = [flow]
+        return flow
+    return checked
 
 
 def coupled_flow(grid: Grid, names=None, *, location: str = "cell",

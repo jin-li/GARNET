@@ -207,7 +207,9 @@ A single string applies to all real axes; `x`/`y`/`z` override one axis (a face
 spec, or a `(lo, hi)` pair for the axis's two faces). Collapsed axes of a 1-D/2-D
 model are always reflective. Use `"zero-flux"` (Dirichlet) to compare against the
 analytic bare-reactor buckling; `"vacuum"` (a Robin/Marshak condition) is the
-physical leakage boundary.
+physical leakage boundary. A reflective x or y face is a symmetry plane for
+moving fuel too: a `precursor_flow` through it is refused (see
+[precursor_drift.md](precursor_drift.md#use), "Symmetry planes").
 
 Every SP_N/SDP_N method (`sp1`–`sp7`, `sdp1`–`sdp3`) applies the coupled
 Marshak vacuum condition by default, which mixes the moments on each vacuum
@@ -1155,11 +1157,12 @@ power differs by 3.7e-4 (`tests/verification/test_sn2d1d_transient.py`).
 A Cartesian model's reflective x/y faces (below) carry into the transient: a
 symmetry quarter marches the full model's power trace (to 1.2e-9, the
 iterations' level; `tests/verification/test_model_cart2d1d_radial_bc.py`).
-They are symmetry planes for moving fuel too. A `precursor_flow` with a
-normal component through one is refused (`ValueError`); build it with
-`PrecursorFlow(..., symmetry=("x_lo", "y_lo"))`, which mirrors a cell
-velocity on the plane (see
-[precursor_drift.md](precursor_drift.md#use), "Symmetry planes").
+With moving fuel, a Cartesian model's reflective x/y faces are symmetry
+planes for every method. A `precursor_flow` with a normal component through
+one is refused with a `ValueError`. Build the flow with
+`PrecursorFlow(..., symmetry=("x_lo", "y_lo"))` instead, which mirrors a cell
+velocity on the plane (see [precursor_drift.md](precursor_drift.md#use),
+"Symmetry planes").
 
 `TimeControl(adaptive=AdaptiveBDF(...))` runs the diffusion transient's
 adaptive BDF controller on the same driver: the predictor-corrector defect of
