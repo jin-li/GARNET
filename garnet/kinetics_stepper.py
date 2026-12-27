@@ -290,10 +290,13 @@ class KineticsStepper(StateCheckpointMixin):
                              "carried out of the fuel emit with it, not a material chi")
         if not isinstance(solver.grid, (Grid, TriGrid)):
             raise Unsupported("precursor drift: structured and triangular grids only")
+        # symmetry planes a flow must not cross (the Cartesian 2D/1D
+        # transient's reflective radial sides)
         self._drift = DriftCoupling(solver.precursor_flow, solver.grid,
                                     getattr(solver, "active", None), solver.kinetics,
                                     self.xp, solver.dtype, field_shape=field_shape,
-                                    index=index)
+                                    index=index,
+                                    symmetry=getattr(solver, "drift_symmetry_faces", ()))
         self._STATE_KEYS = type(self)._STATE_KEYS + ("_drift_snapshot",)
 
     @property

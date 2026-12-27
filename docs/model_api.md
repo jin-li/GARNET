@@ -1155,6 +1155,11 @@ power differs by 3.7e-4 (`tests/verification/test_sn2d1d_transient.py`).
 A Cartesian model's reflective x/y faces (below) carry into the transient: a
 symmetry quarter marches the full model's power trace (to 1.2e-9, the
 iterations' level; `tests/verification/test_model_cart2d1d_radial_bc.py`).
+They are symmetry planes for moving fuel too. A `precursor_flow` with a
+normal component through one is refused (`ValueError`); build it with
+`PrecursorFlow(..., symmetry=("x_lo", "y_lo"))`, which mirrors a cell
+velocity on the plane (see
+[precursor_drift.md](precursor_drift.md#use), "Symmetry planes").
 
 `TimeControl(adaptive=AdaptiveBDF(...))` runs the diffusion transient's
 adaptive BDF controller on the same driver: the predictor-corrector defect of

@@ -109,6 +109,43 @@ def _one_field(velocity, face_velocity, face_flow):
     return face_velocity, "face_velocity"
 
 
+#: A symmetry plane's normal flow must be zero to this fraction of the
+#: field's largest face value (a host field's round-off on its own plane).
+SYMMETRY_RTOL = 1e-9
+#: the domain faces of a structured grid: (axis, index along the axis)
+_DOMAIN_FACES = {"x_lo": (0, 0), "x_hi": (0, -1), "y_lo": (1, 0), "y_hi": (1, -1),
+                 "z_lo": (2, 0), "z_hi": (2, -1)}
+
+
+def _symmetry_faces(spec):
+    """Domain-face names ("x_lo", ...) of a ``symmetry`` spec, canonical order."""
+    if spec is None:
+        return ()
+    names = (spec,) if isinstance(spec, str) else tuple(spec)
+    bad = [n for n in names if n not in _DOMAIN_FACES]
+    if bad:
+        raise ValueError(f"symmetry faces {bad}: name domain faces among "
+                         f"{tuple(_DOMAIN_FACES)}")
+    return tuple(n for n in _DOMAIN_FACES if n in names)
+
+
+def _on_face(faces, name):
+    axis, end = _DOMAIN_FACES[name]
+    return np.take(faces[axis], end, axis=axis)
+
+
+def _crossing(faces, names):
+    """[(face, peak |normal value|, scale)] of the named domain faces whose
+    normal value exceeds SYMMETRY_RTOL of the largest one on any face."""
+    scale = max((float(np.abs(f).max()) for f in faces if np.size(f)), default=0.0)
+    out = []
+    for name in names:
+        peak = float(np.abs(_on_face(faces, name)).max())
+        if peak > SYMMETRY_RTOL * scale:
+            out.append((name, peak, scale))
+    return out
+
+
 def _no_flow_on_zero_areas(flows, areas):
     for a, (q, area) in enumerate(zip(flows, areas)):
         bad = (area == 0.0) & (q != 0.0)
@@ -142,6 +179,15 @@ class PrecursorFlow:
         nor do domain-boundary faces of non-fluid cells. Default: every cell.
     loop : an :class:`ExternalLoop`, or None for once-through flow (zero
         inlet concentration).
+    symmetry : domain faces that are mirror (symmetry) planes of the field,
+        among "x_lo", "x_hi", "y_lo", "y_hi", "z_lo", "z_hi" (default none).
+        A domain face is otherwise an inlet or outlet whatever the neutron
+        boundary condition there. On a symmetry face a cell-centred
+        ``velocity`` is mirrored (the face mean of the cell and its image:
+        zero normal flow); a ``face_velocity`` / ``face_flow`` must carry
+        none there (refused beyond ``SYMMETRY_RTOL`` of its largest face
+        value). The Cartesian 2D/1D transient refuses a flow through its
+        reflective radial faces, which are symmetry planes.
 
     Return the SAME object from a ``precursor_flow(t)`` callable while the
     field does not change: the sweep levels and factorizations are cached on
@@ -155,7 +201,8 @@ class PrecursorFlow:
         return super().__new__(cls)
 
     def __init__(self, grid: Grid, velocity=None, *, face_velocity=None,
-                 face_flow=None, fluid=None, loop: ExternalLoop | None = None):
+                 face_flow=None, fluid=None, loop: ExternalLoop | None = None,
+                 symmetry=None):
         if not isinstance(grid, Grid):
             from .mesh import Mesh, MeshGrid
             if isinstance(grid, (Mesh, MeshGrid)):
@@ -168,6 +215,8 @@ class PrecursorFlow:
         if loop is not None and not isinstance(loop, ExternalLoop):
             raise TypeError("loop must be an ExternalLoop or None")
         self.grid, self.loop = grid, loop
+        #: domain faces that are mirror planes of the field (no normal flow)
+        self.symmetry = _symmetry_faces(symmetry)
         shape = tuple(int(n) for n in grid.shape)
         self.shape = shape
         nx, ny, nz = shape
@@ -186,6 +235,13 @@ class PrecursorFlow:
             if not np.all(np.isfinite(velocity)):
                 raise ValueError("velocity must be finite")
             faces = [self._faces_from_cells(velocity[a], a) for a in range(3)]
+            for name in self.symmetry:
+                # the mirror image's normal velocity is the cell's, negated:
+                # the face mean is zero
+                axis, end = _DOMAIN_FACES[name]
+                plane = [slice(None)] * 3
+                plane[axis] = end
+                faces[axis][tuple(plane)] = 0.0
         else:
             if len(per_face) != 3:
                 raise ValueError(f"{label} is a tuple (ux, uy, uz)")
@@ -198,6 +254,10 @@ class PrecursorFlow:
                 if not np.all(np.isfinite(u)):
                     raise ValueError(f"{label} must be finite")
                 faces.append(u.copy())
+            for name, peak, scale in _crossing(faces, self.symmetry):
+                raise ValueError(f"{label} crosses the symmetry face {name}: normal value "
+                                 f"up to {peak:.3g}, {peak / scale:.2g} of the largest "
+                                 "(a mirror-symmetric field has none on its plane)")
         for a in range(3):
             faces[a] = faces[a] * self._wall_mask(a)
         if grid.geometry == "cylindrical" and np.any(faces[1] != 0.0):
@@ -528,10 +588,15 @@ class TriPrecursorFlow(PrecursorFlow):
     """
 
     def __init__(self, grid, velocity=None, *, face_velocity=None, face_flow=None,
-                 fluid=None, loop: ExternalLoop | None = None):
+                 fluid=None, loop: ExternalLoop | None = None, symmetry=None):
         from .tri import TriGrid
         if not isinstance(grid, TriGrid):
             raise TypeError("TriPrecursorFlow needs a garnet.tri.TriGrid")
+        if _symmetry_faces(symmetry):
+            from .capabilities import Unsupported
+            raise Unsupported("symmetry faces of a precursor flow: structured grids only "
+                              "(a triangular lattice's edges are inlets and outlets)")
+        self.symmetry = ()
         per_face, label = _one_field(velocity, face_velocity, face_flow)
         if loop is not None and not isinstance(loop, ExternalLoop):
             raise TypeError("loop must be an ExternalLoop or None")
@@ -753,8 +818,11 @@ class DriftCoupling:
     """
 
     def __init__(self, flow_spec, grid, active, kinetics, xp, dtype, field_shape=None,
-                 index=None):
+                 index=None, symmetry=()):
         self.spec, self.grid, self.xp, self.dtype = flow_spec, grid, xp, np.dtype(dtype)
+        #: the solver's symmetry planes (domain faces, "x_lo", ...): a flow
+        #: through one is refused (the Cartesian 2D/1D reflective radial sides)
+        self.symmetry = _symmetry_faces(symmetry)
         self.set_layout(field_shape, index)
         self.active = None if active is None else np.asarray(
             active.get() if hasattr(active, "get") else active, dtype=bool)
@@ -820,6 +888,18 @@ class DriftCoupling:
             raise ValueError("the PrecursorFlow was built on another grid")
         if self.active is not None and np.any(flow.moving & ~self.active):
             raise ValueError("the precursor flow reaches cells outside the active region")
+        if self.symmetry and isinstance(flow, TriPrecursorFlow):
+            from .capabilities import Unsupported
+            raise Unsupported("symmetry planes with a triangular precursor flow")
+        for name, peak, scale in _crossing(flow.face_flows, self.symmetry):
+            raise ValueError(
+                f"the precursor flow crosses the reflective {name} face, a symmetry plane "
+                f"of this solver: normal face flow up to {peak:.3g} cm^3/s, "
+                f"{peak / scale:.2g} of the largest face flow (a domain face is otherwise an "
+                "inlet or outlet). A mirror-symmetric field has none there: build the "
+                f"PrecursorFlow (or coupled_flow) with symmetry={self.symmetry!r} -- a "
+                "cell-centred velocity is then mirrored on the plane -- or model the "
+                "full core")
         if (self.delay is not None) != (flow.loop is not None) and self._checked is not None:
             raise ValueError("an external loop cannot appear or vanish during a transient")
         self._checked = flow
@@ -1015,7 +1095,8 @@ class DriftCoupling:
 
 def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
                  quantity: str = "velocity", density=None, fluid=None,
-                 loop: ExternalLoop | None = None, initial=None, scale: float = 1.0):
+                 loop: ExternalLoop | None = None, initial=None, scale: float = 1.0,
+                 symmetry=None):
     """``flow_at(t, inputs)`` for ``Model.stepper(precursor_flow=...,
     with_inputs=True)``: the velocity from a host code's coupled inputs (for
     MOOSE, ``moose_app(fields_in={"vel_x": "velocity_x", ...})``).
@@ -1026,7 +1107,12 @@ def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
 
     names : the input names of the x, y, z cell velocities (cm/s); None for a
         component the problem does not have (zero). Default
-        ``("velocity_x", "velocity_y", "velocity_z")``.
+        ``("velocity_x", "velocity_y", "velocity_z")``. Each input is a cell
+        field of exactly the grid's shape (what
+        :meth:`garnet.coupling_backends.CellFieldMap.scatter` gives) or the
+        flat vector of its cells in C order (the order of
+        :func:`garnet.coupling.cell_centroids`), finite; any other shape is
+        refused, a transposed field of the same size included.
     initial : the cell velocity (3, nx, ny, nz) in cm/s before the inputs arrive --
         the t = 0 steady state of ``stepper()`` is computed before the first
         transfer -- or None for fuel at rest.
@@ -1058,7 +1144,7 @@ def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
     A nonzero flow on a face that ``fluid`` makes a wall is refused (the inlet
     and outlet of a PrecursorFlow are domain-boundary faces).
 
-    fluid, loop : as for :class:`PrecursorFlow`.
+    fluid, loop, symmetry : as for :class:`PrecursorFlow`.
     scale : multiplies the inputs into GARNET's units (100 for a host
         velocity in m/s).
 
@@ -1067,7 +1153,7 @@ def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
     """
     if location == "face":
         return _coupled_face_flow(grid, names, quantity, density, fluid, loop, initial,
-                                  scale)
+                                  scale, symmetry)
     if location != "cell":
         raise ValueError('location is "cell" or "face"')
     if quantity != "velocity" or density is not None:
@@ -1093,17 +1179,33 @@ def coupled_flow(grid: Grid, names=None, *, location: str = "cell",
         if given:
             velocity = float(scale) * np.stack([
                 np.zeros(shape) if n is None
-                else np.asarray(inputs[n], dtype=float).reshape(shape) for n in names])
+                else _cell_field(inputs[n], shape, f"velocity input {n!r}") for n in names])
         elif initial is not None:
             velocity = initial
         else:
             velocity = np.zeros((3,) + shape)
         key = velocity.tobytes()
         if cache.get("key") != key:
-            cache["flow"] = PrecursorFlow(grid, velocity, fluid=fluid, loop=loop)
+            cache["flow"] = PrecursorFlow(grid, velocity, fluid=fluid, loop=loop,
+                                          symmetry=symmetry)
             cache["key"] = key
         return cache["flow"]
     return flow_at
+
+
+def _cell_field(value, shape, what):
+    """A cell input of exactly the grid's shape, or its flat C-ordered vector
+    (as the face path takes exactly the flat face vector): a same-size array
+    of another shape -- a transposed field -- is refused, not reshaped."""
+    v = np.asarray(value, dtype=float)
+    size = int(np.prod(shape))
+    if v.shape == shape:
+        return v
+    if v.shape == (size,):
+        return v.reshape(shape)
+    raise ValueError(f"{what} of shape {v.shape}: expected the grid's cell shape {shape} "
+                     f"(CellFieldMap.scatter) or the flat ({size},) vector of its cells in "
+                     "C order (garnet.coupling.cell_centroids)")
 
 
 def _face_families(grid):
@@ -1153,7 +1255,8 @@ def _flat_flows(flow, shapes):
     return np.concatenate([np.asarray(q).ravel() for q in flows[:len(shapes)]])
 
 
-def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scale):
+def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scale,
+                       symmetry=None):
     _, shapes = _face_families(grid)
     size = sum(int(np.prod(s)) for s in shapes)
     name = "face_flow" if name is None else name
@@ -1195,9 +1298,11 @@ def _coupled_face_flow(grid, name, quantity, density, fluid, loop, initial, scal
         if cache.get("key") != key:
             faces = _split_faces(grid, shapes, values)
             if quantity == "velocity":
-                flow = PrecursorFlow(grid, face_velocity=faces, fluid=fluid, loop=loop)
+                flow = PrecursorFlow(grid, face_velocity=faces, fluid=fluid, loop=loop,
+                                     symmetry=symmetry)
             else:
-                flow = PrecursorFlow(grid, face_flow=faces, fluid=fluid, loop=loop)
+                flow = PrecursorFlow(grid, face_flow=faces, fluid=fluid, loop=loop,
+                                     symmetry=symmetry)
             _no_flow_into_walls(flow, shapes, values)
             cache["flow"], cache["key"] = flow, key
         return cache["flow"]

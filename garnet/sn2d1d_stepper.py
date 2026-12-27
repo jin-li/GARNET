@@ -631,6 +631,21 @@ class TransientSN2D1DSolver:
         self._k0 = None
         self._chi_refit = None
 
+    @property
+    def drift_symmetry_faces(self):
+        """The domain faces a precursor flow must not cross
+        (:class:`~garnet.precursor_drift.DriftCoupling`): the Cartesian
+        planes' reflective radial sides, symmetry planes by construction (at
+        most one per axis; a flow through one would be an inlet or outlet
+        that the full core does not have). The axial ends are not: a
+        reflective z end is also an infinite-layer idealization."""
+        if not self.cartesian:
+            return ()
+        from .cart_2d1d import _radial_reflection
+        refl = _radial_reflection(self.solver_kwargs.get("radial_bc", "vacuum"))
+        names = {"x0": "x_lo", "x1": "x_hi", "y0": "y_lo", "y1": "y_hi"}
+        return tuple(names[side] for side, on in refl.items() if on)
+
     def to_grid(self, fields):
         """Stacked-plane fields (..., *planar layout) -> the grid layout
         (..., *grid.shape), on the array backend (the gap rows of the

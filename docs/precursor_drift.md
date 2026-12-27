@@ -65,7 +65,28 @@ zero in a reflector.
 - **Walls:** `fluid` marks the cells the fuel occupies. A face between a fluid
   and a non-fluid cell carries no flow.
 - **Inlet and outlet:** domain-boundary faces with inflow form the inlet, and
-  those with outflow form the outlet.
+  those with outflow form the outlet, whatever the neutron boundary condition
+  there (a reflective slab with fuel flowing through it is the analytic test
+  below).
+- **Symmetry planes:** `symmetry=("x_lo", "y_lo")` (domain faces among
+  `x_lo`, `x_hi`, `y_lo`, `y_hi`, `z_lo`, `z_hi`) declares mirror planes of
+  the field, on a symmetry part of a core.
+  - A cell-centred `velocity` is mirrored there: the face takes the mean of
+    the cell and its image, so it carries zero normal flow, as the full
+    core's interior face does.
+  - A `face_velocity` or `face_flow` must carry none there. More than
+    `SYMMETRY_RTOL` (1e-9) of its largest face value is refused.
+  - Without `symmetry`, a symmetric cell field gets an inlet or outlet on the
+    plane (the boundary cell's own normal velocity). With a loop, that inlet
+    re-injects precursors: in a 2D/1D half model, k was 152 pcm off the full
+    model's.
+  - The Cartesian 2D/1D transient's reflective radial faces are symmetry
+    planes by construction (`radial_bc`, at most one per axis). A flow with a
+    normal component through one is refused with a `ValueError` that names
+    the face. Its reflective z ends, and the reflective faces of the other
+    solvers, stay open to the flow.
+  - `coupled_flow(..., symmetry=...)` passes it on. A triangular lattice
+    takes none (`Unsupported`).
 - **r-z grids:** the x axis is r and the y velocity must be zero. Volumes and
   areas are full annuli.
 - **Triangular lattices:** `PrecursorFlow(tri_grid, velocity)` builds a
@@ -109,6 +130,12 @@ app = model.moose_app(stepper, fields_in={"vel_x": "velocity_x",
   as the cross sections do. The theta-method's explicit half uses the field of
   the previous accepted step, stored with the march, so restoring and
   repeating a step with the same inputs is bit for bit.
+- **Input layout:** each velocity input is a cell field of exactly the
+  grid's shape (what `CellFieldMap.scatter` and `match_cells` give) or the
+  flat vector of its cells in C order (the order of
+  `garnet.coupling.cell_centroids`). Any other shape is refused, including a
+  transposed field of the same size, which was reshaped silently before
+  2026-12-27. The same rule applies to the face path's flat face vector.
 - **Units and velocity-only coupling:** `coupled_flow(..., scale=100.0)` takes
   a host's velocities in m/s. With `with_inputs=True` and only a coupled
   `precursor_flow`, `materials_at` may be omitted.
@@ -200,7 +227,8 @@ stays divergence-free (a cell-centred field averaged to faces does not).
    MOOSE transfers carry no face data, so face fields need the C++ wrapper to
    pass the face geometry once and a flat face vector per step.
 
-The cell path (`location="cell"`, the default) is unchanged.
+The cell path (`location="cell"`, the default) takes cell fields: see
+"Input layout" above.
 
 ## Method
 
@@ -334,7 +362,7 @@ start from rest matches the solver without flow until the pump starts.
 | Step solvers | diffusion: fixed point and monolithic, implicit feedback included |
 | Devices | CPU and GPU (the precursor solve runs on the host; fields move each sweep or product) |
 | Refused (`garnet.Unsupported`, with the reason) | the FTM family; the adjoint, Wielandt shift and CMFD in the eigenproblem with drift (the S_N transients switch their t = 0 solve to power iteration; 2D/1D keeps its CMFD through chi_eff); the S_N step CMFD on moving steps (explicit `"cmfd"`); `initial_steady` with a moving field (S_N, 2D/1D); a `PrecursorFlow` on an unstructured mesh |
-| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells; missing `chi_delayed`; coupled face input: a face vector of the wrong shape, host flow on fluid-mask walls, a host mesh that does not match (off by more than `tol`, duplicates, counts, skewed normals, areas) |
+| Input errors (`ValueError`) | flow into inactive cells; 2D/1D: precursors reaching non-fissile cells, flow through a reflective radial face (a symmetry plane); a face input through a declared `symmetry` face; missing `chi_delayed`; coupled cell input not of the grid's shape or its flat C-ordered vector; coupled face input: a face vector of the wrong shape, host flow on fluid-mask walls, a host mesh that does not match (off by more than `tol`, duplicates, counts, skewed normals, areas) |
 | Not yet | unstructured meshes (`MeshModel`), IQS, beta_eff and perturbation theory with drift |
 
 ## Verification
@@ -382,6 +410,25 @@ All in `tests/verification/test_precursor_drift.py`:
   - the drift left out of either start-up predictor;
   - the S_N eigen hook or its seeding dropped;
   - the SDP_N per-sweep delayed source dropped.
+
+Input checks (`tests/verification/test_precursor_flow_input_checks.py`):
+
+- **Coupled cell inputs:** inputs of the grid's shape and flat C-ordered
+  inputs give the same flow. A transposed field, a split one and a short one
+  are refused.
+- **Symmetry planes:** a mirrored cell field on a half grid is the full
+  field's faces bit for bit.
+- **2D/1D parts:** a quarter with axial flow and a loop marches the full
+  model's transient: k0 to 7e-12 and power to 1.2e-9 (drift 348 pcm). A half
+  with fuel entering through both x faces and leaving at the top, with
+  `symmetry="x_lo"`, matches to 1e-12 and 1.2e-10. Without `symmetry` that
+  half was 152 pcm off, and it is now refused. Flow through a reflective
+  x_lo or y_lo face is refused too.
+- **Broken on purpose:** each of these fails tests:
+  - the old reshape restored in the cell path;
+  - the 2D/1D solver's symmetry faces dropped, or ignored by the drift
+    coupling;
+  - the mirror or the face-input check of `symmetry` removed.
 
 ## Code-to-code: the CNRS MSFR cavity benchmark
 
