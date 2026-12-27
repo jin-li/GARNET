@@ -194,9 +194,18 @@ def _materials_only_sync(self, prob, dt, n, scheme):
 
 
 def test_broken_step_fields_without_the_mix_drift(drums, monkeypatch):
+    """Without the mix in the step fields the null transient is a large
+    reactivity step: the power drifts off 1 by more than 0.1, or (since the
+    non-positive step refusal, rb-0/rb-2, 2026-12-27; fulltest3) the first
+    step converges to a negative fission source (-1.8 at 5 ms) and is
+    refused. Either way the break is seen."""
     monkeypatch.setattr(transient_module, "_masked_fields", _no_mix_fields)
     core, _ = drums
-    result, _ = _null(core, "sp3", _fresh_copies(core))
+    try:
+        result, _ = _null(core, "sp3", _fresh_copies(core))
+    except transient_module.StepNotConverged as exc:
+        assert "non-physical fission source" in str(exc)
+        return
     assert np.abs(np.asarray(result.power) - 1.0).max() > 0.1
 
 

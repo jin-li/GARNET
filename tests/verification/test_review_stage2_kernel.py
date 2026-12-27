@@ -194,20 +194,59 @@ def _strong_march(method="sp3", dt=0.005, fuel=STRONG, steps=4, **kwargs):
     return stepper, stepper.result()
 
 
-def test_spn_restarts_anderson_on_a_growing_change():
+def _inject_growth(monkeypatch, step=2, call=10, size=5e-2):
+    """Wrap the SP_N/SDP_N step adapter's sweep: on sweep ``call`` of the
+    ``step``-th step, the returned fission source G(S) is perturbed by
+    ``size`` (relative, alternating sign), so that sweep's source change
+    jumps far above 1.5x the previous one. The moment state is untouched;
+    the next sweep recomputes G from S, so the step recovers. Returns a
+    record: the sweep kicked and the stepper's anderson_restarts just
+    before it and at the next sweep (the driver decides a restart between
+    the two)."""
+    import garnet.spn_stepper as spn_stepper
+    original = spn_stepper._SDPNStepAdapter.sweep
+    seen, record = {}, {}
+
+    def sweep(self, S, dsrc, rtol):
+        order = seen.setdefault(id(self), [len(seen) + 1, 0])
+        order[1] += 1
+        if order[0] == step and order[1] == call + 1:
+            record["after"] = self.stepper.anderson_restarts
+        G_S = original(self, S, dsrc, rtol)
+        if order[0] == step and order[1] == call:
+            record["before"] = self.stepper.anderson_restarts
+            record["sweep"] = call
+            xp = self.xp
+            sign = xp.where(xp.arange(G_S.size).reshape(G_S.shape) % 2 == 0, 1.0, -1.0)
+            G_S = G_S * (1.0 + size * sign)
+        return G_S
+    monkeypatch.setattr(spn_stepper._SDPNStepAdapter, "sweep", sweep)
+    return record
+
+
+def test_spn_restarts_anderson_on_a_growing_change(monkeypatch):
     """A sweep whose source change exceeds 1.5x the previous one drops the
     Anderson history (TransientSolver, S_N; the SP_N loop kept it until
-    2026-12-16). The plain Anderson step (rebalance off) on the strong step:
-    the capture's SP3 march at dt 10 ms restarted 4 times but went through
-    P = -2.70 and -3.79 (refused since rb-0, 2026-12-26, test below); SDP3 at
-    5 ms restarts 2 times (iterations [1, 15, 31, 30]; P 1, 16.79, 181.8,
-    1909.0, the tol_step 1e-10 march 3e-7 apart), every step's power
-    positive. Broken (restart_growth=False in SDPNTransientStepper._step, the
-    former loop, 2026-12-16): no restart, the assertion on anderson_restarts
-    fails (0)."""
-    stepper, result = _strong_march("sdp3", rebalance=False)
-    assert stepper.anderson_restarts >= 1
+    2026-12-16). The plain Anderson step (rebalance off) on the strong step
+    (SDP3, 5 ms: P 1, 16.79, 181.8, 1909.0, every step positive).
+    Whether that march grows its change on its own is a round-off matter
+    (fulltest3, 2026-12-27: 2 restarts on the workstation, iterations
+    [1, 15, 31, 30]; 0 on the cluster's x86 and aarch64 nodes, [1, 16, 27,
+    30], the same power): so sweep 10 of the event step is made to grow on
+    purpose (_inject_growth, a 5 % kick to G(S)) and the driver must restart
+    right there (anderson_restarts up by one between that sweep and the
+    next), the step still converging to the plain march's power. Broken
+    (restart_growth=False in SDPNTransientStepper._step, the former loop,
+    2026-12-16; or _ANDERSON_RESTART_GROWTH = inf): no restart, the
+    assertion on the restart count fails."""
+    _, plain = _strong_march("sdp3", rebalance=False)
+    record = _inject_growth(monkeypatch)
+    _, result = _strong_march("sdp3", rebalance=False)
+    assert record.get("sweep") == 10 and "after" in record, record
+    assert record["after"] == record["before"] + 1, record
     power = np.asarray(result.power)
+    assert np.allclose(power, np.asarray(plain.power), rtol=1e-5, atol=0.0)
+    monkeypatch.undo()
     assert np.all(np.isfinite(power)) and np.all(power > 0.0)
     assert power[-1] > 1000.0                      # 1909: the excursion is marched
     _, tight = _strong_march("sdp3", rebalance=False, tol_step=1e-10)
