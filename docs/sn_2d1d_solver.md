@@ -815,6 +815,11 @@ Notes on the table:
   setup) and convergence criteria are not stated. GARNET's times are on one
   GH200 (2023/24). Outer counts are not comparable work.
 - **† warm** (job 1395263); the diffusion time is from the December runs.
+- **Triangle n = 20 row:** December runs (cold), no stored record.
+- **FD row:** the report's records
+  ([`data/2d1d/`](../vv/validation/takeda-2d1d-mpact/data/2d1d/)): n = 20,
+  1 cm layers, diffusion (−1401.4 pcm, 224 s); n = 10, 0.25 cm layers, SP3
+  (−884.7 pcm, 497 s). Single cold runs, `tol_source` 1e-5, FD axial solve.
 - **The December Cartesian figures are replaced.** This table first gave
   7.3 / 8.8 s (1.25 cm), 15.8 / 16.9 s (0.625 cm) and 43 / 37 s (0.3125 cm),
   diffusion / SP3.
@@ -830,9 +835,21 @@ Region-averaged flux errors (%, groups 1 / 2), SP3:
 | | fuel | reflector | rod channel |
 |---|---|---|---|
 | MPACT | −0.82 / −0.09 | +1.79 / +2.06 | −0.24 / +0.37 |
-| GARNET, Cartesian 0.625 cm | −0.84 / −0.09 | +1.88 / +2.26 | −0.18 / +0.39 |
-| GARNET, Cartesian 1.25 cm | −0.85 / −0.09 | +2.04 / +2.39 | +0.03 / +0.65 |
+| GARNET, Cartesian 0.15625 cm, quarter | −0.84 / −0.09 | +1.83 / +2.22 | −0.25 / +0.31 |
+| GARNET, Cartesian 0.625 cm, quarter | −0.84 / −0.09 | +1.88 / +2.26 | −0.18 / +0.39 |
+| GARNET, Cartesian 1.25 cm, quarter | −0.85 / −0.09 | +2.04 / +2.39 | +0.03 / +0.65 |
 | GARNET, triangles n = 20 | −0.89 / −0.08 | +1.88 / +1.05 | −0.16 / +1.66 |
+
+- **Cartesian rows:** the quarter-core records of job 1397684 (above).
+  - They are normalised as the reference (Stimpson et al. Table II): unit
+    production in the 25³ cm³ quarter core, region averages over the
+    quarter's region volumes.
+  - The full-core records (0.625 and 1.25 cm) give the same errors to every
+    digit shown. The 0.15625 cm mesh was run on the quarter core only.
+  - The 0.625 and 1.25 cm rows were first taken from the December full-core
+    runs. The records reproduce them to every digit shown.
+- **Triangle row:** a December run (nodal SP3, 5 cm planes) with no stored
+  record.
 
 - **Accuracy**: converged in the mesh, GARNET's Cartesian 2D/1D is 9 pcm
   (diffusion) and 8 pcm (SP3) above MPACT, and its region-flux errors match
@@ -966,8 +983,6 @@ Takeda (above): at 1.25 cm cells the Cartesian solve is 21.8 pcm from its mesh
 limit (13.5 pcm from MPACT's value).
 - It takes 1.93 s on the quarter core (2,000 cells) and 3.96 s on the full
   core (16,000 cells), warm, on one GH200, job 1397684.
-- The full core took 20 s on 16 CPU threads of the login node (December,
-  not recorded).
 - At n = 10 the triangular full core has 173,000 prisms.
 
 ## The CMFD eigensolve
