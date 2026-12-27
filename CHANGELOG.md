@@ -190,6 +190,22 @@ The work plan and its rationale are in
 
 ### Changed
 
+- **Performance: the Cartesian S_N sweep is one GPU kernel per sweep.** On
+  CuPy, `SNTransportSolver` (`Model` S_N on Cartesian grids, steady and
+  transient) runs the wavefront sweep as one CUDA kernel, one block per
+  ordinate walking the anti-diagonals, plus a fixed-order sum over the
+  ordinates for phi and the CMFD face currents. Before, every
+  anti-diagonal took ~74 small kernel launches (~30,000 per sweep on a
+  200 x 200 grid), so the sweep was launch-bound: 78 % of the
+  cart-sn-transient profile, and the GPU slower than the CPU (77.7 s against
+  55.6 s). Model 1-D S_N transients took 136-300+ s on the GPU against 3-16 s
+  on the CPU. Each sweep now copies the incoming edges to the device once and
+  the outgoing ones back once. The angular flux and the edges are
+  bit-identical to the per-diagonal sweep (the same operations, no FMA
+  contraction), and phi and the currents differ only in summation order.
+  The CPU (NumPy) path is unchanged. `GARNET_FUSED=0`, or
+  `SNTransportSolver.WAVEFRONT_ENGINE = "batched"`, restores the old GPU
+  sweep. GH200 timings are pending.
 - **One CMFD coarsening option on the S_N engines, Wielandt whenever
   coarsened.** `cmfd_coarsening = b` drives both the steady coarse CMFD and
   the transient coarse step CMFD on the triangular engine (and now on the

@@ -17,9 +17,10 @@ family (``examples/sdpn_benchmark_1d.py``). Same ingredients, one dimension up:
   the anti-diagonal i + j = d depend only on diagonal d - 1, so each diagonal
   is one batched update over (all four quadrants) x (M/4 directions) x (cells
   on the diagonal). That leaves only nx + ny - 1 sequential steps per sweep --
-  the natural structure for both vectorized CPU execution (numpy) and GPU
-  execution (cupy, one kernel batch per diagonal); the sweep itself is written
-  against the backend-agnostic array API (``device=``). ``sweep="rows"`` keeps
+  the natural structure for vectorized CPU execution (numpy, one batched
+  update per diagonal, written against the backend-agnostic array API) and
+  GPU execution (cupy: one fused kernel per sweep, one thread block per
+  ordinate walking the diagonals; ``WAVEFRONT_ENGINE``). ``sweep="rows"`` keeps
   the original per-direction scipy banded row solves as a CPU cross-check.
 
 * **Within-group** -- the scattering fixed point (spectral radius = the
@@ -407,6 +408,148 @@ def _row_solve(q_ang, st_eff, streaming_x, incoming_boundary_flux, forward):
     return psi[idx], outgoing_edge_flux[-1]
 
 
+# ---- fused wavefront sweep (GPU) ----------------------------------------------
+# The batched wavefront below issues ~25-32 CuPy operations per anti-diagonal
+# (gathers, the diamond-difference arithmetic, scatters of the edges, phi, psi
+# and currents); CuPy's fancy indexing adds a few more kernels each, so the
+# 2026-12-26 GH200 profile counted ~74 launches per diagonal, ~30,000 per
+# sweep of a 200 x 200 grid, at ~3.3 us of launch API each: the sweep was
+# launch-bound (121 ms per sweep, 78 % of the run; the GPU slower than the
+# CPU). The fused sweep is one launch per sweep: one CUDA block per ordinate
+# walks that ordinate's anti-diagonals with a block barrier between them, each
+# thread updating whole cells in *physical* indexing (no per-quadrant flips of
+# the sources or the angular flux). The directions are independent within a
+# sweep, so the per-direction angular flux (and, for CMFD, the per-direction
+# face edge fluxes) are written out and reduced over the ordinates by a second,
+# deterministic kernel (one thread per cell or face, a fixed-order sum). The
+# arithmetic is the batched update's, operation for operation, compiled
+# without FMA contraction, so psi and the edges are bit-identical to the
+# batched path; phi and the currents differ by the summation order only.
+_WAVEFRONT_SRC = r"""
+extern "C" __global__ void cart_wavefront_sweep(
+    const int nx, const int ny,
+    const double* __restrict__ q, const double* __restrict__ st,
+    const double* __restrict__ qa, const long long qa_mstride, const int has_qa,
+    const double* __restrict__ a, const double* __restrict__ b,
+    const int* __restrict__ fx, const int* __restrict__ fy,
+    double* xe, double* ye, double* psi, double* exf, double* eyf,
+    const int want_faces)
+{
+    const int m = blockIdx.x;                  /* one block per ordinate */
+    const long long N = (long long)nx * ny;
+    const double am = a[m], bm = b[m];
+    const int px = fx[m], py = fy[m];
+    double* xem = xe + (long long)m * ny;      /* x-edge per row j (physical) */
+    double* yem = ye + (long long)m * nx;      /* y-edge per column i */
+    double* psim = psi + (long long)m * N;
+    const double* qam = qa + (long long)m * qa_mstride;
+    double* exm = exf + (long long)m * (nx + 1) * ny;
+    double* eym = eyf + (long long)m * nx * (ny + 1);
+    if (want_faces) {                          /* incoming boundary faces */
+        const int bx = px ? 0 : nx, by = py ? 0 : ny;
+        for (int j = threadIdx.x; j < ny; j += blockDim.x)
+            exm[(long long)bx * ny + j] = xem[j];
+        for (int i = threadIdx.x; i < nx; i += blockDim.x)
+            eym[(long long)i * (ny + 1) + by] = yem[i];
+    }
+    __syncthreads();
+    for (int d = 0; d < nx + ny - 1; ++d) {
+        const int lo = d - ny + 1 > 0 ? d - ny + 1 : 0;
+        const int hi = d < nx - 1 ? d : nx - 1;
+        for (int isw = lo + threadIdx.x; isw <= hi; isw += blockDim.x) {
+            const int jsw = d - isw;
+            const int i = px ? isw : nx - 1 - isw;
+            const int j = py ? jsw : ny - 1 - jsw;
+            const long long c = (long long)i * ny + j;
+            double s = q[c];
+            if (has_qa) s = s + qam[c];
+            const double xin = xem[j], yin = yem[i];
+            const double p = ((s + am * xin) + bm * yin) / ((st[c] + am) + bm);
+            const double exn = 2.0 * p - xin;
+            const double eyn = 2.0 * p - yin;
+            xem[j] = exn;
+            yem[i] = eyn;
+            psim[c] = p;
+            if (want_faces) {
+                exm[(long long)(px ? i + 1 : i) * ny + j] = exn;
+                eym[(long long)i * (ny + 1) + (py ? j + 1 : j)] = eyn;
+            }
+        }
+        __syncthreads();
+    }
+}
+
+extern "C" __global__ void cart_ordinate_sum(
+    const long long n, const int M, const double* __restrict__ w,
+    const double* __restrict__ v, double* out)
+{
+    const long long c = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= n) return;
+    double s = 0.0;
+    for (int m = 0; m < M; ++m) s = s + w[m] * v[(long long)m * n + c];
+    out[c] = s;
+}
+"""
+
+_wavefront_kernels: dict = {}
+
+
+def _wavefront_functions(xp):
+    """(sweep, ordinate_sum) RawKernels, compiled once per process. FMA
+    contraction is off so every operation rounds as the batched CuPy/NumPy
+    update's does (``--fmad=false``; HIP: ``-ffp-contract=off``)."""
+    if "sweep" not in _wavefront_kernels:
+        from .backend import is_rocm
+        opts = ("-ffp-contract=off",) if is_rocm(xp) else ("--fmad=false",)
+        mod = xp.RawModule(code=_WAVEFRONT_SRC, options=opts)
+        _wavefront_kernels["sweep"] = mod.get_function("cart_wavefront_sweep")
+        _wavefront_kernels["sum"] = mod.get_function("cart_ordinate_sum")
+    return _wavefront_kernels["sweep"], _wavefront_kernels["sum"]
+
+
+def _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, has_qa, a, b, fx, fy,
+                          xe, ye, psi, exf, eyf, want_faces):
+    """``cart_wavefront_sweep`` on NumPy, operation for operation (each
+    direction's diagonal vectorized: its cells are independent). Lets the CPU
+    test suite check the fused path's indexing and its host-side preparation
+    against the batched sweep on machines without a GPU; slow."""
+    N = nx * ny
+    for m in range(a.size):
+        am, bm, px, py = a[m], b[m], bool(fx[m]), bool(fy[m])
+        xem, yem, psim = xe[m], ye[m], psi[m]
+        if want_faces:
+            exm, eym = exf[m], eyf[m]
+            exm[0 if px else nx, :] = xem
+            eym[:, 0 if py else ny] = yem
+        qam = qa[m * qa_mstride // N] if has_qa else None
+        for d in range(nx + ny - 1):
+            isw = np.arange(max(0, d - ny + 1), min(d, nx - 1) + 1)
+            jsw = d - isw
+            i = isw if px else nx - 1 - isw
+            j = jsw if py else ny - 1 - jsw
+            s = q[i, j]
+            if has_qa:
+                s = s + qam[i, j]
+            xin, yin = xem[j], yem[i]
+            p = ((s + am * xin) + bm * yin) / ((st[i, j] + am) + bm)
+            exn = 2.0 * p - xin
+            eyn = 2.0 * p - yin
+            xem[j] = exn
+            yem[i] = eyn
+            psim[i, j] = p
+            if want_faces:
+                exm[i + 1 if px else i, j] = exn
+                eym[i, j + 1 if py else j] = eyn
+
+
+def _ordinate_sum_host(w, v):
+    """``cart_ordinate_sum`` on NumPy: sum_m w[m] v[m] in ordinate order."""
+    s = np.zeros(v.shape[1:])
+    for m in range(w.size):
+        s = s + w[m] * v[m]
+    return s
+
+
 @dataclass
 class SNResult:
     k_eff: float
@@ -680,6 +823,30 @@ class SNTransportSolver:
                             for fx, fy in _QUADS])
             self._diags.append((xp.asarray(isw), xp.asarray(jsw),
                                 xp.asarray(isw * ny + jsw), xp.asarray(fph)))
+        # The fused sweep's per-ordinate constants (physical ordinate order),
+        # on the backend once per solver: the sweep then moves only the
+        # incoming edges to the device and the outgoing ones back.
+        self._f_a, self._f_b = xp.asarray(self._a), xp.asarray(self._b)
+        self._f_fx = xp.asarray(self._fx.astype(np.int32))
+        self._f_fy = xp.asarray(self._fy.astype(np.int32))
+        self._f_w = xp.asarray(self.w)
+        self._f_wmu, self._f_weta = xp.asarray(wmu), xp.asarray(weta)
+
+    #: Wavefront engine: "auto" (the fused one-launch sweep on CuPy when
+    #: garnet.kernels fusion is on -- ``GARNET_FUSED`` -- else the batched
+    #: per-diagonal sweep), "batched" or "fused" (on NumPy the fused kernel's
+    #: Python transcription; slow, for tests). The NumPy default is the
+    #: batched sweep, unchanged.
+    WAVEFRONT_ENGINE = "auto"
+
+    def _fused_wavefront(self):
+        engine = self.WAVEFRONT_ENGINE
+        if engine == "auto":
+            from .kernels import use_fused
+            return use_fused(self.xp)
+        if engine not in ("batched", "fused"):
+            raise ValueError("WAVEFRONT_ENGINE must be 'auto', 'batched' or 'fused'")
+        return engine == "fused"
 
     # ---- one full transport sweep -----------------------------------------
     def _sweep(self, q, st_g, inc, currents=False):
@@ -717,7 +884,94 @@ class SNTransportSolver:
         coordinates once, so the diagonal loop indexes them with the same swept
         index as everything else and stays a fixed sequence of batched kernels
         (numpy or cupy). Extra return values are appended in the order
-        (currents, psi)."""
+        (currents, psi).
+
+        On CuPy (``WAVEFRONT_ENGINE``) the same update runs as one fused
+        kernel per sweep instead (:meth:`_sweep_wavefront_fused`)."""
+        if self._fused_wavefront():
+            done = self._sweep_wavefront_fused(q, st_g, inc, currents, q_ang, want_psi)
+            if done is not None:
+                return done
+        return self._sweep_wavefront_batched(q, st_g, inc, currents, q_ang, want_psi)
+
+    def _sweep_wavefront_fused(self, q, st_g, inc, currents, q_ang, want_psi):
+        """:meth:`_sweep_wavefront` as two or four kernel launches: the sweep
+        (``cart_wavefront_sweep``, one block per ordinate) and the ordinate
+        sums of phi (and of the face currents). Host traffic per sweep: the
+        incoming edges in one copy, the outgoing ones back in one. Returns
+        None for a ``q_ang`` it cannot index (neither (M, nx, ny) nor one
+        cell field), which the batched sweep then handles as before."""
+        xp, nx, ny, M = self.xp, self.nx, self.ny, self.M
+        N = nx * ny
+        f64 = np.float64
+
+        def cells(a):
+            a = xp.asarray(a, dtype=f64)
+            if a.size != N:
+                a = xp.broadcast_to(a, (nx, ny))
+            return xp.ascontiguousarray(a).reshape(nx, ny)
+
+        src, total = cells(q), cells(st_g)
+        if q_ang is None:
+            qa, qa_mstride, has_qa = src, 0, 0
+        else:
+            qa = xp.asarray(q_ang, dtype=f64)
+            if qa.size == M * N:
+                qa_mstride = N
+            elif qa.size == N:
+                qa_mstride = 0
+            else:
+                return None
+            qa, has_qa = xp.ascontiguousarray(qa).reshape(-1, nx, ny), 1
+        fx, fy = self._fx, self._fy
+        xin = np.where(fx[:, None], asnumpy(inc["x0"]), asnumpy(inc["x1"]))
+        yin = np.where(fy[:, None], asnumpy(inc["y0"]), asnumpy(inc["y1"]))
+        edges = xp.asarray(np.concatenate([xin.ravel(), yin.ravel()]).astype(f64))
+        xe = edges[:M * ny].reshape(M, ny)
+        ye = edges[M * ny:].reshape(M, nx)
+        psi = xp.empty((M, nx, ny))
+        if currents:
+            exf, eyf = xp.empty((M, nx + 1, ny)), xp.empty((M, nx, ny + 1))
+        else:
+            exf = eyf = psi                       # not written (want_faces 0)
+        if xp is np:
+            _wavefront_sweep_host(nx, ny, src, total, qa, qa_mstride, has_qa,
+                                  self._f_a, self._f_b, self._f_fx, self._f_fy,
+                                  xe, ye, psi, exf, eyf, int(currents))
+
+            def osum(w, v):
+                return _ordinate_sum_host(w, v)
+        else:
+            sweep, ordinate_sum = _wavefront_functions(xp)
+            threads = min(256, 32 * -(-min(nx, ny) // 32))
+            sweep((M,), (threads,),
+                  (np.int32(nx), np.int32(ny), src, total, qa, np.int64(qa_mstride),
+                   np.int32(has_qa), self._f_a, self._f_b, self._f_fx, self._f_fy,
+                   xe, ye, psi, exf, eyf, np.int32(int(currents))))
+
+            def osum(w, v):
+                n = v[0].size
+                out = xp.empty(v.shape[1:])
+                ordinate_sum((-(-n // 256),), (256,),
+                             (np.int64(n), np.int32(M), w, v, out))
+                return out
+        phi = osum(self._f_w, psi)
+        extras = []
+        if currents:
+            extras.append((osum(self._f_wmu, exf), osum(self._f_weta, eyf)))
+        if want_psi:
+            extras.append(psi)
+        eh = asnumpy(edges)                         # the one sync of the sweep
+        xo, yo = eh[:M * ny].reshape(M, ny), eh[M * ny:].reshape(M, nx)
+        out = {"x0": np.zeros((M, ny)), "x1": np.zeros((M, ny)),
+               "y0": np.zeros((M, nx)), "y1": np.zeros((M, nx))}
+        out["x1"][fx], out["x0"][~fx] = xo[fx], xo[~fx]
+        out["y1"][fy], out["y0"][~fy] = yo[fy], yo[~fy]
+        return (phi, out, *extras)
+
+    def _sweep_wavefront_batched(self, q, st_g, inc, currents=False, q_ang=None,
+                                 want_psi=False):
+        """The per-anti-diagonal batched sweep (NumPy; CuPy with fusion off)."""
         xp, nx, ny = self.xp, self.nx, self.ny
         directions_per_quadrant = self.M // 4
         source_flat = xp.asarray(q).ravel()
@@ -871,7 +1125,11 @@ class SNTransportSolver:
         from .linalg import pcg
         Ad = csp.csr_matrix(A_host.tocsr())
         inv_diag = 1.0 / Ad.diagonal()
-        rtol, maxit = self.dsa_rtol, self.dsa_maxiter
+        # CG on n unknowns converges in n steps (exact arithmetic), so a tiny
+        # grid (Model 1-D: 6 cells) stops at n with one convergence test
+        # instead of running 25 iterations of ~8 launches to its first test;
+        # unchanged once n >= dsa_maxiter (100 cells by default; cs-1).
+        rtol, maxit = self.dsa_rtol, min(self.dsa_maxiter, max(1, Ad.shape[0]))
         chk = max(1, min(maxit, 25))
 
         def _solve(b):
