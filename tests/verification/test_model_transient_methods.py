@@ -28,13 +28,14 @@ KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
 STEP = dict(t_end=0.03, dt=0.01, tol_step=1e-10)
 #: the S_N cases run on GARNET_TEST_DEVICE ("gpu" in a GH200 job)
 DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
-def _close(a, b):
-    """Bit for bit on the CPU; to 1e-9 on a GPU (atomic-add round-off)."""
+def _close(a, b, rtol=1e-9):
+    """Bit for bit on the CPU; to ``rtol`` on a GPU (atomic-add round-off can
+    move a stopping test by one sweep, a change of order tol_step)."""
     a, b = np.asarray(a), np.asarray(b)
     if DEVICE == "cpu":
         np.testing.assert_array_equal(a, b)
     else:
-        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12 * np.abs(b).max())
+        np.testing.assert_allclose(a, b, rtol=rtol, atol=1e-12 * np.abs(b).max())
 
 
 
@@ -139,11 +140,44 @@ def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
     assert result.k0 == pytest.approx(k, abs=1e-6)
 
 
-def test_cartesian_sn_transient_is_the_hand_built_solver():
+#: the Cartesian S_N case's step tolerance: above the driver's own amplitude
+#: noise estimate (test below), not STEP's 1e-10
+SN_STEP = dict(STEP, tol_step=1e-8)
+
+
+def test_cartesian_sn_transient_is_the_hand_built_solver(monkeypatch):
+    """The model route ("sn", Cartesian) equals TransientSNSolver built by hand:
+    power bit for bit on the CPU, to 10 tol_step on a GPU.
+
+    tol_step 1e-8, not STEP's 1e-10: this core's whole-core emission is
+    W / Fx = 92-145 times the step's fixed source, so the driver's amplitude
+    noise estimate (garnet.transient._amplitude_noise, 1e-11 W / Fx) is
+    0.9e-9 to 1.45e-9, and the amplitude target is capped at tol_step. At
+    1e-10 every step asked for less than that noise; it passed (17, 14, 14
+    sweeps, final amplitudes 5.7e-11 to 7.8e-11) on the workstation, but more
+    sweeps cannot help where round-off sits higher (le-1, 2026-12-27; the
+    Anderson-restart flip of ft-7). At 1e-8 the targets are 3.8e-9 to 6.0e-9,
+    2.6x or more above the noise (checked below on every step, model route and
+    hand-built), 10, 11, 11 sweeps; the power is 1.0e-8 from the 1e-10 march.
+
+    Broken (the model route on another quadrature, _cartesian_sn_kw with
+    n_azi 8): power off by 4.3e-4, 4e3 x the GPU tolerance; the CPU check is
+    bit for bit. Broken guard (tol_step 1e-10 again): the margin check fails,
+    target 1e-10 against noise 9.2e-10 on the first step."""
+    import garnet.transient as tr
+    margins = []
+    tolerance, noise = tr._amplitude_tolerance, tr._amplitude_noise
+
+    def recorded(tol_step, fixed_total, delayed_total, emission_total=0.0, dtype=np.float64):
+        target = tolerance(tol_step, fixed_total, delayed_total, emission_total, dtype)
+        margins.append(target / noise(fixed_total, emission_total, dtype))
+        return target
+
+    monkeypatch.setattr(tr, "_amplitude_tolerance", recorded)
     # all-vacuum faces: reflective S_N faces iterate on the incoming face
     # fluxes and made this case 230 s on a workstation CPU
     model = _model().set_boundary("vacuum")
-    result = model.transient(**STEP, method="sn", transport=SN(n_polar=2, n_azi=4),
+    result = model.transient(**SN_STEP, method="sn", transport=SN(n_polar=2, n_azi=4),
                              materials_at=_hot, device=DEVICE)
     hot = model.with_materials({"fuel": HOT})
 
@@ -152,8 +186,11 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
 
     raw = TransientSNSolver(model.grid, problem, KIN, engine_cls=SNTransportSolver,
                             bc=model.boundary_conditions, n_polar=2, n_azi=4,
-                            device=DEVICE).solve(**STEP)
-    _close(result.power, raw.power)
+                            device=DEVICE).solve(**SN_STEP)
+    _close(result.power, raw.power, rtol=10 * SN_STEP["tol_step"])
+    assert result.power[-1] > 2.0                       # the step acts (2.97)
+    # every step of both runs asked for at least twice the noise (2.6-6.5x)
+    assert len(margins) == 6 and min(margins) >= 2.0, margins
 
 
 @pytest.mark.parametrize("make,kw,error,match", [

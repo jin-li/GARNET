@@ -363,10 +363,11 @@ def test_2d1d_converging_oscillation_stays_picard():
     measured 2026-12-26. Broken (the switch on reversals alone: in
     FixedPointDriver.solve ``cycling = dot < -0.5 * norms``, without the
     contraction clause ``len(changes) >= 3 and change > 0.9 * changes[-3]``):
-    the switch fires at sweep 4, Anderson stalls at the amplitude noise
-    level, StepNotConverged at t = 0.002 (re-run 2026-12-26). Dropping only
-    the 0.9 comparison keeps the length condition, which skips sweep 2, so
-    the run is two reversals and the switch does not fire."""
+    the switch fires at sweep 4 and Anderson stalls: StepNotConverged at
+    t = 0.002 (re-run 2026-12-26 and 2026-12-27: 200 sweeps, amplitude error
+    2.2e-6, change 1.6e-7). Dropping only the 0.9 comparison keeps the length
+    condition, which skips sweep 2, so the run is two reversals and the
+    switch does not fire (passes, re-checked 2026-12-27)."""
     from garnet import TriGrid
     from garnet.sn2d1d_stepper import TransientSN2D1DSolver
     from test_sn2d1d_transient import ABSORBER, ACTIVE, FUEL, HOT, KIN, LAYERS, NZ, _typed
