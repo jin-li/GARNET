@@ -48,9 +48,11 @@ the last group solves they are the closure's carried state, which
 :class:`SN2D1DTransientStepper` checkpoints with the march.
 
 Grids: an extruded :class:`~garnet.tri.TriGrid` (step or SCB, LU or level
-engine) or a Cartesian :class:`~garnet.grid.Grid` (diamond difference, the
-vectorized wavefront of :class:`~garnet.cart_2d1d.CartesianPlanes`).
-Isotropic scattering only.
+engine) or a Cartesian :class:`~garnet.grid.Grid` (diamond difference: on
+the GPU the fused one-launch sweep of all planes,
+:meth:`~garnet.cart_2d1d.CartesianPlanes._sweep_wavefront_fused`, when
+``CartesianPlanes.WAVEFRONT_ENGINE`` resolves to "fused" -- the GPU default
+since cs-2 --, else the vectorized wavefront). Isotropic scattering only.
 """
 
 from __future__ import annotations
@@ -123,6 +125,16 @@ def _cartesian_sweep(p, g, q, q_ang=None, want_psi=True):
     return phi.reshape(-1), psi_sw
 
 
+def _cartesian_sweep_fused(p, g, q, q_ang=None, want_psi=True):
+    """:func:`_cartesian_sweep` as one launch of the fused wavefront kernel
+    (+ the phi sum): psi and ``q_ang`` in the kernel's physical layout
+    (M, nz, nx ny), ordinates in quadrature order; a cell field (nz, nx ny)
+    is a ``q_ang`` too. Returns (phi (N,), psi or None)."""
+    p._sweep_count += 1
+    phi, _, psi = p._sweep_wavefront_fused(g, q, q_ang=q_ang, want_psi=want_psi)
+    return phi, psi
+
+
 class _Engine2D1D:
     """The stacked planar S_N solver of a 2D/1D problem with the transient
     interface of :class:`~garnet.sn_stepper.SNTransientStepper` and the axial
@@ -162,7 +174,6 @@ class _Engine2D1D:
                 p.st = s2d.planar.st + shift[:, None, None, None]
                 p._st_dev = [p.xp.asarray(p.st[g].reshape(p.nz, p.nx * p.ny))
                              for g in range(self.G)]
-                p.fused = False
                 self.planar = p
             else:
                 planar_kw = {k: kw.get(k, v) for k, v in _PLANAR_DEFAULTS.items()}
@@ -182,6 +193,12 @@ class _Engine2D1D:
                    otherwise="the 2D/1D transient takes isotropic scattering only")
         self.xp = p.xp if p.engine == "levels" else np
         self.levels = p.engine == "levels" and not self.cartesian
+        # Cartesian: the fused one-launch sweep (cs-2) or the batched
+        # wavefront, fixed here for the engine's life: the angular flux the
+        # stepper carries is in that sweep's layout (physical (M, nz, nx ny)
+        # or swept (4, M/4, nz, nx ny))
+        self.fused_sweep = (self.cartesian
+                            and s2d.planar._wavefront_engine() == "fused")
         # the stepper's fields: the UNSHIFTED cross sections (the stepper
         # subtracts sigma_t_shift where it needs the true total)
         b = self.base
@@ -217,7 +234,8 @@ class _Engine2D1D:
         with the prepared time source when ``with_time``. Returns (phi, psi)."""
         p = self.planar if planar is None else planar
         if self.cartesian:
-            return _cartesian_sweep(p, g, src, q_ang if with_time else None, want_psi)
+            sweep = _cartesian_sweep_fused if self.fused_sweep else _cartesian_sweep
+            return sweep(p, g, src, q_ang if with_time else None, want_psi)
         if self.levels:
             phi, psi = p._t_sweep(g, src, None, time_source=with_time)
             return phi.copy(), (psi.copy() if want_psi else None)
@@ -314,7 +332,8 @@ class _Engine2D1D:
         couple = self.s2d._neighbour_coupling(g, xp)
         phi = xp.asarray(self._phi_now[g])
         if self.cartesian:
-            _, psi = _cartesian_sweep(self.base, g, flat + couple(phi), None, True)
+            sweep = _cartesian_sweep_fused if self.fused_sweep else _cartesian_sweep
+            _, psi = sweep(self.base, g, flat + couple(phi), None, True)
             return psi, state
         psi, state = self.base.t_seed_psi(g, flat + couple(phi), state)
         return psi, state
@@ -372,10 +391,13 @@ class _Engine2D1D:
         """A stacked cell field in the angular-flux layout of the marching
         planes: the triangular planar engine's own map; for the Cartesian
         planes the swept layout (4 quadrants, M/4, nz, nx ny), each quadrant's
-        cells in its sweep order."""
+        cells in its sweep order; with the fused sweep the physical one: the
+        field itself as (nz, nx ny), broadcast over the ordinates."""
         if not self.cartesian:
             return self.planar.t_cell_to_psi(field)
         p, xp = self.planar, self.xp
+        if self.fused_sweep:
+            return xp.array(field, dtype=float).reshape(p.nz, p.nx * p.ny)
         if getattr(self, "_swept_perm", None) is None:
             perm = np.zeros((4, p.nx * p.ny), dtype=np.int64)
             for _isw, _jsw, swf, fph in p._diags:

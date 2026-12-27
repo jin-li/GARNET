@@ -10,9 +10,11 @@ Rectangular geometries -- LWR pin lattices, the Takeda benchmarks -- are
 represented exactly on a Cartesian mesh, where the triangular mesh needs
 area-blended cells along every x interface and zigzag outer faces (first-order
 convergence of region fluxes on Takeda). The planes are independent in 2D/1D,
-so :class:`CartesianPlanes` batches them: every anti-diagonal of the wavefront
-is one array update over (4 quadrants) x (M/4 directions) x (all planes) x
-(diagonal cells), NumPy or CuPy.
+so :class:`CartesianPlanes` batches them: on NumPy every anti-diagonal of the
+wavefront is one array update over (4 quadrants) x (M/4 directions) x (all
+planes) x (diagonal cells); on CuPy a sweep of all planes is one launch of
+garnet.sn's fused wavefront kernel (a block per ordinate and plane, cs-2),
+steady and transient alike (``CartesianPlanes.WAVEFRONT_ENGINE``).
 
 Layout: cell (i, j, k) of the (nx, ny, nz) grid is flat index
 k nx ny + i ny + j (plane-major, no separator cells). Radial boundaries are
@@ -29,12 +31,21 @@ import scipy.sparse as sp
 from ._cmfd_2d1d import cartesian_families   # moved there (2026-12-27)
 from .backend import asnumpy, get_backend
 from .grid import Grid
-from .sn import _QUADS, diffusion_matrix, quadrature_2d
+from .sn import (_QUADS, _wavefront_launch, _wavefront_ordinate_sum, diffusion_matrix,
+                 quadrature_2d)
 from .sn_2d1d import TriSN2D1DSolver
 from .solver import Fields
 from .tri_sn import TriSNTransportSolver
 
 
+# The pre-cs-2 one-launch GPU sweep (WAVEFRONT_ENGINE "atomic", the GPU
+# default until 2026-12-27; GARNET_FUSED=0 keeps it): phi and the currents
+# accumulated by atomicAdd (order not deterministic), FMA contraction allowed.
+# The default is now garnet.sn's cart_wavefront_sweep with a plane dimension:
+# one kernel for the single-plane and the 2D/1D sweeps, deterministic sums,
+# psi bit-identical to the NumPy sweep, and a per-ordinate source and the
+# angular flux for the transient, whose sweep was the batched one (~30-40
+# launches per anti-diagonal) on the GPU until then.
 _CART_KERNEL = r"""
 extern "C" __global__ void cart_sweep(
     const double* __restrict__ q, const double* __restrict__ st,
@@ -89,6 +100,15 @@ class CartesianPlanes:
 
     engine = "levels"           # device-resident sweeps (NumPy or CuPy)
     _aniso = False
+    #: GPU sweep engine (cs-2): "auto" -- on CuPy (``fused`` not False) the
+    #: fused wavefront kernel of garnet.sn when garnet.kernels fusion is on
+    #: (``GARNET_FUSED``), else the atomic kernel above (the old default);
+    #: the batched NumPy/CuPy wavefront on NumPy or with ``fused=False``
+    #: (``sweep="wavefront"``). "batched", "fused" (on NumPy the kernel's
+    #: Python transcription; slow, for tests) and "atomic" (CuPy only) force
+    #: one. The 2D/1D transient sweeps with the fused kernel when this
+    #: resolves to "fused", else with the batched wavefront, as before.
+    WAVEFRONT_ENGINE = "auto"
 
     def __init__(self, shape, hx, hy, st, ss_self, nsf, chi, scatter, *, n_polar=3,
                  n_azi=12, device="cpu", acceleration="dsa", max_inner=800,
@@ -132,32 +152,51 @@ class CartesianPlanes:
                                 xp.asarray(fph)))
         self._st_dev = [xp.asarray(st[g].reshape(nz, nx * ny)) for g in range(self.G)]
         self._sweep_count = 0
-        # fused CUDA sweep (default on the GPU): one kernel per sweep, a block
-        # per (direction, plane) walking the anti-diagonals with a barrier
-        # between them; the vectorized wavefront stays the CPU path
+        # one-launch CUDA sweep (default on the GPU; WAVEFRONT_ENGINE): a
+        # block per (direction, plane) walking the anti-diagonals with a
+        # barrier between them; the vectorized wavefront stays the CPU path
         self.fused = (xp is not np) if fused is None else bool(fused)
         if self.fused and xp is np:
             raise ValueError("the fused Cartesian sweep needs CuPy (device='gpu')")
-        if self.fused:
-            self._kernel = xp.RawModule(code=_CART_KERNEL).get_function("cart_sweep")
-            self._k_ab = xp.asarray(np.stack([2.0 * np.abs(self.mu) / self.hx,
-                                              2.0 * np.abs(self.eta) / self.hy], 1).ravel())
-            self._k_wq = xp.asarray(np.stack([self.w, self.w * self.mu,
-                                              self.w * self.eta], 1).ravel())
-            self._k_fwd = xp.asarray(np.stack([fx, fy], 1).astype(np.int32).ravel())
-            self._k_threads = int(min(256, max(32, 32 * -(-min(nx, ny) // 32))))
+        self._kernel = None                   # the atomic kernel, compiled on first use
+        # the fused kernel's per-ordinate constants (ordinate order), on the
+        # backend once: a sweep then moves nothing between host and device
+        self._f_a = xp.asarray(2.0 * np.abs(self.mu) / self.hx)
+        self._f_b = xp.asarray(2.0 * np.abs(self.eta) / self.hy)
+        self._f_fx, self._f_fy = xp.asarray(fx.astype(np.int32)), xp.asarray(fy.astype(np.int32))
+        self._f_w = xp.asarray(self.w)
+        self._f_wmu, self._f_weta = xp.asarray(self.w * self.mu), xp.asarray(self.w * self.eta)
         self.families = cartesian_families(nx, ny, nz, self.hx, self.hy)
         self._host_cmfd = None
 
     # ---- sweeps ------------------------------------------------------------------
+    def _wavefront_engine(self):
+        """The sweep engine this call takes: "batched", "fused" or "atomic"
+        (``WAVEFRONT_ENGINE``)."""
+        engine = self.WAVEFRONT_ENGINE
+        if engine == "auto":
+            if not self.fused:
+                return "batched"
+            from .kernels import use_fused
+            return "fused" if use_fused(self.xp) else "atomic"
+        if engine not in ("batched", "fused", "atomic"):
+            raise ValueError("WAVEFRONT_ENGINE must be 'auto', 'batched', 'fused' or 'atomic'")
+        if engine == "atomic" and self.xp is np:
+            raise ValueError("the atomic Cartesian sweep needs CuPy (device='gpu')")
+        return engine
+
     def _sweep_planes(self, g, q, currents=False):
         """Diamond-difference sweep of the isotropic source ``q`` (N,) in all
         planes, vacuum sides. Returns phi (N,) and, with ``currents``, the
         net face currents Jx (nz, nx+1, ny), Jy (nz, nx, ny+1) (+x, +y)."""
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
         self._sweep_count += 1
-        if self.fused:
-            return self._sweep_fused(g, q, currents)
+        engine = self._wavefront_engine()
+        if engine == "fused":
+            phi, J, _ = self._sweep_wavefront_fused(g, q, currents)
+            return (phi, J) if currents else phi
+        if engine == "atomic":
+            return self._sweep_atomic(g, q, currents)
         Mq = self.M // 4
         src = xp.asarray(q).reshape(nz, nx * ny)
         stg = self._st_dev[g]
@@ -197,16 +236,76 @@ class CartesianPlanes:
             return phi.reshape(-1), (Jx, Jy)
         return phi.reshape(-1)
 
-    def _sweep_fused(self, g, q, currents):
+    def _sweep_wavefront_fused(self, g, q, currents=False, q_ang=None, want_psi=False):
+        """One sweep of every plane as garnet.sn's fused wavefront kernel:
+        one launch (a block per ordinate and plane), then the fixed-order
+        ordinate sums of phi (and of the currents): 2 launches, 4 with
+        currents, plus one fill of the (vacuum) incoming edges; nothing
+        crosses the host link. ``q_ang``: a per-ordinate source in the
+        physical layout (M, nz, nx ny) or one cell field (nz, nx ny), as
+        the transient's theta psi_old. Returns (phi (N,), (Jx, Jy) or None,
+        psi (M, nz, nx ny) or None): psi bit-identical to the batched
+        sweep's (same operations, no FMA contraction) in physical order,
+        phi and the currents equal to it up to the summation order."""
+        xp, nx, ny, nz, M = self.xp, self.nx, self.ny, self.nz, self.M
+        n2, f64 = nx * ny, np.float64
+        src = xp.ascontiguousarray(xp.asarray(q, dtype=f64).reshape(nz, nx, ny))
+        total = xp.ascontiguousarray(self._st_dev[g], dtype=f64)   # (nz, nx ny)
+        if q_ang is None:
+            qa, qa_mstride, qa_kstride, has_qa = src, 0, 0, 0
+        else:
+            qa = xp.asarray(q_ang, dtype=f64)
+            if qa.size == nz * n2:                            # one cell field
+                qa_mstride, qa_kstride = 0, n2
+            else:
+                if qa.size != M * nz * n2:
+                    qa = xp.broadcast_to(qa, (M, nz, n2))
+                qa_mstride, qa_kstride = nz * n2, n2
+            qa, has_qa = xp.ascontiguousarray(qa), 1
+        edges = xp.zeros(M * nz * (nx + ny))                  # vacuum sides
+        xe = edges[:M * nz * ny].reshape(M, nz, ny)
+        ye = edges[M * nz * ny:].reshape(M, nz, nx)
+        psi = xp.empty((M, nz, nx, ny))
+        if currents:
+            exf, eyf = xp.empty((M, nz, nx + 1, ny)), xp.empty((M, nz, nx, ny + 1))
+        else:
+            exf = eyf = psi                                   # not written
+        _wavefront_launch(xp, nx, ny, nz, src, total, qa, qa_mstride, qa_kstride, has_qa,
+                          self._f_a, self._f_b, self._f_fx, self._f_fy, xe, ye, psi,
+                          exf, eyf, int(currents))
+        phi = _wavefront_ordinate_sum(xp, self._f_w, psi).reshape(-1)
+        J = None
+        if currents:
+            J = (_wavefront_ordinate_sum(xp, self._f_wmu, exf),
+                 _wavefront_ordinate_sum(xp, self._f_weta, eyf))
+        return phi, J, (psi.reshape(M, nz, n2) if want_psi else None)
+
+    def _atomic_kernel(self):
+        if self._kernel is None:
+            xp, nx, ny = self.xp, self.nx, self.ny
+            self._kernel = xp.RawModule(code=_CART_KERNEL).get_function("cart_sweep")
+            self._k_ab = xp.asarray(np.stack([2.0 * np.abs(self.mu) / self.hx,
+                                              2.0 * np.abs(self.eta) / self.hy], 1).ravel())
+            self._k_wq = xp.asarray(np.stack([self.w, self.w * self.mu,
+                                              self.w * self.eta], 1).ravel())
+            self._k_fwd = xp.asarray(np.stack([self.mu > 0.0, self.eta > 0.0],
+                                              1).astype(np.int32).ravel())
+            self._k_threads = int(min(256, max(32, 32 * -(-min(nx, ny) // 32))))
+        return self._kernel
+
+    def _sweep_atomic(self, g, q, currents):
+        """The pre-cs-2 GPU sweep (``_CART_KERNEL``), kept as the
+        ``GARNET_FUSED=0`` / ``WAVEFRONT_ENGINE="atomic"`` path."""
         xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
+        kernel = self._atomic_kernel()
         qd = xp.ascontiguousarray(xp.asarray(q, dtype=xp.float64).reshape(-1))
         phi = xp.zeros(self.N)
         Jx = xp.zeros((nz, nx + 1, ny)) if currents else xp.zeros(1)
         Jy = xp.zeros((nz, nx, ny + 1)) if currents else xp.zeros(1)
-        self._kernel((self.M, nz), (self._k_threads,),
-                     (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd,
-                      np.int32(nx), np.int32(ny), phi, Jx, Jy, np.int32(1 if currents else 0)),
-                     shared_mem=8 * (nx + ny))
+        kernel((self.M, nz), (self._k_threads,),
+               (qd, self._st_dev[g], self._k_ab, self._k_wq, self._k_fwd,
+                np.int32(nx), np.int32(ny), phi, Jx, Jy, np.int32(1 if currents else 0)),
+               shared_mem=8 * (nx + ny))
         if currents:
             return phi, (Jx, Jy)
         return phi
@@ -274,8 +373,10 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     Same parameters as :class:`~garnet.sn_2d1d.TriSN2D1DSolver`, except: the
     planes use diamond differencing (``scheme`` is ignored), isotropic
     scattering only, implicit axial coupling only, the levels-style sweep on
-    NumPy or CuPy; on the GPU a fused CUDA sweep (``sweep="wavefront"``
-    keeps the vectorized one; ``engine``, ``lu_cache``, ``graphs`` ignored).
+    NumPy or CuPy; on the GPU a fused CUDA sweep of all planes, one launch
+    (``sweep="wavefront"`` keeps the vectorized one;
+    ``CartesianPlanes.WAVEFRONT_ENGINE``; ``engine``, ``lu_cache``,
+    ``graphs`` ignored).
     Radial boundaries are vacuum; ``active`` must cover the whole lattice.
 
     ``cmfd_coarsening`` r (default 1): the CMFD on blocks of r x r cells per

@@ -206,6 +206,22 @@ The work plan and its rationale are in
   The CPU (NumPy) path is unchanged. `GARNET_FUSED=0`, or
   `SNTransportSolver.WAVEFRONT_ENGINE = "batched"`, restores the old GPU
   sweep. GH200 timings are pending.
+- **Performance: the Cartesian 2D/1D plane sweep uses the same kernel, and
+  the 2D/1D transient sweep is now one GPU launch too.** On CuPy,
+  `CartesianPlanes` (`CartSN2D1DSolver`, `TransientSN2D1DSolver` on a
+  Cartesian grid) sweeps all planes with the S_N kernel above, given a plane
+  dimension: one launch with a block per ordinate and plane, then the
+  fixed-order ordinate sums. The steady sweeps were already one launch (an
+  atomic-add kernel, no longer the default). The transient sweep, with the
+  per-ordinate time source and the angular flux, ran the per-diagonal
+  wavefront on the GPU before: ~30-40 launches per anti-diagonal. Nothing
+  crosses the host link during a sweep. The angular flux is bit-identical to
+  the per-diagonal sweep, and phi and the currents differ only in summation
+  order, so they are now deterministic (the atomic kernel's sums were not).
+  The CPU (NumPy) path is unchanged. `GARNET_FUSED=0`, or
+  `CartesianPlanes.WAVEFRONT_ENGINE = "atomic"`, restores the old GPU paths
+  (the atomic kernel for steady sweeps, the per-diagonal sweep for transient
+  ones). GH200 timings are pending.
 - **One CMFD coarsening option on the S_N engines, Wielandt whenever
   coarsened.** `cmfd_coarsening = b` drives both the steady coarse CMFD and
   the transient coarse step CMFD on the triangular engine (and now on the

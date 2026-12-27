@@ -849,10 +849,14 @@ closure, Wielandt 3D CMFD, drift fits) and replaces only the geometry --
 `TriSN2D1DSolver` now has five hooks for it (`_check_grid`, `_layer_height`,
 `_plane_layout`, `_make_planar`, `_face_families`). The planes are swept by
 `CartesianPlanes`: the diamond-difference wavefront of `garnet.sn`, batched
-over all planes (one array update per anti-diagonal over 4 quadrants ×
-M/4 directions × planes × diagonal cells, NumPy or CuPy); its currents
+over all planes (on NumPy one array update per anti-diagonal over 4
+quadrants × M/4 directions × planes × diagonal cells; on CuPy one launch of
+`garnet.sn`'s fused wavefront kernel with a block per ordinate and plane,
+steady and transient sweeps alike, `CartesianPlanes.WAVEFRONT_ENGINE`;
+`GARNET_FUSED=0` keeps the older atomic-add kernel for steady sweeps and the
+per-diagonal sweep for transient ones); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, vacuum sides, implicit coupling; no new kernel.
+Isotropic scattering, vacuum sides, implicit coupling.
 
 Rectangular cores are represented exactly: on Takeda every region boundary
 lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),

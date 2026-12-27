@@ -425,26 +425,36 @@ def _row_solve(q_ang, st_eff, streaming_x, incoming_boundary_flux, forward):
 # arithmetic is the batched update's, operation for operation, compiled
 # without FMA contraction, so psi and the edges are bit-identical to the
 # batched path; phi and the currents differ by the summation order only.
+# A launch may sweep a stack of independent planes (the Cartesian 2D/1D
+# planes, garnet.cart_2d1d; cs-2): grid (ordinates, planes), block (m, k)
+# owning slab m * nz + k of the edges, psi and faces, plane k of the cell
+# fields, and qa at m * qa_mstride + k * qa_kstride. One plane (nz = 1,
+# qa_kstride 0) is the single-plane sweep, offset for offset.
 _WAVEFRONT_SRC = r"""
 extern "C" __global__ void cart_wavefront_sweep(
     const int nx, const int ny,
     const double* __restrict__ q, const double* __restrict__ st,
-    const double* __restrict__ qa, const long long qa_mstride, const int has_qa,
+    const double* __restrict__ qa, const long long qa_mstride,
+    const long long qa_kstride, const int has_qa,
     const double* __restrict__ a, const double* __restrict__ b,
     const int* __restrict__ fx, const int* __restrict__ fy,
     double* xe, double* ye, double* psi, double* exf, double* eyf,
     const int want_faces)
 {
     const int m = blockIdx.x;                  /* one block per ordinate */
+    const int k = blockIdx.y;                  /* ... and plane (gridDim.y planes) */
+    const long long mk = (long long)m * gridDim.y + k;
     const long long N = (long long)nx * ny;
     const double am = a[m], bm = b[m];
     const int px = fx[m], py = fy[m];
-    double* xem = xe + (long long)m * ny;      /* x-edge per row j (physical) */
-    double* yem = ye + (long long)m * nx;      /* y-edge per column i */
-    double* psim = psi + (long long)m * N;
-    const double* qam = qa + (long long)m * qa_mstride;
-    double* exm = exf + (long long)m * (nx + 1) * ny;
-    double* eym = eyf + (long long)m * nx * (ny + 1);
+    q += (long long)k * N;                     /* plane k of the cell fields */
+    st += (long long)k * N;
+    double* xem = xe + mk * ny;                /* x-edge per row j (physical) */
+    double* yem = ye + mk * nx;                /* y-edge per column i */
+    double* psim = psi + mk * N;
+    const double* qam = qa + (long long)m * qa_mstride + (long long)k * qa_kstride;
+    double* exm = exf + mk * (nx + 1) * ny;
+    double* eym = eyf + mk * nx * (ny + 1);
     if (want_faces) {                          /* incoming boundary faces */
         const int bx = px ? 0 : nx, by = py ? 0 : ny;
         for (int j = threadIdx.x; j < ny; j += blockDim.x)
@@ -507,39 +517,83 @@ def _wavefront_functions(xp):
     return _wavefront_kernels["sweep"], _wavefront_kernels["sum"]
 
 
-def _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, has_qa, a, b, fx, fy,
-                          xe, ye, psi, exf, eyf, want_faces):
+def _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b, fx,
+                          fy, xe, ye, psi, exf, eyf, want_faces, nz=1):
     """``cart_wavefront_sweep`` on NumPy, operation for operation (each
-    direction's diagonal vectorized: its cells are independent). Lets the CPU
-    test suite check the fused path's indexing and its host-side preparation
-    against the batched sweep on machines without a GPU; slow."""
-    N = nx * ny
-    for m in range(a.size):
+    (ordinate, plane) block's diagonal vectorized: its cells are
+    independent), the arguments as the kernel's, ``nz`` its grid's planes.
+    Lets the CPU test suite check the fused path's indexing and its host-side
+    preparation against the batched sweep on machines without a GPU; slow."""
+    N, M = nx * ny, a.size
+    q, st, qa = q.reshape(nz, nx, ny), st.reshape(nz, nx, ny), qa.reshape(-1)
+    xe, ye = xe.reshape(M, nz, ny), ye.reshape(M, nz, nx)          # views: written
+    psi = psi.reshape(M, nz, nx, ny)
+    if want_faces:
+        exf, eyf = exf.reshape(M, nz, nx + 1, ny), eyf.reshape(M, nz, nx, ny + 1)
+    for m in range(M):
         am, bm, px, py = a[m], b[m], bool(fx[m]), bool(fy[m])
-        xem, yem, psim = xe[m], ye[m], psi[m]
-        if want_faces:
-            exm, eym = exf[m], eyf[m]
-            exm[0 if px else nx, :] = xem
-            eym[:, 0 if py else ny] = yem
-        qam = qa[m * qa_mstride // N] if has_qa else None
-        for d in range(nx + ny - 1):
-            isw = np.arange(max(0, d - ny + 1), min(d, nx - 1) + 1)
-            jsw = d - isw
-            i = isw if px else nx - 1 - isw
-            j = jsw if py else ny - 1 - jsw
-            s = q[i, j]
-            if has_qa:
-                s = s + qam[i, j]
-            xin, yin = xem[j], yem[i]
-            p = ((s + am * xin) + bm * yin) / ((st[i, j] + am) + bm)
-            exn = 2.0 * p - xin
-            eyn = 2.0 * p - yin
-            xem[j] = exn
-            yem[i] = eyn
-            psim[i, j] = p
+        for k in range(nz):
+            xem, yem, psim, qk, stk = xe[m, k], ye[m, k], psi[m, k], q[k], st[k]
             if want_faces:
-                exm[i + 1 if px else i, j] = exn
-                eym[i, j + 1 if py else j] = eyn
+                exm, eym = exf[m, k], eyf[m, k]
+                exm[0 if px else nx, :] = xem
+                eym[:, 0 if py else ny] = yem
+            if has_qa:
+                off = m * qa_mstride + k * qa_kstride
+                qam = qa[off:off + N].reshape(nx, ny)
+            for d in range(nx + ny - 1):
+                isw = np.arange(max(0, d - ny + 1), min(d, nx - 1) + 1)
+                jsw = d - isw
+                i = isw if px else nx - 1 - isw
+                j = jsw if py else ny - 1 - jsw
+                s = qk[i, j]
+                if has_qa:
+                    s = s + qam[i, j]
+                xin, yin = xem[j], yem[i]
+                p = ((s + am * xin) + bm * yin) / ((stk[i, j] + am) + bm)
+                exn = 2.0 * p - xin
+                eyn = 2.0 * p - yin
+                xem[j] = exn
+                yem[i] = eyn
+                psim[i, j] = p
+                if want_faces:
+                    exm[i + 1 if px else i, j] = exn
+                    eym[i, j + 1 if py else j] = eyn
+
+
+def _wavefront_launch(xp, nx, ny, nz, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b,
+                      fx, fy, xe, ye, psi, exf, eyf, want_faces):
+    """One fused sweep of ``nz`` stacked (nx, ny) planes x ``a.size``
+    ordinates: ``cart_wavefront_sweep`` on CuPy (grid (M, nz), one launch),
+    its transcription on NumPy. The one launch site of the kernel, for
+    garnet.sn and garnet.cart_2d1d alike. Arrays as the kernel takes them
+    (C-contiguous float64, int32 fx/fy): q, st (nz, nx, ny); qa read at
+    m * qa_mstride + k * qa_kstride; xe (M, nz, ny), ye (M, nz, nx) in/out;
+    psi (M, nz, nx, ny), exf (M, nz, nx+1, ny), eyf (M, nz, nx, ny+1) out
+    (exf, eyf untouched unless want_faces)."""
+    if xp is np:
+        _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b, fx,
+                              fy, xe, ye, psi, exf, eyf, want_faces, nz)
+        return
+    sweep, _ = _wavefront_functions(xp)
+    threads = min(256, 32 * -(-min(nx, ny) // 32))
+    sweep((a.size, nz), (threads,),
+          (np.int32(nx), np.int32(ny), q, st, qa, np.int64(qa_mstride),
+           np.int64(qa_kstride), np.int32(has_qa), a, b, fx, fy, xe, ye, psi, exf, eyf,
+           np.int32(int(want_faces))))
+
+
+def _wavefront_ordinate_sum(xp, w, v):
+    """sum_m w[m] v[m] over the leading (ordinate) axis of the C-contiguous
+    ``v``, in ordinate order: ``cart_ordinate_sum`` on CuPy (one launch, one
+    thread per entry), its transcription on NumPy."""
+    if xp is np:
+        return _ordinate_sum_host(w, v)
+    _, ordinate_sum = _wavefront_functions(xp)
+    n = v[0].size
+    out = xp.empty(v.shape[1:])
+    ordinate_sum((-(-n // 256),), (256,), (np.int64(n), np.int32(w.size), w, v, out))
+    return out
 
 
 def _ordinate_sum_host(w, v):
@@ -934,31 +988,14 @@ class SNTransportSolver:
             exf, eyf = xp.empty((M, nx + 1, ny)), xp.empty((M, nx, ny + 1))
         else:
             exf = eyf = psi                       # not written (want_faces 0)
-        if xp is np:
-            _wavefront_sweep_host(nx, ny, src, total, qa, qa_mstride, has_qa,
-                                  self._f_a, self._f_b, self._f_fx, self._f_fy,
-                                  xe, ye, psi, exf, eyf, int(currents))
-
-            def osum(w, v):
-                return _ordinate_sum_host(w, v)
-        else:
-            sweep, ordinate_sum = _wavefront_functions(xp)
-            threads = min(256, 32 * -(-min(nx, ny) // 32))
-            sweep((M,), (threads,),
-                  (np.int32(nx), np.int32(ny), src, total, qa, np.int64(qa_mstride),
-                   np.int32(has_qa), self._f_a, self._f_b, self._f_fx, self._f_fy,
-                   xe, ye, psi, exf, eyf, np.int32(int(currents))))
-
-            def osum(w, v):
-                n = v[0].size
-                out = xp.empty(v.shape[1:])
-                ordinate_sum((-(-n // 256),), (256,),
-                             (np.int64(n), np.int32(M), w, v, out))
-                return out
-        phi = osum(self._f_w, psi)
+        _wavefront_launch(xp, nx, ny, 1, src, total, qa, qa_mstride, 0, has_qa,
+                          self._f_a, self._f_b, self._f_fx, self._f_fy,
+                          xe, ye, psi, exf, eyf, int(currents))
+        phi = _wavefront_ordinate_sum(xp, self._f_w, psi)
         extras = []
         if currents:
-            extras.append((osum(self._f_wmu, exf), osum(self._f_weta, eyf)))
+            extras.append((_wavefront_ordinate_sum(xp, self._f_wmu, exf),
+                           _wavefront_ordinate_sum(xp, self._f_weta, eyf)))
         if want_psi:
             extras.append(psi)
         eh = asnumpy(edges)                         # the one sync of the sweep
