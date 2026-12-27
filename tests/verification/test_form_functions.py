@@ -148,6 +148,58 @@ def test_blend_materials_follows_the_two_material_rules():
         blend_materials(pins[:2], [0.6, 0.6])
 
 
+def test_per_cell_blends_match_the_mix_except_the_transport_clip():
+    """A per-cell blended material reproduces a mix_material/mix_weight cell in
+    Sigma_t, the removal, D and the scattering, and a diffusion solve agrees.
+    It cannot also carry the mixed cell's S_N clip (documented at
+    garnet.blend.blend_materials): an explicit-total cell mixed with a
+    1/(3D) partner clips a negative total - removal, the blend keeps an
+    explicit total and so keeps it. Dropping the blend's total to get the
+    clip moves Sigma_t (1/(3 D) of the harmonic D is not the linear blend
+    here): that break fails the Sigma_t check."""
+    from garnet import DiffusionEigenSolver, Grid, Material
+    from garnet.blend import per_cell_blended_materials
+    from garnet.solver import Fields
+
+    ss_mod = np.array([[0.0, 0.06], [0.0, 0.85]])
+    fuel = Material(diffusion=[1.4, 0.4], sigma_a=[0.008, 0.12], nu_sigma_f=[0.009, 0.29],
+                    sigma_s=[[0.19, 0.022], [0.0, 0.88]], total=[0.22, 1.0], chi=[1.0, 0.0])
+    # explicit total below the removal in group 1 (transport-corrected), and its
+    # total is not 1/(3D); the partner has total = 1/(3D)
+    mod_e = Material(diffusion=[1.2, 0.35], sigma_a=[0.001, 0.02], nu_sigma_f=[0.0, 0.0],
+                     sigma_s=ss_mod, total=[0.05, 0.9], chi=[1.0, 0.0])
+    mod_i = Material(diffusion=1 / (3 * np.array([0.04, 0.9])), sigma_a=[0.001, 0.02],
+                     nu_sigma_f=[0.0, 0.0], sigma_s=ss_mod, chi=[1.0, 0.0])
+    mats = [fuel, mod_e, mod_i]
+    grid = Grid((4, 3, 1), (20.0, 15.0, 1.0))
+    mm = np.ones(grid.shape, int)
+    mm[1:3, 1, 0] = 0
+    mix = np.full(grid.shape, -1)
+    w = np.zeros(grid.shape)
+    mix[0, :, 0], w[0, :, 0] = 2, 0.3               # explicit cell + 1/(3D) partner
+    blends, cells = per_cell_blended_materials(mats, mm, mix, w)
+    cells = cells.reshape(grid.shape)
+    f = Fields(np, grid, mats, mm, np.float64, mix_material=mix, mix_weight=w)
+    for c in np.ndindex(grid.shape):
+        b = blends[cells[c]]
+        for g in range(2):
+            assert b.sigma_t[g] == pytest.approx(f.sigma_t[g][c], rel=1e-14)
+            assert b.removal[g] == pytest.approx(f.removal[g][c], rel=1e-14)
+            assert b.diffusion[g] == pytest.approx(f.diffusion[g][c], rel=1e-14)
+        assert b.sigma_s[0, 1] == pytest.approx(f.sigma_s[0][1][c], rel=1e-14)
+    # the transport divergence: negative total - removal kept by the blend
+    # (explicit total), clipped by the mixed cell (partner at 1/(3D))
+    b = blends[cells[0, 0, 0]]
+    assert b.total is not None and b.sigma_t[0] - b.removal[0] < -5e-3
+    # diffusion reads D and the removal only: the blends solve the mix exactly
+    kw = dict(bc="vacuum", device="cpu")
+    k_mix = DiffusionEigenSolver(grid, mats, mm, mix_material=mix, mix_weight=w,
+                                 **kw).solve(tol_k=1e-12, tol_source=1e-11).k_eff
+    k_blend = DiffusionEigenSolver(grid, blends, cells, **kw).solve(
+        tol_k=1e-12, tol_source=1e-11).k_eff
+    assert k_blend == pytest.approx(k_mix, abs=1e-10)
+
+
 def _pin_sum_over_production(scale, normalized):
     rng = np.random.default_rng(11)
     n_pins, G, Z = 30, 3, 5

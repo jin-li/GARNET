@@ -165,7 +165,26 @@ def blend_materials(materials, fractions, name=None):
     nu*Sigma_f. This is flat-flux homogenization of a cell's constituents; for
     any number of them it is exact in the reaction rates a flat cell flux
     implies, which the two-material ``mix_material``/``mix_weight`` blend is
-    only for two."""
+    only for two.
+
+    The blend always carries an explicit ``total`` (the linear blend of the
+    constituents' ``sigma_t``), so it reproduces the mix's Sigma_t, removal,
+    D, scattering, production and spectrum exactly. One transport rule it
+    cannot carry: on a mixed cell the S_N solvers keep a negative within-group
+    scatter (total minus removal) only where every constituent has an
+    explicit total, and clip it at 0 where one has total = 1/(3D)
+    (:class:`garnet.tri_sn.TriSNTransportSolver`, ``CartSN2D1DSolver``). A
+    single Material marks that choice by ``total is not None`` alone, and
+    neither way out keeps the rest exact: ``total=None`` turns Sigma_t into
+    1/(3 D) of the harmonic D, which differs from the linear blend wherever a
+    constituent's total is not 1/(3D); raising sigma_a to zero the negative
+    scatter changes the removal the diffusion solvers use. So a blend of
+    explicit and 1/(3D) totals whose blended total is below its removal keeps
+    that negative scatter in a transport solver, where the mixed cell clips
+    it. Its consumers (:func:`per_cell_blended_materials` for
+    :class:`garnet.mesh.UnstructuredDiffusionSolver`) are diffusion solvers,
+    which read D and the removal and never the self-scatter, so they agree
+    with the mix exactly (``tests/verification/test_form_functions.py``)."""
     from .materials import Material
 
     mats = list(materials)
