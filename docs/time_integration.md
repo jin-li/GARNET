@@ -63,9 +63,10 @@ each method runs on:
   `SN(engine="levels")` on the CPU; step and SCB with three or six corners,
   P_L scattering, the step CMFD and in-place material updates), which agree
   to the step tolerance
-  (`tests/verification/test_tri_sn_prism_levels_transient.py`). The
-  rhombus-aggregated transient CMFD (`cmfd_aggregate`, `cmfd_two_level`) is
-  2-D only and refuses on prisms.
+  (`tests/verification/test_tri_sn_prism_levels_transient.py`). The coarse
+  step CMFD (`cmfd_coarsening`, see below) runs on prisms too since
+  2026-12-27; the two-grid preconditioner `cmfd_two_level` is 2-D only and
+  refuses on prisms.
 
 A combination the registry marks "no" raises `garnet.Unsupported` (a
 `NotImplementedError`) with the registry's reason; nothing is silently
@@ -90,7 +91,42 @@ The S_N and 2D/1D steps take `tol_step`, `max_sweeps`, `anderson_depth` and
 `rebalance` as well. S_N defaults to Anderson depth 5 without the rebalance
 (the steps of a moving precursor field are rebalanced, even with
 `rebalance=False`); 2D/1D, which has no step CMFD, to plain Picard
-(`anderson_depth=1`) with the rebalance on. SP_N/SDP_N rebalance every step
+(`anderson_depth=1`) with the rebalance on.
+
+The S_N step CMFD (`step_acceleration="auto"` or `"cmfd"`, Cartesian
+wavefront sweep and triangular `levels` engine) solves the drift-corrected
+diffusion form of the step after every sweep and hands back the fission
+source and the coarse scalar flux. On both engines the coupled multigroup
+coarse step is one GMRES solve (fission and upscatter inside the Krylov
+solve, a downscatter LU preconditioner). Until 2026-12-27 the Cartesian
+engine took a fixed point on the fission source instead, which stalls near
+criticality: on a 7-group core with upscatter every coarse step stalled and
+the step ran as with `step_acceleration="none"` (C5G7 UO2 in water, 2 ms
+step: 6 sweeps now, 103 then, 352 without CMFD). Once the change test passes
+and the amplitude error stops falling, the step finishes on the transport
+flux (the coarse source alone): the coarse flux reproduces the transport
+balance only to the round-off of the drift fit, and as the iterate that bias
+reaches the amplitude test magnified by W / Fx; the coarse source is held to
+the coarse whole-core balance for the same reason.
+
+`cmfd_coarsening = b` (an engine option, `SN(...)` / the solver keywords)
+runs the CMFD on blocks of b x b cells (Cartesian) or b x b rhombi
+(triangles; on prisms also `cmfd_coarsening_z` layers), for the steady
+outers and for the step: flux-weighted restriction, area-averaged face
+currents with a fitted drift, one coupled multigroup LU per coarse step,
+flux-ratio prolongation (`garnet._coarse_cmfd.CoarseMeshCMFD.transient_step`,
+shared by both engines). The coarsening changes the convergence rate only,
+never the converged answer. The blocks also average out the negative
+diamond-difference fluxes that leave the per-cell drift undefined: on
+C5G7-TD at one cell per pin, S2x4, the fast-group fluxes of the reflector
+corner are negative, every per-cell step CMFD is rejected and the 50 ms step
+does not converge in 400 sweeps; with b = 4 it takes 11 sweeps (b = 2 is not
+enough there: some 2 x 2 blocks are negative on average). The triangular
+`cmfd_aggregate` is a deprecated alias of `cmfd_coarsening`; since
+2026-12-27 the one option also coarsens the steady CMFD (HP-MR 2-D
+assembly: 10 steady outers per cell, 28 at b = 2).
+
+SP_N/SDP_N rebalance every step
 when `rebalance` is left at None, with or without a moving field, and never
 with `rebalance=False`. Until 2026-12-26 they rebalanced a moving field only,
 as diffusion: the 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3
@@ -554,6 +590,7 @@ and the coupled-driver hooks.
 | transport `solve(time_scheme=, time_weight=, bdf_startup=, adaptive_bdf=)` | `solve(time=TimeControl(scheme=, weight=, startup=, adaptive=AdaptiveBDF(...)))` |
 | `transient(quasistatic=True, shape_dt=, shape_method=)` | `transient(time=TimeControl(quasistatic=QuasiStatic(shape_dt=, method=)))` |
 | `coupled_transient(quasistatic=True, shape_dt=, shape_method=)` | `coupled_transient(time=TimeControl(quasistatic=QuasiStatic(...)))` |
+| `TriSNTransportSolver(cmfd_aggregate=b)` | `cmfd_coarsening=b` (also coarsens the steady CMFD) |
 
 The model's loose keywords (`transient(time_scheme=...)`) raise. The
 deprecated spellings above run the same march and will be removed in turn.

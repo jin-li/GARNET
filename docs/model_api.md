@@ -1241,6 +1241,14 @@ fwd.sweeps                     # transport sweeps of the solve (None for hybrid/
 | `outer` | fission source: `"cmfd"` or `"power"` | pure S_N |
 | `engine` | `"lu"` (CPU) or `"levels"` | triangular |
 
+The CMFD settings of the pure S_N engines go in `solver_kwargs`, e.g.
+`solver_kwargs=dict(cmfd_coarsening=2)`: the CMFD on blocks of b x b cells
+(Cartesian) or rhombi (triangles), for the steady outers and the transient
+step alike, with its own Wielandt eigensolve whatever `cmfd_eigen` says; the
+same converged answer, a different convergence rate
+([time integration](time_integration.md#methods-and-capabilities)). On the
+triangles `cmfd_aggregate` is its deprecated alias.
+
 What raises is decided per model and method in the [capability
 tables](_generated/capabilities.md#trireactor-2d); boundary laws are never
 changed behind your back. In short:

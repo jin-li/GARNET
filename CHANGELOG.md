@@ -167,10 +167,55 @@ The work plan and its rationale are in
   steady prism CMFD's faces) and in-place material updates (moving blends,
   checkpoints). On the CPU, `SN(engine="levels")` takes the same path; it
   equals the `lu` engine's transient to the step tolerance (one group solve
-  to 1e-15). The rhombus-aggregated transient CMFD (`cmfd_aggregate`,
-  `cmfd_two_level`) stays 2-D only and refuses on prisms.
+  to 1e-15). The two-grid preconditioner `cmfd_two_level` stays 2-D only and
+  refuses on prisms; the coarse step CMFD (`cmfd_coarsening`, formerly
+  `cmfd_aggregate`) runs on prisms too (below).
+- **CMFD coarsening on the Cartesian S_N engine, steady and transient:**
+  `SNTransportSolver(cmfd_coarsening=b)` (also through `TransientSNSolver`
+  and the model API's `solver_kwargs`) runs the CMFD on blocks of b x b
+  cells, partial at the lattice edge, as the triangular engine's option of
+  the same name: the steady outers through
+  `garnet._coarse_cmfd.CoarseMeshCMFD` (its Wielandt eigensolve; with
+  `cmfd_coarse_backend`, `cmfd_shift`, `cmfd_precond`, `cmfd_options`), the
+  transient step through `CoarseMeshCMFD.transient_step`, now shared with
+  the triangular engine (flux-weighted restriction, area-averaged face
+  currents with a fitted drift, one coupled multigroup LU, flux-ratio
+  prolongation). Same converged k and power trace as b = 1. The blocks
+  average out the negative diamond-difference fluxes that leave the
+  per-cell drift undefined: C5G7-TD at one cell per pin (S2x4), whose 50 ms
+  step did not converge in 400 sweeps, takes 11 sweeps a step with b = 4
+  (b = 2 is not enough there). The coarse step CMFD of the triangular
+  engine also runs on prisms now (b x b rhombi x `cmfd_coarsening_z`
+  layers); it was refused there before.
 
 ### Changed
+
+- **One CMFD coarsening option on the S_N engines, Wielandt whenever
+  coarsened.** `cmfd_coarsening = b` drives both the steady coarse CMFD and
+  the transient coarse step CMFD on the triangular engine (and now on the
+  Cartesian one). `TriSNTransportSolver(cmfd_aggregate=b)`, which set the
+  transient step's blocks alone, is a deprecated alias that warns and maps
+  onto `cmfd_coarsening`, so it now coarsens the steady CMFD too (same
+  k; HP-MR 2-D assembly: 28 steady outers at b = 2 against 10 per cell). With
+  `cmfd_coarsening > 1` the coarse CMFD takes its own Wielandt-shifted
+  eigensolve whatever `cmfd_eigen` says; `cmfd_eigen="power"` (the
+  triangular default) with coarsening raised a ValueError before, on
+  `TriSNTransportSolver` and the 2D/1D solvers. Coarsening still needs
+  `outer_acceleration="cmfd"` and stays forward-only. The triangular
+  transient coarse step now assembles its operator through the shared
+  `CoarseMeshCMFD` (face coupling over d = (V_A + V_B) / (2 S_AB) instead of
+  the aggregate-centroid distance): same fixed point, the same sweeps per
+  step on the HP-MR 2-D assembly (b = 2 and 4).
+- **The S_N step finishes on the transport flux once the coarse flux stops
+  helping.** When the change test passes and the amplitude error has stopped
+  falling, the step CMFD hands back the fission source alone. The coarse
+  flux reproduces the transport balance only to the round-off of the drift
+  fit, and as the iterate that bias reached the amplitude test magnified by
+  W / Fx: a 2-group Cartesian step at `tol_step=1e-10` (W / Fx = 129) sat at
+  an amplitude error of 8e-10 for 200 sweeps. The GMRES coarse solution is
+  also rescaled to the coarse whole-core balance (a round-off-sized factor),
+  as the former fission-source fixed point enforced with its own amplitude
+  test: bl20 at `tol_step=1e-11` stopped at 1.9e-11 against 1e-11 without it.
 
 - **SP_N/SDP_N transients rebalance every step by default** (`rebalance=None`),
   with or without moving fuel; `rebalance=False` turns the rebalance off.
@@ -450,6 +495,20 @@ The work plan and its rationale are in
 
 ### Fixed
 
+- **The Cartesian S_N step CMFD accelerates cores with upscatter.** Its
+  `t_cmfd_factor` returned a bare LU back-solve, so the step took the fixed
+  point on the fission source, which stalls near criticality: on a 7-group
+  core with upscatter every coarse step stalled and the step ran as with
+  `step_acceleration="none"` (C5G7 UO2 in water, a 2 ms step: 103 sweeps,
+  352 without CMFD). It now returns a `CoarseGroupFactor` (back-solve and
+  matrix, moved to `garnet._coarse_cmfd`; `garnet.tri_sn.CoarseGroupFactor`
+  still imports) as the triangular engine does: one GMRES solve of the
+  coupled multigroup coarse step, the coarse flux taken as the iterate, 6
+  sweeps, the same power. An undefined drift now returns None (an
+  "undefined" event) instead of a NaN back-solve (a "negative" event). On
+  C5G7-TD at one cell per pin the per-cell step CMFD stays rejected: the
+  reflector's fast-group fluxes are negative (S2x4), see
+  `cmfd_coarsening` above.
 - **`TransientSDP3Solver` refuses a conflicting `order=`.** The class is
   fixed at order 3, but it dropped an `order` argument silently, so
   `TransientSDP3Solver(..., order=1)` ran SDP3 where SDP1 was asked for. Any
