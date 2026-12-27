@@ -12,9 +12,9 @@ The work plan and its rationale are in
   faces (`"x_lo"` ... `"z_hi"`) that are mirror planes of the field. A
   cell-centred velocity is mirrored there (zero normal flow, the full core's
   face mean), and a face input must carry none (refused beyond
-  `SYMMETRY_RTOL`, 1e-9 of its largest face value). With it, a 2D/1D
-  symmetry part of a mirror-symmetric field marches the full model's
-  transient (tests/verification/test_precursor_flow_input_checks.py).
+  `SYMMETRY_RTOL`, 1e-9 of its largest face value). With it, a symmetry
+  part of a mirror-symmetric field marches the full model's transient,
+  2D/1D and diffusion (tests/verification/test_precursor_flow_input_checks.py).
   Structured grids only: a triangular lattice raises `Unsupported`.
 
 - **Cartesian 2D/1D with reflective radial sides; Takeda quarter core:**
@@ -243,15 +243,20 @@ The work plan and its rationale are in
   a `ValueError` naming both accepted shapes. The preCICE and MOOSE adapters
   pass the grid's shape and are unaffected.
 
-- **2D/1D: no precursor flow through a reflective radial face:** the
-  Cartesian 2D/1D transient's reflective x/y sides (`radial_bc`, and the
-  model's reflective x/y faces with `method="sn-2d1d"`) are symmetry planes.
-  A `precursor_flow` with a normal flow through one (more than 1e-9 of its
-  largest face flow) is refused with a `ValueError` naming the face. Before,
-  the plane silently became an inlet or outlet. With a loop, a symmetric
-  half model came out 152 pcm off the full model. Reflective z ends and the
-  other solvers' reflective faces stay open to the flow (the analytic
-  reflective slabs rely on that).
+- **No precursor flow through a symmetry plane:** a Cartesian `Model`'s
+  reflective x/y faces are symmetry planes for moving fuel, for every method
+  (`transient`, `stepper`, a fixed flow, a callable's or `coupled_flow`'s
+  flows). So are the Cartesian 2D/1D solver's reflective radial sides
+  (`radial_bc`), also when the solver is called directly. A
+  `precursor_flow` with a normal flow through one (more than 1e-9 of its
+  largest face flow) is refused with a `ValueError` naming the face.
+  Before, the plane silently became an inlet or outlet. With a loop, a
+  symmetric half model came out 152 pcm off the full model. Still open to
+  the flow: reflective z faces, `CylindricalModel` and `TriReactor` faces,
+  and the solver classes called directly with `bc=` (`TransientSolver`,
+  `TransientSPNSolver`, `TransientSNSolver`), whose reflective face is a
+  neutron mirror with the fuel passing through, as in the analytic
+  reflective-slab tests.
 
 - **Performance: the Cartesian S_N sweep is one GPU kernel per sweep.** On
   CuPy, `SNTransportSolver` (`Model` S_N on Cartesian grids, steady and
