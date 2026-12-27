@@ -121,49 +121,18 @@ def lattice_core():
     return lat.build()
 
 
-def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
-    core = lattice_core
-    quad = SN(n_polar=2, n_azi=4)
-    result = core.transient(**STEP, method="sn", transport=quad, materials_at=_hot,
-                            device=DEVICE)
-    hot = core.with_materials({"fuel": HOT})
-
-    def problem(t):
-        return ((hot if t > 0 else core).materials, core.material_map)
-
-    raw = TransientSNSolver(core.grid, problem, KIN, engine_cls=TriSNTransportSolver,
-                            bc="vacuum", active=core.active, n_polar=2, n_azi=4,
-                            device=DEVICE).solve(**STEP)
-    _close(result.power, raw.power)
-    assert result.steady.method == "sn" and result.steady.sweeps > 0
-    k = core.steady("sn", device=DEVICE, transport=quad, tol_k=1e-10, tol_source=1e-9).k_eff
-    assert result.k0 == pytest.approx(k, abs=1e-6)
-
-
-#: the Cartesian S_N case's step tolerance: above the driver's own amplitude
-#: noise estimate (test below), not STEP's 1e-10
+#: the S_N cases' step tolerance: above the driver's own amplitude noise
+#: estimate (checked by _noise_margins), not STEP's 1e-10
 SN_STEP = dict(STEP, tol_step=1e-8)
 
 
-def test_cartesian_sn_transient_is_the_hand_built_solver(monkeypatch):
-    """The model route ("sn", Cartesian) equals TransientSNSolver built by hand:
-    power bit for bit on the CPU, to 10 tol_step on a GPU.
-
-    tol_step 1e-8, not STEP's 1e-10: this core's whole-core emission is
-    W / Fx = 92-145 times the step's fixed source, so the driver's amplitude
-    noise estimate (garnet.transient._amplitude_noise, 1e-11 W / Fx) is
-    0.9e-9 to 1.45e-9, and the amplitude target is capped at tol_step. At
-    1e-10 every step asked for less than that noise; it passed (17, 14, 14
-    sweeps, final amplitudes 5.7e-11 to 7.8e-11) on the workstation, but more
-    sweeps cannot help where round-off sits higher (le-1, 2026-12-27; the
-    Anderson-restart flip of ft-7). At 1e-8 the targets are 3.8e-9 to 6.0e-9,
-    2.6x or more above the noise (checked below on every step, model route and
-    hand-built), 10, 11, 11 sweeps; the power is 1.0e-8 from the 1e-10 march.
-
-    Broken (the model route on another quadrature, _cartesian_sn_kw with
-    n_azi 8): power off by 4.3e-4, 4e3 x the GPU tolerance; the CPU check is
-    bit for bit. Broken guard (tol_step 1e-10 again): the margin check fails,
-    target 1e-10 against noise 9.2e-10 on the first step."""
+def _noise_margins(monkeypatch):
+    """Record target / noise of every S_N step: the driver's amplitude target
+    (garnet.transient._amplitude_tolerance) over its noise estimate
+    (_amplitude_noise, 1e-11 W / Fx). The target is capped at tol_step, so a
+    margin below 1 asks for less than the estimate can resolve; more sweeps
+    cannot help where round-off sits higher than on the machine that passed
+    (le-1, 2026-12-27; the Anderson-restart flip of ft-7)."""
     import garnet.transient as tr
     margins = []
     tolerance, noise = tr._amplitude_tolerance, tr._amplitude_noise
@@ -174,6 +143,63 @@ def test_cartesian_sn_transient_is_the_hand_built_solver(monkeypatch):
         return target
 
     monkeypatch.setattr(tr, "_amplitude_tolerance", recorded)
+    return margins
+
+
+def test_tri_sn_transient_is_the_hand_built_solver(lattice_core, monkeypatch):
+    """The model route ("sn", HexLattice) equals TransientSNSolver on
+    TriSNTransportSolver built by hand: power bit for bit on the CPU, to 10
+    tol_step on a GPU; k0 is the model's steady S_N eigenvalue.
+
+    tol_step 1e-8, not STEP's 1e-10: W / Fx = 99-154 puts the driver's
+    amplitude noise at 0.99e-9 to 1.54e-9, so at 1e-10 every step asked for
+    0.07-0.10 of it (it passed, 16, 15, 15 sweeps). At 1e-8 the targets are
+    4.5e-9 to 6.5e-9, 2.9-6.5x the noise (checked on all 6 steps), 15, 14, 14
+    sweeps; the power is 5.5e-10 from the 1e-10 march (le-1b, 2026-12-27).
+
+    Broken (the model route on another quadrature, _tri_sn_kw with n_azi 8):
+    power off by 9.3e-4, 9e3 x the GPU tolerance; the CPU check is bit for
+    bit. Broken guard (tol_step 1e-10 again): margins 0.07-0.10, fails."""
+    margins = _noise_margins(monkeypatch)
+    core = lattice_core
+    quad = SN(n_polar=2, n_azi=4)
+    result = core.transient(**SN_STEP, method="sn", transport=quad, materials_at=_hot,
+                            device=DEVICE)
+    hot = core.with_materials({"fuel": HOT})
+
+    def problem(t):
+        return ((hot if t > 0 else core).materials, core.material_map)
+
+    raw = TransientSNSolver(core.grid, problem, KIN, engine_cls=TriSNTransportSolver,
+                            bc="vacuum", active=core.active, n_polar=2, n_azi=4,
+                            device=DEVICE).solve(**SN_STEP)
+    _close(result.power, raw.power, rtol=10 * SN_STEP["tol_step"])
+    assert result.power[-1] > 2.0                       # the step acts (2.55)
+    # every step of both runs asked for at least twice the noise (2.9-6.5x)
+    assert len(margins) == 6 and min(margins) >= 2.0, margins
+    assert result.steady.method == "sn" and result.steady.sweeps > 0
+    k = core.steady("sn", device=DEVICE, transport=quad, tol_k=1e-10, tol_source=1e-9).k_eff
+    assert result.k0 == pytest.approx(k, abs=1e-6)
+
+
+def test_cartesian_sn_transient_is_the_hand_built_solver(monkeypatch):
+    """The model route ("sn", Cartesian) equals TransientSNSolver built by hand:
+    power bit for bit on the CPU, to 10 tol_step on a GPU.
+
+    tol_step 1e-8, not STEP's 1e-10: this core's whole-core emission is
+    W / Fx = 92-145 times the step's fixed source, so the driver's amplitude
+    noise estimate is 0.92e-9 to 1.45e-9 (_noise_margins). At 1e-10 every
+    step asked for less than that noise; it passed (17, 14, 14 sweeps, final
+    amplitudes 5.7e-11 to 7.8e-11) on the workstation. At 1e-8 the targets
+    are 3.8e-9 to 6.0e-9, 2.6-6.5x the noise (checked on all 6 steps, model
+    route and hand-built), 10, 11, 11 sweeps; the power is 1.0e-8 from the
+    1e-10 march (le-1, 2026-12-27).
+
+    Broken (the model route on another quadrature, _cartesian_sn_kw with
+    n_azi 8): power off by 4.3e-4, 4e3 x the GPU tolerance; the CPU check is
+    bit for bit. Broken guard (tol_step 1e-10 again): margins 0.07-0.11,
+    fails."""
+    margins = _noise_margins(monkeypatch)
     # all-vacuum faces: reflective S_N faces iterate on the incoming face
     # fluxes and made this case 230 s on a workstation CPU
     model = _model().set_boundary("vacuum")

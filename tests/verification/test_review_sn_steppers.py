@@ -353,33 +353,59 @@ def test_2d1d_picard_two_cycle_switches_to_anderson():
     assert 0.7 < st.power < 1.0
 
 
-def test_2d1d_converging_oscillation_stays_picard():
+def test_2d1d_converging_oscillation_stays_picard(monkeypatch):
     """The 4-layer triangular test core of test_sn2d1d_transient with its
-    top-half insertion (tol_step 1e-9): its Picard updates reverse but
-    contract, so no step switches and the march is the former one (53, 44,
-    39, 34, 29 sweeps; P(T) 1.0897227372669 on x86-64, to rel 1e-9). From t
-    = 2 ms sweeps 2-4 of each step reverse the update (cosine -0.998 to
-    -1.000) while contracting (change 0.007-0.05 of two sweeps before),
-    measured 2026-12-26. Broken (the switch on reversals alone: in
-    FixedPointDriver.solve ``cycling = dot < -0.5 * norms``, without the
-    contraction clause ``len(changes) >= 3 and change > 0.9 * changes[-3]``):
-    the switch fires at sweep 4 and Anderson stalls: StepNotConverged at
-    t = 0.002 (re-run 2026-12-26 and 2026-12-27: 200 sweeps, amplitude error
-    2.2e-6, change 1.6e-7). Dropping only the 0.9 comparison keeps the length
-    condition, which skips sweep 2, so the run is two reversals and the
-    switch does not fire (passes, re-checked 2026-12-27)."""
+    top-half insertion (tol_step 5e-9): its Picard updates reverse but
+    contract, so no step switches and the march is the former one (46, 37,
+    33, 28, 23 sweeps; P(T) 1.0897227532658 on x86-64, to rel tol_step). On
+    every step sweeps 2-4 reverse the update (cosine about -1) while
+    contracting (change 0.007 and 0.05 of two sweeps before from t = 2 ms,
+    0.16 on the first step), measured 2026-12-26 and again 2026-12-27; the
+    oscillation sits at the start of each step, so the tolerance does not
+    change it (the same reversals at tol_step 1e-9, 3e-9, 5e-9 and 1e-8).
+
+    tol_step 5e-9 since le-1b (2026-12-27); it was 1e-9 (53, 44, 39, 34, 29
+    sweeps, P(T) 1.0897227372669 on x86-64, 1.089722737308884 on the GH200's
+    aarch64 CPU). W / Fx = 111-118 puts the driver's amplitude noise
+    (garnet.transient._amplitude_noise, 1e-11 W / Fx) at 1.11e-9 to 1.18e-9,
+    and the target is capped at tol_step, so 1e-9 asked for 0.85-0.90 of it.
+    At 5e-9 the targets are 3.5e-9 to 3.6e-9, 3.0-3.3x the noise (checked on
+    all 5 steps; at 3e-9 they would be only 1.8-2.0x).
+
+    Broken (the switch on reversals alone: in FixedPointDriver.solve
+    ``cycling = dot < -0.5 * norms``, without the contraction clause
+    ``len(changes) >= 3 and change > 0.9 * changes[-3]``): the switch fires
+    at sweep 4 and Anderson stalls: StepNotConverged at t = 0.002 (at 5e-9:
+    200 sweeps, amplitude error 8.0e-6 against 3.6e-9, change 5.3e-6; at
+    1e-9 the same step, 2.2e-6). Dropping only the 0.9 comparison keeps the
+    length condition, which skips sweep 2, so the run is two reversals and
+    the switch does not fire (passes at 1e-9 and 5e-9, 2026-12-27). Broken
+    guard (tol_step 1e-9 again): the sweep counts fail first; with them and
+    P(T) removed, the margin check fails at 0.85-0.90."""
+    import garnet.transient as tr
     from garnet import TriGrid
     from garnet.sn2d1d_stepper import TransientSN2D1DSolver
     from test_sn2d1d_transient import ABSORBER, ACTIVE, FUEL, HOT, KIN, LAYERS, NZ, _typed
+    tol_step = 5e-9
+    margins = []
+    tolerance, noise = tr._amplitude_tolerance, tr._amplitude_noise
+
+    def recorded(tol, fixed_total, delayed_total, emission_total=0.0, dtype=np.float64):
+        target = tolerance(tol, fixed_total, delayed_total, emission_total, dtype)
+        margins.append(target / noise(fixed_total, emission_total, dtype))
+        return target
+
+    monkeypatch.setattr(tr, "_amplitude_tolerance", recorded)
     top = np.where((np.arange(NZ) >= NZ // 2)[None, None, None, :] & (LAYERS == 0), 2, LAYERS)
     solver = TransientSN2D1DSolver(
         TriGrid((3, 4, 2, NZ), 1.7, height=6.0),
         lambda t: ([FUEL, ABSORBER, HOT], LAYERS if t <= 0 else top), KIN, active=ACTIVE,
         axial_bc="vacuum", n_polar=2, n_azi=8, device="cpu")
-    stepper = solver.stepper(tol_step=1e-9, steady_kwargs=dict(tol_k=1e-11, tol_source=1e-9))
+    stepper = solver.stepper(tol_step=tol_step,
+                             steady_kwargs=dict(tol_k=1e-11, tol_source=1e-9))
     result = march(stepper, 5e-3, 1e-3)
     assert stepper.cycle_switches == 0
-    assert list(result.step_iterations) == [53, 44, 39, 34, 29]
-    # x86-64; the GH200's aarch64 CPU gives 1.089722737308884 (rel 3.9e-11,
-    # full run of 2026-12-26), within tol_step
-    assert result.power[-1] == pytest.approx(1.0897227372669, rel=1e-9)
+    assert list(result.step_iterations) == [46, 37, 33, 28, 23]
+    assert result.power[-1] == pytest.approx(1.0897227532658, rel=tol_step)
+    # every step asked for at least twice the driver's noise (3.0-3.3x)
+    assert len(margins) == 5 and min(margins) >= 2.0, margins
