@@ -546,6 +546,26 @@ The work plan and its rationale are in
 
 ### Fixed
 
+- **Takeda 2D/1D report and docs: recorded timings, corrected MPACT
+  comparison.**
+  - The GARNET times set against MPACT are now recorded quarter-core
+    Cartesian nodal runs: GH200 job 1397684, the median of 3 warm solves,
+    stored in `vv/validation/takeda-2d1d-mpact/data/cartesian_2d1d/`. On
+    MPACT's domain they give −749.5 pcm in 1.93 s (1.25 cm) and −733.2 pcm
+    in 6.44 s (0.625 cm), SP3.
+  - They replace the unrecorded 7.3 / 8.8 s, which were single cold
+    full-core runs on uncommitted code.
+  - The report now says that the times are context, not a speedup claim:
+    the hardware differs, and MPACT's timing scope and tolerances are not
+    stated.
+  - Removed the "46 processor-minutes", the "number of layers separates
+    the codes" conclusion and the outer-iteration comparison.
+  - Corrected the mesh-converged comparison: the computed Cartesian limit
+    is −727.7 / −1228.8 pcm, 8–9 pcm above MPACT, and the triangle
+    extrapolation was 21 / 29 pcm low.
+  - Updated the triangular n = 10 times to 21–24 s (case 2) and 36–39 s
+    with 12 outers (case 1), warm.
+
 - **The Cartesian S_N step CMFD accelerates cores with upscatter.** Its
   `t_cmfd_factor` returned a bare LU back-solve, so the step took the fixed
   point on the fission source, which stalls near criticality: on a 7-group
