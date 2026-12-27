@@ -137,12 +137,26 @@ def _tri(**kw):
 
 
 def test_tri_cmfd_aggregate_is_a_deprecated_alias_of_cmfd_coarsening():
-    """cmfd_aggregate (the transient step's block size until 2026-12-27)
-    warns and maps onto cmfd_coarsening, which now drives the steady and the
-    transient coarse CMFD; a conflicting pair is refused."""
+    """cmfd_aggregate warns and sets the transient step's blocks
+    (cmfd_coarsening), keeping its old meaning: the steady CMFD stays per
+    triangle (maintainer, 2026-12-27) -- no coarse steady object is built and
+    the steady solve is the per-triangle one, outer for outer. cmfd_coarsening
+    given too (equal) coarsens the steady CMFD as well; a conflicting pair is
+    refused. Broken (the alias also coarsening the steady CMFD, the cc-1
+    state): cmfd_steady_coarse is True and the coarse steady object is built."""
+    ref_s = _tri(outer_acceleration="cmfd")
+    ref = ref_s.solve(tol_k=1e-11, tol_source=1e-10)
     with pytest.warns(DeprecationWarning, match="cmfd_coarsening"):
-        s = _tri(cmfd_aggregate=2)
+        s = _tri(cmfd_aggregate=2, outer_acceleration="cmfd")
     assert s.cmfd_coarsening == 2 and s.cmfd_aggregate == 2
+    assert s.cmfd_steady_coarse is False
+    r = s.solve(tol_k=1e-11, tol_source=1e-10)
+    assert s._ccmfd is None
+    assert r.k_eff == ref.k_eff and r.outer_iterations == ref.outer_iterations
+    with pytest.warns(DeprecationWarning):
+        both = _tri(cmfd_aggregate=2, cmfd_coarsening=2, outer_acceleration="cmfd")
+    assert both.cmfd_steady_coarse is True
+    assert _tri(cmfd_coarsening=2, outer_acceleration="cmfd").cmfd_steady_coarse is True
     with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="disagree"):
         _tri(cmfd_aggregate=2, cmfd_coarsening=3)
 

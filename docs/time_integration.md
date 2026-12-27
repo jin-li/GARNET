@@ -122,9 +122,9 @@ C5G7-TD at one cell per pin, S2x4, the fast-group fluxes of the reflector
 corner are negative, every per-cell step CMFD is rejected and the 50 ms step
 does not converge in 400 sweeps; with b = 4 it takes 11 sweeps (b = 2 is not
 enough there: some 2 x 2 blocks are negative on average). The triangular
-`cmfd_aggregate` is a deprecated alias of `cmfd_coarsening`; since
-2026-12-27 the one option also coarsens the steady CMFD (HP-MR 2-D
-assembly: 10 steady outers per cell, 28 at b = 2).
+`cmfd_aggregate` is deprecated: it keeps its old meaning, the transient
+step's blocks alone, while `cmfd_coarsening` also coarsens the steady CMFD
+(HP-MR 2-D assembly: 10 steady outers per cell, 28 at b = 2).
 
 SP_N/SDP_N rebalance every step
 when `rebalance` is left at None, with or without a moving field, and never
@@ -590,7 +590,7 @@ and the coupled-driver hooks.
 | transport `solve(time_scheme=, time_weight=, bdf_startup=, adaptive_bdf=)` | `solve(time=TimeControl(scheme=, weight=, startup=, adaptive=AdaptiveBDF(...)))` |
 | `transient(quasistatic=True, shape_dt=, shape_method=)` | `transient(time=TimeControl(quasistatic=QuasiStatic(shape_dt=, method=)))` |
 | `coupled_transient(quasistatic=True, shape_dt=, shape_method=)` | `coupled_transient(time=TimeControl(quasistatic=QuasiStatic(...)))` |
-| `TriSNTransportSolver(cmfd_aggregate=b)` | `cmfd_coarsening=b` (also coarsens the steady CMFD) |
+| `TriSNTransportSolver(cmfd_aggregate=b)` | `cmfd_coarsening=b` (also coarsens the steady CMFD; the deprecated name still coarsens the transient step alone) |
 
 The model's loose keywords (`transient(time_scheme=...)`) raise. The
 deprecated spellings above run the same march and will be removed in turn.

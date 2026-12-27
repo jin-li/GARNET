@@ -288,8 +288,10 @@ class TriSNTransportSolver:
                     the former ``cmfd_aggregate``, 2-D only until
                     2026-12-27; on prisms not split by material).
     cmfd_coarsening_z : prisms: layers per coarse CMFD cell (default 1).
-    cmfd_aggregate : deprecated alias of ``cmfd_coarsening`` (DeprecationWarning;
-                    until 2026-12-27 the transient step's block size alone).
+    cmfd_aggregate : deprecated (DeprecationWarning): the transient step's
+                    block size alone, as before 2026-12-27 -- the steady CMFD
+                    stays per triangle (``cmfd_steady_coarse`` False). Use
+                    ``cmfd_coarsening`` to coarsen both.
     cmfd_split_material : transient coarse step: also split the blocks by
                     material (as OpenSN; default False: blocks may mix
                     materials, the flux weighting keeps the fixed point).
@@ -444,27 +446,34 @@ class TriSNTransportSolver:
         self._wl_cmfd = None
         self.cmfd_retries = 0
         self.cmfd_iterations = 0
+        # steady coarse CMFD on the cmfd_coarsening blocks; off when only the
+        # deprecated cmfd_aggregate asked for blocks (it keeps its old meaning,
+        # the transient step alone; maintainer, 2026-12-27)
+        steady_coarse = True
         if cmfd_aggregate is not None:
-            # the transient step's block size until 2026-12-27; one option
-            # now drives the steady and the transient coarse CMFD
             import warnings
             warnings.warn("cmfd_aggregate is deprecated; use cmfd_coarsening (the same "
-                          "b x b rhombus blocks; it also coarsens the steady CMFD)",
+                          "b x b rhombus blocks, which also coarsen the steady CMFD; "
+                          "cmfd_aggregate alone still coarsens only the transient step)",
                           DeprecationWarning, stacklevel=2)
             if int(cmfd_aggregate) > 1:
                 if int(cmfd_coarsening) not in (1, int(cmfd_aggregate)):
                     raise ValueError("cmfd_aggregate (deprecated) and cmfd_coarsening "
                                      "disagree; pass cmfd_coarsening alone")
+                steady_coarse = int(cmfd_coarsening) > 1
                 cmfd_coarsening = int(cmfd_aggregate)
         b, bz = int(cmfd_coarsening), int(cmfd_coarsening_z)
         if b < 1 or bz < 1:
             raise ValueError("cmfd_coarsening and cmfd_coarsening_z must be >= 1")
         if bz > 1 and len(grid.shape) != 4:
             raise ValueError("cmfd_coarsening_z needs an extruded (prism) grid")
+        if bz > 1:
+            steady_coarse = True
         # coarsened: the coarse class's own Wielandt solve, whatever
         # cmfd_eigen says (maintainer, 2026-12-26)
-        if (b > 1 or bz > 1) and outer_acceleration != "cmfd":
+        if (b > 1 or bz > 1) and steady_coarse and outer_acceleration != "cmfd":
             raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd'")
+        self.cmfd_steady_coarse = steady_coarse
         if cmfd_coarse_backend not in ("auto", "host", "device"):
             raise ValueError("cmfd_coarse_backend must be 'auto', 'host' or 'device'")
         self.cmfd_coarsening, self.cmfd_coarsening_z = b, bz
@@ -4170,7 +4179,8 @@ class TriSNTransportSolver:
                         if gf != g and scat[gf][g] is not None:
                             q = q + scat[gf][g] * phi_new[gf]
                     wl = self.cmfd_eigen == "wielandt"
-                    coarse = self.cmfd_coarsening > 1 or self.cmfd_coarsening_z > 1
+                    coarse = self.cmfd_steady_coarse and (
+                        self.cmfd_coarsening > 1 or self.cmfd_coarsening_z > 1)
                     if aniso and self.is3d:
                         t_a = time.perf_counter()
                         ang = self._expand(self._moment_source(g, mom_new,

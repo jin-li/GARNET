@@ -194,9 +194,11 @@ The work plan and its rationale are in
   coarsened.** `cmfd_coarsening = b` drives both the steady coarse CMFD and
   the transient coarse step CMFD on the triangular engine (and now on the
   Cartesian one). `TriSNTransportSolver(cmfd_aggregate=b)`, which set the
-  transient step's blocks alone, is a deprecated alias that warns and maps
-  onto `cmfd_coarsening`, so it now coarsens the steady CMFD too (same
-  k; HP-MR 2-D assembly: 28 steady outers at b = 2 against 10 per cell). With
+  transient step's blocks alone, is deprecated: it warns and still sets the
+  transient step's blocks alone (the steady CMFD stays per triangle,
+  `cmfd_steady_coarse` False), so old scripts keep their steady cost
+  (`cmfd_coarsening = 2` instead: same k; HP-MR 2-D assembly: 28 steady
+  outers against 10 per cell). With
   `cmfd_coarsening > 1` the coarse CMFD takes its own Wielandt-shifted
   eigensolve whatever `cmfd_eigen` says; `cmfd_eigen="power"` (the
   triangular default) with coarsening raised a ValueError before, on

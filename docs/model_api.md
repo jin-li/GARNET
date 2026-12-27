@@ -1247,7 +1247,8 @@ The CMFD settings of the pure S_N engines go in `solver_kwargs`, e.g.
 step alike, with its own Wielandt eigensolve whatever `cmfd_eigen` says; the
 same converged answer, a different convergence rate
 ([time integration](time_integration.md#methods-and-capabilities)). On the
-triangles `cmfd_aggregate` is its deprecated alias.
+triangles the deprecated `cmfd_aggregate` sets the transient step's blocks alone
+(the steady CMFD stays per triangle).
 
 What raises is decided per model and method in the [capability
 tables](_generated/capabilities.md#trireactor-2d); boundary laws are never
