@@ -2,8 +2,8 @@
 
 Date: 27 November 2026, updated 28 November (SP3 axial, Takeda model 1),
 1 December (nodal axial solver, SDP_N closures, thick-plane CMFD) and
-27 December (recorded Cartesian Takeda timings on the quarter core,
-corrected MPACT comparison).
+27 December (recorded Takeda timings: Cartesian on the quarter core,
+triangles with the nodal solver; corrected MPACT comparison).
 Status: **implemented and verified on CPU and GH200; CMFD tuned; HP-MR
 comparison with full 3D S_N done at refine 4 (3D SCB to dz = 0.83 cm,
 extrapolated); SP3 axial option; Takeda model 1 compared with MPACT on
@@ -749,29 +749,48 @@ stalled shifted solves](#thick-planes-stalled-shifted-solves)), quadratic
 transverse leakage, `tol_k = 1e-7`, `tol_source = 1e-6`. Δk in pcm against
 the benchmark reference.
 
-| case | n | dz | axial | Δk | outers | solve (s) | CMFD (s) | planes (s) | GB |
+| case | n | dz | axial | Δk | outers | solve (s): median (range) | CMFD (s) | planes (s) | GiB |
 |---|---|---|---|---|---|---|---|---|---|
-| 2 | 10 | 5 | diffusion | −1383.6 | 9 | 30.6–33.1 | 18.5–19.1 | 6.3–6.5 | 2.9 |
-| 2 | 10 | 5 | SP3 | −880.7 | 9 | 21.0–23.7 † | 11.1–13.7 † | 5.7–5.9 † | 3.2 |
-| 2 | 10 | 2.5 | diffusion / SP3 | −1389.2 / −879.4 | 10 | 49 / 60 | 20 | 14 | 5 |
-| 2 | 20 | 5 | diffusion | −1287.7 | 10 | 142 (82 with BiCGStab group solves) | 96 | 26 | 11.7 |
-| 2 | 20 | 5 | SP3 | −786.3 | 9 | 112–117 | 74 | 22–23 | 12.6 |
-| 1 | 10 | 5 | diffusion | −2665.7 | 11 | 47.8 | 31 | 11 | 2.9 |
-| 1 | 10 | 5 | SP3 | −1823.3 | 12 † | 36.2–38.9 † | 20.0–21.8 † | 11.4–11.9 † | 3.2 |
+| 2 | 10 | 5 | diffusion | −1383.6 | 9 | 21.5 (21.5–21.8) | 11.1–11.4 | 6.1–6.2 | 2.9 |
+| 2 | 10 | 5 | SP3 | −880.7 | 9 | 21.4 (21.3–21.8) | 11.2–11.6 | 5.8 | 3.1 |
+| 2 | 10 | 2.5 | diffusion | −1389.2 | 10 | 33.6 (33.5–33.8) | 13.2–13.5 | 13.6–13.7 | 5.9 |
+| 2 | 10 | 2.5 | SP3 | −879.4 | 10 | 34.0 (32.7–34.7) | 12.5–13.9 | 13.2–13.6 | 6.3 |
+| 2 | 20 | 5 | diffusion | −1287.7 | 10 | 91.7 (91.7–92.6) | 51.9–53.0 | 25.6–25.8 | 11.7 |
+| 2 | 20 | 5 | diffusion, BiCGStab group solves | −1287.7 | 10 | 75.7 (74.7–75.7) | 36.1–37.4 | 25.5–25.8 | 11.8 |
+| 2 | 20 | 5 | SP3 | −786.3 | 9 | 79.3 (78.9–79.7) | 42.8–43.5 | 22.3–22.4 | 12.6 |
+| 1 | 10 | 5 | diffusion | −2665.7 | 11 | 38.0 (35.3–38.1) | 19.7–21.6 | 11.1–11.5 | 2.9 |
+| 1 | 10 | 5 | SP3 | −1823.3 | 12 † | 36.2–38.9 † | 20.0–21.8 † | 11.4–11.9 † | 3.2 ‡ |
 
 Provenance of the times:
-- **† rows:** warm solves (an untimed warm-up first, `verbose` off), GH200,
-  2026-12-27.
-  - Case 2: job 1395263, commits abf10d0, be9b4b1 and 3581928, 3 × 3 timed
-    solves each, the same k on every commit.
-  - Case 1: job 1392709, commits abf10d0 to 3292538, 2 timed solves each.
-  - With `cmfd_coarsening=4`, case 1 takes 25 s in 17 outers.
-- **Other rows:** December 2026 runs (cold, single or repeated).
+- **Unmarked rows:** GH200 array job 1401752, 2026-12-27, commit aa49e12
+  (`main`), one task per row.
+  - Records:
+    [`vv/validation/takeda-2d1d-mpact/data/tri_2d1d_nodal/`](../vv/validation/takeda-2d1d-mpact/data/tri_2d1d_nodal/PROVENANCE.md).
+  - Each task runs an untimed warm-up, then 3 timed solves on fresh solvers.
+    The time is solve only; the CMFD and planes columns give the range over
+    the 3 solves.
+  - GiB is the CuPy pool after the first solve.
+- **The k values are unchanged.** These rows were December 2026 runs (cold,
+  single or repeated) with no stored record. The records give the same Δk
+  on every row; only the times are now recorded.
+  - The warm medians are below December's cold times: n = 10 diffusion was
+    30.6–33.1 s; n = 10, dz = 2.5 was 49 / 60 s; n = 20 diffusion was 142 s
+    (82 s with BiCGStab); n = 20 SP3 was 112–117 s; case 1 diffusion was
+    47.8 s.
+  - The case 2 n = 10 SP3 row agrees with job 1395263: 21.0–23.7 s over
+    commits abf10d0, be9b4b1 and 3581928, 3 × 3 timed solves each, the same
+    k on every commit.
+- **† row:** warm solves, job 1392709, 2026-12-27, commits abf10d0 to
+  3292538, 2 timed solves each. With `cmfd_coarsening=4`, case 1 takes 25 s
+  in 17 outers.
+  - ‡ Memory from the December run; job 1392709 did not record it.
 - **Superseded:** case 2 SP3 was listed as 32.7–36.1 s, measured in December
   on cold runs. Case 1 SP3 was listed as 125 s with 25 outers, which was
-  before the automatic drift relaxation. Region fluxes at
-n = 10, dz = 5 (SP3): fuel −0.97 / −0.07 %, reflector +2.05 / −0.66 %,
-rod channel +0.09 / +4.11 % (groups 1 / 2), as the thin-layer FD runs.
+  before the automatic drift relaxation.
+
+Region fluxes at n = 10, dz = 5 (SP3, task 4 of job 1401752): fuel
+−0.97 / −0.07 %, reflector +2.05 / −0.66 %, rod channel +0.09 / +4.11 %
+(groups 1 / 2), as the thin-layer FD runs.
 
 ### GARNET against MPACT on equal terms
 
@@ -805,8 +824,8 @@ plus the quarter-core change (`build_takeda1_cartesian(quarter=True)`,
 | GARNET, Cartesian 2.5 / 1.25 cm, full core | (same) | 9–10 | 2.35 / 2.25 s; 3.58 / 3.96 s | 1 GH200 | 0.05 / 0.18 GB |
 | GARNET, Cartesian 0.625 / 0.3125 cm, full core | (same) | 9–10 | 10.7 / 10.2 s; 20.0 / 18.2 s | 1 GH200 | 0.8 / 3.3 GB |
 | GARNET, Cartesian limit (Richardson on 0.15625 / 0.3125 / 0.625 cm, order 1.99) | −1228.8 / −727.7 | | | | |
-| GARNET, triangles n = 10 | −1384 / −881 | 9 | 31 / 21–24 s † | 1 GH200 | 3 GB |
-| GARNET, triangles n = 20 | −1288 / −786 | 10 / 9 | 142 / 117 s | 1 GH200 | 12 GB |
+| GARNET, triangles n = 10 | −1384 / −881 | 9 | 21.5 / 21.4 s | 1 GH200 | 2.9 / 3.1 GiB |
+| GARNET, triangles n = 20 | −1288 / −786 | 10 / 9 | 91.7 / 79.3 s | 1 GH200 | 11.7 / 12.6 GiB |
 | GARNET before the nodal solver, triangles, finest | −1401 / −885 (FD, 1 / 0.25 cm planes) | 6–7 | 224–497 s | 1 GH200 | 48 GB |
 
 Notes on the table:
@@ -814,8 +833,12 @@ Notes on the table:
   Titan processors (2012), and its timing scope (wall or solve, ray tracing,
   setup) and convergence criteria are not stated. GARNET's times are on one
   GH200 (2023/24). Outer counts are not comparable work.
-- **† warm** (job 1395263); the diffusion time is from the December runs.
-- **Triangle n = 20 row:** December runs (cold), no stored record.
+- **Triangle rows:** medians of 3 warm solves, job 1401752, commit aa49e12
+  ([records](../vv/validation/takeda-2d1d-mpact/data/tri_2d1d_nodal/PROVENANCE.md);
+  ranges in [Takeda model 1 at 5 cm planes](#takeda-model-1-at-5-cm-planes)).
+  Memory is the CuPy pool after the first solve. The k values are those of
+  the December runs; the times replace the December cold ones (n = 10
+  diffusion 31 s, n = 20 142 / 117 s).
 - **FD row:** the report's records
   ([`data/2d1d/`](../vv/validation/takeda-2d1d-mpact/data/2d1d/)): n = 20,
   1 cm layers, diffusion (−1401.4 pcm, 224 s); n = 10, 0.25 cm layers, SP3
@@ -848,8 +871,8 @@ Region-averaged flux errors (%, groups 1 / 2), SP3:
     digit shown. The 0.15625 cm mesh was run on the quarter core only.
   - The 0.625 and 1.25 cm rows were first taken from the December full-core
     runs. The records reproduce them to every digit shown.
-- **Triangle row:** a December run (nodal SP3, 5 cm planes) with no stored
-  record.
+- **Triangle row:** nodal SP3, 5 cm planes, task 0 of job 1401752. The
+  record reproduces the December run's values to every digit shown.
 
 - **Accuracy**: converged in the mesh, GARNET's Cartesian 2D/1D is 9 pcm
   (diffusion) and 8 pcm (SP3) above MPACT, and its region-flux errors match
@@ -870,7 +893,7 @@ Region-averaged flux errors (%, groups 1 / 2), SP3:
     scope and tolerances. Neither is a speedup claim.
 - **The triangular mesh was the bottleneck**: blended cells along the x
   interfaces and zigzag outer faces make its region fluxes converge to first
-  order; at n = 20 (12 GB, 117 s) it is still 58 pcm from the Cartesian limit.
+  order; at n = 20 (12.6 GiB, 79 s warm) it is still 58 pcm from the Cartesian limit.
   Its Richardson estimate (−1258 / −749 ± 20) was 21–29 pcm low.
 - **Void channel** (case 1): MPACT's 2D/1D did not converge; GARNET's
   converges with every closure *[pending: final values, jobs 439047–54,
@@ -1140,9 +1163,13 @@ pcm; the others quadratic, −1383.6; identical k within each set):
 | escalation, restart 60 / 400, BiCGStab | 26 | 15 | 456 | quadratic TL |
 
 BiCGStab group solves gain 3 s here but were slower on HP-MR in the tuning
-above, so the default keeps the V-cycle. n = 20 diffusion with restart 60 /
-400 and BiCGStab converges in 10 outers (82 s) with the transport–CMFD
-residual falling ×3–4 per outer to 3.4e-7.
+above, so the default keeps the V-cycle. n = 20 diffusion with BiCGStab
+group solves converges in 10 outers with the transport–CMFD residual falling
+×3–4 per outer to 3.4e-7.
+- Recorded (job 1401752, default restart escalation, median of 3 warm
+  solves): 75.7 s against 91.7 s with the V-cycle; CMFD 36–37 s against
+  52–53 s; the same k.
+- The December run (fixed restart 60 / 400, cold) took 82 s.
 
 A fixed restart 60 / 400 does not pay on HP-MR (single runs; identical k):
 
@@ -1155,9 +1182,11 @@ A fixed restart 60 / 400 does not pay on HP-MR (single runs; identical k):
 
 So the default keeps 20 / 200 and `StackedCMFD` upgrades to 60 / 400 for the
 rest of the run at the first stalled shifted solve
-(`iterations["krylov_upgrades"]`): Takeda triangles n = 10 33–36 s (December,
-cold; warm repeats on 2026-12-27 gave 21–24 s, job 1395263), n = 20
-SP3 112 s; HP-MR back to its tuned times (one stall at refine 8, so its
+(`iterations["krylov_upgrades"]`): Takeda triangles n = 10 33–36 s and
+n = 20 SP3 112 s (December, cold). The warm records of 2026-12-27 (job
+1401752, one upgrade per solve) give 21.5 s (n = 10 diffusion), 21.4 s
+(n = 10 SP3) and 79.3 s (n = 20 SP3); job 1395263 gave 21–24 s for n = 10
+SP3. HP-MR is back to its tuned times (one stall at refine 8, so its
 memory is that of the larger space). The Cartesian Takeda runs never stall.
 
 ### Against full 3D on the same prisms (refine 8, nz = 20)
