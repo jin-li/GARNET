@@ -139,7 +139,7 @@ Registry: 3234 cells (1426 yes, 1798 no, 10 partial) over 6 model kinds, 11 meth
 
 1. Cartesian S_N is 2-D; a 3-D Model takes method='sn-2d1d' (2D/1D transport)
 2. the 2D/1D solvers have no adjoint
-3. 2D/1D radial faces are vacuum (the stacked-plane layout needs it); the axial faces take a law each
+3. 2D/1D radial faces are vacuum or reflective, at most one reflective face per axis (a symmetry half or quarter; no zero-flux or albedo radial law); the axial faces take a law each
 4. transport= applies to the S_N methods (its SN settings, scattering_order among them); diffusion and SP_N/SDP_N take transport-corrected isotropic data
 5. Cartesian 2D/1D planes have isotropic scattering only
 6. hybrid-sn is steady only: no transient, stepper or quasi-static march (transient methods: diffusion, sp1-sp7, sdp1-sdp3, sn, sn-2d1d)

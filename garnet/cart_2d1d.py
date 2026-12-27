@@ -130,9 +130,9 @@ class CartesianPlanes:
     a lagged boundary iteration, so the sweep stays a linear operator of the
     source (as the 2D/1D Krylov solve needs). Reflective sides carry no CMFD
     current (:func:`cartesian_families`) and are reflective in the planar
-    DSA. The batched and fused engines support it; the atomic kernel does
-    not ("auto" falls back to the batched sweep), nor does the 2D/1D
-    transient. Exposes the interface the 2D/1D solver uses
+    DSA. The batched and fused engines support it, the 2D/1D transient's
+    sweeps (per-ordinate source, angular flux) included; the atomic kernel
+    does not ("auto" falls back to the batched sweep). Exposes the interface the 2D/1D solver uses
     of a planar solver (sweeps, current sweeps as CMFD face families, the
     planar DSA operator, diffusion and CMFD solver factories, cross-section
     fields on the flat layout)."""
@@ -318,20 +318,7 @@ class CartesianPlanes:
         if not self.reflective:
             self._batched_pass(src, stg, slice(None), phi_sw, xe, ye, jx, jy)
         else:
-            for quads, xin, yin in self._q_stages:
-                for qd, qsrc, pos in xin:        # exit flux of the mirror ordinates
-                    xe[qd] = xe[qsrc][pos]
-                for qd, qsrc, pos in yin:
-                    ye[qd] = ye[qsrc][pos]
-                sub = (phi_sw[quads], xe[quads], ye[quads],
-                       None if jx is None else jx[quads], None if jy is None else jy[quads])
-                if currents:                     # incoming boundary faces
-                    sub[3][:, :, 0, :] = (self._wmuq[quads] * sub[1]).sum(axis=1)
-                    sub[4][:, :, :, 0] = (self._wetaq[quads] * sub[2]).sum(axis=1)
-                self._batched_pass(src, stg, quads, *sub)
-                phi_sw[quads], xe[quads], ye[quads] = sub[:3]
-                if currents:
-                    jx[quads], jy[quads] = sub[3], sub[4]
+            self._staged_pass(src, stg, phi_sw, xe, ye, jx, jy)
         phi = xp.zeros((nz, nx, ny))
         pq = phi_sw.reshape(4, nz, nx, ny)
         if currents:
@@ -347,16 +334,70 @@ class CartesianPlanes:
             return phi.reshape(-1), (Jx, Jy)
         return phi.reshape(-1)
 
-    def _batched_pass(self, src, stg, quads, phi_sw, xe, ye, jx, jy):
+    def _staged_pass(self, src, stg, phi_sw, xe, ye, jx, jy, qa=None, psi_sw=None):
+        """The batched wavefront with reflective sides: stage by stage (the
+        class docstring), each stage's incoming reflected edges the exit
+        flux of the mirror ordinates of an earlier stage. Arrays in the
+        quadrant layout of :meth:`_batched_pass` (all four quadrants),
+        updated in place; ``qa`` (4, Mq or 1, nz, nx ny) a per-ordinate
+        source and ``psi_sw`` (4, Mq, nz, nx ny) the angular flux out, both
+        in swept coordinates, or None (the 2D/1D transient's sweep)."""
+        currents = jx is not None
+        for quads, xin, yin in self._q_stages:
+            for qd, qsrc, pos in xin:        # exit flux of the mirror ordinates
+                xe[qd] = xe[qsrc][pos]
+            for qd, qsrc, pos in yin:
+                ye[qd] = ye[qsrc][pos]
+            sub = (phi_sw[quads], xe[quads], ye[quads],
+                   None if jx is None else jx[quads], None if jy is None else jy[quads])
+            if currents:                     # incoming boundary faces
+                sub[3][:, :, 0, :] = (self._wmuq[quads] * sub[1]).sum(axis=1)
+                sub[4][:, :, :, 0] = (self._wetaq[quads] * sub[2]).sum(axis=1)
+            psub = None if psi_sw is None else psi_sw[quads]
+            self._batched_pass(src, stg, quads, *sub,
+                               qa=None if qa is None else qa[quads], psi_sw=psub)
+            phi_sw[quads], xe[quads], ye[quads] = sub[:3]
+            if currents:
+                jx[quads], jy[quads] = sub[3], sub[4]
+            if psi_sw is not None:
+                psi_sw[quads] = psub
+
+    def _sweep_batched_ang(self, g, q, q_ang=None, want_psi=True):
+        """The 2D/1D transient's batched sweep with reflective sides
+        (garnet.sn2d1d_stepper._cartesian_sweep, which keeps its own vacuum
+        loop): the isotropic source ``q`` (N,) plus the per-ordinate
+        ``q_ang`` in the swept layout (4, M/4 or 1, nz, nx ny); returns
+        (phi (N,), psi (4, M/4, nz, nx ny) in swept coordinates or None)."""
+        xp, nx, ny, nz = self.xp, self.nx, self.ny, self.nz
+        self._sweep_count += 1
+        Mq = self.M // 4
+        src = xp.asarray(q).reshape(nz, nx * ny)
+        phi_sw = xp.zeros((4, nz, nx * ny))
+        psi_sw = xp.empty((4, Mq, nz, nx * ny)) if want_psi else None
+        xe = xp.zeros((4, Mq, nz, ny))
+        ye = xp.zeros((4, Mq, nz, nx))
+        self._staged_pass(src, self._st_dev[g], phi_sw, xe, ye, None, None,
+                          qa=q_ang, psi_sw=psi_sw)
+        phi = xp.zeros((nz, nx, ny))
+        pq = phi_sw.reshape(4, nz, nx, ny)
+        for qd, (fx, fy) in enumerate(_QUADS):
+            phi = phi + pq[qd][:, ::(1 if fx else -1), ::(1 if fy else -1)]
+        return phi.reshape(-1), psi_sw
+
+    def _batched_pass(self, src, stg, quads, phi_sw, xe, ye, jx, jy, qa=None, psi_sw=None):
         """The batched wavefront over the quadrants ``quads`` (slice or index
         list into ``_QUADS`` order) of the arrays given (theirs only: phi_sw
         (nq, nz, nx ny), xe (nq, Mq, nz, ny), ye, and jx, jy or None),
-        updated in place; xe and ye enter with the incoming edge fluxes."""
+        updated in place; xe and ye enter with the incoming edge fluxes.
+        ``qa`` (nq, Mq or 1, nz, nx ny): a per-ordinate source, ``psi_sw``
+        (nq, Mq, nz, nx ny): the angular flux out (swept coordinates)."""
         a, b, w = self._aq[quads], self._bq[quads], self._wq[quads]
         wmu, weta = self._wmuq[quads], self._wetaq[quads]
         for isw, jsw, swf, fph in self._diags:
             fq = fph[quads]
             s = src[:, fq].transpose(1, 0, 2)[:, None]            # (nq, 1, nz, nd)
+            if qa is not None:
+                s = s + qa[:, :, :, swf]
             t = stg[:, fq].transpose(1, 0, 2)[:, None]
             xin = xe[:, :, :, jsw]
             yin = ye[:, :, :, isw]
@@ -366,6 +407,8 @@ class CartesianPlanes:
             xe[:, :, :, jsw] = xo
             ye[:, :, :, isw] = yo
             phi_sw[:, :, swf] = (w * psi).sum(axis=1)
+            if psi_sw is not None:
+                psi_sw[:, :, :, swf] = psi
             if jx is not None:
                 jx[:, :, isw + 1, jsw] = (wmu * xo).sum(axis=1)
                 jy[:, :, isw, jsw + 1] = (weta * yo).sum(axis=1)
@@ -409,16 +452,17 @@ class CartesianPlanes:
                               self._f_a, self._f_b, self._f_fx, self._f_fy, xe, ye, psi,
                               exf, eyf, int(currents))
         else:
-            if has_qa:
-                raise ValueError("the reflective-side sweep takes no per-ordinate source")
             for s0, s1, tx, sx, ty, sy in self._f_stages:     # one launch per stage
                 if tx is not None:            # exit flux of the mirror ordinates
                     xe[tx] = xe[sx]
                 if ty is not None:
                     ye[ty] = ye[sy]
                 st_ = slice(s0, s1)
-                _wavefront_launch(xp, nx, ny, nz, src, total, qa, 0, 0, 0,
-                                  self._f_a[st_], self._f_b[st_], self._f_fx[st_],
+                # the kernel reads q_ang at (launch-local m) * mstride: a
+                # per-ordinate source is sliced to the stage, a cell field not
+                qa_s = qa[st_] if has_qa and qa_mstride else qa
+                _wavefront_launch(xp, nx, ny, nz, src, total, qa_s, qa_mstride, qa_kstride,
+                                  has_qa, self._f_a[st_], self._f_b[st_], self._f_fx[st_],
                                   self._f_fy[st_], xe[st_], ye[st_], psi[st_],
                                   exf[st_], eyf[st_], int(currents))
         phi = _wavefront_ordinate_sum(xp, self._f_w, psi).reshape(-1)
@@ -531,8 +575,8 @@ class CartSN2D1DSolver(TriSN2D1DSolver):
     ((x_lo, x_hi), (y_lo, y_hi)) of "vacuum" / "reflective", at most one
     reflective side per axis -- a symmetry quarter is
     ``(("reflective", "vacuum"), ("reflective", "vacuum"))``
-    (:class:`CartesianPlanes`). Steady solves only: the 2D/1D transient
-    refuses reflective sides.
+    (:class:`CartesianPlanes`); the 2D/1D transient
+    (:class:`~garnet.sn2d1d_stepper.TransientSN2D1DSolver`) takes it too.
 
     ``cmfd_coarsening`` r (default 1): the CMFD on blocks of r x r cells per
     plane instead of every transport cell (MPACT's pin-cell CMFD under its

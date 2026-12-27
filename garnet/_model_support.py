@@ -59,7 +59,7 @@ def solver_options(defaults, options):
     owned = {"grid", "mesh", "materials", "material_map", "cell_material", "bc",
              "active", "mask_bc", "mix_material", "mix_weight", "device",
              "alpha_boundary", "eig_solver", "group_operator", "problem_at",
-             "kinetics"}
+             "kinetics", "radial_bc"}
     conflicts = owned.intersection(options)
     if conflicts:
         raise ValueError("solver_kwargs cannot override model settings: "

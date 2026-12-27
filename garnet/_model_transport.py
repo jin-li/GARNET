@@ -247,9 +247,10 @@ def tri_solver(reactor, method, device, adjoint, transport, region, solver_kwarg
 # ------------------------------------------------------------ 2D/1D (P5)
 def sn2d1d_solver(model, device, adjoint, transport, solver_kwargs):
     """TriSN2D1DSolver for an extruded TriReactor, CartSN2D1DSolver for a 3-D
-    Model. Radial boundaries are vacuum (the stacked plane layout relies on
-    it); the axial faces take the model's z law. Laws or settings the solver
-    cannot represent raise."""
+    Model. The triangular core edge is vacuum; a Model's x and y faces are
+    vacuum or reflective, at most one reflective face per axis (the solver's
+    ``radial_bc``, :func:`_cartesian_2d1d_radial`); the axial faces take the
+    model's z law. Laws or settings the solver cannot represent raise."""
     if adjoint:
         refuse(model, SN2D1D_METHOD, "adjoint")
     from .tri import TriGrid
@@ -299,14 +300,38 @@ def sn2d1d_options(model, device, transport, solver_kwargs):
         raise ValueError("SN2D1D.engine applies to triangular planes only")
     kw.pop("scheme", None)
     faces = normalize_bc(model._full_bc())
-    for axis, pair in zip("xy", faces[:2]):
-        if any(face != "vacuum" for face in pair):
-            raise Unsupported(f"2D/1D has vacuum radial faces only; this model's {axis} "
-                             f"faces are {pair}")
+    radial = _cartesian_2d1d_radial(faces)
     mix = ({} if model._mix_material is None else
            dict(mix_material=model._mix_material, mix_weight=model._mix_weight))
     options = solver_options(dict(kw, axial_bc=tuple(faces[2]), **mix), solver_kwargs)
+    if radial != "vacuum":           # the all-vacuum call stays the solver's default
+        options["radial_bc"] = radial
     return CartSN2D1DSolver, options
+
+
+def _cartesian_2d1d_radial(faces):
+    """The Cartesian 2D/1D solver's ``radial_bc`` of a model's normalized
+    faces: "vacuum" when the four radial faces are, else the per-face pair
+    ((x_lo, x_hi), (y_lo, y_hi)), which maps the model's faces one to one
+    (garnet.sn's form; CartSN2D1DSolver). The staged reflective sweep takes
+    vacuum and reflective faces, at most one reflective face per axis (a
+    symmetry half or quarter: every ordinate's chain of reflections starts
+    at a vacuum face); anything else raises."""
+    radial = tuple(tuple(pair) for pair in faces[:2])
+    for axis, pair in zip("xy", radial):
+        for face in pair:
+            if face not in ("vacuum", "reflective"):
+                raise Unsupported(f"2D/1D takes vacuum radial faces and at most one reflective "
+                                 f"face per axis, not {face!r}: this model's {axis} faces are "
+                                 f"{pair} (no zero-flux or albedo law in the planar S_N)")
+        if pair == ("reflective", "reflective"):
+            raise Unsupported(f"2D/1D takes vacuum radial faces and at most one reflective "
+                             f"face per axis: this model's {axis} faces are both reflective "
+                             "(two facing mirrors would need a boundary-flux iteration, which "
+                             "the staged reflective sweep does not do)")
+    if all(face == "vacuum" for pair in radial for face in pair):
+        return "vacuum"
+    return radial
 
 
 # ------------------------------------------------------------ transients (P4)

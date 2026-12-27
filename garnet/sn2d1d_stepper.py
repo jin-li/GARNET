@@ -53,6 +53,10 @@ the GPU the fused one-launch sweep of all planes,
 :meth:`~garnet.cart_2d1d.CartesianPlanes._sweep_wavefront_fused`, when
 ``CartesianPlanes.WAVEFRONT_ENGINE`` resolves to "fused" -- the GPU default
 since cs-2 --, else the vectorized wavefront). Isotropic scattering only.
+The Cartesian planes' reflective radial sides (``radial_bc``, at most one per
+axis: a symmetry quarter) carry into the transient: its sweeps are the
+planes' staged reflective sweeps with the time source and the angular flux,
+and the shifted planar DSA keeps the reflective sides.
 """
 
 from __future__ import annotations
@@ -93,7 +97,12 @@ def _cartesian_sweep(p, g, q, q_ang=None, want_psi=True):
     per-ordinate source ``q_ang`` and the angular flux returned, both in the
     sweep's own layout (4 quadrants, M/4 directions, nz planes, nx ny cells in
     swept coordinates): the transient form of ``CartesianPlanes._sweep_planes``
-    (vectorized wavefront, NumPy or CuPy). Returns (phi (N,), psi)."""
+    (vectorized wavefront, NumPy or CuPy). Returns (phi (N,), psi).
+    Reflective radial sides (``radial_bc``): the planes' staged sweep
+    (:meth:`~garnet.cart_2d1d.CartesianPlanes._sweep_batched_ang`), the same
+    layouts."""
+    if p.reflective:
+        return p._sweep_batched_ang(g, q, q_ang, want_psi)
     xp, nx, ny, nz = p.xp, p.nx, p.ny, p.nz
     p._sweep_count += 1
     Mq = p.M // 4
@@ -188,9 +197,6 @@ class _Engine2D1D:
                 self.planar = s2d._make_planar(mats, s_map, s_active, s_mix, s_weight,
                                                dict(planar_kw, sigma_t_shift=shift))
         p = self.planar
-        if getattr(p, "reflective", False):
-            raise ValueError("the 2D/1D transient has vacuum radial sides only "
-                             "(CartSN2D1DSolver radial_bc is steady-only)")
         if getattr(p, "_aniso", False):
             refuse(transient.grid, "sn-2d1d", "anisotropic_transient",
                    otherwise="the 2D/1D transient takes isotropic scattering only")

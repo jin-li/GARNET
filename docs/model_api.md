@@ -1152,6 +1152,9 @@ nodal closures, whose drift is refitted each step) implicit in every group
 solve (FGMRES with 3-D diffusion preconditioning, on the GPU too), triangular
 or Cartesian planes. Against the 3-D prism S_N transient on the same mesh the
 power differs by 3.7e-4 (`tests/verification/test_sn2d1d_transient.py`).
+A Cartesian model's reflective x/y faces (below) carry into the transient: a
+symmetry quarter marches the full model's power trace (to 1.2e-9, the
+iterations' level; `tests/verification/test_model_cart2d1d_radial_bc.py`).
 
 `TimeControl(adaptive=AdaptiveBDF(...))` runs the diffusion transient's
 adaptive BDF controller on the same driver: the predictor-corrector defect of
@@ -1300,12 +1303,30 @@ r = core3d.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8, scheme="scb",
 `SN2D1D` holds the planar S_N fields of `SN` plus `axial` (`"diffusion"`,
 `"sp3"`, `"sp5"`, `"sdp1"`, `"sdp2"`), `axial_discretization` (`"fd"`,
 `"nodal"`) and `axial_diffusion`; CMFD and inner-iteration settings go in
-`solver_kwargs`. The radial boundary is vacuum (the stacked-plane layout
-needs it) and the axial faces take the model's z law; anything else raises,
-as do an adjoint, a periodic lattice and, on a Cartesian model, a
-non-diamond scheme or anisotropic scattering. Anisotropic scattering
-(`scattering_order`) runs in the steady triangular 2D/1D solve, not in its
-transient.
+`solver_kwargs`. The axial faces take the model's z law. On an extruded
+`TriReactor` the radial boundary (core edge) is vacuum. On a 3-D `Model` the
+x and y faces are vacuum or reflective, with at most one reflective face per
+axis -- a symmetry half or quarter -- mapped one to one onto
+`CartSN2D1DSolver(radial_bc=((x_lo, x_hi), (y_lo, y_hi)), axial_bc=(z_lo,
+z_hi))`, steady and transient alike; the planes reflect exactly, so the
+quarter of a mirror-symmetric model gives the full model's k and flux to
+round-off (`tests/verification/test_model_cart2d1d_radial_bc.py`):
+
+```python
+quarter = (Model(size=(25.0, 25.0, 25.0), cells=(10, 10, 5)).fill(refl)
+           .add_box(fuel, x=(0, 15), y=(0, 15), z=(0, 15))
+           .set_boundary(x=("reflective", "vacuum"), y=("reflective", "vacuum"),
+                         z=("reflective", "vacuum")))
+r = quarter.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8))
+```
+
+Two reflective faces on one axis (two facing mirrors would need a
+boundary-flux iteration, which the staged sweep does not do), and a
+zero-flux or albedo x/y face, raise `Unsupported`; `radial_bc` is the
+model's, not a `solver_kwargs` entry. So do an adjoint, a periodic lattice
+and, on a Cartesian model, a non-diamond scheme or anisotropic scattering.
+Anisotropic scattering (`scattering_order`) runs in the steady triangular
+2D/1D solve, not in its transient.
 
 ## Analysis on results and models
 
@@ -1446,8 +1467,8 @@ several refusals raised one of those before they went through the registry,
 and `except ValueError` or `pytest.raises(TypeError)` keep catching them.
 Refusals of boundary or option combinations outside the registry (a
 periodic lattice for `hybrid-sn`, a non-vacuum core edge for triangular
-S_N, a zero-flux or albedo face for Cartesian S_N, non-vacuum radial faces
-for 2D/1D, a non-diffusion solve of an SPH-corrected model) raise
+S_N, a zero-flux or albedo face for Cartesian S_N, a zero-flux or albedo
+x/y face or two facing reflective x/y faces for Cartesian 2D/1D, a non-diffusion solve of an SPH-corrected model) raise
 `Unsupported` too. Invalid input (an unknown method name, a malformed
 boundary spec, a wrong array shape) stays a plain `ValueError` or
 `TypeError`; `except ValueError` catches those and `Unsupported` alike.

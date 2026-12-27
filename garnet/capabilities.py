@@ -374,7 +374,8 @@ RULES = [
     _partial("TriReactor-3d", "*", "per_face_boundaries",
              "in-plane: one core-edge law (mask_bc); the z faces take a law each"),
     _partial("Model-3d", "sn-2d1d", "per_face_boundaries",
-             "2D/1D radial faces are vacuum (the stacked-plane layout needs it); the axial "
+             "2D/1D radial faces are vacuum or reflective, at most one reflective face per "
+             "axis (a symmetry half or quarter; no zero-flux or albedo radial law); the axial "
              "faces take a law each", _2D1D),
     _no("Model-2d", "hybrid-sn", "per_face_boundaries",
         "the Cartesian hybrid takes one boundary law for every face", _SN),
