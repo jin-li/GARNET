@@ -856,7 +856,19 @@ steady and transient sweeps alike, `CartesianPlanes.WAVEFRONT_ENGINE`;
 `GARNET_FUSED=0` keeps the older atomic-add kernel for steady sweeps and the
 per-diagonal sweep for transient ones); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, vacuum sides, implicit coupling.
+Isotropic scattering, implicit coupling. Radial sides are vacuum, or
+reflective on at most one side per axis (`radial_bc`, garnet.sn's
+((x_lo, x_hi), (y_lo, y_hi)) form; steady solves only): the ordinates are
+sorted by the number of reflective sides they enter through and swept in
+that order, each stage taking its incoming edge flux on a reflective side
+from its mirror ordinate's exit flux -- the exact reflection, so the sweep
+stays a linear operator of the source. Reflective faces carry no CMFD
+current and are reflective in the planar DSA. With it,
+`build_takeda1_cartesian(quarter=True)` is the benchmark's own domain
+(x, y, z in (0, 25), reflective symmetry planes), the full core's discrete
+problem restricted to one octant
+(`tests/verification/test_takeda_quarter_core.py`: k and octant flux to
+round-off, |Δk| ≤ 2e-13 at 2.5 cm cells).
 
 Rectangular cores are represented exactly: on Takeda every region boundary
 lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),

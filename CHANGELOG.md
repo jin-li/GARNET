@@ -8,6 +8,23 @@ The work plan and its rationale are in
 
 ### Added
 
+- **Cartesian 2D/1D with reflective radial sides; Takeda quarter core:**
+  `CartSN2D1DSolver(radial_bc=)` takes garnet.sn's per-side form
+  ((x_lo, x_hi), (y_lo, y_hi)) of "vacuum" / "reflective", at most one
+  reflective side per axis (default "vacuum", unchanged). The plane sweep
+  reflects exactly, in stages (no boundary-flux iteration), on the batched
+  and the fused GPU sweep; the atomic GPU kernel (`GARNET_FUSED=0`) falls
+  back to the batched sweep there, and the 2D/1D transient refuses
+  reflective sides. `build_takeda1_cartesian(quarter=True)` builds the
+  benchmark's own domain, x, y, z in (0, 25) with reflective x = 0, y = 0,
+  z = 0 (1/8 of the full core's volume; the quarter core MPACT ran) and
+  carries the `radial_bc` / `axial_bc` to pass to the solver; it gives the
+  full core's k and flux to round-off
+  (tests/verification/test_takeda_quarter_core.py).
+  `garnet._cmfd_2d1d.cartesian_families(reflective=)` leaves the faces of
+  reflective sides out of the CMFD. The model API still refuses
+  non-vacuum radial faces for 2D/1D.
+
 - **Coupled velocity input on an identical mesh:** a flow code on GARNET's
   own mesh hands over its velocity or face flux by index, without
   interpolation, and a discretely divergence-free field stays so

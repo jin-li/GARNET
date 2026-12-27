@@ -540,18 +540,26 @@ def prism_families(p):
         yield (src, src_act, nbr, nbr_act, Lv, beta_fn, hd, dist)
 
 
-def cartesian_families(nx, ny, nz, hx, hy):
+def cartesian_families(nx, ny, nz, hx, hy, reflective=None):
     """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
-    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j."""
+    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j.
+    ``reflective``: optional {"x0", "x1", "y0", "y1": bool}; the faces of a
+    reflective lattice side are left out of their family (``src_act``
+    False), so they carry no current: no CMFD term, no Marshak start term
+    and no radial leakage (the transport net current there is zero)."""
+    refl = dict(reflective or {})
     idx = np.arange(nx * ny * nz).reshape(nz, nx, ny)
     ii = np.broadcast_to(np.arange(nx)[None, :, None], idx.shape)
     jj = np.broadcast_to(np.arange(ny)[None, None, :], idx.shape)
     out = []
-    for axis, step, h in ((1, 1, hx), (1, -1, hx), (2, 1, hy), (2, -1, hy)):
+    for axis, step, h, side in ((1, 1, hx, "x1"), (1, -1, hx, "x0"), (2, 1, hy, "y1"),
+                                (2, -1, hy, "y0")):
         n_axis = nx if axis == 1 else ny
         pos = ii if axis == 1 else jj
         nbr_act = (pos + step >= 0) & (pos + step < n_axis)
         nbr = np.roll(idx, -step, axis=axis)
-        out.append((idx, np.ones(idx.shape, bool), nbr, nbr_act, 1.0 / h,
+        src_act = nbr_act | (not refl.get(side, False))
+        src_act = np.broadcast_to(src_act, idx.shape).copy()
+        out.append((idx, src_act, nbr, nbr_act, 1.0 / h,
                     (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h, 0.5 * h))
     return out

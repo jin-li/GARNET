@@ -188,6 +188,9 @@ class _Engine2D1D:
                 self.planar = s2d._make_planar(mats, s_map, s_active, s_mix, s_weight,
                                                dict(planar_kw, sigma_t_shift=shift))
         p = self.planar
+        if getattr(p, "reflective", False):
+            raise ValueError("the 2D/1D transient has vacuum radial sides only "
+                             "(CartSN2D1DSolver radial_bc is steady-only)")
         if getattr(p, "_aniso", False):
             refuse(transient.grid, "sn-2d1d", "anisotropic_transient",
                    otherwise="the 2D/1D transient takes isotropic scattering only")
