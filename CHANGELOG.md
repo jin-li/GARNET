@@ -528,6 +528,34 @@ The work plan and its rationale are in
   that mix explicit and 1/(3D) totals with a negative blended self-scatter
   change; the Cartesian benchmarks (C5G7, C5G7-TD, Takeda, Langenbuch) give
   every material an explicit total and do not move.
+- **Tri S_N treats a no-partner cell as pure whatever its mix weight**
+  (`TriSNTransportSolver`). The self-scatter keep rule clipped the sentinel
+  `mix_material = -1` to material 0 and checked material 0's total unless
+  the weight was 0. So a pure cell with a nonzero weight next to the
+  sentinel had its negative self-scatter clipped when material 0's total is
+  1/(3D), although the volume blend ignores the sentinel. A negative index
+  now counts as no partner, as in the blend and in Cartesian 2D/1D. Mix
+  arrays built by the benchmarks give the sentinel weight 0, so they do not
+  move.
+- **`garnet.blend.blend_materials` documents the mixed-cell rule it cannot
+  carry.** A per-cell blend always has an explicit total, so in a transport
+  solver it keeps a negative self-scatter that the mixed cell clips when one
+  constituent's total is 1/(3D). Either way out of that (dropping the total,
+  or raising sigma_a) would change Sigma_t or the diffusion removal, so the
+  blend is unchanged. Its consumers (`per_cell_blended_materials`,
+  `UnstructuredDiffusionSolver`) are diffusion solvers and agree with the
+  mix exactly; a test pins both facts.
+- **AMG hierarchies are reproducible and leave the global RNG alone.** pyamg
+  draws from NumPy's global generator while it builds a smoothed-aggregation
+  hierarchy (the start vector of its spectral-radius estimate), so the
+  2D/1D `cmfd_precond="amg"` V-cycle (`garnet._cmfd_2d1d.StackedCMFD`) and
+  the tri S_N / Cartesian-plane `cmfd_solver="mg"` CMFD solve changed in
+  the last bits with whatever the caller drew before, and moved the
+  caller's random stream. Both now build through
+  `garnet.linalg.seeded_sa_solver`, which seeds the generator to a fixed
+  value for the build and restores the caller's state afterwards (also
+  when the build raises). Results on these paths move in the last bits once,
+  to the seeded hierarchy.
 - **A transport step with no positive solution is refused** (SP_N/SDP_N, S_N
   and 2D/1D: `garnet._step_kernel.FixedPointDriver`). Such a step's fixed
   point converges to a non-positive total fission source, and the step now

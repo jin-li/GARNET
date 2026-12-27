@@ -611,7 +611,13 @@ class TriSNTransportSolver:
         if mix_material is not None:
             mixm = np.asarray(mix_material).reshape(grid.shape)
             mixw = np.asarray(mix_weight, float).reshape(grid.shape)
-            keep = keep & (explicit[np.clip(mixm, 0, len(mats) - 1)] | (mixw <= 0.0))
+            # no partner (sentinel mix_material < 0, whatever its weight: the
+            # blend ignores it) or weight 0 counts as a pure cell. Until
+            # 2026-12-27 the sentinel was clipped to material 0 and checked
+            # against it, so a pure cell was clipped when material 0's total
+            # is 1/(3D).
+            keep = keep & ((mixm < 0) | (mixw <= 0.0)
+                           | explicit[np.clip(mixm, 0, len(mats) - 1)])
         self.ss_self = np.where(keep[None] & self.active[None], self_scatter,
                                 np.maximum(self_scatter, 0.0))
         if self.sigma_t_shift is not None:
@@ -3980,13 +3986,15 @@ class TriSNTransportSolver:
                 return solve
             xp = self.xp
             return lambda b: xp.asarray(solve(asnumpy(b)))
+        from .linalg import seeded_sa_solver
         try:
-            import pyamg
+            import pyamg  # noqa: F401
         except ImportError as e:                             # optional dependency
             raise ImportError("cmfd_solver='mg' needs pyamg (pip install pyamg) "
                               "-- the O(N) CMFD solve for large 3D meshes") from e
         xp = self.xp
-        ml = pyamg.smoothed_aggregation_solver(A.tocsr(), max_coarse=400)
+        # seeded, global RNG untouched: bit-reproducible levels and solves
+        ml = seeded_sa_solver(A.tocsr(), max_coarse=400)
         if xp is np:
             return lambda b: ml.solve(b, tol=1e-9, accel="bicgstab", maxiter=200)
         import cupyx.scipy.sparse as csp
