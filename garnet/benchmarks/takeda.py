@@ -10,9 +10,13 @@ planes at x = 0, y = 0, z = 0:
   material), case 2: control rod inserted over the full height);
 * reflector    everything else up to 25 cm; vacuum outer faces.
 
-GARNET's 2D/1D solver needs vacuum radial boundaries, so the model is the
-full core, x, y, z in (-25, 25): one 15 x 15 cm core half-height above and
-below z = 0, two 5 x 10 cm channels at 15 < |x| < 20, |y| < 5.
+The triangular 2D/1D solver needs vacuum radial boundaries, so the
+triangular model is the full core, x, y, z in (-25, 25): one 15 x 15 cm
+core half-height above and below z = 0, two 5 x 10 cm channels at
+15 < |x| < 20, |y| < 5. The Cartesian builder,
+:func:`build_takeda1_cartesian`, builds that full core by default, or with
+``quarter=True`` the benchmark's own domain with reflective x = 0, y = 0,
+z = 0 (Cartesian 2D/1D takes reflective radial sides since 2026-12-27).
 
 Data: two groups, transport-corrected isotropic cross sections (the
 "Transport" column is used as Sigma_t; D = 1/(3 Sigma_tr)). References:

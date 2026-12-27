@@ -931,7 +931,8 @@ per-diagonal sweep for transient ones); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
 Isotropic scattering, implicit coupling. Radial sides are vacuum, or
 reflective on at most one side per axis (`radial_bc`, garnet.sn's
-((x_lo, x_hi), (y_lo, y_hi)) form; steady solves only): the ordinates are
+((x_lo, x_hi), (y_lo, y_hi)) form; steady and transient, and through the
+model API's `set_boundary(x=..., y=...)`): the ordinates are
 sorted by the number of reflective sides they enter through and swept in
 that order, each stage taking its incoming edge flux on a reflective side
 from its mirror ordinate's exit flux -- the exact reflection, so the sweep

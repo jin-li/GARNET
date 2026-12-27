@@ -14,16 +14,34 @@ The work plan and its rationale are in
   reflective side per axis (default "vacuum", unchanged). The plane sweep
   reflects exactly, in stages (no boundary-flux iteration), on the batched
   and the fused GPU sweep; the atomic GPU kernel (`GARNET_FUSED=0`) falls
-  back to the batched sweep there, and the 2D/1D transient refuses
-  reflective sides. `build_takeda1_cartesian(quarter=True)` builds the
+  back to the batched sweep there, and the 2D/1D transient takes them too
+  (model API entry below). `build_takeda1_cartesian(quarter=True)` builds the
   benchmark's own domain, x, y, z in (0, 25) with reflective x = 0, y = 0,
   z = 0 (1/8 of the full core's volume; the quarter core MPACT ran) and
   carries the `radial_bc` / `axial_bc` to pass to the solver; it gives the
   full core's k and flux to round-off
   (tests/verification/test_takeda_quarter_core.py).
   `garnet._cmfd_2d1d.cartesian_families(reflective=)` leaves the faces of
-  reflective sides out of the CMFD. The model API still refuses
-  non-vacuum radial faces for 2D/1D.
+  reflective sides out of the CMFD.
+
+- **Model API: reflective x/y faces for Cartesian 2D/1D, steady and
+  transient:** on a 3-D `Model`, `set_boundary(x=..., y=...)` with
+  reflective faces now runs with `steady("sn-2d1d")` and
+  `transient(method="sn-2d1d")` (and `stepper`): the faces map one to one
+  onto `CartSN2D1DSolver(radial_bc=((x_lo, x_hi), (y_lo, y_hi)))`, the z
+  faces onto `axial_bc` as before. At most one reflective face per axis (a
+  symmetry half or quarter); two facing reflective faces, and zero-flux or
+  albedo x/y faces, raise `Unsupported` (they raised for any non-vacuum
+  radial face before). `radial_bc` is a model setting: `solver_kwargs`
+  cannot override it. The 2D/1D transient now sweeps with the planes'
+  staged reflective sweep (`CartesianPlanes._sweep_batched_ang`; the fused
+  kernel's stages take the per-ordinate time source, sliced per stage), so
+  its reflective-side refusal is lifted. A quarter of a mirror-symmetric
+  model gives the full model's k (|dk| <= 9e-12) and flux shape (<= 4e-10)
+  and, in a transient, its power trace (1.2e-9, the iterations' level)
+  (tests/verification/test_model_cart2d1d_radial_bc.py). Capability
+  registry: `Model-3d / sn-2d1d / per_face_boundaries` stays "partial"
+  with the new reason (docs/_generated/capabilities.md regenerated).
 
 - **Coupled velocity input on an identical mesh:** a flow code on GARNET's
   own mesh hands over its velocity or face flux by index, without
