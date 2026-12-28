@@ -8,8 +8,11 @@ face the set of fine faces between two aggregates.
 
 * :class:`CoarseMeshCMFD`: the generic coarse CMFD -- a fine-to-coarse cell
   map, the solver's face families (every face of the mesh, radial and, on
-  prisms, axial), no separate axial operator. Used by the standalone
-  :class:`garnet.tri_sn.TriSNTransportSolver` (2D triangles, 3D prisms).
+  prisms, axial), no separate axial operator. Used by the standalone S_N
+  engines (:class:`garnet.tri_sn.TriSNTransportSolver`, 2D triangles and 3D
+  prisms; :class:`garnet.sn.SNTransportSolver`, 2D Cartesian) and the
+  diffusion solver; its :meth:`~CoarseMeshCMFD.transient_step` is the
+  coarse step CMFD of both S_N engines' transients.
 * :class:`AggregatedCMFD`: the 2D/1D version for
   :class:`garnet.sn_2d1d.TriSN2D1DSolver` and
   :class:`garnet.cart_2d1d.CartSN2D1DSolver`: the same radial aggregation in
@@ -64,6 +67,22 @@ from .backend import asnumpy
 #: limit was 8000 cells x groups before, which sent HP-MR's 1180-cell CMFD to
 #: the device.
 HOST_MAX_CELLS = 5_000
+
+
+class CoarseGroupFactor:
+    """A group's coarse (CMFD) operator for a transient step: callable as its
+    LU back-solve, with the assembled ``matrix`` for Krylov coarse solves
+    (:meth:`garnet.transient.TransientSNSolver._cmfd_krylov`). Returned by
+    the ``t_cmfd_factor`` of the Cartesian and the triangular S_N engines
+    (until 2026-12-27 the Cartesian one returned the bare back-solve, so its
+    step took the fission-source fixed point, which stalls near
+    criticality)."""
+
+    def __init__(self, solve, matrix):
+        self.solve, self.matrix = solve, matrix
+
+    def __call__(self, b):
+        return self.solve(b)
 
 
 class CoarseMeshCMFD:
@@ -310,6 +329,82 @@ class CoarseMeshCMFD:
         mats = [self.cmfd.matrix(g, phic[g], self.restrict_currents(currents[g]), diag=rem[g])
                 for g in range(self.G)]
         return self._solve_and_prolong(mats, phi, phic, safe, phi_h, k, tol, shift)
+
+    # ---- the transient step ----------------------------------------------------------
+    def transient_step(self, phi_h, currents, ctx):
+        """One coarse step of the transient S_N fixed point
+        (:meth:`garnet.transient.TransientSNSolver._cmfd_step` with
+        ``cmfd_coarsening`` > 1), shared by the Cartesian and the triangular
+        engines. ``phi_h``: the fine scalar fluxes of one transient sweep per
+        group (time source, current scattering and fission sources);
+        ``currents[g]``: that sweep's fine face currents, one array per face
+        family; ``ctx``: the step context of the stepper (``theta``,
+        ``w_fis_h``, ``nsf_h``, ``dsrc_h``, ``phi_old_h``, ``k0``).
+
+        The cell data of ``p`` must carry the step's collision shift (Sigma_t
+        + theta; the Cartesian engine passes a shifted view, the triangular
+        engine is built shifted). The coarse removal, transfers and
+        production are flux-weighted, the emission share fission-source-
+        weighted (the step's prompt weights ``w_fis``), the face currents
+        area-averaged with a fitted drift and the thick-cell damping
+        (:meth:`StackedCMFD.matrix`); the coupled multigroup step
+
+            A_g x_g - sum_g' s(g' -> g) x_g' - w_g sum_g' nuSf_g' x_g' / k0
+                = <delayed_g + theta_g phi_old,g>
+
+        is solved by one sparse LU on the host, and each fine flux is scaled
+        by its aggregate's coarse-to-restricted ratio. At the transport fixed
+        point the ratio is 1, so the coarsening changes the convergence rate
+        only. Returns (fission source (N,), fine flux (G, N)), host arrays,
+        or None when the coarse step is undefined (a coarse flux sum <= 0),
+        its LU fails or its solution is not positive (the step then goes on
+        without it); :attr:`reject` says which ("undefined", "singular",
+        "negative"; None after an accepted step)."""
+        from scipy.sparse.linalg import splu
+        G, Nc, c = self.G, self.Nc, self.cmfd
+        phi, phic, safe, rem = self._restrict_state([asnumpy(x) for x in phi_h])
+        mats = [c.matrix(g, phic[g], self.restrict_currents(currents[g]), diag=rem[g])
+                for g in range(G)]
+        self.reject = "undefined"
+        if not c.drift_defined():
+            return None
+        k0 = float(ctx["k0"])
+        nsf = [np.asarray(ctx["nsf_h"][g], float).reshape(-1) for g in range(G)]
+        fis = sum(nsf[g] * phi[g] for g in range(G))
+        fisc = self.restrict(fis)
+        pos = fisc > 0.0
+        blocks = [[None] * G for _ in range(G)]
+        rhs = np.empty(G * Nc)
+        for g in range(G):
+            A = mats[g].tocsr() if sp.issparse(mats[g]) else sp.csr_matrix(mats[g])
+            w = np.asarray(ctx["w_fis_h"][g], float)
+            wc = np.where(pos, self.restrict(w * fis) / np.where(pos, fisc, 1.0), 0.0)
+            for gf in range(G):
+                d = np.zeros(Nc)
+                if gf != g and c.scat[gf][g] is not None:
+                    d -= np.asarray(asnumpy(c.scat[gf][g]), float)
+                if np.any(wc):
+                    d -= wc * np.asarray(asnumpy(c.nsf[gf]), float) / k0
+                if np.any(d):
+                    blocks[g][gf] = sp.diags(d)
+            blocks[g][g] = A if blocks[g][g] is None else A + blocks[g][g]
+            rhs[g * Nc:(g + 1) * Nc] = self.restrict(
+                np.asarray(ctx["dsrc_h"][g], float)
+                + float(ctx["theta"][g]) * np.asarray(ctx["phi_old_h"][g], float))
+        try:
+            x = splu(sp.bmat(blocks, format="csc")).solve(rhs).reshape(G, Nc)
+        except RuntimeError:                       # "Factor is exactly singular"
+            self.reject = "singular"
+            return None
+        if not np.all(np.isfinite(x)) or np.any(x <= 0.0):
+            self.reject = "negative"
+            return None
+        self.reject = None
+        m = self.fmap >= 0
+        X = np.zeros((G, self.p.N))
+        for g in range(G):
+            X[g, m] = phi[g][m] * (x[g] / safe[g])[self.fmap[m]]
+        return sum(nsf[g] * X[g] for g in range(G)) / k0, X
 
     def start(self):
         """No-drift coarse diffusion eigenpair (Marshak boundaries), prolonged

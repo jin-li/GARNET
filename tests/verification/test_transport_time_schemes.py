@@ -50,7 +50,6 @@ from garnet import (AdaptiveBDF, Grid, Kinetics, Material, Model, SN, TimeContro
                     TransientSNSolver,
                     TransientSPNSolver, TransientSDPNSolver)
 from garnet.spn_stepper import SDPNTransientStepper
-from garnet.transient import TransientSDP1Solver
 from garnet.timescheme import ThetaMethod
 
 
@@ -72,7 +71,7 @@ LOOP_ATOL = 1e-10 if DEVICE == "cpu" else 1e-8
 
 T = R.T_END
 STEADY = dict(tol_k=1e-13, tol_source=1e-12)
-SOLVERS = {"sdp1": (TransientSDP1Solver, {}),
+SOLVERS = {"sdp1": (TransientSDPNSolver, dict(order=1)),
            "sp1": (TransientSPNSolver, dict(order=0)),
            "sp3": (TransientSPNSolver, dict(order=1)),
            "sdp3": (TransientSDPNSolver, dict(order=3))}

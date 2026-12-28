@@ -87,7 +87,7 @@ NP, NA = (int(v) for v in os.environ.get("QR_SN_QUAD", "2,16").split(","))
 
 
 def run(kind, s):
-    from garnet import Grid, SP3EigenSolver
+    from garnet import Grid, SP3UEigenSolver
     from garnet.benchmarks import c5g7
     dark = np.load(DATA / "qr_modules.npy")
     pm = pin_map(dark).T                                   # [x, y] with x = column
@@ -99,8 +99,8 @@ def run(kind, s):
     if kind == "spn":
         mats, fis = materials(False)
         bc = ("vacuum", "vacuum", "reflective")
-        res = SP3EigenSolver(grid, mats, expanded[:, :, None], bc=bc,
-                             device="cpu").solve(tol_k=1e-7, tol_source=1e-6)
+        res = SP3UEigenSolver(grid, mats, expanded[:, :, None], bc=bc,
+                              device="cpu").solve(tol_k=1e-7, tol_source=1e-6)
         mmap = expanded
         flux = res.flux_numpy[:, :, :, 0]
     if kind == "sn":

@@ -1,0 +1,380 @@
+{
+ "label": "c2-n20-dz5-sp3",
+ "case": 2,
+ "n": 20,
+ "dz": 5.0,
+ "tol_k": 1e-07,
+ "tol_source": 1e-06,
+ "max_outer": 300,
+ "solver_kwargs": {
+  "axial_bc": "vacuum",
+  "n_polar": 4,
+  "n_azi": 64,
+  "scheme": "scb",
+  "axial_solver": "sp3",
+  "axial_discretization": "nodal",
+  "sweep": "fused",
+  "engine": "levels",
+  "cmfd_solver": "mg",
+  "device": "gpu"
+ },
+ "env": {
+  "GARNET_FUSED": "1",
+  "GARNET_SOURCE_COMMIT": "aa49e127eca500d673eaaea649c83767966d2125",
+  "OMP_NUM_THREADS": "1",
+  "SLURM_JOB_ID": "1401753",
+  "SLURM_ARRAY_JOB_ID": "1401752",
+  "SLURM_ARRAY_TASK_ID": "0",
+  "CUDA_VISIBLE_DEVICES": "0"
+ },
+ "versions": {
+  "python": "3.13.7",
+  "machine": "aarch64",
+  "host": "gpu003",
+  "numpy": "2.3.2",
+  "scipy": "1.16.3",
+  "cupy": "13.6.0",
+  "pyamg": "5.4.1",
+  "gpu": "NVIDIA GH200 120GB"
+ },
+ "started": "2026-12-27T21:41:02",
+ "argv": [
+  "/data/user/poncet_m/GARNET/results/code-review-2026-12-15/loose-ends/texts/takeda_tri_record.py",
+  "--label",
+  "c2-n20-dz5-sp3",
+  "--case",
+  "2",
+  "--n",
+  "20",
+  "--dz",
+  "5",
+  "--repeat",
+  "3",
+  "--budget",
+  "1800",
+  "--out",
+  "/data/user/poncet_m/GARNET/results/code-review-2026-12-15/loose-ends/texts/runs/tri-rec1/json/0-c2-n20-dz5-sp3.json"
+ ],
+ "runs": [
+  {
+   "region_flux": {
+    "core": [
+     0.0048687228935898825,
+     0.0008685004771730986
+    ],
+    "channel": [
+     0.001222779539226133,
+     0.00025012378850354977
+    ],
+    "reflector": [
+     0.0006022153010953881,
+     0.0008881762156349826
+    ]
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -0.8911370261601603,
+     -0.08162847032379128
+    ],
+    "reflector": [
+     1.882167029621229,
+     1.0473867862364594
+    ],
+    "channel": [
+     -0.15681071069381103,
+     1.6598067401844219
+    ]
+   },
+   "pool_after_solve": {
+    "total_bytes": 13570763776,
+    "used_bytes": 9733831168
+   },
+   "max_rss_mb": 6683.3125,
+   "transport_residual": 4.4010173311823486e-07,
+   "k": 0.9545369745588456,
+   "converged": true,
+   "outers": 9,
+   "sweeps": 94,
+   "setup_s": 2.4075861824676394,
+   "solve_s": 79.51874794252217,
+   "solver_solve_s": 79.51870215125382,
+   "timings": {
+    "planes": 22.713249633088708,
+    "current_sweeps": 5.281806663610041,
+    "cmfd_assembly": 0.581002676859498,
+    "cmfd_power": 42.742048979736865,
+    "axial_leakage": 0.03525387588888407,
+    "nodal": 1.4688569093123078,
+    "diffusion_start": 5.975672730244696
+   },
+   "cmfd_precond": "amg",
+   "inner_iterations": 24,
+   "cmfd_iterations": 58,
+   "cmfd_detail": {
+    "shifted": 58,
+    "fgmres": 15458,
+    "group_solves": 30916,
+    "stalls": 7,
+    "krylov_upgrades": 1
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "cmfd_group_solve_switches": 0,
+   "drift_relaxation_switches": 0,
+   "cmfd_cells": null,
+   "warm": true
+  },
+  {
+   "region_flux": {
+    "core": [
+     0.004868722893589887,
+     0.0008685004771730985
+    ],
+    "channel": [
+     0.0012227795392261325,
+     0.00025012378850354993
+    ],
+    "reflector": [
+     0.0006022153010953881,
+     0.0008881762156349837
+    ]
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -0.8911370261600715,
+     -0.08162847032380238
+    ],
+    "reflector": [
+     1.882167029621229,
+     1.0473867862365926
+    ],
+    "channel": [
+     -0.15681071069384434,
+     1.6598067401844885
+    ]
+   },
+   "pool_after_solve": {
+    "total_bytes": 20537762304,
+    "used_bytes": 16648619008
+   },
+   "max_rss_mb": 10079.375,
+   "transport_residual": 4.401017394462408e-07,
+   "k": 0.954536974558845,
+   "converged": true,
+   "outers": 9,
+   "sweeps": 94,
+   "setup_s": 2.234028371050954,
+   "solve_s": 79.34477716125548,
+   "solver_solve_s": 79.3447281382978,
+   "timings": {
+    "planes": 22.423327278345823,
+    "current_sweeps": 5.343814537860453,
+    "cmfd_assembly": 0.6004541106522083,
+    "cmfd_power": 42.77222980931401,
+    "axial_leakage": 0.036298428662121296,
+    "nodal": 1.3578967610374093,
+    "diffusion_start": 6.046192209236324
+   },
+   "cmfd_precond": "amg",
+   "inner_iterations": 24,
+   "cmfd_iterations": 58,
+   "cmfd_detail": {
+    "shifted": 58,
+    "fgmres": 15458,
+    "group_solves": 30916,
+    "stalls": 7,
+    "krylov_upgrades": 1
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "cmfd_group_solve_switches": 0,
+   "drift_relaxation_switches": 0,
+   "cmfd_cells": null,
+   "warm": false
+  },
+  {
+   "region_flux": {
+    "core": [
+     0.004868722893589885,
+     0.0008685004771730987
+    ],
+    "channel": [
+     0.0012227795392261327,
+     0.00025012378850355004
+    ],
+    "reflector": [
+     0.0006022153010953884,
+     0.0008881762156349832
+    ]
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -0.8911370261601048,
+     -0.08162847032378018
+    ],
+    "reflector": [
+     1.8821670296212956,
+     1.047386786236526
+    ],
+    "channel": [
+     -0.15681071069382213,
+     1.659806740184533
+    ]
+   },
+   "pool_after_solve": {
+    "total_bytes": 26213343744,
+    "used_bytes": 9733831168
+   },
+   "max_rss_mb": 13400.5,
+   "transport_residual": 4.401017403292174e-07,
+   "k": 0.9545369745588478,
+   "converged": true,
+   "outers": 9,
+   "sweeps": 94,
+   "setup_s": 2.2793574603274465,
+   "solve_s": 78.86033346690238,
+   "solver_solve_s": 78.86029119603336,
+   "timings": {
+    "planes": 22.3489973237738,
+    "current_sweeps": 5.267585347406566,
+    "cmfd_assembly": 0.5694355880841613,
+    "cmfd_power": 42.82388212531805,
+    "axial_leakage": 0.03440222702920437,
+    "nodal": 1.3271597968414426,
+    "diffusion_start": 5.7874047150835395
+   },
+   "cmfd_precond": "amg",
+   "inner_iterations": 24,
+   "cmfd_iterations": 58,
+   "cmfd_detail": {
+    "shifted": 58,
+    "fgmres": 15458,
+    "group_solves": 30916,
+    "stalls": 7,
+    "krylov_upgrades": 1
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "cmfd_group_solve_switches": 0,
+   "drift_relaxation_switches": 0,
+   "cmfd_cells": null,
+   "warm": false
+  },
+  {
+   "region_flux": {
+    "core": [
+     0.004868722893589887,
+     0.0008685004771730986
+    ],
+    "channel": [
+     0.0012227795392261334,
+     0.0002501237885035495
+    ],
+    "reflector": [
+     0.0006022153010953883,
+     0.0008881762156349838
+    ]
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -0.8911370261600715,
+     -0.08162847032379128
+    ],
+    "reflector": [
+     1.8821670296212734,
+     1.0473867862365926
+    ],
+    "channel": [
+     -0.15681071069377772,
+     1.6598067401843108
+    ]
+   },
+   "pool_after_solve": {
+    "total_bytes": 26213343744,
+    "used_bytes": 16323107840
+   },
+   "max_rss_mb": 13400.5,
+   "transport_residual": 4.401017330446517e-07,
+   "k": 0.954536974558847,
+   "converged": true,
+   "outers": 9,
+   "sweeps": 94,
+   "setup_s": 2.251171423122287,
+   "solve_s": 79.65127928648144,
+   "solver_solve_s": 79.65123432781547,
+   "timings": {
+    "planes": 22.330394158139825,
+    "current_sweeps": 5.338851575739682,
+    "cmfd_assembly": 0.5960860578343272,
+    "cmfd_power": 43.540901442058384,
+    "axial_leakage": 0.028928796760737896,
+    "nodal": 1.3497540624812245,
+    "diffusion_start": 5.731067357584834
+   },
+   "cmfd_precond": "amg",
+   "inner_iterations": 24,
+   "cmfd_iterations": 58,
+   "cmfd_detail": {
+    "shifted": 58,
+    "fgmres": 15458,
+    "group_solves": 30916,
+    "stalls": 7,
+    "krylov_upgrades": 1
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "cmfd_group_solve_switches": 0,
+   "drift_relaxation_switches": 0,
+   "cmfd_cells": null,
+   "warm": false
+  }
+ ],
+ "status": "ok",
+ "provenance": "copied: 2026-12-27T21:40:58+01:00 on gpu003\nsource: /data/user/poncet_m/GARNET, commit aa49e127eca500d673eaaea649c83767966d2125\ncopy: /tmp/garnet-takeda-1401753-0\n",
+ "garnet_file": "/tmp/garnet-takeda-1401753-0/garnet/__init__.py",
+ "build_s": 3.521179212257266,
+ "k_ref": 0.9624,
+ "k": 0.9545369745588478,
+ "dk_pcm": -786.3025441152249,
+ "outers": 9,
+ "sweeps": 94,
+ "solve_best_s": 78.86033346690238,
+ "timings_best": {
+  "planes": 22.3489973237738,
+  "current_sweeps": 5.267585347406566,
+  "cmfd_assembly": 0.5694355880841613,
+  "cmfd_power": 42.82388212531805,
+  "axial_leakage": 0.03440222702920437,
+  "nodal": 1.3271597968414426,
+  "diffusion_start": 5.7874047150835395
+ },
+ "cmfd_detail_best": {
+  "shifted": 58,
+  "fgmres": 15458,
+  "group_solves": 30916,
+  "stalls": 7,
+  "krylov_upgrades": 1
+ },
+ "solve_median_s": 79.34477716125548,
+ "solve_range_s": [
+  78.86033346690238,
+  79.65127928648144
+ ],
+ "k_spread": 2.7755575615628914e-15,
+ "region_flux_error_pct_best": {
+  "core": [
+   -0.8911370261601048,
+   -0.08162847032378018
+  ],
+  "reflector": [
+   1.8821670296212956,
+   1.047386786236526
+  ],
+  "channel": [
+   -0.15681071069382213,
+   1.659806740184533
+  ]
+ },
+ "pool_max_total_bytes": 26213343744,
+ "finished": "2026-12-27T21:46:32"
+}

@@ -1,14 +1,16 @@
 """Simplified double-P1 (SDP1) solver verification.
 
 SDP1 is the N=1 simplified double-PN approximation of Carreno, Vidal-Ferrandiz,
-Ginestar & Verdu, Ann. Nucl. Energy 207 (2024) 110675. In garnet's symmetrized
-two-moment (Phi1 = phi0 + 2 phi2, phi2) block it is algebraically identical to
-SP3 except for the second-moment diffusion coefficient:
+Ginestar & Verdu, Ann. Nucl. Energy 207 (2024) 110675, run here in the U-form
+(SDP1UEigenSolver, a model's "sdp1"). In the two-moment (Phi1 = phi0 + 2 phi2,
+phi2) variables it is algebraically identical to SP3 except for the
+second-moment diffusion coefficient:
 
     SP3  (Brantley & Larsen):  D2 = 9/(35 Sigma_3)
     SDP1 (Carreno et al.):     D2 = 1/(5  Sigma_3)  = 7/9 * D2_SP3
 
-These tests pin that relationship down and check the physics the paper reports:
+(the dedicated two-moment block and its operator tests were removed
+2026-12-16). These tests check the physics the paper reports:
 SDP1 is a distinct, equal-cost transport approximation that pulls k further from
 diffusion toward the transport reference than SP3 in strongly heterogeneous
 media, while reducing exactly to diffusion (k_infinity) in an infinite medium.
@@ -17,21 +19,9 @@ media, while reducing exactly to diffusion (k_infinity) in an infinite medium.
 import numpy as np
 import pytest
 
-from garnet import (
-    Grid,
-    Material,
-    PWR_TWO_GROUP,
-    DiffusionEigenSolver,
-    SP1EigenSolver,
-    SP3EigenSolver,
-    SP5EigenSolver,
-    SP7EigenSolver,
-    SDP1EigenSolver,
-    SDP2EigenSolver,
-    SDP3EigenSolver,
-    k_infinite,
-)
-from garnet.operator import SP3GroupOperator
+from garnet import (Grid, Material, PWR_TWO_GROUP, DiffusionEigenSolver, SP1EigenSolver,
+                    SP3UEigenSolver, SP5EigenSolver, SP7EigenSolver, SDP1UEigenSolver,
+                    SDP2EigenSolver, SDP3EigenSolver, k_infinite)
 from garnet.solver import SDPNEigenSolver, SPNEigenSolver
 
 TIGHT = dict(tol_k=1e-9, tol_source=1e-8)
@@ -69,56 +59,14 @@ def _solve(solver_cls, grid, mats, mmap):
     return r.k_eff
 
 
-# ------------------------------------------------------------------ operator ---
-
-def test_sdp1_changes_only_the_second_moment_diffusion_by_7_over_9():
-    """SDP1 leaves moment 1, the coupling and the moment-2 reaction identical to
-    SP3, and scales the moment-2 leakage by exactly 7/9 (D2 = 1/(5 St) vs
-    9/(35 St)). Probe with Phi1 = 0 so out[1] = 5*(leak + reaction*phi2)."""
-    xp = np
-    n = 12
-    grid = Grid(shape=(n, 1, 1), size=(10.0, 1.0, 1.0))
-    ones = np.ones(grid.shape)
-    D1 = 0.9 * ones
-    sigma_t = 1.3 * ones
-    removal = 0.7 * ones
-    reaction = sigma_t + 0.8 * removal  # moment-2 removal, same in both variants
-
-    common = dict(bc="reflective")
-    op3 = SP3GroupOperator(xp, grid, D1, sigma_t, removal, variant="sp3", **common)
-    opd = SP3GroupOperator(xp, grid, D1, sigma_t, removal, variant="sdp1", **common)
-
-    # A non-flat phi2 so the leakage (divergence of a gradient) is nonzero.
-    phi2 = np.linspace(0.0, 1.0, n).reshape(n, 1, 1) ** 2
-    u = np.stack([np.zeros(grid.shape), phi2])
-
-    out3, outd = op3.apply(u), opd.apply(u)
-
-    # Moment 1 (and the coupling, driven here only by phi2) is untouched.
-    assert np.allclose(out3[0], outd[0], atol=1e-12)
-
-    # Isolate the leakage operator: out[1]/5 - reaction*phi2.
-    leak3 = out3[1] / 5.0 - reaction * phi2
-    leakd = outd[1] / 5.0 - reaction * phi2
-    assert np.any(np.abs(leak3) > 1e-6)  # leakage actually exercised
-    assert np.allclose(leakd, (7.0 / 9.0) * leak3, rtol=1e-10, atol=1e-12)
-
-
-def test_bad_variant_rejected():
-    grid = Grid(shape=(4, 1, 1), size=(4.0, 1.0, 1.0))
-    ones = np.ones(grid.shape)
-    with pytest.raises(ValueError, match="variant"):
-        SP3GroupOperator(np, grid, ones, ones, 0.5 * ones, variant="sp5")
-
-
 # -------------------------------------------------------------------- solver ---
 
 def test_sdp1_reflective_reduces_to_k_infinity():
     """In an infinite medium phi2 = 0 (flat flux), so the second-moment
     coefficient is irrelevant and SDP1 -- like SP3 -- collapses to diffusion."""
     grid = Grid(shape=(8, 8, 8), size=(90.0, 90.0, 90.0))
-    r = SDP1EigenSolver(grid, PWR_TWO_GROUP, bc="reflective",
-                        device="cpu").solve(**TIGHT)
+    r = SDP1UEigenSolver(grid, PWR_TWO_GROUP, bc="reflective",
+                         device="cpu").solve(**TIGHT)
     assert r.k_eff == pytest.approx(k_infinite(PWR_TWO_GROUP), abs=1e-6)
 
 
@@ -127,8 +75,8 @@ def test_sdp1_is_distinct_from_sp3_and_diffusion_on_a_finite_core():
     grid = Grid(shape=(24, 24, 24), size=(40.0, 40.0, 40.0))
     kw = dict(device="cpu")
     kd = DiffusionEigenSolver(grid, PWR_TWO_GROUP, **kw).solve(**TIGHT).k_eff
-    k3 = SP3EigenSolver(grid, PWR_TWO_GROUP, **kw).solve(**TIGHT).k_eff
-    kdp = SDP1EigenSolver(grid, PWR_TWO_GROUP, **kw).solve(**TIGHT).k_eff
+    k3 = SP3UEigenSolver(grid, PWR_TWO_GROUP, **kw).solve(**TIGHT).k_eff
+    kdp = SDP1UEigenSolver(grid, PWR_TWO_GROUP, **kw).solve(**TIGHT).k_eff
     assert abs(kdp - k3) > 1e-5, "SDP1 and SP3 unexpectedly identical"
     assert abs(kdp - kd) > 1e-5, "SDP1 and diffusion unexpectedly identical"
 
@@ -140,8 +88,8 @@ def test_sdp1_beats_sp3_toward_transport_in_heterogeneous_media():
     slab."""
     grid, mats, mmap = _hetero_slab()
     kd = _solve(DiffusionEigenSolver, grid, mats, mmap)
-    k3 = _solve(SP3EigenSolver, grid, mats, mmap)
-    kdp = _solve(SDP1EigenSolver, grid, mats, mmap)
+    k3 = _solve(SP3UEigenSolver, grid, mats, mmap)
+    kdp = _solve(SDP1UEigenSolver, grid, mats, mmap)
     assert kd > k3 > kdp, f"expected diffusion > SP3 > SDP1, got {kd}, {k3}, {kdp}"
     # The SP3->SDP1 shift is the transport correction from the 7/9 coefficient:
     # a real, few-tens-of-pcm effect, much smaller than the diffusion->SP3 gap.
@@ -149,21 +97,6 @@ def test_sdp1_beats_sp3_toward_transport_in_heterogeneous_media():
 
 
 # ------------------------------------------------------- higher orders SDP2/3 ---
-
-class _SDP1General(SDPNEigenSolver):
-    """SDP1 through the general U-form path (non-symmetric, BiCGStab)."""
-    _order = 1
-
-
-def test_general_uform_order1_matches_symmetric_sdp1():
-    """The general M-moment U-form (used for SDP2/SDP3) reproduces the
-    independently derived symmetric two-moment SDP1 block to round-off,
-    validating the coefficient/source-distribution recipe at order 1."""
-    grid, mats, mmap = _hetero_slab()
-    k_sym = _solve(SDP1EigenSolver, grid, mats, mmap)
-    k_gen = _solve(_SDP1General, grid, mats, mmap)
-    assert k_gen == pytest.approx(k_sym, abs=1e-6)
-
 
 @pytest.mark.parametrize("solver_cls", [SDP2EigenSolver, SDP3EigenSolver])
 def test_higher_sdpn_reduce_to_k_infinity(solver_cls):
@@ -218,20 +151,6 @@ def test_uform_power_iteration_matches_dense_eigensolve(base, order):
 
 
 # ---------------------------------------------------- standard SPN (SP5/SP7) ---
-
-class _SP3General(SPNEigenSolver):
-    """SP3 through the general SPN U-form (order 1)."""
-    _order = 1
-
-
-def test_spn_uform_order1_matches_dedicated_sp3():
-    """The general SPN U-form at order 1 reproduces garnet's dedicated symmetric
-    SP3 solver -- validating the standard SPN coefficient matrices that SP5/SP7
-    reuse."""
-    grid, mats, mmap = _hetero_slab()
-    assert _solve(_SP3General, grid, mats, mmap) == pytest.approx(
-        _solve(SP3EigenSolver, grid, mats, mmap), abs=1e-6)
-
 
 @pytest.mark.parametrize("solver_cls", [SP5EigenSolver, SP7EigenSolver])
 def test_spn_reduce_to_k_infinity(solver_cls):

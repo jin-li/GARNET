@@ -51,9 +51,9 @@ from .quasistatic import (EffectiveKinetics, FixedShapeQuasiStaticResult,
 from .feedback import ThermalFeedback
 from .thermal import ConductionSolver, ThermalMaterial, ThermalResult
 from .timescheme import BDF, BDF2, BDFStepController, graded_bdf_widths
-from .solver import (DiffusionEigenSolver, Result, SDP1EigenSolver,
+from .solver import (DiffusionEigenSolver, Result, SDP1UEigenSolver,
                      SDP2EigenSolver, SDP3EigenSolver, SP1EigenSolver,
-                     SP3EigenSolver, SP5EigenSolver, SP7EigenSolver)
+                     SP3UEigenSolver, SP5EigenSolver, SP7EigenSolver)
 from .solver import (MeshDiffusionEigenSolver, MeshSPNEigenSolver,
                      MeshSDPNEigenSolver, MeshSP1EigenSolver,
                      MeshSP3EigenSolver, MeshSDP1EigenSolver)
@@ -72,11 +72,12 @@ from .equivalence import (EquivalenceZones, NodeCells, SphDfNode, SphDfState, Sp
 from .sph import (SphResult, apply_sph_factors, flux_weighted_homogenize,
                   region_average, sph_correct, sph_correct_monolithic,
                   sph_bcf_correct, sph_get_correct, sph_kinetics)
-from .tri import (TriDiffusionEigenSolver, TriGrid, TriSDP1EigenSolver,
+from .tri import (TriDiffusionEigenSolver, TriGrid, TriSDP1UEigenSolver,
                   TriSDP2EigenSolver, TriSDP3EigenSolver, TriSP1EigenSolver,
-                  TriSP3EigenSolver, TriSP5EigenSolver, TriSP7EigenSolver)
+                  TriSP3UEigenSolver, TriSP5EigenSolver,
+                  TriSP7EigenSolver)
 try:
-    from .transient import (TransientResult, TransientSDP1Solver,
+    from .transient import (TransientResult,
                             TransientSDP3Solver, TransientSDPNSolver,
                             TransientSNSolver, TransientSPNSolver,
                             TransientSolver)
@@ -96,6 +97,16 @@ from .steady_steppers import (ConductionStepper, ConductionTransientStepper, Eig
 from .kinetics_stepper import KineticsStepper
 from .spn_stepper import SDPNTransientStepper
 from .diffusion_stepper import DiffusionTransientStepper
+# refactor Stage 2 (2026-12-16): the typed problem_at return
+from .problem_state import ProblemState
+# Wave 4 guard rails (2026-12-16): the capability registry and the declared
+# stepper/engine contracts (protocols.TransientSolver is not re-exported: the
+# name is garnet.transient.TransientSolver's)
+from . import capabilities, protocols
+from .capabilities import Unsupported, capability
+from .protocols import (CheckpointableStepper, CoupledStepper, EigenPair, EigenReport,
+                        EigenSolver, ExactTargetStepper, MarchDriver, OnStep,
+                        TransientResultLike, TransientStepper, takes_exact_target)
 
 __version__ = "0.1.0"
 
@@ -120,24 +131,23 @@ __all__ = [
     "TransientModelResult",
     "DiffusionEigenSolver",
     "SP1EigenSolver",
-    "SP3EigenSolver",
+    "SP3UEigenSolver",
     "SP5EigenSolver",
     "SP7EigenSolver",
-    "SDP1EigenSolver",
+    "SDP1UEigenSolver",
     "SDP2EigenSolver",
     "SDP3EigenSolver",
     "TriDiffusionEigenSolver",
     "TriSP1EigenSolver",
-    "TriSP3EigenSolver",
+    "TriSP3UEigenSolver",
     "TriSP5EigenSolver",
     "TriSP7EigenSolver",
-    "TriSDP1EigenSolver",
+    "TriSDP1UEigenSolver",
     "TriSDP2EigenSolver",
     "TriSDP3EigenSolver",
     "TriGrid",
     "HexDiffusionEigenSolver",
     "TransientSolver",
-    "TransientSDP1Solver",
     "TransientSDPNSolver",
     "TransientSDP3Solver",
     "TransientSPNSolver",
@@ -151,6 +161,7 @@ __all__ = [
     "EigenStepper",
     "ConductionTransientStepper",
     "KineticsStepper",
+    "ProblemState",
     "SDPNTransientStepper",
     "DiffusionTransientStepper",
     "ConductionStepper",
@@ -277,4 +288,19 @@ __all__ = [
     "SphDfState",
     "sn_effective_kinetics",
     "adiabatic_point_kinetics",
+    "capabilities",
+    "capability",
+    "Unsupported",
+    "protocols",
+    "TransientStepper",
+    "CheckpointableStepper",
+    "ExactTargetStepper",
+    "CoupledStepper",
+    "MarchDriver",
+    "OnStep",
+    "takes_exact_target",
+    "EigenPair",
+    "EigenReport",
+    "EigenSolver",
+    "TransientResultLike",
 ]

@@ -42,6 +42,7 @@ import numpy as np
 from ..backend import asnumpy
 from ..drum_mesh import TriMeshProblem, refine_drum_band
 from ..equivalence import EquivalenceZones
+from ..griffin_xs import TRANSPORT_CORRECTION
 from ..hexraster import (TriRaster, cell_sites, hex_site_xy, point_sites,
                          rasterize_hex_sites)
 from ..materials import Kinetics, Material
@@ -112,7 +113,8 @@ _ASSEMBLY_VOLUME_FRACTIONS = {
 }
 
 
-def hpmr_materials_builtin(fuel, three_d=False):
+def hpmr_materials_builtin(fuel, three_d=False, transport_correction=TRANSPORT_CORRECTION,
+                           absorption="net"):
     """Core material list in MATERIAL_NAMES order, from VENDORED cross sections.
 
     The structural constants (graphite/central cell, Be reflector, drum body,
@@ -122,8 +124,42 @@ def hpmr_materials_builtin(fuel, three_d=False):
     library file. ``fuel`` is the assembly material, normally the FLUX-weighted
     homogenization of a heterogeneous assembly solve
     (:mod:`garnet.benchmarks.hpmr_assembly`) rather than a flat-flux volume mix.
+
+    What the data carry (since 2026-12-16), by default prepared for diffusion,
+    SP_N and isotropic S_N (:func:`garnet.griffin_xs.prepare_material`):
+
+    * net absorption Sigma_t - sum_g' P0(g -> g'), which keeps the Be (n,2n)
+      gain (negative in Be's fastest group);
+    * the out-scatter transport correction from the library's own P1 moments:
+      ``total`` is the transport-corrected total, the within-group P0 is
+      lowered by the same amount, D = 1/(3 Sigma_tr), no moments.
+
+    ``fuel`` is prepared the same way if it carries scattering moments (a raw
+    blend of library pins, e.g. :func:`garnet.blend.blend_materials`); a fuel
+    without moments is taken as given, so it must already be prepared (as
+    :func:`garnet.griffin_xs.volume_homogenize` and
+    :func:`hpmr_sn_homogenization` return it by default).
+
+    The raw data: ``transport_correction=None, absorption="library"`` returns
+    the library as stored (TRUE total, D = 1/(3 Sigma_t), library absorption,
+    P0-P5 moments): for an anisotropic S_N solve, after
+    :func:`garnet.materials.net_absorption`. Before 2026-12-16 that was the
+    default. Measured 2026-12-16 (2-D core, polar absorber, diffusion,
+    fuel = flat-flux volume mix): the raw data put k higher than the prepared
+    data by 1941 pcm with the drums in and 386 pcm with them out at refine 3
+    (1967 / 347 at refine 4), and the all-drum worth at 4975 instead of 6530
+    pcm (5246 / 6866 at refine 4). Against the pin-resolved anisotropic S_N
+    reference with net absorption (:func:`~garnet.benchmarks.hpmr_core_pins.
+    hpmr_pin_power_reference`, k = 1.0159931 / 1.1126178, worth 8548 pcm) the
+    refine-4 diffusion core is still +4421 pcm (in) / +2740 pcm (out) and the
+    worth 20 % low (raw data: +6389 / +3087 pcm, 39 % low): what remains is
+    diffusion next to the B4C arc and flat-flux homogenization, which SPH
+    addresses, not the data.
     """
     import os
+
+    from ..griffin_xs import prepare_material
+
     path = os.path.join(os.path.dirname(__file__), "data",
                         "hpmr_core_xs_g11.npz")
     d = np.load(path, allow_pickle=False)
@@ -131,18 +167,20 @@ def hpmr_materials_builtin(fuel, three_d=False):
     def mat(mid, name):
         n = str(mid)
         chi = d[f"{n}.chi"]
-        return Material(name=name, diffusion=d[f"{n}.D"], sigma_a=d[f"{n}.sa"],
-                        nu_sigma_f=d[f"{n}.nsf"], sigma_s=d[f"{n}.ss"],
-                        chi=chi if chi.sum() > 0 else None,
-                        kappa_fission=(d[f"{n}.kf"]
-                                       if d[f"{n}.kf"].sum() > 0 else None),
-                        sigma_s_moments=(d[f"{n}.ssL"]
-                                         if f"{n}.ssL" in d.files else None))
+        raw = Material(name=name, diffusion=d[f"{n}.D"], sigma_a=d[f"{n}.sa"],
+                       nu_sigma_f=d[f"{n}.nsf"], sigma_s=d[f"{n}.ss"],
+                       chi=chi if chi.sum() > 0 else None,
+                       kappa_fission=(d[f"{n}.kf"]
+                                      if d[f"{n}.kf"].sum() > 0 else None),
+                       sigma_s_moments=(d[f"{n}.ssL"]
+                                        if f"{n}.ssL" in d.files else None))
+        return prepare_material(raw, transport_correction, absorption)
 
     G = int(d["G"])
     void = Material(name="void", diffusion=[1.0] * G, sigma_a=[0.0] * G,
                     nu_sigma_f=[0.0] * G, sigma_s=np.zeros((G, G)))
-    mats = [void, fuel, mat(803, "central"), mat(805, "be_reflector"),
+    mats = [void, prepare_material(fuel, transport_correction, absorption),
+            mat(803, "central"), mat(805, "be_reflector"),
             mat(810, "drum_be"), mat(811, "drum_absorber")]
     if three_d:
         mats.append(mat(805, "axial_reflector"))
@@ -150,25 +188,35 @@ def hpmr_materials_builtin(fuel, three_d=False):
 
 
 def hpmr_endfb8_materials(xs_path, grid_index="3 3", three_d=True,
-                          sph_fuel=None) -> list:
+                          sph_fuel=None, transport_correction=TRANSPORT_CORRECTION,
+                          absorption="net") -> list:
     """Real multigroup HP-MR materials from a Griffin/YakXs library.
 
     Reads the VTB HP-MR cross-section library (e.g.
-    ``fullcore_xml_G11_endfb8_ss_tr.xml``, 11-group ENDF/B-8, transport
-    corrected) and returns the material list in ``MATERIAL_NAMES_3D`` order,
-    ready for ``build_hpmr3d(materials=...)`` / ``build_hpmr2d``.
+    ``fullcore_xml_G11_endfb8_ss_tr.xml``, 11-group ENDF/B-8) and returns the
+    material list in ``MATERIAL_NAMES_3D`` order, ready for
+    ``build_hpmr3d(materials=...)`` / ``build_hpmr2d``. The library's
+    ``Total`` is the true total (see :mod:`garnet.griffin_xs`); by default
+    (since 2026-12-16) every material is prepared for diffusion, SP_N and
+    isotropic S_N as in :func:`hpmr_materials_builtin`: net absorption and the
+    out-scatter transport correction from the library's P1 moments (``total``
+    transport-corrected, D = 1/(3 Sigma_tr), no moments).
+    ``transport_correction=None, absorption="library"`` returns the library
+    data as stored (true total, library absorption, moments).
 
     The fuel assembly is flat-flux-homogenized from its pin constituents (fuel
     compact, YH2 moderator + shell, heat pipe + shell, graphite monolith) via
-    :data:`_ASSEMBLY_VOLUME_FRACTIONS`; reflector, drum body, B4C arc and
-    central cell are taken from the library directly. This is the *pre-SPH*
-    homogenization -- pass ``sph_fuel`` (per-group multipliers from a transport
-    reference) to apply a superhomogenization correction to the fuel material.
+    :data:`_ASSEMBLY_VOLUME_FRACTIONS` (:func:`garnet.griffin_xs.
+    volume_homogenize`, each pin prepared before mixing); reflector, drum
+    body, B4C arc and central cell are taken from the library directly. This
+    is the *pre-SPH* homogenization -- pass ``sph_fuel`` (per-group
+    multipliers from a transport reference) to apply a superhomogenization
+    correction to the fuel material.
 
     grid_index : temperature node of the library to read ("3 3" ~ 800 K, the
                  node nearest the 873 K operating point).
     """
-    from ..griffin_xs import read_library, volume_homogenize
+    from ..griffin_xs import prepare_material, read_library, volume_homogenize
 
     ids = (_XS_FUEL_COMPACT, _XS_MODERATOR, _XS_GRAPHITE, _XS_BERYLLIUM,
            _XS_DRUM_BE, _XS_DRUM_B4C, _XS_HEATPIPE, _XS_MOD_SHELL,
@@ -176,21 +224,23 @@ def hpmr_endfb8_materials(xs_path, grid_index="3 3", three_d=True,
     lib = read_library(xs_path, ids, grid_index)
     G = lib[_XS_FUEL_COMPACT].n_groups
 
+    def prep(mid):
+        return prepare_material(lib[mid], transport_correction, absorption)
+
     void = Material(name="void", diffusion=[1.0] * G, sigma_a=[0.0] * G,
                     nu_sigma_f=[0.0] * G, sigma_s=np.zeros((G, G)))
-    fuel = volume_homogenize(lib, _ASSEMBLY_VOLUME_FRACTIONS,
-                             chi_from=_XS_FUEL_COMPACT, name="hpmr-fuel-asm",
-                             sph_factors=sph_fuel)
+    fuel = volume_homogenize(lib, _ASSEMBLY_VOLUME_FRACTIONS, name="hpmr-fuel-asm",
+                             sph_factors=sph_fuel,
+                             transport_correction=transport_correction,
+                             absorption=absorption)
     mats = [void, fuel,
-            lib[_XS_GRAPHITE],      # central: graphite block, rod withdrawn
-            lib[_XS_BERYLLIUM],     # radial Be reflector
-            lib[_XS_DRUM_BE],       # drum body (Be)
-            lib[_XS_DRUM_B4C],      # B4C absorber arc
+            prep(_XS_GRAPHITE),     # central: graphite block, rod withdrawn
+            prep(_XS_BERYLLIUM),    # radial Be reflector
+            prep(_XS_DRUM_BE),      # drum body (Be)
+            prep(_XS_DRUM_B4C),     # B4C absorber arc
             ]
     if three_d:
-        mats.append(lib[_XS_BERYLLIUM])   # axial Be reflector
-    else:
-        mats = mats  # 2D uses the 6-material MATERIAL_NAMES order
+        mats.append(prep(_XS_BERYLLIUM))  # axial Be reflector
     return mats
 
 
@@ -339,10 +389,13 @@ def smeared_drum_material(materials, fraction: float = DRUM_ARC_AREA_FRACTION,
     """One material for a whole drum hex: the B4C arc smeared into the drum body.
 
     Flat-flux (area-weighted) mix of ``materials[DRUM_ABSORBER]`` at area
-    ``fraction`` into ``materials[DRUM_BE]``. Total, absorption, scattering and
-    production are averaged and D = 1/(3 Sigma_t), so every cross section --
-    the transport one included -- is linear in ``fraction``. The arc's rotation
-    is invisible at this level: this is the hex-homogenized drum.
+    ``fraction`` into ``materials[DRUM_BE]``. Total, absorption, scattering
+    (moments included) and production are averaged and 1/(3D) too, so every
+    cross section -- the transport one included -- is linear in ``fraction``.
+    The arc's rotation is invisible at this level: this is the hex-homogenized
+    drum. The two materials are mixed as given, in whatever convention they
+    are (prepared by default, raw with moments for anisotropic S_N): smearing
+    does not prepare data.
     """
     from ..griffin_xs import volume_homogenize
 
@@ -350,7 +403,8 @@ def smeared_drum_material(materials, fraction: float = DRUM_ARC_AREA_FRACTION,
         raise ValueError(f"fraction must lie in [0, 1], got {fraction}")
     parts = {DRUM_BE: materials[DRUM_BE], DRUM_ABSORBER: materials[DRUM_ABSORBER]}
     return volume_homogenize(parts, {DRUM_BE: 1.0 - fraction, DRUM_ABSORBER: fraction},
-                             name=name)
+                             name=name, transport_correction=None,
+                             absorption="library")
 
 
 def _smear_drums(materials):
@@ -470,10 +524,17 @@ class HpmrProblem:
     raster: object = None
 
     def to_model(self):
-        """This core as a :class:`~garnet.TriReactor` (every field carried over)."""
+        """This core as a :class:`~garnet.TriReactor` (every field carried over).
+
+        ``bc`` gives the z faces only: every exposed in-plane face takes
+        ``mask_bc``, which the reactor's ``bc`` repeats in-plane (TriReactor
+        refuses another in-plane law since 2026-12-15; the former
+        ``"reflective"`` placeholder there was never applied)."""
         from ..model import TriReactor
+        z = self.bc[2] if isinstance(self.bc, (tuple, list)) else self.bc
         return TriReactor(self.grid, self.materials, self.material_map, active=self.active,
-                          bc=self.bc, mask_bc=self.mask_bc, mix_material=self.mix_material,
+                          bc=(self.mask_bc, self.mask_bc, z), mask_bc=self.mask_bc,
+                          mix_material=self.mix_material,
                           mix_weight=self.mix_weight, kinetics=self.kinetics,
                           raster=self.raster, name="HP-MR")
 
@@ -828,16 +889,15 @@ def build_hpmr3d(refine: int = 4, nz: int = 20, drum_angle_deg=0.0,
 def hpmr_sn_homogenization(refine: int = 6, n_polar: int = 2, n_azi: int = 12,
                            scheme: str = "scb", device: str = "auto",
                            tol_k: float = 1e-7, tol_source: float = 1e-6,
-                           materials=None):
+                           materials=None, transport_correction=TRANSPORT_CORRECTION,
+                           absorption: str = "net", scattering_order: int = 0):
     """Transport-weighted homogenization of the HP-MR assembly: one tri-S_N solve
     of the pin-resolved geometry, collapsed two ways.
 
     The assembly constants for :func:`build_hpmr2d` are normally taken from a
     *diffusion* solve of the pin lattice. The pin cell is precisely where
-    diffusion is least trustworthy, and it shows: S_N gives k_inf = 1.177297
-    against diffusion's 1.186813 at refine 6, a ~950 pcm difference that the flux
-    shape carries into the homogenized cross sections too. This routes the
-    homogenization through a transport reference instead, for ~91 s of CPU.
+    diffusion is least trustworthy, so this routes the homogenization through a
+    transport reference instead (about 90 s of CPU at refine 6).
 
       ``assembly``       1 material, flux-weighted over the whole assembly. Feed
                          to :func:`hpmr_materials_builtin` for a core built on
@@ -849,23 +909,69 @@ def hpmr_sn_homogenization(refine: int = 6, n_polar: int = 2, n_azi: int = 12,
                          here, and the natural starting point for a per-pin SPH
                          correction.
 
+    Data (since 2026-12-16). The pin materials (``materials``, default the
+    vendored library pins) carry the TRUE total and P1-P5 moments, the YH
+    moderator's P1 reaching 56 % of its total, so an isotropic S_N solve must
+    not run on them as they are. Each pin is prepared
+    (:func:`garnet.griffin_xs.prepare_material`: ``absorption``, then
+    ``transport_correction``) and the homogenized constants are flux-weighted
+    from the prepared tables: transport-corrected total, net absorption,
+    D = 1/(3 Sigma_tr), no moments -- what :func:`hpmr_materials_builtin`
+    expects of a fuel.
+
+    scattering_order : 0 (default) solves isotropic S_N on the prepared data.
+        L >= 1 solves anisotropic S_N (P_L, Griffin's ``NA = L``) on the
+        true totals and moments with the net absorption, the reference the
+        transport correction approximates; the constants are then the
+        prepared tables weighted with that flux. Measured 2026-12-16 at
+        refine 4 (2x12 angles): k_inf 1.207246 on the prepared data, 1.207645
+        with P1 scattering (1.206969 with P3 on 3x16 angles), and 1.206319
+        isotropic on the raw data (the former default). The lattice k_inf
+        barely moves; the constants do: the raw assembly total is 11-26 %
+        above the prepared one, and a D taken from it is low by as much.
+    transport_correction=None keeps the true totals: it needs
+        ``scattering_order`` >= 1 (an isotropic solve on true totals with P1
+        moments is refused), and the constants are not transport-corrected:
+        the true total, the ``absorption`` asked for and the P1+ moments,
+        collapsed like the P0 matrix with the scalar flux
+        (:func:`~garnet.sph.flux_weighted_homogenize` carries them since
+        2026-12-16; it dropped them before) -- data for an anisotropic S_N
+        solve, not for diffusion.
+
     Note this is plain flux weighting, NOT SPH: reaction rates are exact only at
     the reference flux, and a coarse solve has a different one. See
     :func:`~garnet.sph.sph_correct` for the correction that closes that gap
     (``method="jfnk"`` -- Picard runs away).
 
     Returns a dict with keys: k_inf, pin_materials, assembly, region_flux,
-    region_volume, problem, flux.
+    region_volume, problem, flux. ``problem.materials`` are the materials the
+    S_N solve used.
     """
+    from ..griffin_xs import _check_preparation, prepare_material
     from ..sph import flux_weighted_homogenize
     from ..tri_sn import TriSNTransportSolver
-    from .hpmr_assembly import build_hpmr_assembly2d
+    from .hpmr_assembly import build_hpmr_assembly2d, pin_materials_builtin
 
-    asm = build_hpmr_assembly2d(refine=refine, materials=materials)
+    _check_preparation(transport_correction, absorption)
+    scattering_order = int(scattering_order)
+    given = pin_materials_builtin() if materials is None else list(materials)
+    anisotropic = any(m.scattering_order >= 1 for m in given)
+    if scattering_order == 0 and transport_correction is None and anisotropic:
+        raise ValueError(
+            "isotropic S_N on the true total of data with P1 moments ignores "
+            "the anisotropy (the YH moderator's P1 is up to 56 % of its "
+            "total): pass a transport_correction, or scattering_order >= 1")
+    # Tables the constants are weighted from, and the data the solve runs on.
+    prepared = [prepare_material(m, transport_correction, absorption) for m in given]
+    solved = (prepared if scattering_order == 0 else
+              [prepare_material(m, None, absorption) for m in given])
+
+    asm = build_hpmr_assembly2d(refine=refine, materials=solved)
     r = TriSNTransportSolver(
         asm.grid, asm.materials, asm.material_map, bc="periodic", scheme=scheme,
         device=device, n_polar=n_polar, n_azi=n_azi,
         mix_material=asm.mix_material, mix_weight=asm.mix_weight,
+        scattering_order=scattering_order,
     ).solve(tol_k=tol_k, tol_source=tol_source)
     if not r.converged:
         raise RuntimeError(f"S_N assembly reference did not converge: {r}")
@@ -879,10 +985,10 @@ def hpmr_sn_homogenization(refine: int = 6, n_polar: int = 2, n_azi: int = 12,
     kw = dict(cell_volume=asm.grid.cell_volume, mix_material=asm.mix_material,
               mix_weight=asm.mix_weight)
     pins, rflux, rvol = flux_weighted_homogenize(
-        flux, asm.materials, asm.material_map, region_of[asm.material_map],
+        flux, prepared, asm.material_map, region_of[asm.material_map],
         mix_region_map=region_of[np.clip(mm, 0, None)], **kw)
     whole, _, _ = flux_weighted_homogenize(
-        flux, asm.materials, asm.material_map,
+        flux, prepared, asm.material_map,
         np.zeros(asm.material_map.shape, dtype=np.int64),
         mix_region_map=np.zeros(mm.shape, dtype=np.int64), **kw)
 

@@ -20,7 +20,8 @@ Marshak condition the paper uses, ``robin`` the per-moment alpha = 1/2 Robin
 term, and, for C5G7 only, ``zero-flux`` replaces the outer vacuum faces by
 phi = 0 (the builder's default). SP1 is diffusion, for which Marshak and Robin
 coincide. ``SP3-SPN`` and ``SDP1-SDPN`` run SP3 and SDP1 through the general
-SPN/SDPN block instead of their dedicated solvers; they must reproduce them.
+SPN/SDPN classes; since the dedicated two-moment blocks were removed
+(2026-12-16) SP3 and SDP1 are the same U-form solvers, so they coincide.
 ``SDP3-A6`` is SDP3 with the coefficient tables as printed in the paper's Eq.
 (A.6); garnet carries re-derived rows 2-3 (see the note in garnet/spn.py).
 ``SDP3-FFN`` uses the tables of the authors' FEMFFUSION code
@@ -50,8 +51,8 @@ import time
 
 import numpy as np
 
-from garnet import (DiffusionEigenSolver, Grid, Material, SDP1EigenSolver,
-                    SDP2EigenSolver, SDP3EigenSolver, SP3EigenSolver,
+from garnet import (DiffusionEigenSolver, Grid, Material, SDP1UEigenSolver,
+                    SDP2EigenSolver, SDP3EigenSolver, SP3UEigenSolver,
                     SP5EigenSolver, SP7EigenSolver)
 from garnet.benchmarks.c5g7 import (K_REFERENCE_2D, N_PIN, PIN_PITCH, build_c5g7_2d,
                                    pin_powers)
@@ -124,14 +125,9 @@ def solver_for(method, vacuum):
         marshak = None                       # no vacuum faces: solver default
     else:
         marshak = vacuum == "marshak"
-    table = {"SP3": SP3EigenSolver, "SP5": SP5EigenSolver, "SP7": SP7EigenSolver,
-             "SDP2": SDP2EigenSolver, "SDP3": SDP3EigenSolver,
+    table = {"SP3": SP3UEigenSolver, "SP5": SP5EigenSolver, "SP7": SP7EigenSolver,
+             "SDP1": SDP1UEigenSolver, "SDP2": SDP2EigenSolver, "SDP3": SDP3EigenSolver,
              "SP3-SPN": _SP3SPN, "SDP1-SDPN": _SDP1SDPN, "SDP3-A6": _SDP3A6, "SDP3-FFN": _SDP3FFN}
-    if method == "SDP1":
-        # The dedicated SDP1 block has no coupled Marshak term (see sp3.py).
-        if marshak:
-            return _SDP1SDPN, {"marshak_vacuum": True}
-        return SDP1EigenSolver, {}
     kw = {} if marshak is None else {"marshak_vacuum": marshak}
     return table[method], kw
 

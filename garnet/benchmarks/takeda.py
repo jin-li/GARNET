@@ -10,9 +10,13 @@ planes at x = 0, y = 0, z = 0:
   material), case 2: control rod inserted over the full height);
 * reflector    everything else up to 25 cm; vacuum outer faces.
 
-GARNET's 2D/1D solver needs vacuum radial boundaries, so the model is the
-full core, x, y, z in (-25, 25): one 15 x 15 cm core half-height above and
-below z = 0, two 5 x 10 cm channels at 15 < |x| < 20, |y| < 5.
+The triangular 2D/1D solver needs vacuum radial boundaries, so the
+triangular model is the full core, x, y, z in (-25, 25): one 15 x 15 cm
+core half-height above and below z = 0, two 5 x 10 cm channels at
+15 < |x| < 20, |y| < 5. The Cartesian builder,
+:func:`build_takeda1_cartesian`, builds that full core by default, or with
+``quarter=True`` the benchmark's own domain with reflective x = 0, y = 0,
+z = 0 (Cartesian 2D/1D takes reflective radial sides since 2026-12-27).
 
 Data: two groups, transport-corrected isotropic cross sections (the
 "Transport" column is used as Sigma_t; D = 1/(3 Sigma_tr)). References:
@@ -225,6 +229,9 @@ class Takeda1CartesianProblem:
     material_map: np.ndarray       # (nx, ny, nz)
     region_fraction: dict          # region -> (nx, ny, nz) indicator
     case: int
+    quarter: bool = False          # the benchmark's own domain (x, y, z in (0, 25))
+    radial_bc: object = "vacuum"   # CartSN2D1DSolver radial_bc for this domain
+    axial_bc: object = "vacuum"    # ... and axial_bc
 
     def region_flux(self, flux):
         """Region-averaged group fluxes, normalized as
@@ -233,7 +240,8 @@ class Takeda1CartesianProblem:
         V = float(np.prod(np.asarray(self.grid.size) / np.asarray(self.grid.shape)))
         nsf = np.stack([np.array([m.nu_sigma_f[g] for m in self.materials])[self.material_map]
                         for g in range(flux.shape[0])])
-        scale = 8.0 / float(np.sum(nsf * flux) * V)
+        copies = float(np.prod(self.grid.size)) / 25.0**3        # 8 (full core) or 1
+        scale = copies / float(np.sum(nsf * flux) * V)
         out = {}
         for region, frac in self.region_fraction.items():
             vol = float(np.sum(frac) * V)
@@ -243,21 +251,36 @@ class Takeda1CartesianProblem:
 
 
 def build_takeda1_cartesian(case: int = 2, cells_per_5cm: int = 4,
-                            dz: float = 5.0) -> Takeda1CartesianProblem:
-    """Full-core Takeda Model 1 on a Cartesian grid, x, y, z in (-25, 25):
-    every region boundary lies on a cell face, so the geometry is exact (no
-    blended cells, no zigzag faces). ``cells_per_5cm`` cells per 5 cm
-    radially; layers of height ``dz`` dividing 5 cm."""
+                            dz: float = 5.0, quarter: bool = False) -> Takeda1CartesianProblem:
+    """Takeda Model 1 on a Cartesian grid: every region boundary lies on a
+    cell face, so the geometry is exact (no blended cells, no zigzag faces).
+    ``cells_per_5cm`` cells per 5 cm radially; layers of height ``dz``
+    dividing 5 cm.
+
+    Default: the full core, x, y, z in (-25, 25), vacuum on all six faces
+    (``radial_bc`` = ``axial_bc`` = "vacuum").
+    ``quarter=True``: the benchmark's own domain (NEACRP-L-330 Model 1,
+    called the quarter core by Stimpson et al. 2017): x, y, z in (0, 25),
+    reflective on the symmetry planes x = 0, y = 0 and z = 0, vacuum on the
+    outer faces -- ``radial_bc = (("reflective", "vacuum"), ("reflective",
+    "vacuum"))``, ``axial_bc = ("reflective", "vacuum")``. It is the radial
+    quarter and the upper axial half of the full core (1/8 of its volume);
+    the same mesh restricted to x, y, z > 0, so the two give the same
+    discrete k and the quarter's flux is the full core's (+, +, +) octant."""
     from ..grid import Grid
     if case not in (1, 2):
         raise ValueError("case must be 1 (void channel) or 2 (rod inserted)")
     if abs(5.0 / dz - round(5.0 / dz)) > 1e-9:
         raise ValueError("dz must divide 5 cm")
-    n = 10 * int(cells_per_5cm)
-    nz = int(round(50.0 / dz))
-    h = 50.0 / n
-    xc = -25.0 + (np.arange(n) + 0.5) * h
-    zc = -25.0 + (np.arange(nz) + 0.5) * dz
+    half = 5 * int(cells_per_5cm)                 # cells per 25 cm
+    nzh = int(round(25.0 / dz))
+    h = 25.0 / half
+    if quarter:
+        n, nz, lo = half, nzh, 0.0
+    else:
+        n, nz, lo = 2 * half, 2 * nzh, -25.0
+    xc = lo + (np.arange(n) + 0.5) * h
+    zc = lo + (np.arange(nz) + 0.5) * dz
     X, Y, Z = np.meshgrid(xc, xc, zc, indexing="ij")
     core = (np.abs(X) < 15.0) & (np.abs(Y) < 15.0) & (np.abs(Z) < 15.0)
     chan = (np.abs(X) > 15.0) & (np.abs(X) < 20.0) & (np.abs(Y) < 5.0)
@@ -266,5 +289,11 @@ def build_takeda1_cartesian(case: int = 2, cells_per_5cm: int = 4,
     mmap = np.where(core, 0, np.where(chan, 1, 2))
     region = {"core": core.astype(float), "channel": chan.astype(float),
               "reflector": (~core & ~chan).astype(float)}
-    return Takeda1CartesianProblem(Grid((n, n, nz), (50.0, 50.0, 50.0)), mats, mmap,
-                                   region, case)
+    size = 25.0 if quarter else 50.0
+    if quarter:
+        bcs = dict(radial_bc=(("reflective", "vacuum"), ("reflective", "vacuum")),
+                   axial_bc=("reflective", "vacuum"))
+    else:
+        bcs = dict(radial_bc="vacuum", axial_bc="vacuum")
+    return Takeda1CartesianProblem(Grid((n, n, nz), (size, size, size)), mats, mmap,
+                                   region, case, quarter=bool(quarter), **bcs)

@@ -357,3 +357,28 @@ def test_3d_scb_cmfd_matches_power(engine):
     assert pw.converged and cm.converged
     assert cm.k_eff == pytest.approx(pw.k_eff, abs=1e-6)
     assert cm.outer_iterations < pw.outer_iterations
+
+
+def test_no_partner_sentinel_with_a_weight_is_a_pure_cell():
+    """mix_material = -1 is "no partner" whatever its weight (the volume blend
+    ignores it), so the cell keeps its own negative self-scatter as an
+    unmixed cell does. Before 2026-12-27 the sentinel was clipped to material
+    0 and checked against it: with material 0 at total = 1/(3D) the pure
+    cell's transport-corrected negative scatter was clipped at 0."""
+    fuel = Material(diffusion=[1.4, 0.4], sigma_a=[0.008, 0.12], nu_sigma_f=[0.009, 0.29],
+                    sigma_s=[[0.0, 0.022], [0.0, 0.0]], chi=[1.0, 0.0], name="fuel")
+    mod = Material(diffusion=[1.2, 0.35], sigma_a=[0.001, 0.02], nu_sigma_f=[0.0, 0.0],
+                   sigma_s=[[0.0, 0.06], [0.0, 0.85]], total=[0.05, 0.9], chi=[1.0, 0.0],
+                   name="moderator, total below removal in group 1")
+    grid = TriGrid(shape=(4, 4, 2), side=3.0)
+    mm = np.ones(grid.shape, int)
+    mm[1:3, 1:3, :] = 0
+    mix = np.full(grid.shape, -1)
+    w = np.where(mm == 1, 0.5, 0.0)                   # sentinel with a weight
+    kw = dict(n_polar=2, n_azi=8)
+    pure = TriSNTransportSolver(grid, [fuel, mod], mm, **kw)
+    sentinel = TriSNTransportSolver(grid, [fuel, mod], mm, mix_material=mix,
+                                    mix_weight=w, **kw)
+    assert np.array_equal(sentinel.st, pure.st)
+    assert pure.ss_self[0][mm == 1].max() < -5e-3   # kept: explicit total, no partner
+    assert np.array_equal(sentinel.ss_self, pure.ss_self)

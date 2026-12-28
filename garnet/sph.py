@@ -60,7 +60,7 @@ import numpy as np
 
 from .backend import asnumpy
 from .linalg import anderson_step as _anderson_step
-from .materials import Material
+from .materials import Material, transport_corrected
 from .power import fission_energy_xs
 
 
@@ -119,7 +119,8 @@ def _mixed_entries(material_map, region_map, cell_volume, shape_n,
 
 def flux_weighted_homogenize(flux, materials, material_map, region_map,
                              cell_volume=1.0, mix_material=None,
-                             mix_weight=None, mix_region_map=None):
+                             mix_weight=None, mix_region_map=None,
+                             transport_correction=None):
     """Collapse a fine reference solution into one Material per coarse region.
 
     flux         : (G, *shape) reference scalar flux (e.g. an SP3 Result.flux,
@@ -144,6 +145,23 @@ def flux_weighted_homogenize(flux, materials, material_map, region_map,
     mix_region_map : region index for the mixed component; defaults to
                    ``mix_material`` (correct for the common "one region per
                    material" mapping).
+    transport_correction : None (default), "outscatter" or "diagonal".
+                   Fine materials that carry Legendre scattering moments
+                   (``sigma_s_moments``, with the true total) give regions
+                   whose moments are collapsed like the P0 matrix (weighted by
+                   the source-group scalar flux; weighting P1 by the current
+                   would need the reference's P1 flux) and whose total is the
+                   true total: data for an anisotropic S_N solve. With
+                   ``transport_correction`` those regions come out
+                   transport-corrected instead (:func:`garnet.materials.
+                   transport_corrected` on the collapsed constants): total
+                   Sigma_tr = <Sigma_t> - <c>, the within-group scattering
+                   reduced by the same c, D = 1/(3 Sigma_tr) from that total
+                   rather than the fine D, no moments -- data for diffusion,
+                   SP_N and isotropic S_N. A region without moments has
+                   nothing to correct and keeps its constants (data without
+                   moments is for isotropic solvers already); asking for a
+                   correction when no material carries a P1 moment raises.
 
     Returns (homogenized_materials, region_flux, region_volume):
       homogenized_materials : list of R Materials, each cross section
@@ -156,10 +174,17 @@ def flux_weighted_homogenize(flux, materials, material_map, region_map,
       region_flux           : (R, G) volume-average scalar flux per region.
       region_volume         : (R,) total volume per region.
 
+    Before 2026-12-16 the moments were dropped, so true-total data left
+    homogenization looking like isotropic data, and nothing produced
+    transport-corrected zone constants (review 4).
+
     Reaction-rate preservation is exact by construction (see
     tests/verification/test_sph.py); it is what lets the SPH factor solve, added
     next, recover the reference eigenvalue rather than just its flux shape.
     """
+    if transport_correction not in (None, "outscatter", "diagonal"):
+        raise ValueError("transport_correction must be None, 'outscatter' or 'diagonal', "
+                         f"got {transport_correction!r}")
     flux = asnumpy(flux)          # device Result.flux -> host (see module note)
     G = int(flux.shape[0])
     ncell = int(np.asarray(material_map).size)
@@ -172,6 +197,24 @@ def flux_weighted_homogenize(flux, materials, material_map, region_map,
     energy_table, energy_key = fission_energy_xs(materials)
     kappa_table = (energy_table[entry_materials]
                    if energy_key == "kappa_fission" else None)
+    # Legendre moments (L+1, G, G) per material, zero past a material's own
+    # order; a region keeps them up to the highest order among its entries.
+    orders = np.array([m.scattering_order if m.sigma_s_moments is not None else -1
+                       for m in materials])
+    if transport_correction is not None and not np.any(orders >= 1):
+        raise ValueError(f"transport_correction={transport_correction!r}: no material carries "
+                         "a P1 scattering moment to correct with; data without moments is "
+                         "for isotropic solvers already (transport-corrected or isotropic): "
+                         "homogenize it without transport_correction")
+    moment_table = None
+    if np.any(orders >= 0):
+        L = int(orders.max())
+        moment_table = np.zeros((len(materials), L + 1, G, G))
+        for i, m in enumerate(materials):
+            if m.sigma_s_moments is not None:
+                moment_table[i, :m.sigma_s_moments.shape[0]] = m.sigma_s_moments
+        entry_orders = orders[entry_materials]
+        moment_table = moment_table[entry_materials]
     R = int(max(entry_regions.max(), np.asarray(region_map).max())) + 1
     region_counts = np.bincount(entry_regions, weights=entry_volumes, minlength=R)
     if np.any(region_counts <= 0.0):
@@ -232,12 +275,28 @@ def flux_weighted_homogenize(flux, materials, material_map, region_map,
         chi = ((region_spectra.T * production_weights).sum(axis=1)
                / production_weights.sum()
                if production_weights.sum() > 0 else region_spectra[0])
+        # moments: like the P0 matrix, by the source-group flux-volume weight
+        moments = None
+        if moment_table is not None:
+            order = int(entry_orders[region_entries].max())
+            if order >= 1:
+                region_moments = moment_table[region_entries][:, :order + 1]  # (ni, l, G, G)
+                moments = np.zeros((order + 1, G, G))
+                for g in range(G):
+                    denom = flux_volume_weights[g].sum()
+                    if denom > 0:
+                        moments[:, g, :] = np.einsum("ilk,i->lk", region_moments[:, :, g, :],
+                                                     flux_volume_weights[g]) / denom
+                moments[0] = sigma_s         # one P0 matrix, the region's own
 
-        mats_out.append(Material(
+        region = Material(
             name=f"sph-region-{i}", diffusion=diffusion, sigma_a=sigma_a,
             nu_sigma_f=nu_sigma_f, sigma_s=sigma_s,
             chi=(chi if np.isclose(chi.sum(), 1.0) else np.array([1.0] + [0.0] * (G - 1))),
-            total=sigma_t, kappa_fission=kappa_fission))
+            total=sigma_t, kappa_fission=kappa_fission, sigma_s_moments=moments)
+        if transport_correction is not None and moments is not None:
+            region = transport_corrected(region, transport_correction)
+        mats_out.append(region)
     return mats_out, region_flux, region_volume
 
 
@@ -477,13 +536,8 @@ class SphResult:
     k_eff: float                     # eigenvalue of the corrected coarse solve
     iterations: int                  # coarse solves (residual evaluations)
     converged: bool                  # residual <= tol (sph_correct); see each solver
-    # Set only by sph_df_correct (GET): per-region discontinuity factors, per
-    # vacuum-boundary-region boundary coefficients, and the least-squares cost
-    # at the solution -- the diagnostic that says whether a nonzero residual is
-    # a formulation failure or the per-cell (rather than per-face) DF limit.
-    df: np.ndarray = None
+    # Set only by sph_bcf_correct: the per-region boundary coefficients.
     bcf: np.ndarray = None
-    cost: float = float("nan")
     # Set by sph_correct. residual is the largest |log| mismatch of the SPH
     # conditions at the returned factors (and |log(k / k_ref)| for
     # normalization="none"): a measured quantity, not a solver flag. For
@@ -493,6 +547,46 @@ class SphResult:
     residual: float = float("nan")
     normalization: str = ""
     flux_scale: float = float("nan")
+
+    # The corrected coarse model, attached by the model-level sph()
+    # (garnet.model ... .sph). Not a field: the low-level solvers return
+    # materials only, and there ``model`` stays absent (AttributeError).
+    #
+    # Unconverged factors (decided 2026-12-16, review 4): ``model`` raises and
+    # ``best_model`` hands out the same model on request. A RuntimeWarning
+    # alone (the 2026-12-15 fix) is shown once per call site and lost in a
+    # loop over drum angles or states, after which an unconverged model flows
+    # into tables and transients as if it were a solution (SphDfTable already
+    # refuses such entries). Raising inside sph() instead would discard what
+    # diagnoses the failure -- residual, factors, k -- which is how one tells
+    # a no-solution case (garnet.sph.sph_correct, "A solution need not
+    # exist") from a short iteration budget.
+    @property
+    def model(self):
+        best = self.__dict__.get("_model")
+        if best is None:
+            raise AttributeError("no corrected model: only the model-level sph() builds "
+                                 "one; the low-level solvers return corrected_materials")
+        if not self.converged:
+            raise RuntimeError(f"the SPH factors did not converge (residual {self.residual:.3g} "
+                               f"after {self.iterations} coarse solves): the corrected model "
+                               "reproduces no reference. Raise max_iter (or see "
+                               "garnet.sph.sph_correct for when no solution exists); "
+                               ".best_model returns it anyway, for diagnosis")
+        return best
+
+    @model.setter
+    def model(self, value):
+        self.__dict__["_model"] = value
+
+    @property
+    def best_model(self):
+        """The corrected coarse model from the best factors found, converged
+        or not (check ``converged``); ``model`` is the same, converged only."""
+        best = self.__dict__.get("_model")
+        if best is None:
+            raise AttributeError("no corrected model: only the model-level sph() builds one")
+        return best
 
 
 # Strength of the linear pull back to the start from an infeasible trial point.
@@ -627,7 +721,11 @@ def sph_correct(homogenized_materials, region_map, reference_region_flux, solve,
     condition is ``mu_{i,g} Phi_{i,g} = phi_ref_{i,g}``: the corrected coarse
     reaction rates Sigma~ Phi V equal the reference rates Sigma phi_ref V.
     A coarse eigenvector is defined only up to a constant, so the condition
-    needs one more statement about the flux level. Two are offered:
+    needs one more statement about the flux level. Two are offered. (The
+    model-level ``sph()`` picks for the caller, decided 2026-12-16: SPH-DF,
+    :func:`sph_bcf_correct`, on a 2-D TriReactor whose edge leaks, and
+    "none" with ``k_ref`` the reference k everywhere else; this low-level
+    function keeps "flux-volume" as its default.)
 
     normalization="flux-volume" (default; reflective generation geometries)
         One constant per group: the macroscopic flux is scaled so that
@@ -647,7 +745,11 @@ def sph_correct(homogenized_materials, region_map, reference_region_flux, solve,
         log mu on the corrected entries and log s, the level of the coarse
         eigenvector; conditions are ``mu s Phi = phi_ref`` entry by entry and
         ``k(mu) = k_ref``. The system is square, needs ``k_ref``, and is
-        singular on a purely reflective problem (use "flux-volume" there).
+        singular on a purely reflective problem (the per-group gauge of
+        "flux-volume" is a null direction). The solvers still reach a
+        solution there (measured 2026-12-16 on a reflective 2-D Cartesian
+        quarter core: k exact, 76-93 coarse solves against 10-13 for
+        "flux-volume"), which is why the model-level default may use it.
 
         A solution need not exist. With D~ = mu D a region-uniform mu leaves
         the flux shape inside a region unchanged; at a vacuum face it only
@@ -1215,181 +1317,3 @@ def sph_correct_monolithic(homogenized_materials, region_map,
     return SphResult(corrected_materials=corrected, factors=mu, k_eff=k_ref,
                      iterations=nfev[0], converged=converged)
 
-
-def sph_df_correct(homogenized_materials, region_map, reference_region_flux,
-                   reference_interfaces, reference_boundaries, solve,
-                   tol=1e-8, max_iter=200, method="lm", bounds=1.2,
-                   df_pairs=None, verbose=False):
-    """SPH + discontinuity factors + boundary coefficients, solved jointly.
-
-    SHELVED (July 2026) -- correct and verified, but not the supported path.
-    On HP-MR it does not earn its cost: plain diffusion already reproduces the
-    control-drum WORTH to -20 pcm (its ~800 pcm absolute error at each drum state
-    cancels in the difference), better than SPH (-52) and better than every DF
-    variant here (bcf-only +63, near-boundary -261, full -259). SPH's value is
-    absolute k (994 -> 41 pcm), so quote that, not worth. Use plain
-    :func:`sph_correct`; this is kept for future work, not deleted.
-
-    If picked up again, the state is:
-      * per-SURFACE DF works (see garnet.tri.face_df_from_pairs); per-region does
-        not -- it is over-determined and pegs at the bounds.
-      * df_pairs=[] (bcf-only) is the best and cheapest variant AND keeps the
-        operator symmetric, so CG stays valid. Start there.
-      * the interface variants stall at cost ~5e-2 while bcf-only reaches ~5e-5.
-        That is NOT a DoF limit. The coarse partial current is reconstructed from
-        diffusion's P1 closure (J_out = phi_s/4 + J/2); asking it to match an S_N
-        half-range integral beside a near-black absorber demands something the
-        diffusion model structurally cannot produce. Progress needs a better
-        coarse partial-current reconstruction (or an SP3/SN coarse operator),
-        not more factors.
-      * diagnostic that found every convention bug: at unit factors the
-        coarse/reference ratio must be ONE constant across all rows. Distinct
-        clusters = convention bug; spread within a cluster = the physics DF is
-        meant to fix.
-
-    Equivalence conditions, following Laboure et al. (PHYSOR 2018 / Ann. Nucl.
-    Energy 2019) rather than the region net-leakage condition tried earlier:
-
-        mu_m,g  : region reaction rate      mu Phi = phi_ref
-        DF      : per region-pair interface, reference PARTIAL OUTGOING current
-        BCf     : per vacuum-boundary region, reference partial outgoing current
-
-    A region's NET leakage is a sum over its faces and so does not determine the
-    per-face partials -- that is why the earlier net-leakage condition left the
-    factors underdetermined and they pegged at their bounds.
-
-    solve : callable(materials, df_by_pair, bcf_by_region)
-            -> (region_flux (R,G), k_eff, interfaces, boundaries)
-        df_by_pair maps an ORDERED region pair to that surface's per-group
-        factors and bcf_by_region maps a boundary region to its per-group
-        coefficients -- the same keys as the reference dicts (see
-        TriSNTransportSolver.aggregate_partial_currents,
-        garnet.tri.face_df_from_pairs and garnet.tri.tri_partial_currents).
-
-    One unknown per SURFACE, not per region. Per-region factors are
-    over-determined -- a region touching n neighbours gets n reference
-    conditions but one unknown -- and least squares then drives them to their
-    bounds (measured on HP-MR: cost stalled at 0.678 with every drum factor
-    pegged at exp(+-1.2)). Per-surface factors match GET's actual prescription
-    and the count of reference conditions.
-
-    GAUGE. The coarse solve is an EIGENproblem, so its solution is fixed only up
-    to a constant -- garnet normalizes it to sum(fission source) = n_cells, which
-    has nothing to do with the reference's normalization. Comparing partial
-    currents in absolute terms therefore compares two arbitrarily-scaled
-    solutions, and no factor can absorb the difference: scaling mu, DF or BCf
-    changes the PHYSICS, and the solver then re-normalizes to the same gauge
-    anyway. (Observed: the factors ran to their bounds and k moved thousands of
-    pcm.) Every residual row here is a log ratio and the gauge multiplies the
-    coarse flux and every current by one constant, so it enters each row as the
-    same additive shift -- removed exactly, and least-squares-optimally, by
-    subtracting the mean of the rows. What is left is the physical content: the
-    coarse and reference solutions must agree up to one overall constant, which
-    is all an eigenproblem can require. This is a gauge fix applied identically
-    to all rows, NOT a Laboure-style per-region normalization weight (which
-    varies with the factors and does break equivalence).
-    """
-    from scipy.optimize import least_squares
-
-    R = len(homogenized_materials)
-    ref = np.asarray(reference_region_flux, dtype=float)
-    G = ref.shape[1]
-    live = (ref > ref.max() * 1e-12).reshape(-1)
-    bkeys = sorted(reference_boundaries)
-    # Which interior surfaces get a DF unknown. df_pairs=[] is the least
-    # invasive variant -- boundary coefficients only, no interior DF at all, so
-    # the operator stays SYMMETRIC and CG still applies. A surface with no
-    # unknown also gets no condition: imposing its reference current with
-    # nothing free to meet it is what over-determines the fit.
-    ikeys = (sorted(reference_interfaces) if df_pairs is None
-             else [tuple(k) for k in df_pairs])
-    unknown = set(ikeys) - set(reference_interfaces)
-    if unknown:
-        raise ValueError(f"df_pairs not in the reference interfaces: {sorted(unknown)}")
-    nmu, ndf, nbc = int(live.sum()), len(ikeys) * G, len(bkeys) * G
-    state = {"k": float("nan"), "n": 0, "cost": float("nan")}
-
-    def unpack(z):
-        z = np.clip(np.asarray(z, dtype=float), -bounds, bounds)
-        x = np.zeros(ref.size)
-        x[live] = z[:nmu]
-        mu = np.exp(x).reshape(ref.shape)
-        df = np.exp(z[nmu:nmu + ndf]).reshape(len(ikeys), G)
-        bc = np.exp(z[nmu + ndf:]).reshape(len(bkeys), G)
-        return mu, df, bc
-
-    def as_dicts(df, bc):
-        return ({k: df[i] for i, k in enumerate(ikeys)},
-                {k: bc[i] for i, k in enumerate(bkeys)})
-
-    def residual(z):
-        state["n"] += 1
-        mu, df, bc = unpack(z)
-        mats = [_scale_material(homogenized_materials[i], mu[i]) for i in range(R)]
-        df_d, bc_d = as_dicts(df, bc)
-        phi, k, itf, bnd = solve(mats, df_d, bc_d)
-        state["k"] = k
-        phi = np.asarray(phi, dtype=float).reshape(-1)
-        rows, bad = [], []
-        ok = live & (phi > 0)
-        rr = np.zeros(ref.size)
-        rr[ok] = np.log(mu.reshape(-1)[ok] * phi[ok] / ref.reshape(-1)[ok])
-        rows.append(rr[live])
-        bad.append(~ok[live])
-        for g in range(G):
-            for keys, dst, src in ((ikeys, itf, reference_interfaces),
-                                   (bkeys, bnd, reference_boundaries)):
-                for key in keys:
-                    a = dst.get(key, [0.0, 0.0])[0]
-                    b = src[key][0]
-                    good = a > 0 and b > 0
-                    rows.append([np.log(a / b) if good else 0.0])
-                    bad.append([not good])
-        q = np.concatenate([np.atleast_1d(v) for v in rows])
-        bad = np.concatenate([np.atleast_1d(v) for v in bad]).astype(bool)
-        # Gauge fix (see docstring). Taken over the FLUX rows only, not all rows.
-        # Letting the current rows help set it lets them shift every mu by a
-        # common factor, and with a vacuum boundary mu is not a gauge (and under
-        # the pre-audit D_SCALING = "inverse", D ~ 1/mu, it never was), so a
-        # global mu shift changes leakage and therefore k. Reading it off the flux rows pins mu at the level
-        # SPH itself would choose and leaves DF/BCf to carry the currents.
-        # (All-row gauge measured: every variant converged but k sat 2900-4100
-        # pcm low, systematically, with cost as small as 2e-7.)
-        gauge_rows = (~bad[:nmu])
-        if gauge_rows.any():
-            q = q - q[:nmu][gauge_rows].mean()
-        elif (~bad).any():
-            q = q - q[~bad].mean()
-        q[bad] = 1e2
-        # DF normalization, appended AFTER the gauge shift -- it is not a
-        # log-ratio of solution quantities, so including it in the mean would
-        # corrupt both it and the gauge. Scaling EVERY interface factor by a
-        # common c leaves the operator bit-identical (the face pair is
-        # (f_L C, f_R C) with C = kf / (f_L/2D_L + f_R/2D_R), so c cancels),
-        # an exact null direction distinct from the eigenvector gauge. Pin it by
-        # driving the geometric mean of the DF to 1; being null, this cannot
-        # compete with the physical conditions, it only restores uniqueness.
-        if ndf:
-            q = np.append(q, np.log(df).mean())
-        state["cost"] = 0.5 * float(q @ q)
-        if verbose:
-            print(f"    [sph_df] nfev={state['n']:4d} cost={state['cost']:.4e} "
-                  f"k={state['k']:.6f}", flush=True)
-        return q
-
-    # Start from mu = DF = BCf = 1. No scale-ratio warm start is needed (or
-    # meaningful) now that the gauge is removed inside the residual.
-    z0 = np.zeros(nmu + ndf + nbc)
-
-    sol = least_squares(residual, z0, method="lm" if method == "lm" else "trf",
-                        xtol=tol, ftol=tol, max_nfev=max_iter * (len(z0) + 1))
-    mu, df, bc = unpack(sol.x)
-    mats = [_scale_material(homogenized_materials[i], mu[i]) for i in range(R)]
-    df_d, bc_d = as_dicts(df, bc)          # solve() takes dicts, not raw arrays
-    _, k, _, _ = solve(mats, df_d, bc_d)
-    # factors is mu alone: df is now per SURFACE, so it no longer shares mu's
-    # (R, G) shape and cannot be stacked with it -- it travels in its own field.
-    return SphResult(corrected_materials=mats,
-                     factors=mu, k_eff=k,
-                     iterations=state["n"], df=df, bcf=bc, cost=float(sol.cost),
-                     converged=bool(sol.success and sol.cost < 1e-6))

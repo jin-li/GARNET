@@ -69,12 +69,12 @@ def run_sn(s):
 
 
 def run_spn(s):
-    from garnet import SP3EigenSolver
+    from garnet import SP3UEigenSolver
     from garnet.benchmarks import build_c5g7_2d
     p = build_c5g7_2d(cells_per_pin=s)
     t0 = time.perf_counter()
-    res = SP3EigenSolver(p.grid, p.materials, p.material_map, bc=p.bc,
-                         device="cpu").solve(tol_k=1e-7, tol_source=1e-6)
+    res = SP3UEigenSolver(p.grid, p.materials, p.material_map, bc=p.bc,
+                          device="cpu").solve(tol_k=1e-7, tol_source=1e-6)
     print(f"SP3 k = {res.k_eff:.5f}  ({time.perf_counter() - t0:.0f} s)", flush=True)
     flux = res.flux_numpy[:, :, :, 0]
     rate = np.einsum("gxy,xyg->xy", flux, p.fission_xs[p.material_map[:, :, 0]])

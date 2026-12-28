@@ -1,10 +1,49 @@
 # Unstructured-mesh solvers: discontinuity factors and SPN/SDPN
 
-These are solver-level APIs on `garnet.mesh.MeshGrid`. `MeshModel` remains a
-steady diffusion front end; use the classes below for face discontinuity
-factors (DFs), the mesh SPN/SDPN eigenvalue solvers, or a mesh without
-vertices. All of them use the two-point flux (TPFA) of `UnstructuredDiffusionSolver`
-on the same faces, and integrate reactions and sources over the cell volumes.
+These are solver-level APIs on `garnet.mesh.MeshGrid`. `MeshModel` is the
+model-API front end, for diffusion only (steady, adjoint and transient; see
+[model_api.md](model_api.md#meshmodel--unstructured)); use the classes below
+for face discontinuity factors (DFs), the mesh SPN/SDPN eigenvalue solvers,
+or a mesh without vertices. All of them use the two-point flux (TPFA) of
+`UnstructuredDiffusionSolver` on the same faces, and integrate reactions and
+sources over the cell volumes.
+
+## Assembly and Gmsh input
+
+`read_gmsh(path, scale=1.0)` reads a Gmsh MSH 2.x ASCII file and assembles a
+`Mesh` (`assemble_mesh` / `assemble_mesh_3d` do the same from node and cell
+lists). Lengths are cm: `scale` multiplies every node coordinate, so a CAD
+mesh in mm takes `scale=0.1` (in m, `100`); `MeshModel(path, scale=...)`
+passes it on. MSH 4, binary files, higher-order elements and pyramids are
+refused; export with `gmsh -format msh22`.
+
+- **Physical groups.** The first element tag, the physical group, is the
+  cell tag. `$PhysicalNames` fills `mesh.physical_names` as
+  `{name: (dim, tag)}` (dim `None` for an MSH 2.0 file). MSH 2 writes an
+  element once per physical group it belongs to; the copies become one cell,
+  whose `cell_tag` is the first group's, and `mesh.cell_groups` lists every
+  group's cells. `MeshModel.assign(material, tag=...)` takes a group number
+  or name and selects through `cell_groups`.
+- **Planar meshes.** A 2-D mesh in a coordinate plane keeps its own two axes,
+  unrotated and uncentred: (x, y), (x, z) or (y, z). A mesh in an oblique
+  plane is expressed in an orthonormal basis fitted through its nodes (an
+  isometry). `mesh.plane_frame = (origin, axes)` maps back to 3-D:
+  `xyz = origin + coords @ axes`. A non-planar surface mesh is refused.
+- **Face pairing.** Conforming faces pair by their node set. Non-conforming
+  faces of different cells, of any size ratio, pair by overlap when their
+  normals oppose and every vertex lies within 1e-3 of the smaller face size
+  from the other face's line or plane, so node coordinates rounded off by the
+  mesher still pair; overlaps and leftovers below 4e-3 of the face measure are
+  dropped as round-off slivers.
+- **Internal-boundary check.** After pairing, each boundary face is probed a
+  short distance outside it. A probe that lands inside another cell, not a
+  neighbour, means an unpaired interface or overlapping cells: the assembly
+  raises `ValueError` with their count and first locations, since such a
+  face would otherwise become an internal vacuum surface. A closed boundary
+  surface around an unmeshed hole gives a `UserWarning` only (a void channel
+  left out of the mesh can be intended; its surface takes the outer boundary
+  law, which for vacuum is a black absorber). Hand-built meshes without face
+  normals are not checked.
 
 ## Grid and boundary classes
 
@@ -49,7 +88,8 @@ non-orthogonal correction.
 | `bcf` | `(G, n_cells)` | Per-cell multiplier of the Robin coefficient of the boundary faces a cell owns (SPH-DF boundary factors) |
 
 Factors are dimensionless, finite and positive; omitted factors are ones.
-Lengths are in the mesh units (cm) and `D` in the same units.
+Lengths are cm (scale a mesh drawn in other units when reading it,
+`read_gmsh(path, scale=...)`) and `D` in the same units.
 
 - **Interface.** The corrected traces are continuous, `f_i phi_i,s = f_j phi_j,s`,
   and so is the normal current. Eliminating the traces gives the face current
@@ -75,9 +115,12 @@ Where the factors are accepted:
 
 - `MeshDiffusionEigenSolver(mesh_or_grid, materials, cell_material, face_df=, boundary_df=, bcf=)`
   (structured-solver framework: blends, `xs_update`, adjoint). Its transients
-  (`TransientSolver` on a mesh) carry `bcf` through `problem_at` but not
-  `face_df`/`boundary_df`: a transient from an eigen solver with non-unit
-  factors is refused.
+  (`TransientSolver` on a mesh) carry `bcf` only as the fifth element of
+  `problem_at(t)`'s return, `(materials, cell_material, mix, weight, bcf)`
+  (with `MeshModel.transient`, of `at(t)`'s). They do not carry
+  `face_df`/`boundary_df`: `TransientSolver(..., bcf=...)`, non-unit
+  `face_df`/`boundary_df` given to it, and a transient from an eigen solver
+  with non-unit factors raise `garnet.Unsupported`; unit factors pass.
 - `UnstructuredDiffusionSolver(mesh, materials, cell_material, ..., face_df=, boundary_df=)`
   (steady solver with the lagged correction).
 - `MeshGroupOperator(xp, grid, D, removal, face_df=(n_faces, 2), boundary_df=(n_bfaces,))`
@@ -94,8 +137,9 @@ grids, `marshak_vacuum` defaults to True wherever a face is `"vacuum"`: the
 moments couple on those faces through the Marshak matrices, summed per owner
 cell. The SDPN block is then nonsymmetric (GMRES by default; CG is rejected),
 while SPN keeps a symmetric block. With `marshak_vacuum=False` each moment
-takes its own Robin term on `"vacuum"` faces, as on the triangular grids. The
-defaults equal the Cartesian solvers' defaults on uniform rectangles.
+takes its own Robin term on `"vacuum"` faces. The defaults equal the
+Cartesian solvers' defaults on uniform rectangles (the triangular solvers
+apply the coupled Marshak term by default too).
 
 ## Volume-weighted power iteration
 
@@ -117,7 +161,14 @@ grids keep a cell-mean of 1).
 - **Mesh SPN/SDPN.** Two-point flux only: a `MeshGrid` with an active
   correction, or a skewed bare `Mesh`, is refused. No face or boundary DFs, `bcf` or
   `df`; no adjoint solve; no `active` or hybrid masks; no `spn_precondition`;
-  no symmetrizing congruence.
+  no symmetrizing congruence. Drum bands with hanging nodes and general
+  triangulations or tetrahedra are skewed, so these solvers run on them only
+  with the plain two-point flux. They are not on `MeshModel`, and there is no
+  mesh SPN/SDPN transient.
+- **Transients.** Mesh transients are diffusion (`TransientSolver` with
+  `group_operator=MeshGroupOperator, eig_solver=MeshDiffusionEigenSolver`,
+  or `MeshModel.transient`). Precursor drift (`PrecursorFlow`) needs a `Grid`
+  or a `TriGrid` and raises `garnet.Unsupported` on a mesh.
 - **Masks.** A mesh has no inactive cells. Expose boundary faces explicitly
   and give them a class.
 

@@ -9,9 +9,23 @@ against FEMFFUSION's FE3 limit 1.025258; IAEA-3D k and node powers against the F
 reference of `../garnet-vs-femffusion/data/reference/iaea3d.json`, with the
 fine meshes (r = 6..28) taken from that study's stored GH200 records.
 
+IAEA-3D layout (2026-12-16, code review of 2026-12-15): `build_iaea` now puts
+the top-reflector rod of row 4 at (4, 12), above the rod, where FEMFFUSION's
+`examples/3D_IAEA` (and GARNET before) had it at (4, 11), above unrodded fuel;
+every plane is then symmetric under the square's eight symmetries. The basis
+is that internal consistency of the transcribed maps, not a reading of the
+benchmark book (ANL-7416 Suppl. 2): the book is a scan that could not be read
+here, and the repository holds no transcription of its rod figure or of its
+reference assembly power map. `build_iaea(layout="femffusion")` restores
+FEMFFUSION's map; the FE3 reference and the stored GH200 records are for that
+layout, so the report's like-with-like rows use it, and a second table gives
+the default layout's k against the published benchmark value 1.02903
+(ANL-7416 Suppl. 2, problem 11-A2) and its shift from FEMFFUSION's layout:
++0.007 to +0.019 pcm in k, up to 7 % in the top core node under (4, 11).
+
 ```bash
 make PYTHON=python        # figures, tables and PDF from data/ and the stored GH200 records
-make data PYTHON=python   # rerun BIBLIS (r <= 32) and IAEA (r <= 4) on CPU, a few minutes
+make data PYTHON=python   # rerun BIBLIS (r <= 32) and IAEA (r <= 4, both layouts) on CPU, a few minutes
 # one family only: OMP_NUM_THREADS=1 PYTHONPATH=../../../.. python run_cases.py biblis   (~1 min)
 ```
 

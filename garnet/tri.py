@@ -33,12 +33,12 @@ import numpy as np
 from dataclasses import dataclass
 
 
-from .sp3 import SP3GroupOperator
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .stencil import (BC_PERIODIC, BC_VACUUM, face_alpha, harmonic_mean, normalize_bc,
                       normalize_tri_bc,
                       robin_face_term)
-from .solver import (DiffusionEigenSolver, SDPNEigenSolver, SP3EigenSolver,
+from .solver import (DiffusionEigenSolver, SDPNEigenSolver,
                      SPNEigenSolver)
 
 _SQRT3 = math.sqrt(3.0)
@@ -107,8 +107,8 @@ class TriGroupOperator:
         self.periodic = (bc[0][0] == BC_PERIODIC, bc[1][0] == BC_PERIODIC,
                          extruded and bc[2][0] == BC_PERIODIC and grid.shape[3] > 1)
         if isinstance(df, tuple) and any(self.periodic):
-            raise NotImplementedError("per-face discontinuity factors have no wrap faces; "
-                                      "pass per-cell df with a periodic lattice")
+            raise Unsupported("per-face discontinuity factors have no wrap faces; "
+                              "pass per-cell df with a periodic lattice")
         h, dz = grid.side, grid.dz
         kf = 4.0 / (h * h)
         alpha_edge = face_alpha(mask_bc)
@@ -562,6 +562,134 @@ class TriGroupOperator:
         return self._wrap_apply(phi, out, transpose=True)
 
 
+def _tri_vacuum_face_counts(grid, bc, active=None, mask_bc=None):
+    """Per-cell numbers of vacuum faces, (in-plane, axial), as two integer
+    arrays shaped like the grid: the faces :class:`TriGroupOperator` gives a
+    vacuum Robin term with this ``bc`` / ``active`` / ``mask_bc``. With no
+    mask the lattice's outer in-plane edges take the rows / columns entries
+    of ``bc`` and the end layers its z entries; with a mask every face of an
+    active cell that meets an excised cell or leaves the array in-plane takes
+    ``mask_bc`` (the z ends still take bc's z entries), and a periodic axis
+    has no outer edge, only exposed wrap faces. ``mask_bc=None``: the mask
+    faces are not vacuum."""
+    bc = normalize_tri_bc(bc)
+    shape = tuple(grid.shape)
+    extruded = len(shape) == 4
+    nr, nc = shape[0], shape[1]
+    masked = active is not None
+    act = (np.ones(shape, dtype=bool) if not masked
+           else np.asarray(asnumpy(active)).astype(bool).reshape(shape))
+    mask_vac = (masked and mask_bc is not None and not isinstance(mask_bc, tuple)
+                and mask_bc == BC_VACUUM)
+    per = (bc[0][0] == BC_PERIODIC, bc[1][0] == BC_PERIODIC)
+    plane = np.zeros(shape, dtype=np.int64)
+    axial = np.zeros(shape, dtype=np.int64)
+    ad, au = act[:, :, 0], act[:, :, 1]
+    if mask_vac:
+        # faces between an active and an excised cell
+        plane[:, :, 0] += ad & ~au                         # hypotenuse
+        plane[:, :, 1] += au & ~ad
+        plane[1:, :, 0] += ad[1:, :] & ~au[:-1, :]         # bottom / top edge
+        plane[:-1, :, 1] += au[:-1, :] & ~ad[1:, :]
+        plane[:, 1:, 0] += ad[:, 1:] & ~au[:, :-1]         # left / right edge
+        plane[:, :-1, 1] += au[:, :-1] & ~ad[:, 1:]
+        if per[0]:                                         # across the row wrap
+            plane[0, :, 0] += ad[0] & ~au[nr - 1]
+            plane[nr - 1, :, 1] += au[nr - 1] & ~ad[0]
+        if per[1]:
+            plane[:, 0, 0] += ad[:, 0] & ~au[:, nc - 1]
+            plane[:, nc - 1, 1] += au[:, nc - 1] & ~ad[:, 0]
+    # off-array edges: down's bottom (row 0) / left (col 0), up's top (row
+    # nr-1) / right (col nc-1); none on a wrapped axis
+    if masked:
+        edge = (mask_vac,) * 4
+    else:
+        edge = (bc[0][0] == BC_VACUUM, bc[0][1] == BC_VACUUM,
+                bc[1][0] == BC_VACUUM, bc[1][1] == BC_VACUUM)
+    if per[0]:
+        edge = (False, False) + edge[2:]
+    if per[1]:
+        edge = edge[:2] + (False, False)
+    if edge[0]:
+        plane[0, :, 0] += ad[0]
+    if edge[1]:
+        plane[nr - 1, :, 1] += au[nr - 1]
+    if edge[2]:
+        plane[:, 0, 0] += ad[:, 0]
+    if edge[3]:
+        plane[:, nc - 1, 1] += au[:, nc - 1]
+    if extruded:
+        nz = shape[3]
+        if bc[2][0] == BC_PERIODIC:
+            if mask_vac and nz > 1:
+                axial[..., 0] += act[..., 0] & ~act[..., -1]
+                axial[..., -1] += act[..., -1] & ~act[..., 0]
+        else:
+            if bc[2][0] == BC_VACUUM:
+                axial[..., 0] += act[..., 0]
+            if bc[2][1] == BC_VACUUM:
+                axial[..., -1] += act[..., -1]
+            if mask_vac and nz > 1:
+                axial[..., 1:] += act[..., 1:] & ~act[..., :-1]
+                axial[..., :-1] += act[..., :-1] & ~act[..., 1:]
+    plane[~act] = 0
+    axial[~act] = 0
+    return plane, axial
+
+
+def tri_marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
+    """The coupled Marshak vacuum term of the SP_N/SDP_N blocks on a
+    triangular lattice, ``-n.D grad U = (g (x) I) U`` on every vacuum face:
+    the counterpart of :func:`garnet.spn._marshak_faces` (same derivation,
+    same ``[(index, K)]`` result, applied by :func:`garnet.spn._apply_marshak`).
+
+    With the two-point current from the cell centre to the face, J_i =
+    a_i (U_c,i - U_s,i), and J = g U_s, eliminating U_s gives the leakage per
+    unit volume K = (A/V) g (diag(a) + g)^-1 diag(a). In-plane (edge h, centre
+    to edge h/(2 sqrt3), A/V = 4/(sqrt3 h)): a_i = 2 sqrt3 D_i / h; axial
+    (A/V = 1/dz): a_i = 2 D_i / dz. For one moment and g = 1/2 this is
+    exactly :class:`TriGroupOperator`'s vacuum Robin term on both kinds of
+    face, so SP1 with this boundary is triangular diffusion. A cell's faces
+    of each kind add up (``_tri_vacuum_face_counts``), so the result is one
+    ``(index, K)`` pair. Its K is symmetric for the SPN family (symmetric g),
+    as on Cartesian grids."""
+    plane, axial = _tri_vacuum_face_counts(grid, bc, active, mask_bc)
+    cells = (plane > 0) | (axial > 0)
+    if not cells.any():
+        return []
+    M = len(D_list)
+    nz_idx = np.nonzero(cells)
+    index = tuple(xp.asarray(i) for i in nz_idx)
+    gm = xp.asarray(g, dtype=D_list[0].dtype)
+    eye = xp.eye(M, dtype=gm.dtype)
+    h, dz = grid.side, grid.dz
+    D = xp.stack([xp.asarray(D_list[i])[index] for i in range(M)], axis=-1)   # (n, M)
+
+    def coupled(a, area_per_volume):
+        gMinv = xp.matmul(gm, xp.linalg.inv(gm + a[..., None] * eye))
+        return area_per_volume * gMinv * a[..., None, :]
+
+    n_plane = xp.asarray(plane[nz_idx], dtype=gm.dtype)[:, None, None]
+    n_axial = xp.asarray(axial[nz_idx], dtype=gm.dtype)[:, None, None]
+    K = n_plane * coupled(2.0 * _SQRT3 * D / h, 4.0 / (_SQRT3 * h))
+    if axial.any():
+        K = K + n_axial * coupled(2.0 * D / dz, 1.0 / dz)
+    return [(index, K)]
+
+
+def tri_has_vacuum_face(grid, bc, active=None, mask_bc=None):
+    """True when :func:`tri_marshak_faces` has a face to act on."""
+    plane, axial = _tri_vacuum_face_counts(grid, bc, active, mask_bc)
+    return bool(plane.any() or axial.any())
+
+
+# The SP_N/SDP_N blocks find the coupled Marshak term of a moment stencil here
+# (garnet.spn._vacuum_blocks); the Cartesian GroupOperator uses
+# garnet.spn._marshak_faces.
+TriGroupOperator.marshak_faces = staticmethod(tri_marshak_faces)
+TriGroupOperator.has_vacuum_face = staticmethod(tri_has_vacuum_face)
+
+
 def face_df_from_pairs(region_map, df_by_pair, shape=None):
     """Per-face discontinuity-factor arrays from per-ordered-region-pair factors.
 
@@ -624,8 +752,8 @@ def tri_partial_currents(op, phi, region_map, active=None):
     """
     from .tri_sn import _EDGES
     if any(op.periodic):
-        raise NotImplementedError("partial currents on a periodic triangular lattice "
-                                  "(wrap faces) are not implemented")
+        raise Unsupported("partial currents on a periodic triangular lattice "
+                          "(wrap faces) are not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi)).reshape(nr, nc, 2)
@@ -729,8 +857,8 @@ def tri_boundary_leakage(op, phi, region_map, n_regions, active=None):
     """
     from .tri_sn import _EDGES
     if any(op.periodic):
-        raise NotImplementedError("boundary leakage on a periodic triangular lattice "
-                                  "(wrap faces) is not implemented")
+        raise Unsupported("boundary leakage on a periodic triangular lattice "
+                          "(wrap faces) is not implemented")
     nr, nc = op.shape[0], op.shape[1]
     reg = np.asarray(region_map).reshape(nr, nc, 2)
     phi = np.asarray(asnumpy(phi), dtype=float).reshape(nr, nc, 2)
@@ -815,50 +943,20 @@ class TriDiffusionEigenSolver(DiffusionEigenSolver):
                     for g in range(self.n_groups)]
 
 
-class TriSP3EigenSolver(SP3EigenSolver):
-    """Multigroup simplified-P3 k-eigenvalue solver on the triangular mesh.
-
-    SP3 on the body-fitted hex/triangular geometry: the same angular block as
-    the Cartesian :class:`~garnet.SP3EigenSolver`, with the in-plane leakage of
-    both SP3 moments discretized by :class:`TriGroupOperator`. It captures the
-    transport effects (steep gradients at strong absorbers and small cores)
-    that triangular diffusion misses -- e.g. it serves as the transport
-    reference for SPH homogenization on the HP-MR core. Same interface and ~2x
-    the per-group work of :class:`TriDiffusionEigenSolver`; the scalar flux is
-    phi0 = Phi1 - 2 phi2 (moment state carried internally)."""
-
-    def _build_operators(self, grid, diffusion, sigma_t, removal, bc):
-        D1, sig2, sig3 = self._sp3_moment_data(diffusion)
-        self.ops = [SP3GroupOperator(self.xp, grid, D1[g], sigma_t[g],
-                                     removal[g], bc=bc, active=self.active,
-                                     variant=self._sp_variant,
-                                     mask_bc=self.mask_bc, op_cls=TriGroupOperator,
-                                     hybrid_mask=self.hybrid_mask,
-                                     hybrid_confine=self.hybrid_confine,
-                                     sigma2=sig2[g], sigma3=sig3[g])
-                    for g in range(self.n_groups)]
-
-
-class TriSDP1EigenSolver(TriSP3EigenSolver):
-    """Simplified double-P1 (SDP1) k-eigenvalue solver on the triangular mesh.
-
-    The body-fitted hex/triangular counterpart of :class:`~garnet.SDP1EigenSolver`:
-    same angular block as :class:`TriSP3EigenSolver` at identical cost, but with
-    the double-P1 second-moment coefficient (see
-    :class:`~garnet.operator.SP3GroupOperator`). Preferable to SP3 on the HP-MR
-    core, where strong drum absorbers drive steep, near-discontinuous angular
-    flux gradients.
-    """
-
-    _sp_variant = "sdp1"
-
-
 class TriSDPNEigenSolver(SDPNEigenSolver):
     """Simplified double-PN (SDPN, N=2/3) solver on the triangular mesh: the
     body-fitted counterpart of :class:`~garnet.SDPNEigenSolver`, with every
     moment's in-plane leakage discretized by :class:`TriGroupOperator`."""
 
     _moment_op_cls = TriGroupOperator
+
+
+class TriSDP1UEigenSolver(TriSDPNEigenSolver):
+    """SDP1 (2-moment U-form) k-eigenvalue solver on the triangular mesh: a
+    TriReactor's ``"sdp1"`` (2026-12-15), with the coupled Marshak vacuum of
+    :func:`tri_marshak_faces` by default."""
+
+    _order = 1
 
 
 class TriSDP2EigenSolver(TriSDPNEigenSolver):
@@ -884,6 +982,14 @@ class TriSP1EigenSolver(TriSPNEigenSolver):
     to triangular-mesh diffusion; see :class:`garnet.solver.SP1EigenSolver`."""
 
     _order = 0
+
+
+class TriSP3UEigenSolver(TriSPNEigenSolver):
+    """SP3 (2-moment U-form) k-eigenvalue solver on the triangular mesh: a
+    TriReactor's ``"sp3"`` (2026-12-15), with the coupled Marshak vacuum of
+    :func:`tri_marshak_faces` by default."""
+
+    _order = 1
 
 
 class TriSP5EigenSolver(TriSPNEigenSolver):

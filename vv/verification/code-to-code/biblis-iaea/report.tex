@@ -41,6 +41,16 @@
   The $k$ error changes sign between $r=1$ and $r=3$: the $-1.4$ pcm at
   $r=2$ is a coincidental crossing (node powers there are still 31\pct{} off),
   and the monotone second-order tail starts at $r \approx 4$.
+\item \textbf{IAEA-3D layout (16 December 2026).} \code{build\_iaea} now
+  puts the top-reflector rod of row 4 at (4,12), above the full-length rod,
+  instead of FEMFFUSION's (4,11), above unrodded fuel; every plane is then
+  symmetric. This moves $k$ by at most \iRodShiftK{} pcm (far inside the
+  $\pm0.1$ pcm of the FE3 limit) and the top core node under (4,11) by
+  \iRodShiftNode\pct{} at $r=\iRodShiftR$. The FE3 reference and the GH200
+  records are for FEMFFUSION's layout, so the like-with-like rows below use
+  \code{layout="femffusion"}; the second IAEA CPU table gives the default
+  layout against the published $k = \iPub$ (\iSpecPubErr{} pcm at
+  $r=\iRodShiftR$).
 \item The CPU runs of this report reproduce the stored GH200 records to
   $<10^{-6}$ in $k$. \nChecksPass{} of \nChecks{} geometry and boundary
   checks pass.
@@ -55,7 +65,7 @@
 \hline
 Core & 17$\times$17 lattice of 23.1226~cm assemblies, octagonal, 8 two-group compositions & 17$\times$17$\times$19 lattice of 20~cm nodes, 5 compositions, partially inserted rods \\
 Boundary & vacuum (Marshak) & albedo 0.4695 on all faces \\
-$k$ reference & published 1.02511 (PANIC analytic nodal, $4\times4$ nodes per assembly; Cherezov et al., Ann.\ Nucl.\ Energy 206 (2024) 110575, Sec.~3.1.1). With FEMFFUSION's data: FEMFFUSION FE3 Richardson limit 1.025258 $\pm 0.5$ pcm & FEMFFUSION FE3 limit 1.0290729 $\pm 0.1$ pcm; published 1.02903 (ANL-7416 Suppl.~2) \\
+$k$ reference & published 1.02511 (PANIC analytic nodal, $4\times4$ nodes per assembly; Cherezov et al., Ann.\ Nucl.\ Energy 206 (2024) 110575, Sec.~3.1.1). With FEMFFUSION's data: FEMFFUSION FE3 Richardson limit 1.025258 $\pm 0.5$ pcm & FEMFFUSION FE3 limit 1.0290729 $\pm 0.1$ pcm (FEMFFUSION's layout); published 1.02903 (ANL-7416 Suppl.~2, problem 11-A2) \\
 Power reference & published PANIC assembly powers, 193 fuel assemblies, 3 decimals (Cherezov et al.\ 2024, Fig.~2; \code{biblis.ASSEMBLY\_POWER\_PUBLISHED}) & FEMFFUSION FE3 node power map (\path{garnet-vs-femffusion/data/reference/iaea3d.json}) \\
 Mesh & $r\times r$ square cells per assembly & $r^3$ cubes per node \\
 \hline
@@ -89,7 +99,18 @@ errors are larger: the 15 pcm is a data difference, not a discretization one.
 \tablefile{biblis_ff.tex}
 
 \subsection*{IAEA-3D (CPU, this run)}
+FEMFFUSION's layout (\code{layout="femffusion"}, top-reflector rod at (4,11)),
+the problem of the FE3 reference:
+
 \tablefile{iaea_cpu.tex}
+
+\noindent The default layout (rod at (4,12), since 16 December 2026): $k$
+against the published benchmark value and the FE3 limit, the shift from
+FEMFFUSION's layout at the same mesh (``rod shift'', and the largest node
+power change, ``max node shift''), and the node power errors against the FE3
+map of FEMFFUSION's layout (so they include that shift).
+
+\tablefile{iaea_spec.tex}
 
 \subsection*{IAEA-3D (GH200, stored records of the GARNET-vs-FEMFFUSION study)}
 \tablefile{iaea_gpu.tex}
@@ -124,6 +145,16 @@ the finest stored mesh.}{fig:imap}
   15 pcm higher); they are not rerun here.
 \item \textbf{Two IAEA references.} The tests use the FEMFFUSION FE3 limit
   1.0290729 and its node-power map; the published 1.02903 is 4.3 pcm lower.
+  The rod layout explains none of that gap (it moves $k$ by
+  $\le$\iRodShiftK{} pcm).
+\item \textbf{IAEA specification not read.} The rod move rests on the
+  internal consistency of the transcribed maps (13 rods in the rodded core
+  plane, 13 rodded-reflector nodes above them, all planes symmetric), not on
+  the benchmark book: ANL-7416 Suppl.~2 (\url{https://doi.org/10.2172/12030251})
+  is a scan that could not be read for this report. Its reference assembly
+  power distribution is not transcribed in the repository either, so the
+  power comparisons stay against FEMFFUSION's FE3 map; the published
+  reference used is $k = 1.02903$ only.
 \end{itemize}
 
 \section{Checks}
@@ -139,8 +170,12 @@ Data computed on \runDate{} at commit \code{\runCommit} (CPU, one thread).
 minutes (\code{run\_cases.py biblis} or \code{iaea} reruns one family; the
 BIBLIS data of this version were rerun on \runDate{} with the published cross
 sections as the uncommitted default of \code{garnet/benchmarks/biblis.py} on
-top of the commit above, the IAEA data are from the earlier run of the same
-day); \code{make} rebuilds this PDF. The IAEA rows with $r \ge 6$ are the
+top of the commit above; the IAEA data, both layouts, were rerun on 16
+December 2026 on the uncommitted working tree of the review fixes on top of
+b47a355, branch fix/review-1-easy, one x86 thread; the figures were not
+regenerated then, matplotlib being unavailable, and show the earlier run,
+whose FEMFFUSION-layout $k$ and powers are identical to the digits shown);
+\code{make} rebuilds this PDF. The IAEA rows with $r \ge 6$ are the
 GH200 records of \code{../garnet-vs-femffusion/data/perf/}
 (\code{244314-*-gpu-steady}, \code{246226-*-gpu-iaea-fine}; tolerance
 $10^{-7}$). Test: \code{tests/benchmarks/test\_biblis\_iaea.py}; builders and

@@ -23,7 +23,7 @@ from garnet import Grid, Material, SDP3EigenSolver
 from garnet.benchmarks.biblis import build_biblis
 from garnet.benchmarks.iaea import build_iaea
 from garnet.materials import PWR_TWO_GROUP
-from garnet.solver import DiffusionEigenSolver, SP3EigenSolver
+from garnet.solver import DiffusionEigenSolver, SP3UEigenSolver
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +51,12 @@ def test_explicit_bicgstab_sdp3_keeps_anderson_working(biblis):
 
 
 # Wielandt-shifted (0.1, fixed) IAEA-3D SDP3 k at tol_k=1e-11 (24 outers;
-# vv/verification/analytic/eigen-solvers, 2026-12-04).
+# vv/verification/analytic/eigen-solvers, 2026-12-04), on FEMFFUSION's rod
+# layout: since 2026-12-16 build_iaea defaults to the specification layout (the
+# top-reflector rod of row 4 moved from (4, 11) to (4, 12), k 1.0327728492660078
+# there), so the test builds layout="femffusion" to keep the pin and the outer
+# counts below on the problem they were measured on; the test is about solver
+# convergence, which the rod position does not change.
 IAEA_SDP3_K = 1.032772778376973
 
 
@@ -63,7 +68,7 @@ def test_sdp3_anderson_survives_noisy_inner_solves(tol, max_outers):
     # Measured with the inner-tightening safeguard: 51 / 73 outers. The plain
     # power fallback would need ~900-1400, so max_outer=300 makes a regression
     # fail fast (not converged) instead of taking 25 s.
-    p = build_iaea(1)
+    p = build_iaea(1, layout="femffusion")
     s = _sdp3(p)
     assert not all(op.symmetric for op in s.ops)       # the GMRES path
     r = s.solve(max_outer=300, **tol)
@@ -94,7 +99,7 @@ def _masked_box():
     return grid, active, bc
 
 
-@pytest.mark.parametrize("cls", [DiffusionEigenSolver, SP3EigenSolver])
+@pytest.mark.parametrize("cls", [DiffusionEigenSolver, SP3UEigenSolver])
 def test_excised_cells_carry_no_source(cls):
     grid, active, bc = _masked_box()
     core = Material(diffusion=[1.3], sigma_a=[0.03], nu_sigma_f=[0.035])

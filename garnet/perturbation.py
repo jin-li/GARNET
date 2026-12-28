@@ -32,6 +32,9 @@ same discrete convention the eigen-solve and :mod:`garnet.quasistatic` use.
 
 from __future__ import annotations
 
+import numpy as np
+
+from .backend import asnumpy
 from .quasistatic import _fission_apply, _loss_apply, _require_scalar_flux
 
 
@@ -60,8 +63,15 @@ def first_order_reactivity(ref_solver, forward, adjoint, perturbed_solver) -> fl
         raise ValueError("reference and perturbed solvers differ in grid shape")
 
     xp = ref_solver.xp
-    phi = [xp.asarray(forward.flux[g]) for g in range(ref_solver.n_groups)]
-    star = [xp.asarray(adjoint.flux[g]) for g in range(ref_solver.n_groups)]
+
+    def on_solver(a):
+        # a result may live on another device than the solvers (a CPU forward
+        # with a GPU adjoint): a device array reaches a NumPy solver through
+        # an explicit host copy (CuPy refuses the implicit conversion)
+        return xp.asarray(asnumpy(a)) if xp is np else xp.asarray(a)
+
+    phi = [on_solver(forward.flux[g]) for g in range(ref_solver.n_groups)]
+    star = [on_solver(adjoint.flux[g]) for g in range(ref_solver.n_groups)]
 
     def dot(a, b):
         return float(sum(xp.sum(a[g] * b[g]) for g in range(len(a))))

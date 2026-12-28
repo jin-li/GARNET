@@ -21,9 +21,9 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
-from garnet import (DiffusionEigenSolver, Grid, Kinetics, Material, Model,
-                   TransientSolver, TransientSDP1Solver)
+from garnet import DiffusionEigenSolver, Grid, Kinetics, Material, Model, TransientSolver
 from garnet import TimeControl
+from garnet.transient import TransientSDPNSolver
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
 BASE = Material(name="1g", diffusion=[D], sigma_a=[SIGMA_A], nu_sigma_f=[NU_SIGMA_F])
@@ -154,9 +154,11 @@ def test_explicit_step_schedule_validation_is_strict():
         solver.solve(t_end=0.1, dt=[0.04, 0.04])
     with pytest.raises(ValueError, match="finite and positive"):
         solver.solve(t_end=0.1, dt=[0.05, -0.05, 0.1])
-    with pytest.raises(NotImplementedError, match="BDF and FTM schemes only"):
-        solver.solve(t_end=0.1, dt=[0.05, 0.05],
-                     time_scheme="crank-nicolson")
+    # Crank-Nicolson takes a width list since the 12-16 review fixes (it used
+    # to refuse with "BDF and FTM schemes only"): the steps land on its ends.
+    result = solver.solve(t_end=0.1, dt=[0.04, 0.06],
+                          time_scheme="crank-nicolson")
+    np.testing.assert_allclose(result.times, [0.0, 0.04, 0.1], rtol=0, atol=1e-15)
 
 
 def test_bdf_history_restart_reduces_order_without_disturbing_equilibrium():
@@ -653,66 +655,12 @@ def test_default_step_tolerance_error_falls_when_dt_is_halved():
 # --- transient SDP1 (simplified double-P1 kinetics) ----------------------------
 
 def test_sdp1_unperturbed_transient_stays_steady():
-    """The steady SDP1 state is an exact fixed point of the transient block: with
-    no perturbation the power holds at 1, confirming the two-moment time terms
-    and the block RHS are mutually consistent."""
-    res = TransientSDP1Solver(GRID, lambda t: ([BASE], None), KIN,
+    """The steady SDP1 state is an exact fixed point of the transient (the
+    U-form of order 1): with no perturbation the power holds at 1, confirming
+    the two-moment time terms and the block RHS are mutually consistent."""
+    res = TransientSDPNSolver(GRID, lambda t: ([BASE], None), KIN, order=1,
                               device="cpu").solve(t_end=0.5, dt=0.05)
     assert np.allclose(res.power, 1.0, atol=1e-5), res.power
-
-
-@pytest.mark.parametrize("variant,coeffs_name,row_scale",
-                         [("sp3", "_SPN_C", 3.0), ("sdp1", None, 7.0 / 3.0)])
-def test_transient_block_time_terms_match_uform_time_matrix(
-        variant, coeffs_name, row_scale):
-    """The dedicated two-moment transient block (SP3GroupOperator with theta)
-    must act identically to the general U-form operator with theta, whose time
-    matrix theta * sum_m c^(m) is pinned to first principles in
-    test_sdpn_derivation.py. Variable map: Phi1 = U1, phi2 = U2/3; the
-    dedicated (5x-scaled) row 1 is row_scale times the U-form row 2 (3 for
-    SP3, 7/3 for SDP1 -- their U-form rows differ, but both map to the same
-    dedicated-row time term theta*(9 phi2 - 2 Phi1)). This equivalence is
-    exactly what the old, incomplete row-1 time term (theta*5*phi2) violated.
-    """
-    import garnet.operator as op_mod
-    from garnet.operator import SDPNGroupOperator, SP3GroupOperator
-    from garnet import Grid
-
-    coeffs = getattr(op_mod, coeffs_name) if coeffs_name else None
-    rng = np.random.default_rng(7)
-    grid = Grid(shape=(6, 5, 1), size=(7.0, 6.0, 1.0))
-    shp = grid.shape
-    D1 = 0.5 + rng.random(shp)
-    sigma_t = 1.0 + rng.random(shp)
-    removal = 0.1 + 0.3 * rng.random(shp)
-    for theta in (None, 0.37):
-        ded = SP3GroupOperator(np, grid, D1, sigma_t, removal, bc="zero-flux",
-                               variant=variant, theta=theta)
-        gen = SDPNGroupOperator(np, grid, D1, sigma_t, removal, order=1,
-                                bc="zero-flux", coeffs=coeffs, theta=theta)
-        u_ded = rng.random((2,) + shp)                # (Phi1, phi2)
-        u_gen = np.stack([u_ded[0], 3.0 * u_ded[1]])  # (U1, U2) = (Phi1, 3 phi2)
-        out_ded = ded.apply(u_ded)
-        out_gen = gen.apply(u_gen)
-        assert np.allclose(out_ded[0], out_gen[0], atol=1e-12), (variant, theta)
-        assert np.allclose(out_ded[1], row_scale * out_gen[1], atol=1e-12), \
-            (variant, theta)
-
-
-def test_sdpn_transient_order1_matches_dedicated_sdp1():
-    """TransientSDPNSolver at order 1 solves the same equations as the
-    dedicated TransientSDP1Solver (different variables and Krylov solver), so
-    their power traces must agree to solver tolerance."""
-    from garnet import TransientSDPNSolver
-
-    d_sigma_a = 0.3 * BETA * NU_SIGMA_F
-    prob = absorption_step_problem(d_sigma_a)
-    kw = dict(t_end=0.02, dt=1e-3)
-    p_ded = TransientSDP1Solver(GRID, prob, KIN, device="cpu").solve(**kw).power
-    p_gen = TransientSDPNSolver(GRID, prob, KIN, order=1,
-                                device="cpu").solve(**kw).power
-    assert np.allclose(p_ded, p_gen, rtol=0, atol=2e-5), \
-        np.max(np.abs(p_ded - p_gen))
 
 
 def test_spn_transient_order0_matches_diffusion_transient():
@@ -739,14 +687,14 @@ def test_sdp1_transient_tracks_point_kinetics_and_diffusion():
     incomplete row-1 time term, not a transport effect."""
     from scipy.integrate import solve_ivp
 
-    k0 = TransientSDP1Solver(GRID, lambda t: ([BASE], None), KIN,
+    k0 = TransientSDPNSolver(GRID, lambda t: ([BASE], None), KIN, order=1,
                              device="cpu").solve(t_end=1e-3, dt=1e-3).k0
     a = NU_SIGMA_F / k0
     rho_dollars = 0.5
     d_sigma_a = rho_dollars * BETA * a
 
     t_end, dt = 0.5, 1e-4
-    res = TransientSDP1Solver(GRID, absorption_step_problem(d_sigma_a), KIN,
+    res = TransientSDPNSolver(GRID, absorption_step_problem(d_sigma_a), KIN, order=1,
                               device="cpu").solve(t_end=t_end, dt=dt)
 
     rhs = lambda t, y: [V * ((d_sigma_a - BETA * a) * y[0] + LAM * y[1]),
@@ -801,3 +749,24 @@ def test_sdp3_transient_tracks_point_kinetics():
     # Most of the prompt jump toward beta/(beta-rho) = 2 develops in-window
     # (the approach time constant is (beta-rho)/Lambda ~ 0.04 s).
     assert res.power[-1] > 1.8
+
+
+def test_sdp3_transient_refuses_a_conflicting_order():
+    """TransientSDP3Solver is fixed at order 3: order=3 is accepted and runs
+    exactly the default solver, and any other order raises. Before 2026-12-27
+    the order was dropped silently, so order=1 (SDP1 asked for) ran SDP3."""
+    from garnet import TransientSDP3Solver
+
+    grid = Grid(shape=(4, 4, 4), size=(30.0, 30.0, 30.0))
+    for order in (1, 2, 0):
+        with pytest.raises(ValueError, match="fixed at order 3"):
+            TransientSDP3Solver(grid, lambda t: ([BASE], None), KIN, order=order,
+                                device="cpu")
+    problem = absorption_step_problem(1e-4)
+    ref = TransientSDP3Solver(grid, problem, KIN, device="cpu")
+    same = TransientSDP3Solver(grid, problem, KIN, order=3, device="cpu")
+    assert same.order == ref.order == 3
+    a = ref.solve(t_end=2e-3, dt=1e-3)
+    b = same.solve(t_end=2e-3, dt=1e-3)
+    assert np.array_equal(a.power, b.power)
+    assert a.power[-1] > 1.0                # the step was taken (positive reactivity)

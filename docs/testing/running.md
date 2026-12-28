@@ -19,20 +19,16 @@ interpreting numerical results.
 ## Selection rules
 
 `pyproject.toml` sets `testpaths = ["tests"]` and
-`addopts = "-m 'not slow'"`. `tests/conftest.py` separately controls legacy
-collection with `--run-legacy`. Directory names do not determine cost: expensive
+`addopts = "-m 'not slow'"`. Directory names do not determine cost: expensive
 verification checks also exist, and individual `slow` marks select costlier
 cases. An unmarked case may still take appreciable time.
 
 | Intent | Exact command | Selection |
 | --- | --- | --- |
-| Default regression | `python -m pytest -q -ra` | Current suite, excludes `slow` and legacy collection |
+| Default regression | `python -m pytest -q -ra` | Current suite, excludes `slow` |
 | One affected feature | `python -m pytest -q -ra tests/test_branch_workflow.py` | That module, still excludes any marked slow cases |
 | Only expensive current checks | `python -m pytest -q -ra -m slow tests` | CLI marker replaces the configured default expression |
-| All current checks | `python -m pytest -q -ra -o addopts= tests` | Removes default slow exclusion; legacy remains opt-in |
-| Legacy, ordinary cost | `python -m pytest -q -ra tests/legacy --run-legacy` | Legacy collection enabled, slow cases still excluded |
-| Legacy, including slow | `python -m pytest -q -ra -o addopts= tests/legacy --run-legacy` | All archived cases |
-| Everything | `python -m pytest -q -ra -o addopts= tests --run-legacy` | Current and archived cases, including slow |
+| All current checks | `python -m pytest -q -ra -o addopts= tests` | Removes the default slow exclusion |
 | Inspect selected inventory | `python -m pytest --collect-only -q tests` | Default collection/selection without solving |
 
 Use a node ID such as `path/to/test.py::test_name` to reproduce a specific
@@ -87,5 +83,5 @@ Keep JUnit XML and logs as artifacts; a test count alone loses this context.
 The CPU CI matrix and documentation workflow are defined in
 `.github/workflows/verify.yml`. CI runs the default selection on its configured
 Python versions, builds distributions, exercises a clean wheel and builds all
-three manuals. It does not run the full slow/legacy inventory, private-data
+three manuals. It does not run the full slow inventory, private-data
 probes or provide actual-GPU evidence.
