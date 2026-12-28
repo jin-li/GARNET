@@ -677,6 +677,21 @@ nz = 14 and nearly smooth on nz = 28.
   (572 outers, 184,294 inner iterations, 248 s) to k = 1.0011435830 against the forward
   1.0011435813. The adjoint is used here only for the generation time of the point-kinetics
   checks.
+  Note of 2026-12-28: the check that stops this solve (the reason "nonphysical fixed-source
+  iterate", the test of the scalar flux behind it, and the option `tol_fixed_source`) belongs to
+  this fork's solver; the upstream solver has none of them, so the stop is not a finding about
+  upstream. Measured again on A1, r = 4, nz = 28: the solve stops after 2 outer iterations at
+  k = 0.6434429841; the most negative scalar flux is -1.081e-13, in the thermal group, where
+  -4.839e-14 is allowed (64 machine epsilons times the largest flux), in a column without
+  fissile material. A reading of the cause, not a measurement: outside the fuel the thermal
+  adjoint has no source and falls by many decades, and the inner solves' relative tolerance of
+  1e-12 leaves errors larger than its true values there. The solver is not changed here. The
+  forward k of that mesh is 1.0011435830 at `tol_k=1e-10`, `tol_source=1e-8` and 1.0011435069
+  at the solver's default tolerances. The adjoint value above equals the first to every digit
+  given, which suggests that the two values compared above differ by the tolerance of that
+  forward solve (not recorded) and not by forward against adjoint. The many outer iterations
+  are those of a power iteration without acceleration: Anderson acceleration is off for the
+  adjoint.
 - Observation, transient step solver (not changed): `step_solver="fixed-point"`, the default of
   `DiffusionTransientStepper`, does not converge within its 200 sweeps for A1 once the worth
   approaches the delayed fraction (5 ms, `tol_step` 1e-6 and 1e-7: stopped at 0.075 s and

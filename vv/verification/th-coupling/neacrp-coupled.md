@@ -497,7 +497,9 @@ in `out/`):
   temperature field 109.8 pcm, with only the coolant fields 34.1 pcm.
 - 58 % of the A2 worth (62 % of B2's) needs the flux shape to change (first-order perturbation
   20.18 pcm against 48.13 pcm, with an adjoint of the diagnosis's own; GARNET's adjoint solve
-  stopped after one outer iteration on A2 and B2, a separate finding not touched here).
+  stopped after one outer iteration on A2 and B2, a separate finding not touched here; note of
+  2026-12-28: the stop comes from a check of this fork's solver, see `neacrp-neutronics.md`,
+  section 6).
 - Point kinetics, a reactivity ramp over 0.1 s without feedback: 90 pcm would give a peak of
   113.2 %; the published 108.0 % at 0.1 s needs 57.2 pcm. For B2, 99 pcm would give 115.5 %;
   the published 106.3 % at 0.12 s needs 43.8 pcm. The frozen-field worth of this model is
