@@ -30,11 +30,15 @@ python -m garnet.benchmarks.neacrp_coupled transient B2 --adapter internal --ref
 They were started together at 01:03 on 2026-12-28, side by side, one thread each, from the
 final copy of the sources of `neacrp-coupled.md`, section 9, which also ran A2 on r = 8. The
 record of B2 carries that copy's checksums (13b0b78c784cefaa over the 17 files, package
-55785d029ef60bb9, 172 files). The package of this branch has changed in three files
-since the copy was made: `garnet/benchmarks/neacrp_coupled.py` (the table of TP4 in the
-`report` command, for which the tuples of the TP3 rows moved to module level) and docstrings of
-`garnet/th/channel.py` and `garnet/th/adapters/rattle.py`. None of the differences is in code
-that computes a run (read from the `diff` of the two trees on 2026-12-28).
+55785d029ef60bb9, 172 files). Of the 17 files, four differ between that copy and this
+branch: `garnet/benchmarks/neacrp_coupled.py` (the table of TP4 in the `report` command, for
+which the tuples of the TP3 rows moved to module level, and a paragraph of the module docstring
+on that command), and the module docstrings of `garnet/th/channel.py` (how it names the engine's
+specification), `garnet/th/adapters/rattle.py` (how it names the engine's specification and
+folder, and the spacing of the cladding nodes, now stated as equal in radius) and
+`garnet/th/adapters/genfoam.py` (how it names the earlier GeN-Foam case). None of the
+differences is in code that computes a run (read from the `diff` of the two trees on
+2026-12-28).
 
 ## 2. Criteria
 

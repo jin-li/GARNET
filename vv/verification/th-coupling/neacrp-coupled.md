@@ -673,6 +673,21 @@ What the comparison proves: the final sources reproduce the saved numbers bit fo
 does not prove: it does not re-derive any saved number independently of the code; an error in
 the code common to both runs would be in both.
 
+Note of 2026-12-28: before the branch was first published, wording in comments and docstrings
+that pointed to the place where the Rattle engine was developed was replaced, in
+`garnet/th/channel.py`, `garnet/th/adapters/rattle.py`, `garnet/th/adapters/genfoam.py`,
+`tests/verification/test_th_channel.py` and `tests/benchmarks/test_th_genfoam.py`; the first
+three are among the 17 files. The replacement changes no line of code. The checksums in the
+records are those of the files as they were when the runs were made, so the published sources do
+not reproduce them. Computed with `_sources_digest` of `garnet/benchmarks/neacrp_coupled.py`,
+the published sources give over the 17 files `c9289a71d60474e9` at the first commit of the
+branch (package `c486c8d34a7935c0`, 172 files) and `aae5e5a421a13782` at its tip (package
+`7a993b95f2ba2d37`, 172 files; the tip also holds the later changes listed in
+`neacrp-fine-mesh.md`, section 1), against the recorded `13b0b78c784cefaa` (package
+`55785d029ef60bb9`). The licence notice of the data file,
+`garnet/benchmarks/data/neacrp_pwr.LICENSE.txt`, was extended at the same time; it is in neither
+checksum.
+
 ## 10. Not done, not determined
 
 - The reference documents of the benchmark (the specification NEACRP-L-335 and the results

@@ -28,7 +28,7 @@ In `tests/verification/`:
 In `tests/benchmarks/`:
 
 - `test_neacrp.py` (26, and 5 slow): NEACRP data against itself and published statements, the cross-section formula, symmetries, power normalization, coupling hooks; the comparisons with published results on fine meshes are `slow`.
-- `test_neacrp_coupled.py` (23, and 1 slow): the coupled benchmark driver on r = 1, nz = 14: TP2-1, TP2-2 and TP2-5 for internal against Rattle, a null transient, the edits on states where they follow by hand, the criteria on planted values, records written and read back; a short ejection is `slow`.
+- `test_neacrp_coupled.py` (40, and 1 slow): the coupled benchmark driver on r = 1, nz = 14: TP2-1, TP2-2 and TP2-5 for internal against Rattle, a null transient, the edits on states where they follow by hand, the criteria on planted values, records written and read back; a short ejection is `slow`.
 - `test_neacrp_th_split.py` (14): `th_split`: the default leaves everything as it was; sub-channels of a uniformly powered assembly give the fields of the one channel.
 - `test_th_four_solvers.py` (22, and 1 slow): TP1: internal and Rattle on the real problem (TP1-3, TP1-7), the sizing of the boron step, the matched internal solver, criteria on planted values; GeN-Foam through its spool; MOOSE (`slow`).
 - `test_th_moose_thm.py` (32): the MOOSE adapter: water tables, axial mesh, decks, a stand-in for MOOSE (`FakeMoose`) without a solver; restart, grouping, a refused solve and the conformance suite with MOOSE.
@@ -87,9 +87,9 @@ python -m pytest -q -ra tests/verification/test_th_*.py \
     tests/benchmarks/test_th_*.py tests/benchmarks/test_neacrp*.py
 ```
 
-At this revision, on one thread on a loaded machine: 327 passed, 119 skipped,
-8 deselected in 96 s. With `RATTLE_TH_KERNEL=<kernel folder>` set before the same
-command: 374 passed, 72 skipped, 8 deselected in 146 s.
+At this revision, on one thread on a loaded machine: 344 passed, 119 skipped,
+8 deselected in 101 s. With `RATTLE_TH_KERNEL=<kernel folder>` set before the same
+command: 391 passed, 72 skipped, 8 deselected in 147 s.
 
 The slow cases:
 
