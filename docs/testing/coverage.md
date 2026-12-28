@@ -141,6 +141,8 @@ alone does not define an acceptance criterion.
 
 - `test_coupled_precice.py`: Optional external-coupling agreement with the internal solver and mapping/iteration contracts; requires the external library.
 
+- `test_neacrp.py`, `test_neacrp_coupled.py`, `test_neacrp_th_split.py`, `test_th_*.py`: The NEACRP rod-ejection benchmark and the experimental thermal-hydraulic coupling with its adapters; external solvers are optional. See [thermal-hydraulic coupling checks](th-coupling.md).
+
 `vv/`, `benchmark-results/` and development reports preserve additional scoped study
 evidence. Timing harnesses such as `examples/speed_benchmark.py` measure execution
 cost; speed alone does not establish physics accuracy.
