@@ -43,7 +43,7 @@ include = ["garnet*"]
 [tool.setuptools.package-data]
 # Vendored cross-section libraries: without this they are dropped when the
 # source zip is pip-installed (e.g. in Colab) and the HP-MR benchmarks fail.
-"garnet.benchmarks" = ["data/*.npz", "data/*.json"]
+"garnet.benchmarks" = ["data/*.npz", "data/*.json", "data/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

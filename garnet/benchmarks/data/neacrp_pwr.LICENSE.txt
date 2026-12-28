@@ -1,0 +1,31 @@
+neacrp_pwr.json was converted with tools/neacrp_from_komodo.py from the sample inputs
+of the nodal code KOMODO (https://github.com/imronuke/KOMODO, tree
+dec8c463e0c3c337db796e9569b044416868d083, folders smpl/static/NEACRP and
+smpl/transient/NEACRP) and, for a few constants of the thermal problem, its material
+laws and its steam table at 15.5 MPa, from KOMODO's source files mod_th.f90 and
+mod_io.f90. KOMODO is distributed under the licence below, which applies
+to the data taken from it. The licence text is unchanged.
+
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2017 imronuke
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
