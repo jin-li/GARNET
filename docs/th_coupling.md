@@ -500,4 +500,10 @@ reference's at equal margin.
 Until the `report` command prints the rows of TP4, they are computed from the records by the
 rules of the TP3 rows they name.
 
+Note of 2026-12-28, later the same day and still before any of the four runs had ended: the
+`report` command prints the rows of TP4 (`criteria_tp4` of `garnet/benchmarks/neacrp_coupled.py`).
+It takes the reference values and the allowed values of TP4-1 to TP4-3 from the definitions of the
+TP3 rows, reads a record as those rows do, and takes the numbers that TP4 introduces from the
+table and the forecast above.
+
 Results are recorded in `vv/verification/th-coupling/`.

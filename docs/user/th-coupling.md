@@ -337,7 +337,8 @@ command repeats the steady state and then ejects the rod; with
 `--quiet` it prints one summary line (maximum power and its time; power, Doppler,
 centre and outlet temperatures at the end; windows and passes). `report FOLDER`
 prints the criteria table, the comparison of other adapters with the internal
-one, and the mesh dependence of the steady state; `--costs` adds the costs.
+one, and the mesh dependence of the steady state; `--costs` adds the costs. The
+table of the criteria TP4 (the runs on r = 8) comes last.
 Criteria without their runs say `not run`. The criteria are written for the
 benchmark meshes: on `--refine 1 --nz 14` the report marks TP2-5 failed because
 3.69e-4 of the power falls outside the thermal mesh, where 1e-4 is allowed.
@@ -402,4 +403,5 @@ definitions are the specification's own choices (section 8).
 - The published reference values were taken second-hand: the benchmark's
   documents were not opened (`neacrp-coupled.md`, section 10).
 - The criteria TP4 (cases B2, A1, B1, C1 on r = 8) were written on 2026-12-28
-  before their runs; the `report` command does not print them.
+  before their runs. The `report` command prints their rows in a table of their
+  own, "not run" until the records of those runs are in the folder.

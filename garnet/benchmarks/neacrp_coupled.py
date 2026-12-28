@@ -53,6 +53,10 @@ Command line::
     python -m garnet.benchmarks.neacrp_coupled transient A2 --scheme implicit \\
         [--window 0.01] [--t-end 5] --out a2_tr.json
     python -m garnet.benchmarks.neacrp_coupled report FOLDER
+
+``report`` prints the rows of TP2 and TP3 (:func:`criteria`), the other adapters, the mesh
+dependence of the steady state and, last, the rows of TP4 (:func:`criteria_tp4`: cases B2, A1,
+B1 and C1 on the mesh r = 8).
 """
 
 from __future__ import annotations
@@ -668,6 +672,22 @@ def _field_differences(a: dict, b: dict) -> dict:
     return {k: float(np.max(np.abs(np.asarray(a[k]) - np.asarray(b[k])))) for k in FIELDS}
 
 
+#: the rows of TP3 against the published reference: (id, key of REFERENCES, key of the
+#: summary of the record, allowed, unit, what); the rows of TP4-1 and TP4-3 reuse them
+TP3_FULL = (("TP3-4", "max_power_percent", "max_power_percent", 1.0, "%", "maximum power"),
+            ("TP3-5", "time_of_max_power_s", "time_of_max_power_s", 0.03, "s", "time of max"),
+            ("TP3-6", "final_power_percent", "final_power_percent", 0.5, "%", "power at 5 s"),
+            ("TP3-7", "final_doppler_temperature_C", "final_doppler_C", 5.0, "K",
+             "Doppler at 5 s"),
+            ("TP3-8", "final_centreline_temperature_C", "final_centre_C", 25.0, "K",
+             "max centre at 5 s"),
+            ("TP3-9", "final_outlet_temperature_C", "final_outlet_C", 1.0, "K",
+             "outlet at 5 s"))
+TP3_ZERO = (("TP3-10", "final_power_percent", "final_power_percent", 2.0, "%", "power at 5 s"),
+            ("TP3-11", "final_doppler_temperature_C", "final_doppler_C", 10.0, "K",
+             "Doppler at 5 s"))
+
+
 def criteria(results) -> list:
     """Rows (:class:`Row`) of the criteria of docs/th_coupling.md, section 8,
     TP2-1 ... TP2-5 and TP3-1 ... TP3-12, from ``results``: a list of
@@ -797,19 +817,7 @@ def criteria(results) -> list:
                         _status(ok)))
 
     # TP3-4 ... TP3-9: full-power cases against the published reference
-    full = [("TP3-4", "max_power_percent", "max_power_percent", 1.0, "%", "maximum power"),
-            ("TP3-5", "time_of_max_power_s", "time_of_max_power_s", 0.03, "s", "time of max"),
-            ("TP3-6", "final_power_percent", "final_power_percent", 0.5, "%", "power at 5 s"),
-            ("TP3-7", "final_doppler_temperature_C", "final_doppler_C", 5.0, "K",
-             "Doppler at 5 s"),
-            ("TP3-8", "final_centreline_temperature_C", "final_centre_C", 25.0, "K",
-             "max centre at 5 s"),
-            ("TP3-9", "final_outlet_temperature_C", "final_outlet_C", 1.0, "K",
-             "outlet at 5 s")]
-    zero = [("TP3-10", "final_power_percent", "final_power_percent", 2.0, "%", "power at 5 s"),
-            ("TP3-11", "final_doppler_temperature_C", "final_doppler_C", 10.0, "K",
-             "Doppler at 5 s")]
-    for cases, table in ((FULL_POWER_CASES, full), (ZERO_POWER_CASES, zero)):
+    for cases, table in ((FULL_POWER_CASES, TP3_FULL), (ZERO_POWER_CASES, TP3_ZERO)):
         for cid, ref_key, key, tol, unit, what in table:
             for case in cases:
                 published = ref[ref_key][case]
@@ -1022,6 +1030,157 @@ def mesh_dependence_table(records) -> str:
     return "\n".join(lines)
 
 
+# ---- TP4: the mesh r = 8 -----------------------------------------------------------------
+#: TP4-2 (docs/th_coupling.md, section 8, subsection "TP4, NEACRP rod ejection on the mesh
+#: r = 8"): the expectation written before the run, highest fuel centre temperature of B2
+#: at 5 s, C
+TP4_CENTRE_EXPECTED = (1571.8, 1572.2)
+#: TP4-4 (same subsection): the rod worth on the mesh r = 8 of the uncoupled model, pcm,
+#: and the allowed difference
+TP4_ROD_WORTH_PCM = dict(A1=813.57, B1=829.27, C1=954.5)
+TP4_ROD_WORTH_ALLOWED = 1.0
+#: TP4-5 (same subsection): the maximum power on r = 4, %; the maximum on r = 8 has to lie
+#: above it for A1 and below it for B1 and C1
+TP4_MAX_POWER_R4 = dict(A1=73.64, B1=301.97, C1=474.56)
+TP4_MAX_POWER_DIRECTION = dict(A1="above", B1="below", C1="below")
+#: TP4-6 (same subsection, "Forecast for TP4-6"): maximum power (%) and its time (s) forecast
+#: for r = 8, each as (low, high)
+TP4_FORECAST = dict(A1=dict(power=(104.0, 121.0), time=(0.50, 0.59)),
+                    B1=dict(power=(242.0, 271.0), time=(0.51, 0.54)),
+                    C1=dict(power=(417.0, 445.0), time=(0.255, 0.28)))
+
+
+def _tp4_record(records, case):
+    """The record TP4 judges for ``case``: the r = 8 record that the TP3-8b row selects."""
+    return _reference_transient(records, case, refine=8)
+
+
+def _tp3_definition(cid):
+    for row in TP3_FULL + TP3_ZERO:
+        if row[0] == cid:
+            return row
+    raise KeyError(cid)
+
+
+def _tp4_against_reference(rows, tp4_id, tp3_id, case, records):
+    """One row of TP4 that is a row of TP3 on the r = 8 record: same reference, same
+    allowed value, same reading of the summary."""
+    _, ref_key, key, tol, unit, what = _tp3_definition(tp3_id)
+    published = REFERENCES[ref_key][case]
+    allowed = (f"{tol:g} % of rated (ref {published} %)" if unit == "%"
+               else f"{tol:g} {unit} (ref {published})")
+    subject = f"{case}, r=8, {what}"
+    r = _tp4_record(records, case)
+    if r is None:
+        rows.append(Row(tp4_id, subject, "not run", allowed, "not run"))
+        return
+    v = r["transient"]["summary"][key]
+    if v is None:
+        rows.append(Row(tp4_id, subject, "no value", allowed, "fail"))
+        return
+    d = v - published
+    rows.append(Row(tp4_id, subject, f"{v:.4g} ({d:+.3g})", allowed, _status(abs(d) <= tol)))
+
+
+def _inside(v, band):
+    return "inside" if band[0] <= v <= band[1] else "outside"
+
+
+def criteria_tp4(results) -> list:
+    """Rows (:class:`Row`) of TP4-1 ... TP4-6 of docs/th_coupling.md, section 8, from
+    ``results`` (a list of records or a folder of JSON records): the r = 8 records of
+    cases B2, A1, B1 and C1, read as the rows of TP3 they name read theirs."""
+    records = read_records(results) if isinstance(results, (str, os.PathLike)) else list(results)
+    nr = "not run"
+    rows: list = []
+
+    # TP4-1: B2 against the published reference, as TP3-4, 5, 6, 7, 9
+    for tp3 in ("TP3-4", "TP3-5", "TP3-6", "TP3-7", "TP3-9"):
+        _tp4_against_reference(rows, "TP4-1", tp3, "B2", records)
+
+    # TP4-2: the highest fuel centre temperature of B2, with the expectation of the run
+    _, ref_key, key, tol, _, _ = _tp3_definition("TP3-8")
+    published = REFERENCES[ref_key]["B2"]
+    low, high = TP4_CENTRE_EXPECTED
+    allowed = (f"{tol:g} K (ref {published}); expected {low:g} to {high:g} C before the run")
+    subject = "B2, r=8, max centre at 5 s"
+    r = _tp4_record(records, "B2")
+    if r is None:
+        rows.append(Row("TP4-2", subject, nr, allowed, nr))
+    else:
+        v = r["transient"]["summary"][key]
+        if v is None:
+            rows.append(Row("TP4-2", subject, "no value", allowed, "fail"))
+        else:
+            d = v - published
+            # two decimals: the expectation is 0.4 K wide
+            rows.append(Row("TP4-2", subject,
+                            f"{v:.2f} ({d:+.2f}); {_inside(v, TP4_CENTRE_EXPECTED)} the "
+                            f"expectation", allowed, _status(abs(d) <= tol)))
+
+    # TP4-3: the zero-power cases, power and Doppler temperature at 5 s
+    for case in ZERO_POWER_CASES:
+        for tp3 in ("TP3-10", "TP3-11"):
+            _tp4_against_reference(rows, "TP4-3", tp3, case, records)
+
+    # TP4-4: the rod worth of the run against the uncoupled model on the same mesh
+    for case in ZERO_POWER_CASES:
+        expected = TP4_ROD_WORTH_PCM[case]
+        allowed = f"{TP4_ROD_WORTH_ALLOWED:g} pcm (uncoupled {expected} pcm)"
+        subject = f"{case}, r=8, rod worth"
+        r = _tp4_record(records, case)
+        if r is None:
+            rows.append(Row("TP4-4", subject, nr, allowed, nr))
+            continue
+        worth = (r["transient"]["summary"].get("rod_worth") or {}).get("worth_pcm")
+        if worth is None:
+            rows.append(Row("TP4-4", subject, "no rod worth in the record", allowed, nr))
+            continue
+        d = worth - expected
+        rows.append(Row("TP4-4", subject, f"{worth:.2f} pcm ({d:+.2f})", allowed,
+                        _status(abs(d) <= TP4_ROD_WORTH_ALLOWED)))
+
+    # TP4-5: the maximum power moves from its value on r = 4 in the direction of the margin
+    for case in ZERO_POWER_CASES:
+        bound, direction = TP4_MAX_POWER_R4[case], TP4_MAX_POWER_DIRECTION[case]
+        allowed = f"{direction} {bound} % (r=4)"
+        subject = f"{case}, r=8, maximum power against r=4"
+        r = _tp4_record(records, case)
+        if r is None:
+            rows.append(Row("TP4-5", subject, nr, allowed, nr))
+            continue
+        v = r["transient"]["summary"]["max_power_percent"]
+        if v is None:
+            rows.append(Row("TP4-5", subject, "no value", allowed, "fail"))
+            continue
+        ok = v > bound if direction == "above" else v < bound
+        rows.append(Row("TP4-5", subject, f"{v:.4g} % ({v - bound:+.3g})", allowed,
+                        _status(ok)))
+
+    # TP4-6: maximum power and its time, reported next to the reference and the forecast
+    for case in ZERO_POWER_CASES:
+        fc = TP4_FORECAST[case]
+        published = (f"{REFERENCES['max_power_percent'][case]} % at "
+                     f"{REFERENCES['time_of_max_power_s'][case]} s")
+        forecast = (f"{fc['power'][0]:g} to {fc['power'][1]:g} % at {fc['time'][0]:g} to "
+                    f"{fc['time'][1]:g} s")
+        allowed = f"no criterion (published {published}; forecast {forecast})"
+        subject = f"{case}, r=8, maximum power and its time"
+        r = _tp4_record(records, case)
+        if r is None:
+            rows.append(Row("TP4-6", subject, nr, allowed, nr))
+            continue
+        s = r["transient"]["summary"]
+        p, t = s["max_power_percent"], s["time_of_max_power_s"]
+        if p is None or t is None:
+            rows.append(Row("TP4-6", subject, "no value", allowed, "reported"))
+            continue
+        rows.append(Row("TP4-6", subject,
+                        f"{p:.4g} % at {t:.3f} s; power {_inside(p, fc['power'])} the forecast"
+                        f", time {_inside(t, fc['time'])} the forecast", allowed, "reported"))
+    return rows
+
+
 def markdown_table(rows) -> str:
     """The rows as a Markdown table."""
     lines = ["| Id | Subject | Measured | Allowed | Result |", "|---|---|---|---|---|"]
@@ -1104,6 +1263,10 @@ def main(argv=None) -> int:
         if args.costs:
             print()
             print(costs_table(records))
+        print()
+        print("TP4, NEACRP rod ejection on the mesh r = 8:")
+        print()
+        print(markdown_table(criteria_tp4(records)))
         return 0
     started = time.perf_counter()
     steady = steady_state(args.case, args.adapter, args.refine, args.nz,

@@ -594,3 +594,256 @@ def test_package_checksum_sees_one_byte_of_a_py_file_and_not_other_files(tmp_pat
     # the path is part of the hash: the same bytes under another name differ
     (tmp_path / "c.py").rename(tmp_path / "d.py")
     assert nc._package_digest(tmp_path)[0] != first[0]
+
+
+# ---- TP4, the mesh r = 8 ----------------------------------------------------------------------
+REF = nc.REFERENCES
+
+
+def ref_final(case):
+    return (REF["final_power_percent"][case], REF["final_doppler_temperature_C"][case],
+            REF["final_centreline_temperature_C"][case], REF["final_outlet_temperature_C"][case])
+
+
+def tp4_record(case, max_p=None, t_max=None, final=None, worth=None, **kw):
+    """A planted r = 8 record: the published values unless given."""
+    rec = transient(case, REF["max_power_percent"][case] if max_p is None else max_p,
+                    REF["time_of_max_power_s"][case] if t_max is None else t_max,
+                    ref_final(case) if final is None else final, refine=8, **kw)
+    summary = rec["transient"]["summary"]
+    if worth is False:
+        del summary["rod_worth"]
+    elif worth is not None:
+        summary["rod_worth"] = dict(worth_pcm=worth, worth_dollars=1.0)
+    return rec
+
+
+def tp4_rows(records, cid=None):
+    rows = nc.criteria_tp4(records)
+    return rows if cid is None else [r for r in rows if r.id == cid]
+
+
+def tp4_status(records, cid, subject_start=""):
+    (r,) = [r for r in tp4_rows(records, cid) if r.subject.startswith(subject_start)]
+    return r.status
+
+
+def test_tp4_has_its_21_rows_all_not_run_without_records_and_criteria_is_unchanged():
+    rows = nc.criteria_tp4([])
+    counts = {}
+    for r in rows:
+        counts[r.id] = counts.get(r.id, 0) + 1
+    assert counts == {"TP4-1": 5, "TP4-2": 1, "TP4-3": 6, "TP4-4": 3, "TP4-5": 3, "TP4-6": 3}
+    assert len(rows) == 21
+    assert all(r.status == "not run" and r.measured == "not run" for r in rows)
+    # r = 4 and other records, and the r = 8 record of A2, give no row of TP4
+    others = [transient(c, 1, 1, (1, 1, 1, 1)) for c in ("B2", "A1", "B1", "C1")]
+    others.append(tp4_record("A2"))
+    assert [r.status for r in nc.criteria_tp4(others)] == ["not run"] * 21
+    # criteria() does not see the r = 8 records of B2, A1, B1, C1 at all
+    base = nc.markdown_table(nc.criteria([]))
+    five = [tp4_record(c) for c in ("B2", "A1", "B1", "C1")]
+    assert nc.markdown_table(nc.criteria(five)) == base
+    r4 = [transient(c, 50.0, 0.6, (19.0, 324.0, 600.0, 293.0)) for c in ("A1", "B2")]
+    assert nc.markdown_table(nc.criteria(r4 + five)) == nc.markdown_table(nc.criteria(r4))
+    assert nc.markdown_table(nc.criteria([])) == base
+
+
+def test_tp4_1_b2_against_the_reference_with_the_allowed_values_of_tp3():
+    ref = dict(zip(("max", "time", "p5", "dop", "centre", "out"),
+                   (REF["max_power_percent"]["B2"], REF["time_of_max_power_s"]["B2"],
+                    *ref_final("B2"))))
+    rows = tp4_rows([tp4_record("B2")], "TP4-1")
+    assert [r.subject for r in rows] == [
+        "B2, r=8, maximum power", "B2, r=8, time of max", "B2, r=8, power at 5 s",
+        "B2, r=8, Doppler at 5 s", "B2, r=8, outlet at 5 s"]
+    assert all(r.status == "pass" for r in rows)
+    assert [r.allowed for r in rows] == [
+        f"1 % of rated (ref {ref['max']} %)", f"0.03 s (ref {ref['time']})",
+        f"0.5 % of rated (ref {ref['p5']} %)", f"5 K (ref {ref['dop']})",
+        f"1 K (ref {ref['out']})"]
+    # (index, planted value as a keyword, allowed value)
+    cases = [(0, "max_p", ref["max"], 1.0), (1, "t_max", ref["time"], 0.03),
+             (2, "final", ref["p5"], 0.5), (3, "final", ref["dop"], 5.0),
+             (4, "final", ref["out"], 1.0)]
+    for i, what, base, tol in cases:
+        for offset, status in ((0.97 * tol, "pass"), (-0.97 * tol, "pass"),
+                               (1.03 * tol, "fail"), (-1.03 * tol, "fail")):
+            kw = {}
+            if what == "final":
+                f = list(ref_final("B2"))
+                f[{2: 0, 3: 1, 4: 3}[i]] = base + offset
+                kw["final"] = tuple(f)
+            else:
+                kw[what] = base + offset
+            got = tp4_rows([tp4_record("B2", **kw)], "TP4-1")[i].status
+            assert got == status, (i, offset)
+    # a missing value is a failure, a record of another case is no record
+    assert tp4_rows([tp4_record("B2", max_p=None)], "TP4-1")[0].status == "pass"
+    rec = tp4_record("B2")
+    rec["transient"]["summary"]["max_power_percent"] = None
+    assert tp4_rows([rec], "TP4-1")[0].measured == "no value"
+    assert tp4_rows([rec], "TP4-1")[0].status == "fail"
+    assert {r.status for r in tp4_rows([tp4_record("A1")], "TP4-1")} == {"not run"}
+
+
+def test_tp4_2_centre_temperature_and_the_expectation():
+    def row(centre):
+        f = list(ref_final("B2"))
+        f[2] = centre
+        (r,) = tp4_rows([tp4_record("B2", final=tuple(f))], "TP4-2")
+        return r
+    assert tp4_rows([], "TP4-2")[0].status == "not run"
+    for centre, status in ((1588.1 + 24.9, "pass"), (1588.1 - 24.9, "pass"),
+                           (1588.1 + 25.1, "fail"), (1588.1 - 25.1, "fail")):
+        assert row(centre).status == status, centre
+    assert "1571.8 to 1572.2" in row(1572.0).allowed and "25 K" in row(1572.0).allowed
+    assert row(1572.0).measured.startswith("1572.00 (-16.10); ")
+    assert row(1571.84).measured.startswith("1571.84 (-16.26); inside")
+    # the expectation is text and does not change the status
+    for centre, where in ((1572.0, "inside"), (1571.8, "inside"), (1572.2, "inside"),
+                          (1571.7, "outside"), (1572.3, "outside"), (1600.0, "outside")):
+        assert f"; {where} the expectation" in row(centre).measured, centre
+    assert row(1600.0).status == "pass" and row(1572.3).status == "pass"
+    assert row(1650.0).status == "fail" and "outside" in row(1650.0).measured
+
+
+@pytest.mark.parametrize("case", ["A1", "B1", "C1"])
+def test_tp4_3_power_and_doppler_at_5_s_as_tp3_10_and_tp3_11(case):
+    p, dop, centre, out = ref_final(case)
+    rows = tp4_rows([tp4_record(case)], "TP4-3")
+    assert [r.subject for r in rows if r.subject.startswith(case)] == [
+        f"{case}, r=8, power at 5 s", f"{case}, r=8, Doppler at 5 s"]
+    assert [r.status for r in rows if r.subject.startswith(case)] == ["pass", "pass"]
+    assert len(rows) == 6
+    mine = [r for r in rows if r.subject.startswith(case)]
+    assert [r.allowed for r in mine] == [f"2 % of rated (ref {p} %)", f"10 K (ref {dop})"]
+    for offset, status in ((1.9, "pass"), (-1.9, "pass"), (2.1, "fail"), (-2.1, "fail")):
+        r = tp4_rows([tp4_record(case, final=(p + offset, dop, centre, out))], "TP4-3")
+        assert [x.status for x in r if x.subject.startswith(f"{case}, r=8, power")] == [status]
+    for offset, status in ((9.9, "pass"), (-9.9, "pass"), (10.1, "fail"), (-10.1, "fail")):
+        r = tp4_rows([tp4_record(case, final=(p, dop + offset, centre, out))], "TP4-3")
+        assert [x.status for x in r if x.subject.startswith(f"{case}, r=8, Doppler")] == [status]
+    r = tp4_rows([tp4_record(case)], "TP4-3")
+    assert [x.status for x in r if not x.subject.startswith(case)] == ["not run"] * 4
+
+
+@pytest.mark.parametrize("case, uncoupled", [("A1", 813.57), ("B1", 829.27), ("C1", 954.5)])
+def test_tp4_4_rod_worth_against_the_uncoupled_model(case, uncoupled):
+    assert tp4_rows([], "TP4-4")[0].status == "not run"
+    for offset, status in ((0.9, "pass"), (-0.9, "pass"), (1.1, "fail"), (-1.1, "fail"),
+                           (0.0, "pass")):
+        rec = tp4_record(case, worth=uncoupled + offset)
+        assert tp4_status([rec], "TP4-4", case) == status, offset
+    (row,) = [r for r in tp4_rows([tp4_record(case, worth=uncoupled + 0.5)], "TP4-4")
+              if r.subject.startswith(case)]
+    assert f"{uncoupled} pcm" in row.allowed and "1 pcm" in row.allowed
+    assert "(+0.50)" in row.measured
+    # a record without the worth, or with it empty, is not run and says so
+    for gone in (False, None):
+        rec = tp4_record(case)
+        if gone is False:
+            del rec["transient"]["summary"]["rod_worth"]
+        else:
+            rec["transient"]["summary"]["rod_worth"] = dict(worth_pcm=None)
+        (row,) = [r for r in tp4_rows([rec], "TP4-4") if r.subject.startswith(case)]
+        assert row.status == "not run" and "rod worth" in row.measured
+        assert "missing" in row.measured or "no rod worth" in row.measured
+    # the other cases stay not run
+    others = [r for r in tp4_rows([tp4_record(case, worth=uncoupled)], "TP4-4")
+              if not r.subject.startswith(case)]
+    assert [r.status for r in others] == ["not run", "not run"]
+
+
+@pytest.mark.parametrize("case, bound, direction", [("A1", 73.64, "above"),
+                                                    ("B1", 301.97, "below"),
+                                                    ("C1", 474.56, "below")])
+def test_tp4_5_maximum_power_moves_the_way_of_the_margin(case, bound, direction):
+    good, bad = (bound + 0.01, bound - 0.01) if direction == "above" else (
+        bound - 0.01, bound + 0.01)
+    assert tp4_rows([], "TP4-5")[0].status == "not run"
+    assert tp4_status([tp4_record(case, max_p=good)], "TP4-5", case) == "pass"
+    assert tp4_status([tp4_record(case, max_p=bad)], "TP4-5", case) == "fail"
+    assert tp4_status([tp4_record(case, max_p=bound)], "TP4-5", case) == "fail"   # strict
+    (row,) = [r for r in tp4_rows([tp4_record(case, max_p=good)], "TP4-5")
+              if r.subject.startswith(case)]
+    assert row.allowed == f"{direction} {bound} % (r=4)"
+    assert sum(r.status == "not run" for r in tp4_rows([tp4_record(case, max_p=good)],
+                                                       "TP4-5")) == 2
+
+
+FORECAST = dict(A1=((104.0, 121.0), (0.50, 0.59)), B1=((242.0, 271.0), (0.51, 0.54)),
+                C1=((417.0, 445.0), (0.255, 0.28)))
+
+
+@pytest.mark.parametrize("case", ["A1", "B1", "C1"])
+def test_tp4_6_is_reported_with_the_forecast_and_never_judged(case):
+    (p_lo, p_hi), (t_lo, t_hi) = FORECAST[case]
+    assert tp4_rows([], "TP4-6")[0].status == "not run"
+    plants = [((p_lo + p_hi) / 2, (t_lo + t_hi) / 2, "inside", "inside"),
+              (p_lo, t_lo, "inside", "inside"), (p_hi, t_hi, "inside", "inside"),
+              (p_lo - 0.5, (t_lo + t_hi) / 2, "outside", "inside"),
+              ((p_lo + p_hi) / 2, t_hi + 0.05, "inside", "outside"),
+              (p_hi + 1.0, t_lo - 0.05, "outside", "outside"), (1.0, 9.0, "outside", "outside")]
+    for p, t, pin, tin in plants:
+        (row,) = [r for r in tp4_rows([tp4_record(case, max_p=p, t_max=t)], "TP4-6")
+                  if r.subject.startswith(case)]
+        assert row.status == "reported", (p, t)
+        assert f"power {pin} the forecast, time {tin} the forecast" in row.measured, (p, t)
+        assert f"{p_lo:g} to {p_hi:g} % at {t_lo:g} to {t_hi:g} s" in row.allowed
+        assert f"published {REF['max_power_percent'][case]} % at " \
+               f"{REF['time_of_max_power_s'][case]} s" in row.allowed
+        assert "no criterion" in row.allowed
+
+
+def test_tp4_takes_only_the_r8_implicit_internal_whole_channel_record():
+    cases = ("B2", "A1", "B1", "C1")
+    good = [tp4_record(c) for c in cases]
+    assert "not run" not in {r.status for r in nc.criteria_tp4(good)}
+    for label, change in (
+            ("split", lambda r: r.update(th_split=2)),
+            ("split in the steady record",
+             lambda r: r.update(steady=dict(mesh=dict(th_split=2)))),
+            ("null", lambda r: r.update(null=True)),
+            ("adapter", lambda r: r.update(adapter="rattle")),
+            ("refine 4", lambda r: r.update(refine=4)),
+            ("refine 2", lambda r: r.update(refine=2)),
+            ("explicit", lambda r: r.update(scheme="explicit")),
+            ("window", lambda r: r.update(window=0.01)),
+            ("short", lambda r: r.update(t_end=1.0)),
+            ("nz", lambda r: r.update(nz=14)),
+            ("steady", lambda r: r.update(kind="steady"))):
+        bad = [copy.deepcopy(r) for r in good]
+        for r in bad:
+            change(r)
+        assert {r.status for r in nc.criteria_tp4(bad)} == {"not run"}, label
+    # the last record by finish time is the one judged
+    late = tp4_record("B2", max_p=1.0)
+    late["finished"] = "2026-12-26T00:00:00"
+    assert tp4_rows([tp4_record("B2"), late], "TP4-1")[0].status == "fail"
+    assert tp4_rows([late, tp4_record("B2")], "TP4-1")[0].status == "fail"
+
+
+def test_report_prints_the_tp4_table_last_and_leaves_the_rest_as_it_was(tmp_path, capsys):
+    base = tmp_path / "base"
+    base.mkdir()
+    r4 = transient("A2", 108.4, 0.11, (103.6, 556.0, 1691.8, 324.9))
+    nc.write_record(r4, base / "a2.json")
+    assert nc.main(["report", str(base)]) == 0
+    before = capsys.readouterr().out
+    head, tp4 = before.split("\nTP4, NEACRP rod ejection on the mesh r = 8:\n\n")
+    assert head.startswith("| Id | Subject | Measured | Allowed | Result |")
+    assert head.index("Other adapters against internal") < head.index(
+        "Mesh dependence of the steady state")
+    lines = tp4.strip().splitlines()
+    assert lines[0] == "| Id | Subject | Measured | Allowed | Result |"
+    assert len(lines) == 2 + 21 and all(" not run |" in x for x in lines[2:])
+    # the same records, with the report's own text up to the heading as criteria() prints it
+    assert head.split("\n\n")[0] == nc.markdown_table(nc.criteria([r4]))
+    # with the TP4 records present the table shows them
+    nc.write_record(tp4_record("B2"), base / "b2.json")
+    assert nc.main(["report", str(base)]) == 0
+    out = capsys.readouterr().out
+    assert out.index("| Id | Subject") < out.index("TP4, NEACRP rod ejection")
+    assert out.rstrip().splitlines()[-1].startswith("| TP4-6 | C1, r=8")
+    assert "| TP4-2 | B2, r=8, max centre at 5 s | 1588.10 (+0.00)" in out
