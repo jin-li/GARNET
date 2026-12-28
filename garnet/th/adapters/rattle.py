@@ -37,8 +37,10 @@ Tables (the engine's eleven, in its order):
 
 Rod: ``frontend.rod_coefficients`` with the problem's radii and rings and the
 gap conductance referred to the pellet surface (``r_gap = fuel_radius``), as
-the problem defines it. The fuel nodes are equally spaced, the cladding nodes
-logarithmic, the power profile in the pellet flat.
+the problem defines it. The fuel nodes and the cladding nodes are equally
+spaced in radius (the conductance between two cladding nodes is that of a
+cylindrical shell, with the logarithm of the radius ratio), the power profile
+in the pellet flat.
 
 Channels: mass flow and inlet temperature from the participant's inputs. The
 inlet enthalpy is read from table 0 backwards (the engine's inverse lookup),
