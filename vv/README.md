@@ -12,6 +12,7 @@ vv/
   verification/analytic/      closed-form, semi-analytic, exact identities, self-convergence
   verification/code-to-code/  published deterministic solutions and other codes
   verification/coupling/      thermal feedback and multiphysics coupling
+  verification/th-coupling/   thermal-hydraulic solver coupling (experimental; Markdown records)
   studies/                    method and performance decisions (GARNET vs GARNET)
   common/                     report scaffold (garnetvv.sty, vvtools.py, report.mk)
 ```
@@ -79,6 +80,7 @@ Dates are the last recorded run or edition in each folder's README or report.
 |---|---|---|---|---|---|
 | [thermal-coupling](verification/coupling/thermal-coupling/) | Power edit, mixed-cell heat-pipe sinks, energy balance, HP-MR coupled fixed point (Picard, Anderson), Doppler/expansion feedback, coupled transients | exact identities and energy balance; self-convergence | [PDF](verification/coupling/thermal-coupling/thermal-coupling.pdf) | [test_feedback.py](../tests/verification/test_feedback.py), [test_coupling.py](../tests/verification/test_coupling.py), ... | current, 2026-12-04 |
 | [precice-coupling](verification/coupling/precice-coupling/) | preCICE coupling against the internal driver: identity mapping, lockstep iterates, shared fixed point (stored cluster records only) | internal `CoupledSolver` (code) | [PDF](verification/coupling/precice-coupling/precice-coupling.pdf) | [test_coupled_precice.py](../tests/benchmarks/test_coupled_precice.py) | current, 2026-12-07 (6/6 on CPU and on GH200) |
+| [th-coupling](verification/th-coupling/) | Experimental thermal-hydraulic coupling: mesh map, host, conformance suite of four adapters (internal, Rattle engine, MOOSE THM, GeN-Foam); one NEACRP assembly with each (TP1: every row with an allowed value is met in the pairing chosen before the runs; with GeN-Foam's default coolant output, which reports another quantity, TP1-5 and TP1-9 are outside the allowed values); NEACRP rod ejection with feedback (TP2, TP3: 40 criteria rows met, 3 not met: TP3-8 for A2 and B2, TP2-3 for B2) | closed forms, conservation, mock solvers with closed-form coupling; internal solver (code); NEACRP reference solution (second-hand) | Markdown records (no PDF); raw results outside the repository, checksums in `result-records.sha256` | [test_th_conformance_internal.py](../tests/verification/test_th_conformance_internal.py), [test_th_driver.py](../tests/verification/test_th_driver.py), [test_neacrp_coupled.py](../tests/benchmarks/test_neacrp_coupled.py), [test_th_four_solvers.py](../tests/benchmarks/test_th_four_solvers.py), ... | experimental; runs of 2026-12-25 and 2026-12-26, notes of 2026-12-28 (branch `feature/th-coupling`; criteria TP4 written 2026-12-28, no results yet) |
 
 ## Numerical methods and performance studies
 
