@@ -587,10 +587,13 @@ def test_limitations_and_stated_values(tmp_path, tables):
 
 
 def test_the_adapter_imports_with_numpy_and_scipy_only():
-    """In a new interpreter: after importing the adapter, every module loaded
-    outside the standard library is GARNET's, NumPy's or SciPy's."""
+    """In a new interpreter: every module that importing the adapter loads
+    outside the standard library is GARNET's, NumPy's or SciPy's.
+    ``numpy.testing`` is imported first: from NumPy 2.6 on it imports pytest
+    where that is installed, and SciPy imports it."""
     code = "\n".join((
         "import sys",
+        "import numpy.testing",
         "before = set(sys.modules)",
         "import garnet.th.adapters.moose_thm",
         "top = {m.split('.')[0] for m in set(sys.modules) - before}",

@@ -291,10 +291,15 @@ def folder_digest(path):
 def test_the_adapter_imports_with_numpy_and_scipy_only():
     """Importing the adapter brings in nothing outside the standard library
     but numpy and (through garnet) scipy (``cython_runtime`` is a name their
-    compiled modules register)."""
+    compiled modules register). ``numpy.testing`` is imported first: from
+    NumPy 2.6 on it imports pytest where that is installed, and SciPy imports
+    it, so those modules are not the adapter's."""
     code = ("import sys\n"
+            "import numpy.testing\n"
+            "before = set(sys.modules)\n"
             "import garnet.th.adapters.genfoam\n"
-            "others = sorted({m.split('.')[0] for m in sys.modules} - set(sys.stdlib_module_names)"
+            "others = sorted({m.split('.')[0] for m in set(sys.modules) - before}"
+            " - set(sys.stdlib_module_names)"
             " - {'numpy', 'scipy', 'garnet', '__main__', 'cython_runtime'})\n"
             "others = [m for m in others if not m.startswith('_')]\n"
             "print(others)\n"
