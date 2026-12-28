@@ -684,7 +684,9 @@ the code common to both runs would be in both.
 - The benchmark's definition of the rod worth was not determined (section 6).
 - Never run: B2 transient on r = 8; the zero-power cases on r = 8; C1 and C2 transients on any
   mesh other than r = 4; the r = 2 transients of A2 and B2 to 5 s exist only as diagnosis runs
-  (`<workspace>/work/diag-worth/out/`), not as benchmark jobs.
+  (`<workspace>/work/diag-worth/out/`), not as benchmark jobs. Note of 2026-12-28: the B2
+  transient and the zero-power cases on r = 8 were started on that day for the criteria TP4;
+  B2 has ended, and `neacrp-fine-mesh.md` is their record.
 - C2's steady state is physically A2's, computed on the half core (86 channels against 47). The
   two records agree: on r = 4 the critical boron differs by 6e-9 ppm, the Doppler temperature by
   2e-9 K, the highest centre temperature by 4e-8 K, the nodal peaking by 5e-11, k by 3e-14; the

@@ -193,6 +193,7 @@ The records are Markdown files in `vv/verification/th-coupling/`:
 | `four-solvers.md` | TP1: one NEACRP assembly with the four adapters |
 | `neacrp-neutronics.md` | The NEACRP model without feedback, data provenance, coupling hooks |
 | `neacrp-coupled.md` | TP2 and TP3: the NEACRP cases with feedback |
+| `neacrp-fine-mesh.md` | TP4: the NEACRP cases on the mesh r = 8 |
 
 The specification fixed the criteria TP1 to TP3 before the runs they judge; a
 criterion that failed stays failed. The NEACRP record counts 40 rows met, 3 not
@@ -201,15 +202,18 @@ TP1 every other criterion with an allowed value passes; TP1-5 and TP1-9 did not
 name the GeN-Foam output to compare, and are met with `coolant="cell"` and not
 met with the adapter's default output, which reports a different quantity; the
 criteria TP1-5b and TP1-9b, added after the first runs, pass (`four-solvers.md`).
-The criteria TP4 were written on 2026-12-28 before their runs and have no
-results in the records.
+The criteria TP4 were written on 2026-12-28 before their runs. Case B2 meets
+its six rows; the range expected for its centre temperature was missed by
+0.05 K. The runs of A1, B1 and C1 had not ended on 2026-12-28, and their rows
+are open (`neacrp-fine-mesh.md`).
 
 Raw results (JSON records of every run, logs, diagnosis files) are not in the
 repository. `vv/verification/th-coupling/result-records.sha256` holds the SHA-256
 of the 103 result files the records rest on, with paths relative to the work
 folder of the runs; `sha256sum -c result-records.sha256` run in that folder
 verifies them (all 103 matched when the record was written, on 2026-12-26, and
-again on 2026-12-28). Each JSON record also carries a
+again on 2026-12-28). `result-records-tp4.sha256` does the same for the result
+files of TP4. Each JSON record also carries a
 SHA-256 of the source files it ran from; `neacrp-coupled.md`, section 9 explains
 what that checksum covers and its one known flaw.
 
