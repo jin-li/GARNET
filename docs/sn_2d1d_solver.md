@@ -1294,6 +1294,9 @@ but slow.
   left out, outer by outer; fitting a drift to them gave coefficients of
   order 1e290 and singular within-group operators
   (`test_nodal_drift_leaves_out_the_cells_without_a_usable_flux`).
+  Without its drift a face keeps another axial discretization, so with the
+  nodal solver k depends on the level (6e-5 on C5G7 at 1e-2, below). The
+  finite-difference axial coupling has no such dependence.
 
 Fuel block in the reflective corner of a thick reflector, vacuum beyond (two
 groups, 2 × 2 blocks unless noted; `tol_k=1e-9`, `tol_source=1e-7`; the same
@@ -1325,13 +1328,30 @@ unaccelerated; k within 5e-9 in every row; CPU, 2026-12-29):
 | 1e-2 | none | 0.53 % | 18 |
 | 0.1 | none | 4.5 % | 18 |
 
-Large multigroup cores are less forgiving than this one. Too low a level, and
-the cells whose flux is noise against the group's residual can make the coarse
+Multigroup cores are less forgiving than this one. On the 3D C5G7 core no
+CMFD step is rejected, and the exclusion only does harm, at the default level
+too (`build_c5g7_3d("unrodded", cells_per_pin=2, dz=7.14, full_core=False)`:
+102 × 102 × 9 cells, 7 groups; `n_polar=2`, `n_azi=8`, SP3 axial, 2 × 2
+blocks, `tol_k=1e-8`, `tol_source=1e-6`, at most 80 outers; CPU, 2026-12-29):
+
+| `exclude_below` | excluded flux | outers, nodal | k, nodal | outers, finite difference | k, finite difference |
+|---|---|---|---|---|---|
+| no exclusion | – | 16 | 1.1450725 | 11 | 1.1458589 |
+| 0 | 0 | 16 | 1.1450725 | | |
+| 1e-4 | 0.004 % | 30 | 1.1450725 | | |
+| 1e-3 (default) | 0.46 % / 0.11 % | not converged | – | not converged | – |
+| 1e-2 | 1.2 % | 60, all rejected | 1.1450080 | 61, all rejected | 1.1458589 |
+| 1e-2, `exclude_limit=1` | 1.5 % / 2.0 % | not converged, 1.4e-4 off in k | – | not converged | – |
+
+So use the option only on a problem whose steps are rejected
+(`solver.cmfd_undefined_drift`), start from `exclude_below=0`, and raise the
+level no further than the coarse eigensolves need. Too low a level, and the
+cells whose flux is noise against the group's residual can make the coarse
 operator unsolvable. Too high, and the excluded region carries real physics:
 the scattering it feeds into the groups that stay is modelled as proportional
 to the receiving flux, which is exact at the fixed point but a poor model away
-from it, and the iteration can settle away from the solution. `exclude_limit`
-rejects such a step.
+from it. `exclude_limit` rejects a step with too large a share, at the cost of
+the acceleration.
 
 Excluded cells are not accelerated: they converge at the rate of the
 unaccelerated iteration, driven by the accelerated cells around them.
