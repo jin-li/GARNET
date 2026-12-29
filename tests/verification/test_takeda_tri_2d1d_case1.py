@@ -105,7 +105,11 @@ def test_void_channel_coarse_record_is_engine_and_sweep_independent():
     sweep takes ~8 s per outer)."""
     _, lu = _coarse(engine="lu")
     assert lu.converged and lu.outer_iterations <= OUTERS_CASE1_COARSE + 1
-    assert lu.k_eff == pytest.approx(K_CASE1_COARSE, abs=1e-12)
+    # Fork: against the levels engine of the same run, not the record. Without
+    # pyamg (CI) both engines take another CMFD path and end 9.8e-12 from it.
+    _, levels = _coarse()
+    assert lu.k_eff == pytest.approx(levels.k_eff, abs=1e-12)
+    assert lu.k_eff == pytest.approx(K_CASE1_COARSE, abs=2e-8)
     _, lev = _coarse(n=2, max_outer=2)
     _, fus = _coarse(n=2, max_outer=2, sweep="fused")
     assert len(fus.k_history) == len(lev.k_history) == 2

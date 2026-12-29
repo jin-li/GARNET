@@ -39,6 +39,7 @@ each test's docstring records its break and the outcome.
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -311,7 +312,9 @@ def test_model_stepper_class(lab, name):
     assert type(lab.reference(name).stepper).__name__ == CASES[name]["cls"]
 
 
-@pytest.mark.parametrize("name", _cases({"sp3-window": FORWARDED}))
+# Fork: before Python 3.12 isinstance uses hasattr, sees them, and the case passes
+@pytest.mark.parametrize("name", _cases({"sp3-window": FORWARDED}
+                                        if sys.version_info >= (3, 12) else {}))
 def test_transient_and_checkpointable_protocols(lab, name):
     """The core, checkpoint and coupling protocols (isinstance).
 
