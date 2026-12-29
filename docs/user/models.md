@@ -95,8 +95,8 @@ hardware. See the [Cartesian reference](../bernal_adf_benchmark.md) for the full
 contract and the [synthetic slab verification](../adf_slab_reference.md) for
 independently constructed diffusion equivalence factors. The provisional
 Bernal geometry remains unverified, and the Dall'Osso reconstruction retains
-an unresolved reference discrepancy. None of this evidence qualifies PRATIC
-or establishes transferability of Serpent factors to a different receiver.
+an unresolved reference discrepancy. None of this evidence qualifies an
+application or establishes transferability of Serpent factors to a different receiver.
 
 For a library indexed by region, `expand_region_side_factors(regions, factors)`
 expands `(G,R,6)` factors into the cell-side array consumed by
