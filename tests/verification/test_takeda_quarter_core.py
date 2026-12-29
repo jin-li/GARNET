@@ -106,13 +106,10 @@ def test_reflective_sweep_equals_the_mirrored_full_sweep(sides, engine):
 
 
 def test_reflective_sides_refusals():
-    """Two facing mirrors (no vacuum side to start the staged sweep) and the
-    atomic GPU kernel (vacuum sides only) are refused."""
+    """Faces that are neither vacuum nor reflective, and the atomic GPU kernel
+    (vacuum sides only), are refused. Fork: two facing mirrors are not; they
+    are tested in test_cart_2d1d_facing_mirrors.py."""
     st = np.ones((2, 1, 3, 3))
-    with pytest.raises(ValueError, match="one reflective side per axis"):
-        _planes(st, (("reflective", "reflective"), ("vacuum", "vacuum")), "batched")
-    with pytest.raises(ValueError, match="one reflective side per axis"):
-        _planes(st, "reflective", "batched")
     with pytest.raises(ValueError, match="'vacuum' or 'reflective'"):
         _planes(st, ((0.5, "vacuum"), ("vacuum", "vacuum")), "batched")
     p = _planes(st, QUARTER, "atomic")

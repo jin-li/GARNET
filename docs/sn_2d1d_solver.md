@@ -977,11 +977,12 @@ quadrants × M/4 directions × planes × diagonal cells; on CuPy one launch of
 `garnet.sn`'s fused wavefront kernel with a block per ordinate and plane,
 steady and transient sweeps alike, `CartesianPlanes.WAVEFRONT_ENGINE`;
 `GARNET_FUSED=0` keeps the older atomic-add kernel for steady sweeps and the
-per-diagonal sweep for transient ones); its currents
+per-diagonal sweep for transient ones, except on ROCm, where the atomic adds
+hang the device and the per-diagonal sweep takes over); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, implicit coupling. Radial sides are vacuum, or
-reflective on at most one side per axis (`radial_bc`, garnet.sn's
-((x_lo, x_hi), (y_lo, y_hi)) form; steady and transient, and through the
+Implicit coupling. Radial sides are vacuum or reflective (`radial_bc`,
+garnet.sn's ((x_lo, x_hi), (y_lo, y_hi)) form; with one reflective side per
+axis steady and transient, and through the
 model API's `set_boundary(x=..., y=...)`): the ordinates are
 sorted by the number of reflective sides they enter through and swept in
 that order, each stage taking its incoming edge flux on a reflective side
@@ -993,6 +994,26 @@ current and are reflective in the planar DSA. With it,
 problem restricted to one octant
 (`tests/verification/test_takeda_quarter_core.py`: k and octant flux to
 round-off, |Δk| ≤ 2e-13 at 2.5 cm cells).
+
+**Facing mirrors** (fork; steady state only). With both sides of an axis
+reflective (a pin cell, an assembly in an infinite lattice, a strip) no
+ordinate starts at a vacuum side of that axis. The flux entering at the upper
+side is then an unknown of the within-group Krylov solve, next to the scalar
+flux (`CartesianPlanes.n_boundary` values a group), and the sweep returns what
+the mirror ordinates carried out there: still one exact linear map, no
+boundary iteration. Both sweep engines take it. The transient's sweeps do not
+carry the unknown and refuse two facing mirrors.
+
+**Anisotropic scattering** (fork; `scattering_order` L > 0, steady state only;
+materials with `sigma_s_moments` and the true total, as for the triangular
+solver): the harmonic basis, the per-cell Legendre tables (mixed cells blended
+linearly) and the moment source are the triangular solver's. The per-diagonal
+sweep forms the angular source q_m = sum_j (2 l_j + 1) R_j(O_m) S_j of each
+ordinate on the anti-diagonal it is sweeping and accumulates the flux moments
+there; the fused kernel takes it as its per-ordinate source, an array of the
+size of the angular flux. The within-group unknown stacks the scalar flux, the
+moments and, with facing mirrors, the entering flux; the DSA uses
+D = 1/(3 (Σt − Σs1,gg)).
 
 Rectangular cores are represented exactly: on Takeda every region boundary
 lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),
@@ -1011,6 +1032,24 @@ Verification (`tests/verification/test_cart_2d1d.py`, 6 cases):
 Negative controls: the y streaming term replaced by the x one (sweep test
 off by 0.65), the −x current sign flipped (2.7), group transfer dropped
 (78,000 pcm), nodal drift zeroed (the FD answer, −194 pcm).
+
+Facing mirrors and P1 (`tests/verification/test_cart_2d1d_facing_mirrors.py`):
+
+| Check | Reference | Result |
+|---|---|---|
+| Fixed point of the sweep with its boundary vector, both engines | `garnet.sn` sweep with its own reflection, 400 passes | flux and currents to 1e-10 |
+| k and flux of a fuel box in a reflector, one or both axes closed | `garnet.sn` eigenvalue | 1e-8 in k, 1e-6 in flux |
+| Homogeneous block, all six sides reflective: diffusion start and transport | analytic k∞ | 1e-7 relative, fine and coarse CMFD |
+| Fused kernel (transcription), 16 side combinations, P0 and P1 | per-diagonal sweep | 1e-11 |
+| P1 slab, two groups with upscatter and group-to-group P1, both sides of the other axis reflective | 1D diamond-difference S_N over the same cosines with the source 3 μ Σs1 J written out | 1e-10 in k (P1 moves k by 5,000 to 13,000 pcm), flux 1e-8 |
+| P1, 3D with SP3: reflective quarter; zero P1 moments | the whole with vacuum sides; the isotropic solve | 2e-9 in k; 1e-10 |
+
+Broken on purpose (2026-12-29), each fails there: the boundary vector taken
+from the entering ordinates, the upper mirror treated as an earlier stage, the
+(2l+1) factor left out, flux moments not mapped back from the swept order, the
+within-group P1 source left out with facing mirrors. The entering flux not
+kept between outers gives the same answer after 173 outers instead of 9; the
+test bounds the outer count.
 
 Takeda (above): at 1.25 cm cells the Cartesian solve is 21.8 pcm from its mesh
 limit (13.5 pcm from MPACT's value).
