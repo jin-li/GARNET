@@ -204,8 +204,9 @@ met with the adapter's default output, which reports a different quantity; the
 criteria TP1-5b and TP1-9b, added after the first runs, pass (`four-solvers.md`).
 The criteria TP4 were written on 2026-12-28 before their runs. Case B2 meets
 its six rows; the range expected for its centre temperature was missed by
-0.05 K. The runs of A1, B1 and C1 had not ended on 2026-12-28, and their rows
-are open (`neacrp-fine-mesh.md`).
+0.05 K. Case B1 meets its four rows with an allowed value; its maximum came
+0.015 s before the earliest time forecast. The runs of A1 and C1 had not ended
+on 2026-12-29, and their rows are open (`neacrp-fine-mesh.md`).
 
 Raw results (JSON records of every run, logs, diagnosis files) are not in the
 repository. `vv/verification/th-coupling/result-records.sha256` holds the SHA-256
