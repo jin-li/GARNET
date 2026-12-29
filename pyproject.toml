@@ -13,7 +13,9 @@ authors = [{ name = "Mario Poncet" }]
 keywords = ["neutron diffusion", "reactor physics", "GPU", "CUDA", "criticality", "k-eigenvalue"]
 # scipy 1.12: scipy.sparse.linalg.gmres(rtol=) (the hybrid and triangular S_N,
 # the 2D/1D and transient coarse solves); 1.11 raises TypeError on it.
-dependencies = ["numpy>=1.24", "scipy>=1.12"]
+# pyamg: the multigrid preconditioner of the CMFD solves (cmfd_precond="auto");
+# without it they fall back to a host sparse LU, much slower on a large core.
+dependencies = ["numpy>=1.24", "scipy>=1.12", "pyamg>=5"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
