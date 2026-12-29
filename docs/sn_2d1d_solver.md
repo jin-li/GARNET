@@ -995,6 +995,15 @@ problem restricted to one octant
 (`tests/verification/test_takeda_quarter_core.py`: k and octant flux to
 round-off, |Δk| ≤ 2e-13 at 2.5 cm cells).
 
+**Memory of the fused sweep** (fork). The kernel writes the angular flux of
+every ordinate, and in a sweep with currents two face fluxes, before the
+ordinate sums: M values per cell and array, 2 GB each for 256 ordinates on a
+million cells. The planes are independent, so the steady solver launches the
+kernel on blocks of planes whose arrays stay within
+`CartesianPlanes.SWEEP_BYTES` (2 GiB; `None`: all planes at once); the results
+are those of one launch bit for bit. The transient keeps the angular flux
+anyway and is not blocked.
+
 **Facing mirrors** (fork; steady state only). With both sides of an axis
 reflective (a pin cell, an assembly in an infinite lattice, a strip) no
 ordinate starts at a vacuum side of that axis. The flux entering at the upper
@@ -1041,6 +1050,7 @@ Facing mirrors and P1 (`tests/verification/test_cart_2d1d_facing_mirrors.py`):
 | k and flux of a fuel box in a reflector, one or both axes closed | `garnet.sn` eigenvalue | 1e-8 in k, 1e-6 in flux |
 | Homogeneous block, all six sides reflective: diffusion start and transport | analytic k∞ | 1e-7 relative, fine and coarse CMFD |
 | Fused kernel (transcription), 16 side combinations, P0 and P1 | per-diagonal sweep | 1e-11 |
+| Fused sweep in blocks of 1, 2 and 3 of 5 planes | all planes at once | bit for bit |
 | P1 slab, two groups with upscatter and group-to-group P1, both sides of the other axis reflective | 1D diamond-difference S_N over the same cosines with the source 3 μ Σs1 J written out | 1e-10 in k (P1 moves k by 5,000 to 13,000 pcm), flux 1e-8 |
 | P1, 3D with SP3: reflective quarter; zero P1 moments | the whole with vacuum sides; the isotropic solve | 2e-9 in k; 1e-10 |
 

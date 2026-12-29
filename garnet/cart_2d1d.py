@@ -174,6 +174,9 @@ class CartesianPlanes:
     #: 2026-12-11). The 2D/1D transient sweeps with the fused kernel when this
     #: resolves to "fused", else with the batched wavefront, as before.
     WAVEFRONT_ENGINE = "auto"
+    # bound on the per-ordinate arrays of one fused launch (_plane_blocks);
+    # None: every plane at once
+    SWEEP_BYTES = 1 << 31
 
     def __init__(self, shape, hx, hy, st, ss_self, nsf, chi, scatter, *, n_polar=3,
                  n_azi=12, device="cpu", acceleration="dsa", max_inner=800,
@@ -355,33 +358,48 @@ class CartesianPlanes:
             off += int(np.prod(shape))
         self.n_boundary = off
 
-    def _enter_cuts(self, b, xe, ye, by_quadrant):
-        """Write the entering fluxes ``b`` of the cuts into the incoming edges,
-        (4, Mq, nz, edge) ``by_quadrant`` or (M, nz, edge) by ordinate."""
+    def _enter_cuts(self, b, xe, ye, by_quadrant, planes=slice(None)):
+        """Write the entering fluxes ``b`` of the cuts into the incoming edges
+        of ``planes``, (4, Mq, nz, edge) ``by_quadrant`` or (M, nz, edge) by
+        ordinate."""
         for c in self._cuts:
-            edge, values = (xe, ye)[c.axis], self.xp.asarray(b)[c.segment].reshape(c.shape)
+            edge = (xe, ye)[c.axis]
+            values = self.xp.asarray(b)[c.segment].reshape(c.shape)[:, planes]
             if by_quadrant:
                 for q, _qsrc, _pos, row, turn in c.quads:
                     edge[q] = values[row][:, :, turn]
             else:
                 edge[c.target] = values
 
-    def _leave_cuts(self, xe, ye, by_quadrant):
-        """The boundary vector of the next pass from the exit edges of a
-        finished sweep: what the mirror ordinates carried out at the cuts."""
+    def _leave_cuts(self, xe, ye):
+        """The boundary vector of the next pass from the exit edges (4, Mq,
+        nz, edge) of a finished batched sweep: what the mirror ordinates
+        carried out at the cuts."""
         xp, out = self.xp, self.xp.zeros(self.n_boundary)
         for c in self._cuts:
-            edge = (xe, ye)[c.axis]
-            if by_quadrant:
-                values = xp.empty(c.shape)
-                for _q, qsrc, pos, row, turn in c.quads:
-                    values[row] = edge[qsrc][pos][:, :, turn]
-            else:
-                values = edge[c.source]
+            edge, values = (xe, ye)[c.axis], xp.empty(c.shape)
+            for _q, qsrc, pos, row, turn in c.quads:
+                values[row] = edge[qsrc][pos][:, :, turn]
             out[c.segment] = values.reshape(-1)
         return out
 
     # ---- sweeps ------------------------------------------------------------------
+    def _plane_blocks(self, currents):
+        """Plane ranges (k0, k1) of the fused launches of :meth:`_sweep_all`.
+        The kernel writes the angular flux (and, with ``currents``, two face
+        fluxes) of every ordinate before the ordinate sums, and an anisotropic
+        solve adds the per-ordinate source: M values per cell each. The planes
+        are independent, so they go in blocks whose arrays stay within
+        ``SWEEP_BYTES`` (at least one plane)."""
+        if self.SWEEP_BYTES is None:
+            return [(0, self.nz)]
+        nx, ny = self.nx, self.ny
+        values = nx * ny * (2 if self._aniso else 1)
+        if currents:
+            values += (nx + 1) * ny + nx * (ny + 1)
+        n = max(1, int(self.SWEEP_BYTES // (8 * self.M * values)))
+        return [(k, min(k + n, self.nz)) for k in range(0, self.nz, n)]
+
     def _wavefront_engine(self):
         """The sweep engine this call takes: "batched", "fused" or "atomic"
         (``WAVEFRONT_ENGINE``)."""
@@ -436,14 +454,25 @@ class CartesianPlanes:
         S = None if ang is None else xp.asarray(ang.S).reshape(len(self._mom_l), -1)
         if engine == "fused":
             cut = xp.array(b, dtype=np.float64) if self.n_boundary else None
-            q_ang = None if S is None else (self._Rc_dev @ S).reshape(self.M, nz, nx * ny)
-            phi, J, psi = self._sweep_wavefront_fused(g, q, currents, q_ang=q_ang,
-                                                      want_psi=self._aniso, cut=cut)
-            mom = None
-            if self._aniso:
-                mom = xp.stack([_wavefront_ordinate_sum(xp, Rw, psi).reshape(-1)
-                                for Rw in self._Rw_dev])
-            return phi, J, (b if cut is None else cut), mom
+            phis, Js, moms = [], [], []
+            for k0, k1 in self._plane_blocks(currents):
+                q_ang = psi = None                # of the last block: free them first
+                if S is not None:
+                    Sb = S.reshape(-1, nz, nx * ny)[:, k0:k1].reshape(S.shape[0], -1)
+                    q_ang = (self._Rc_dev @ Sb).reshape(self.M, k1 - k0, nx * ny)
+                phi, J, psi = self._sweep_wavefront_fused(
+                    g, q, currents, q_ang=q_ang, want_psi=self._aniso, cut=cut,
+                    planes=slice(k0, k1))
+                phis.append(phi)
+                Js.append(J)
+                if self._aniso:
+                    moms.append(xp.stack([_wavefront_ordinate_sum(xp, Rw, psi).reshape(-1)
+                                          for Rw in self._Rw_dev]))
+            q_ang = psi = None
+            join = lambda parts, axis: (parts[0] if len(parts) == 1 else
+                                        xp.concatenate(parts, axis=axis))
+            return (join(phis, 0), tuple(join(j, 0) for j in zip(*Js)) if currents else None,
+                    b if cut is None else cut, join(moms, 1) if self._aniso else None)
         if engine == "atomic":
             out = self._sweep_atomic(g, q, currents)
             return (out if currents else (out, None)) + (b, None)
@@ -469,7 +498,7 @@ class CartesianPlanes:
         else:
             self._staged_pass(src, stg, phi_sw, xe, ye, jx, jy, S=S, mom_sw=mom_sw)
         if self.n_boundary:
-            b = self._leave_cuts(xe, ye, True)
+            b = self._leave_cuts(xe, ye)
         phi = xp.zeros((nz, nx, ny))
         pq = phi_sw.reshape(4, nz, nx, ny)
         if self._aniso:
@@ -587,7 +616,7 @@ class CartesianPlanes:
                 jy[:, :, isw, jsw + 1] = (weta * yo).sum(axis=1)
 
     def _sweep_wavefront_fused(self, g, q, currents=False, q_ang=None, want_psi=False,
-                               cut=None):
+                               cut=None, planes=slice(None)):
         """One sweep of every plane as garnet.sn's fused wavefront kernel:
         one launch (a block per ordinate and plane), then the fixed-order
         ordinate sums of phi (and of the currents): 2 launches, 4 with
@@ -599,11 +628,14 @@ class CartesianPlanes:
         sweep's (same operations, no FMA contraction) in physical order,
         phi and the currents equal to it up to the summation order.
         ``cut`` (facing mirrors): the entering flux at the cuts, overwritten
-        by what the mirror ordinates carried out."""
-        xp, nx, ny, nz, M = self.xp, self.nx, self.ny, self.nz, self.M
+        by what the mirror ordinates carried out. ``planes``: sweep these only;
+        ``q`` and ``cut`` are those of all planes, ``q_ang`` and the results
+        those of the block."""
+        xp, nx, ny, M = self.xp, self.nx, self.ny, self.M
+        nz = len(range(self.nz)[planes])
         n2, f64 = nx * ny, np.float64
-        src = xp.ascontiguousarray(xp.asarray(q, dtype=f64).reshape(nz, nx, ny))
-        total = xp.ascontiguousarray(self._st_dev[g], dtype=f64)   # (nz, nx ny)
+        src = xp.ascontiguousarray(xp.asarray(q, dtype=f64).reshape(self.nz, nx, ny)[planes])
+        total = xp.ascontiguousarray(self._st_dev[g][planes], dtype=f64)   # (nz, nx ny)
         if q_ang is None:
             qa, qa_mstride, qa_kstride, has_qa = src, 0, 0, 0
         else:
@@ -619,7 +651,7 @@ class CartesianPlanes:
         xe = edges[:M * nz * ny].reshape(M, nz, ny)
         ye = edges[M * nz * ny:].reshape(M, nz, nx)
         if self.n_boundary:
-            self._enter_cuts(cut, xe, ye, False)
+            self._enter_cuts(cut, xe, ye, False, planes)
         psi = xp.empty((M, nz, nx, ny))
         if currents:
             exf, eyf = xp.empty((M, nz, nx + 1, ny)), xp.empty((M, nz, nx, ny + 1))
@@ -644,7 +676,8 @@ class CartesianPlanes:
                                   self._f_fy[st_], xe[st_], ye[st_], psi[st_],
                                   exf[st_], eyf[st_], int(currents))
         if self.n_boundary:
-            cut[...] = self._leave_cuts(xe, ye, False)
+            for c in self._cuts:
+                cut[c.segment].reshape(c.shape)[:, planes] = (xe, ye)[c.axis][c.source]
         phi = _wavefront_ordinate_sum(xp, self._f_w, psi).reshape(-1)
         J = None
         if currents:

@@ -12,6 +12,7 @@ an earlier implementation of the same features, whose tests these are; those
 of 2026-12-29 on this one.
 """
 
+import tracemalloc
 import warnings
 from itertools import product
 
@@ -147,6 +148,65 @@ def test_fused_kernel_transcription_matches_the_batched_sweep(p1):
         ref = _planes(shape, 1.1, 0.7, st, bc, **kw)
         _compare_engines(ref, _planes(shape, 1.1, 0.7, st, bc, engine="fused", **kw), rng,
                          np.asarray)
+
+
+@pytest.mark.parametrize("p1", [False, True], ids=["P0", "P1"])
+@pytest.mark.parametrize("bc", [V, ((R, V), (V, V)), ((R, R), (V, R)), R])
+def test_plane_blocks_give_the_unblocked_sweep(bc, p1, monkeypatch):
+    """The fused sweep in blocks of planes (``SWEEP_BYTES``): flux, currents,
+    boundary vector and moments bit for bit those of one launch, for five
+    different planes in blocks of 1, 2 and 3."""
+    rng = np.random.default_rng(5)
+    shape = (6, 5, 5)
+    st = rng.uniform(0.05, 2.0, (2, shape[2]) + shape[:2])
+    kw = dict(n_polar=2, n_azi=8, **(_p1_kw(shape) if p1 else {}))
+    p = _planes(shape, 0.7, 1.1, st, bc, engine="fused", **kw)
+    q, b = rng.uniform(0.0, 3.0, p.N), rng.uniform(0.0, 2.0, p.n_boundary)
+    ang = p._expand(rng.uniform(-0.3, 0.3, (len(p._mom_l), p.N))) if p1 else None
+
+    def sweep(currents, limit):
+        monkeypatch.setattr(CartesianPlanes, "SWEEP_BYTES", limit)
+        phi, J, out, mom = p._sweep_all(1, q, currents, b, ang)
+        return p._plane_blocks(currents), [phi, *(J or ()), out, *([mom] if p1 else [])]
+
+    for currents in (False, True):
+        blocks, whole = sweep(currents, None)
+        assert blocks == [(0, 5)]
+        cells = 30 * (1 + p1) + currents * (7 * 5 + 6 * 6)
+        for n, expected in ((1, 5), (2, 3), (3, 2)):
+            blocks, parts = sweep(currents, 8 * p.M * cells * n)
+            assert len(blocks) == expected
+            assert [k for k0, k1 in blocks for k in range(k0, k1)] == list(range(5))
+            assert len(parts) == len(whole)
+            for a, c in zip(parts, whole):
+                np.testing.assert_array_equal(a, c)
+    assert len(sweep(True, 1)[0]) == 5                       # never less than a plane
+
+
+@pytest.mark.parametrize("p1", [False, True], ids=["P0", "P1"])
+def test_plane_blocks_bound_the_working_memory(p1, monkeypatch):
+    """Peak allocation of one sweep with currents, in blocks of 2 of 12 planes:
+    2.4 planes' arrays with the edges and the results (12.6 at once). With P1,
+    the arrays of the previous block kept alive during the next one: 2.9."""
+    shape = (24, 24, 12)
+    kw = dict(n_polar=2, n_azi=32, **(_p1_kw(shape) if p1 else {}))
+    p = _planes(shape, 0.7, 1.1, np.ones((2, 12, 24, 24)), R, engine="fused", **kw)
+    q, b = np.ones(p.N), np.zeros(p.n_boundary)
+    ang = p._expand(np.zeros((len(p._mom_l), p.N))) if p1 else None
+    p._sweep_all(0, q, True, b, ang)                         # tables built once
+
+    def peak(limit):
+        monkeypatch.setattr(CartesianPlanes, "SWEEP_BYTES", limit)
+        tracemalloc.start()
+        try:
+            p._sweep_all(0, q, True, b, ang)
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    plane = 8 * p.M * (24 * 24 * (1 + p1) + 2 * 25 * 24)
+    assert peak(None) > 12 * plane
+    assert peak(2 * plane) < 2.6 * plane
 
 
 def _gpu():
@@ -319,8 +379,9 @@ def test_reflective_diffusion_start_has_no_leakage(coarse):
     Marshak current kept on the reflective sides -> start k 0.171 on the
     transport mesh; kept on the coarse mesh's own boundary families only ->
     0.192 with 2 x 2 blocks (the transport-mesh case passes). The boundary
-    vector not kept after the within-group solve -> the transport solve does
-    not converge."""
+    vector not kept after the within-group solve -> the transport solve did
+    not converge (here it does, in many times the outers: bounded by
+    test_facing_mirrors_eigenvalue_matches_garnet_sn)."""
     m = _materials()[0]
     st, ss, nsf = np.asarray(m.total), np.asarray(m.sigma_s), np.asarray(m.nu_sigma_f)
     # two groups, fission neutrons born in group 1, no upscatter
