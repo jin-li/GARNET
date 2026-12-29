@@ -405,6 +405,6 @@ definitions are the specification's own choices (section 8).
 - The criteria TP4 (cases B2, A1, B1, C1 on r = 8) were written on 2026-12-28
   before their runs. The `report` command prints their rows in a table of their
   own, "not run" until the records of those runs are in the folder. Case B2 has
-  run and meets its six rows, and case B1 its four rows with an allowed value;
-  the runs of A1 and C1 had not ended on 2026-12-29
+  run and meets its six rows, and cases B1 and A1 their four rows with an
+  allowed value each; the run of C1 had not ended on 2026-12-29
   (`vv/verification/th-coupling/neacrp-fine-mesh.md`).
