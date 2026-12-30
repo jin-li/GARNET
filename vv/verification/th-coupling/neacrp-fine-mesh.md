@@ -249,7 +249,7 @@ on 2026-12-30): its four rows with an allowed value are met.
   maximum was 37.5 % below the published one on r = 4 and is 9.4 % below on r = 8.
 - **The time agrees with the reading of 5.1.** Between 0.20 and 0.30 s the power grows at 20.89
   per second on r = 4 and at 26.12 on r = 8: 25 % more where the margin is 46 % more. The
-  delayed neutrons add 16.7 pcm (r = 4) and 13.4 pcm (r = 8) to it; the inhour equation, fitted
+  delayed neutrons add 16.7 pcm (r = 4) and 13.5 pcm (r = 8) to it; the inhour equation, fitted
   on r = 4 as in 5.1, gives 26.28 per second on r = 8. Scaled with the growth rate the time of
   the maximum is 0.568 s; the result is 0.575 s.
 
@@ -265,7 +265,7 @@ on 2026-12-30): its four rows with an allowed value are met.
 - **The time lies at the early end of the forecast.** Between 0.13 and 0.19 s the power grows at
   90.08 per second on r = 4 and at 84.41 on r = 8. The delayed neutrons add only 4.1 and 4.4 pcm
   to margins of this size, so the growth rate falls nearly as the margin does. The inhour
-  equation, fitted on r = 4 as in 5.1, gives 84.76 per second on r = 8, and the time scaled with
+  equation, fitted on r = 4 as in 5.1, gives 84.78 per second on r = 8, and the time scaled with
   the growth rate is 0.255 s, which is the result.
 - **The time step is not negligible in this case (calculated, not tested).** The power grows by
   a factor of 1.5 in one step of 5 ms. For growth at a constant rate, BDF2 with this step shows
@@ -289,11 +289,12 @@ on 2026-12-30): its four rows with an allowed value are met.
 - The points of `neacrp-coupled.md`, section 10, hold here as well: the published values are
   second-hand, and which rod the reference's centre temperature belongs to was not determined.
 - The runs on r = 8 were made with the internal solver only; no other adapter was run on this
-  mesh. B2, B1 and A1 were run once.
-- C1 runs a second time, from the same copy of the sources, on another processor (Intel Core
-  Ultra 7 265KF). That run had not ended on 2026-12-30 at about 12:05; until then its 170
-  windows agreed with the run recorded here in every printed value. Fixed before either run had
-  a result: the first to finish counts, the other is reported beside it whatever it shows, and
-  different verdicts on a criterion mean "not settled".
+  mesh. Each case was run once to its end.
+- C1 was started a second time, from the same copy of the sources, on another processor (Intel
+  Core Ultra 7 265KF), as a cross-check. That run was stopped on 2026-12-30 at 0.885 s, after
+  177 of 280 windows, because the run recorded here was complete, so there is no second result.
+  In all 177 windows the power, the number of passes and the Doppler, centre and outlet
+  temperatures agree with the run recorded here in every digit that the log prints (maximum
+  428.616 % at 0.255 s in both).
 - No run of a zero-power case with feedback was made with a smaller time step (section 5.3).
 - No run with 2 x 2 thermal channels per assembly was made on r = 8.
