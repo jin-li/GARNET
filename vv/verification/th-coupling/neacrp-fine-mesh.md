@@ -6,10 +6,12 @@ TP4 are in `docs/th_coupling.md`, section 8; they and a forecast were written th
 was expected for its centre temperature was missed by 0.05 K (section 3). Case B1 has run: its
 four rows with an allowed value are met, and its maximum came 0.015 s before the earliest time
 of the forecast (sections 4.1 and 5.1). Case A1 has run: its four rows with an allowed value are
-met, and its maximum and the time of it lie inside the forecast (sections 4.2 and 5.2).
+met, and its maximum and the time of it lie inside the forecast (sections 4.2 and 5.2). Case C1
+has run: its four rows with an allowed value are met, and its maximum and the time of it lie
+inside the forecast; but the maximum is now 10.2 % below the published one, where it had been
+0.6 % below on r = 4 (sections 4.3 and 5.3).
 
-**Open:** the run of C1 had not ended at the last change of this record. Its rows say
-"not run" in section 2.
+All four runs have ended.
 
 Times are local times of the work log (the dated log of the runs, kept with the raw results
 outside the repository). The `started` and `finished` fields of the records are in UTC, one hour
@@ -46,7 +48,7 @@ differences is in code that computes a run (read from the `diff` of the two tree
 ## 2. Criteria
 
 Printed by `python -m garnet.benchmarks.neacrp_coupled report` of this branch on the folder of
-the 34 records (the 31 of `neacrp-coupled.md`; B2, B1 and A1 on r = 8) at about 11:12 on 2026-12-29.
+the 35 records (the 31 of `neacrp-coupled.md` and the four of this record) at about 12:02 on 2026-12-30.
 The rows of TP2 and TP3 are unchanged: 40 met, 3 not met, 3 without criterion.
 
 | Id | Subject | Measured | Allowed | Result |
@@ -61,17 +63,17 @@ The rows of TP2 and TP3 are unchanged: 40 met, 3 not met, 3 without criterion.
 | TP4-3 | A1, r=8, Doppler at 5 s | 325.4 (+1.11) | 10 K (ref 324.3) | pass |
 | TP4-3 | B1, r=8, power at 5 s | 33.35 (+1.35) | 2 % of rated (ref 32.0 %) | pass |
 | TP4-3 | B1, r=8, Doppler at 5 s | 353.1 (+3.17) | 10 K (ref 349.9) | pass |
-| TP4-3 | C1, r=8, power at 5 s | not run | 2 % of rated (ref 14.6 %) | not run |
-| TP4-3 | C1, r=8, Doppler at 5 s | not run | 10 K (ref 315.9) | not run |
+| TP4-3 | C1, r=8, power at 5 s | 15.29 (+0.688) | 2 % of rated (ref 14.6 %) | pass |
+| TP4-3 | C1, r=8, Doppler at 5 s | 317.3 (+1.43) | 10 K (ref 315.9) | pass |
 | TP4-4 | A1, r=8, rod worth | 813.39 pcm (-0.18) | 1 pcm (uncoupled 813.57 pcm) | pass |
 | TP4-4 | B1, r=8, rod worth | 829.33 pcm (+0.06) | 1 pcm (uncoupled 829.27 pcm) | pass |
-| TP4-4 | C1, r=8, rod worth | not run | 1 pcm (uncoupled 954.5 pcm) | not run |
+| TP4-4 | C1, r=8, rod worth | 954.67 pcm (+0.17) | 1 pcm (uncoupled 954.5 pcm) | pass |
 | TP4-5 | A1, r=8, maximum power against r=4 | 106.8 % (+33.2) | above 73.64 % (r=4) | pass |
 | TP4-5 | B1, r=8, maximum power against r=4 | 259.6 % (-42.4) | below 301.97 % (r=4) | pass |
-| TP4-5 | C1, r=8, maximum power against r=4 | not run | below 474.56 % (r=4) | not run |
+| TP4-5 | C1, r=8, maximum power against r=4 | 428.6 % (-45.9) | below 474.56 % (r=4) | pass |
 | TP4-6 | A1, r=8, maximum power and its time | 106.8 % at 0.575 s; power inside the forecast, time inside the forecast | no criterion (published 117.9 % at 0.56 s; forecast 104 to 121 % at 0.5 to 0.59 s) | reported |
 | TP4-6 | B1, r=8, maximum power and its time | 259.6 % at 0.495 s; power inside the forecast, time outside the forecast | no criterion (published 244.1 % at 0.52 s; forecast 242 to 271 % at 0.51 to 0.54 s) | reported |
-| TP4-6 | C1, r=8, maximum power and its time | not run | no criterion (published 477.3 % at 0.27 s; forecast 417 to 445 % at 0.255 to 0.28 s) | not run |
+| TP4-6 | C1, r=8, maximum power and its time | 428.6 % at 0.255 s; power inside the forecast, time inside the forecast | no criterion (published 477.3 % at 0.27 s; forecast 417 to 445 % at 0.255 to 0.28 s) | reported |
 
 ## 3. Case B2
 
@@ -134,7 +136,7 @@ Inferred, not measured:
 
 ## 4. Cases A1, B1 and C1
 
-Last change: 2026-12-29 at about 11:12. The criteria and the forecast were written before the runs
+Last change: 2026-12-30 at about 12:04. The criteria and the forecast were written before the runs
 (`docs/th_coupling.md`, section 8).
 
 ### 4.1 Case B1
@@ -191,7 +193,32 @@ on 2026-12-29): its four rows with an allowed value are met.
 - 122930 s; 280 windows, 604 passes (1 to 3 a window), none unconverged;
   432 s a window on average, on a machine shared with the other runs.
 
-Still open: C1.
+### 4.3 Case C1
+
+Measured (`<workspace>/work/final/results_r8/tr_C1_r8_implicit_internal.json`, finished 12:00:20
+on 2026-12-30): its four rows with an allowed value are met.
+
+| Quantity | r = 8 | r = 4 | Published | Row |
+|---|---|---|---|---|
+| Maximum power | 428.616 % | 474.560 % | 477.3 % | TP4-5, TP4-6 |
+| Time of the maximum | 0.255 s | 0.245 s | 0.27 s | TP4-6 |
+| Power at 5 s | 15.288 % | 15.371 % | 14.6 % | TP4-3 |
+| Doppler at 5 s | 317.330 °C | 317.649 °C | 315.9 °C | TP4-3 |
+| Outlet at 5 s | 291.857 °C | 291.911 °C | | |
+| Highest centre at 5 s | 696.976 °C | 706.744 °C | | |
+| Rod worth, computed in the run | 954.67 pcm | 967.36 pcm | | TP4-4 |
+| Rod worth less the delayed fraction | 194.67 pcm | 207.36 pcm | | |
+| Critical boron, steady state | 1133.9019 ppm | 1145.1202 ppm | | |
+| Hottest-cell factor at 0 s / 5 s | 2.18416 / 6.04312 | 2.18043 / 6.10209 | | |
+
+- **Forecast of TP4-6** (written before the run: 417 to 445 % at 0.255 to 0.28 s): the maximum is
+  inside the forecast, its time is inside the forecast. No criterion.
+- Against the published values: maximum -48.7 % of rated (-10.2 % of the published
+  maximum; r = 4: -0.6 %), time -0.015 s, power at 5 s +0.69 % of rated,
+  Doppler +1.43 K.
+- Rod worth against the uncoupled model on the same mesh (954.5 pcm): +0.173 pcm.
+- 212239 s; 280 windows, 573 passes (1 to 4 a window), none unconverged;
+  745 s a window on average, on a machine shared with the other runs.
 
 ## 5. What the zero-power cases show
 
@@ -226,19 +253,47 @@ Still open: C1.
   on r = 4 as in 5.1, gives 26.28 per second on r = 8. Scaled with the growth rate the time of
   the maximum is 0.568 s; the result is 0.575 s.
 
-### 5.3 Inferred from the two cases, not measured
+### 5.3 Case C1
 
-- On r = 8 both margins are still smaller than the published ones: 53.39 against 62 pcm (A1),
-  69.33 against 71.0 pcm (B1). Carried on to the published margins with the powers above, the
-  maxima would be 124 % (A1) and 268 % (B1), against 117.9 and 244.1 % published. Read this way,
-  the pulses of this model are higher than those of the reference at equal margin, by 5 % in A1
-  and by 10 % in B1. This is an extrapolation from two meshes, and how the reference defines its
-  rod worth was not determined (`neacrp-coupled.md`, section 10).
+- **The maximum follows the margin (TP4-5).** From r = 4 to r = 8 the margin falls by 6.1 % and
+  the maximum by 9.7 %: it goes with the power 1.61 of the margin (forecast: 1 to 2).
+- **The maximum moves away from the published one.** On r = 4 it was 0.6 % below, on r = 8 it is
+  10.2 % below, although the margin is now nearer to the published one (198 pcm): 207.4 pcm on
+  r = 4, 194.7 pcm on r = 8. The close agreement on r = 4 was therefore in part a coincidence,
+  as the specification had said before the run for the case that the forecast holds. In A1 and
+  B1 the finer mesh brings the maximum nearer to the published one.
+- **The time lies at the early end of the forecast.** Between 0.13 and 0.19 s the power grows at
+  90.08 per second on r = 4 and at 84.41 on r = 8. The delayed neutrons add only 4.1 and 4.4 pcm
+  to margins of this size, so the growth rate falls nearly as the margin does. The inhour
+  equation, fitted on r = 4 as in 5.1, gives 84.76 per second on r = 8, and the time scaled with
+  the growth rate is 0.255 s, which is the result.
+- **The time step is not negligible in this case (calculated, not tested).** The power grows by
+  a factor of 1.5 in one step of 5 ms. For growth at a constant rate, BDF2 with this step shows
+  84.4 per second where the exact solution has 80.7: 4.6 % too fast (A1 0.5 %, B1 0.8 %). Scaled
+  with the exact rate the maximum would come at about 0.262 s. What a smaller step does to its
+  height was not tested; the time-step check in `neacrp-neutronics.md` was made for A1 with
+  frozen feedback.
+
+### 5.4 Inferred from the three cases, not measured
+
+- On r = 8 all three margins are still smaller than the published ones: 53.39 against 62 pcm
+  (A1), 69.33 against 71.0 pcm (B1), 194.67 against 198 pcm (C1). Carried on to the published
+  margins with the powers above, the maxima would be 124 % (A1), 268 % (B1) and 441 % (C1),
+  against 117.9, 244.1 and 477.3 % published: 5 % and 10 % higher in A1 and B1, 8 % lower in C1.
+  The differences that remain have no common sign, so an error of the rod worth alone does not
+  explain them. This is an extrapolation from two meshes; the time step was not varied, and how
+  the reference defines its rod worth was not determined (`neacrp-coupled.md`, section 10).
 
 ## 6. Not done, not determined
 
 - The points of `neacrp-coupled.md`, section 10, hold here as well: the published values are
   second-hand, and which rod the reference's centre temperature belongs to was not determined.
-- B2 on r = 8 was run once, with the internal solver only. It was not repeated, and no other
-  adapter was run on this mesh.
+- The runs on r = 8 were made with the internal solver only; no other adapter was run on this
+  mesh. B2, B1 and A1 were run once.
+- C1 runs a second time, from the same copy of the sources, on another processor (Intel Core
+  Ultra 7 265KF). That run had not ended on 2026-12-30 at about 12:05; until then its 170
+  windows agreed with the run recorded here in every printed value. Fixed before either run had
+  a result: the first to finish counts, the other is reported beside it whatever it shows, and
+  different verdicts on a criterion mean "not settled".
+- No run of a zero-power case with feedback was made with a smaller time step (section 5.3).
 - No run with 2 x 2 thermal channels per assembly was made on r = 8.

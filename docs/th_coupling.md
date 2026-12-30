@@ -506,4 +506,10 @@ It takes the reference values and the allowed values of TP4-1 to TP4-3 from the 
 TP3 rows, reads a record as those rows do, and takes the numbers that TP4 introduces from the
 table and the forecast above.
 
+**Note of 2026-12-30, after the four runs.** Every row of TP4 with an allowed value is met. Of what
+was written down before the runs, two things were missed: the range for B2's highest centre
+temperature by 0.05 K, and the time of B1's maximum by 0.015 s. The forecast for C1 held (428.6 % at
+0.255 s), so its agreement on r = 4 was in part a coincidence, as said above. Record:
+`vv/verification/th-coupling/neacrp-fine-mesh.md`.
+
 Results are recorded in `vv/verification/th-coupling/`.

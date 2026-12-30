@@ -607,6 +607,12 @@ above prompt critical (1.27 $ against 1.05 $). The further above prompt critical
 the share of the excess that a few pcm of worth error make, and the less the peak depends on
 them. This is a reading, not a claim of agreement.
 
+Note of 2026-12-30, after C1 on r = 8: this reading is not enough. On r = 8 the excess of C1 is
+194.7 pcm, nearer to the published 198 pcm, and still the maximum is 428.6 %, 10.2 % below the
+published one. The closeness on r = 4 was in part a coincidence: an excess 9 pcm too large,
+together with a pulse that is lower than the reference's at equal excess (`neacrp-fine-mesh.md`,
+section 5.3).
+
 ## 9. Provenance, and its one known flaw
 
 Each record holds a SHA-256 of the source files (`versions.sources`). It was taken when the run
@@ -701,7 +707,7 @@ checksum.
   mesh other than r = 4; the r = 2 transients of A2 and B2 to 5 s exist only as diagnosis runs
   (`<workspace>/work/diag-worth/out/`), not as benchmark jobs. Note of 2026-12-28: the B2
   transient and the zero-power cases on r = 8 were started on that day for the criteria TP4;
-  B2, B1 and A1 have ended (2026-12-29), and `neacrp-fine-mesh.md` is their record.
+  all four have ended (the last, C1, on 2026-12-30), and `neacrp-fine-mesh.md` is their record.
 - C2's steady state is physically A2's, computed on the half core (86 channels against 47). The
   two records agree: on r = 4 the critical boron differs by 6e-9 ppm, the Doppler temperature by
   2e-9 K, the highest centre temperature by 4e-8 K, the nodal peaking by 5e-11, k by 3e-14; the
