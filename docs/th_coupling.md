@@ -512,4 +512,80 @@ temperature by 0.05 K, and the time of B1's maximum by 0.015 s. The forecast for
 0.255 s), so its agreement on r = 4 was in part a coincidence, as said above. Record:
 `vv/verification/th-coupling/neacrp-fine-mesh.md`.
 
+### TP5, time step of case C1
+
+**Written 2026-12-30, before the runs.** The runs of TP3 and TP4 use KOMODO's windows: 5 ms in
+the first second, one BDF2 step of the neutronics in a window, and a thermal step that receives
+the power at the window's end (`power = "end"`). In case C1 the power grows by a factor of 1.5
+in one such window. Two errors of the time scheme then act on the maximum power, with opposite
+signs:
+
+- **The neutronics step, second order.** For the exact growth rate w, BDF2 with the step h shows
+  ln(1 / (2 − sqrt(1 + 2 w h))) / h. The stored run of C1 on r = 4 shows 90.08 per second between
+  0.13 and 0.19 s, which belongs to an exact rate of 85.68: 5.1 % too fast (on r = 8: 4.6 %,
+  `neacrp-fine-mesh.md`, section 5.3). Growing too fast raises the maximum.
+- **The thermal step, first order.** With `power = "end"` the fuel receives in a window the
+  window's width times the power at its end. While the power grows, this is more than the energy
+  released, so the Doppler feedback comes early and the maximum is lower. The stored run shows
+  the rule at work: from 0.18 to 0.21 s the rise of the core-average Doppler temperature in a
+  window, divided by the power at the window's end, stays between 0.00538 and 0.00541 K per % of
+  rated power, while divided by the mean of start and end it falls from 0.00660 to 0.00645.
+
+Which of the two is larger was not known. The runs below halve the window, change the power
+rule, and halve the neutronics step alone. All are case C1 on r = 4 (nz = 57, one channel per
+assembly, internal thermal solver, implicit windows) from 0 to 0.5 s, from the sources of the
+commit that adds this section, each on one thread of an Intel Core Ultra 7 265KF:
+
+| Run | Window | Neutronics step | Power rule | Options of `neacrp_coupled.py transient C1` |
+|---|---|---|---|---|
+| T0 | 5 ms | 5 ms | end | `--window 0.005 --t-end 0.5` |
+| T1 | 2.5 ms | 2.5 ms | end | `--window 0.0025 --t-end 0.5` |
+| T2 | 1.25 ms | 1.25 ms | end | `--window 0.00125 --t-end 0.5` |
+| T3 | 5 ms | 5 ms | mean | `--window 0.005 --t-end 0.5 --power-rule mean` |
+| T4 | 2.5 ms | 2.5 ms | mean | `--window 0.0025 --t-end 0.5 --power-rule mean` |
+| T5 | 5 ms | 2.5 ms | end | `--window 0.005 --step 0.0025 --t-end 0.5` |
+
+"The maximum" of a run is here the vertex of the parabola through the logarithm of the power at
+the window end with the highest power and at its two neighbours, so that the place of the window
+ends does not enter; the highest value at a window end is reported beside it. The growth rate is
+the logarithm of the ratio of the powers at 0.19 and 0.13 s, divided by 0.06 s.
+
+| Id | Statement | Allowed |
+|---|---|---|
+| TP5-1 | Run T0 against the stored run of TP3 (`tr_C1_r4_implicit_internal`: another processor, the sources of 26 December): total power at every window end up to 0.5 s | 1e-4 relative |
+| TP5-2 | Runs T1 and T2: growth rate against what BDF2 shows for the exact rate 85.68 per second, which is 86.84 and 85.98 per second | 0.5 per second |
+| TP5-3 | Runs T0, T1, T2: the maximum rises as the window shrinks, and the ratio (T1 − T0) / (T2 − T1) of the differences of the maxima is that of a first-order error | the direction; ratio between 1.6 and 2.4 |
+| TP5-4 | The two power rules lead to the same maximum for a vanishing window: 2 T2 − T1 (first order, end) against (4 T4 − T3) / 3 (second order, mean) | 2 % of the first |
+| TP5-5 | Run T5: with the neutronics step alone halved, the maximum lies below that of T0 | the direction |
+| TP5-6 | Every window of the six runs converges | all windows converged |
+| TP5-7 | Maximum, its time and the power at 0.5 s of every run, next to the forecast below | no criterion |
+
+Forecast, with its basis. A point-kinetics model with the time scheme of the coupled run: BDF2
+for the power and the six precursor groups of the benchmark, the rod worth of the stored run
+(967.36 pcm) put in linearly over 0.1 s, a feedback proportional to the energy that the thermal
+step has received by the power rule, and the window's fixed point solved as the implicit scheme
+does. Three numbers are fitted to the stored run with 5 ms: the generation time (2.473e-5 s) to
+its growth rate, the feedback coefficient to its maximum, and a factor on the initial power
+(1.42) to the time of its maximum. The model then follows the stored run between 0.10 and 0.35 s
+within 0.20 in the logarithm of the power (0.10 rms); at 0.30 s it has 63.8 % where the run has
+77.8 %. The ranges are therefore a judgement, not a calculation.
+
+| Run | Maximum: model, range | Its time (vertex) | Growth rate |
+|---|---|---|---|
+| T0 | 475.4 % (fitted; highest window end 474.56 %) | 0.246 s | 90.08 per second (stored run) |
+| T1 | 514 %, 499 to 528 % | 0.251 s | 86.7 to 86.8 |
+| T2 | 534 %, 513 to 551 % | 0.252 s | 85.9 to 86.0 |
+| T3 | 540 %, 518 to 556 % | 0.246 s | as T0 |
+| T4 | 550 %, 528 to 566 % | 0.251 s | as T1 |
+| T5 | 453 %, 442 to 466 % | 0.251 s | as T1 |
+
+In the model the limit of a vanishing window is 554 %, the ratio of TP5-3 is 1.94, and the two
+limits of TP5-4 are 554.3 and 553.4 %. Run T5 falls because it removes only the error that
+raises the maximum. The power at 0.5 s hardly moves in the model (27.1 to 26.3 %).
+
+If the forecast holds, the maxima of the zero-power cases recorded under TP3 and TP4 lie below
+the limit of a vanishing window, by about 14 % in C1 on r = 4, and the growth that is too fast
+(`neacrp-fine-mesh.md`, section 5.3) is the smaller of the two errors. The criteria of TP3 and
+TP4 keep their windows and their results.
+
 Results are recorded in `vv/verification/th-coupling/`.
