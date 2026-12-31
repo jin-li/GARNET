@@ -24,7 +24,10 @@ the participant is put back to its steady state and switched with
 (``cases[c]['komodo_time_steps']``: full power 10 ms to 1 s, then 100 ms;
 zero power 5 ms to 1 s, then 50 ms), or one constant width; the neutronics
 makes one step for each window unless ``neutronics_max_step`` divides it,
-BDF2 by default.
+BDF2 by default. The thermal step of a window receives by default the mean of
+the powers at the window's start and end (``power="mean"``; ``power="end"``
+takes the power at its end); the general driver
+(:func:`garnet.th.coupled_transient`) keeps its own default ``"end"``.
 
 Benchmark edits (:func:`edits`), the definitions of section 8:
 
@@ -340,7 +343,7 @@ def rod_worth(steady: CoupledSteady) -> dict:
 
 
 def rod_ejection(steady: CoupledSteady, t_end: float = 5.0, window: float | None = None,
-                 scheme: str = "implicit", *, power: str = "end", time_scheme: str = "bdf2",
+                 scheme: str = "implicit", *, power: str = "mean", time_scheme: str = "bdf2",
                  neutronics_max_step: float | None = None,
                  thermal_max_step: float | None = None, tolerances: dict | None = None,
                  relaxation: float = 1.0, anderson_depth: int = 0, max_iterations: int = 30,
@@ -348,7 +351,10 @@ def rod_ejection(steady: CoupledSteady, t_end: float = 5.0, window: float | None
                  transient_options: dict | None = None, verbose: bool = False) -> RodEjection:
     """The transient from ``steady`` to ``t_end`` (s): windows of KOMODO's
     widths (``window=None``) or of the constant ``window``; ``scheme``
-    ``"implicit"`` or ``"explicit"``. ``null=True`` holds the rod (ejection
+    ``"implicit"`` or ``"explicit"``. ``power`` is the power that the thermal
+    step of a window receives: ``"mean"`` (default), the mean of the powers at
+    the window's start and end, or ``"end"``, the power at its end.
+    ``null=True`` holds the rod (ejection
     speed 0): the power must stay. The participant of ``steady`` is put back
     to its steady state first, so one steady state serves several
     transients. ``transient_options`` go to ``model.transient_stepper``."""
@@ -610,14 +616,15 @@ def _close(a, b, tol=1e-9):
 
 
 def _pick(records, kind, **match):
-    """The last record (by finish time) of ``kind`` matching every item."""
+    """The last record (by finish time) of ``kind`` matching every item. A
+    record without ``power_rule`` counts as ``"end"``."""
     found = []
     for r in records:
         if r.get("kind") != kind:
             continue
         ok = True
         for key, want in match.items():
-            have = r.get(key)
+            have = r.get(key, "end" if key == "power_rule" else None)
             if key == "t_end_min":
                 ok = ok and r.get("t_end") is not None and r["t_end"] >= want - 1e-9
                 continue
@@ -795,7 +802,7 @@ def criteria(results) -> list:
         p = {}
         for scheme in ("explicit", "implicit"):
             r = _pick(records, "transient", case="A2", adapter="internal", refine=2, nz=57,
-                      scheme=scheme, window=w, null=False, t_end_min=0.5)
+                      scheme=scheme, window=w, null=False, t_end_min=0.5, power_rule="end")
             h = None if r is None else _at(r["transient"]["history"], 0.5)
             if h is None:
                 missing.append(f"{scheme} {1e3 * w:g} ms")
@@ -877,7 +884,7 @@ CRITERIA_ADAPTERS = ("internal", "rattle")
 def other_adapters(results) -> list:
     """Records of adapters other than internal and Rattle against the
     internal solver's record of the same case and mesh (and, for a
-    transient, the same scheme, windows and end time), without a criterion:
+    transient, the same scheme, windows, end time and power rule), without a criterion:
     dicts with the differences of the critical boron, of the core-average
     Doppler temperature and, for transients, of the power history."""
     records = read_records(results) if isinstance(results, (str, os.PathLike)) else list(results)
@@ -896,7 +903,8 @@ def other_adapters(results) -> list:
             ref = _pick(records, "steady", **mesh)
         else:
             ref = _pick(records, "transient", scheme=r["scheme"], window=r["window"],
-                        null=r.get("null", False), t_end_min=r["t_end"], **mesh)
+                        null=r.get("null", False), t_end_min=r["t_end"],
+                        power_rule=r.get("power_rule", "end"), **mesh)
             row["subject"] = (f"{r['scheme']}, "
                               + ("KOMODO windows" if r["window"] is None
                                  else f"{1e3 * r['window']:g} ms") + f", to {r['t_end']:g} s")
@@ -1238,7 +1246,10 @@ def _parser():
             s.add_argument("--window", type=float, default=None,
                            help="constant window width in s (default: KOMODO's steps)")
             s.add_argument("--t-end", type=float, default=5.0)
-            s.add_argument("--power-rule", choices=("end", "mean"), default="end")
+            s.add_argument("--power-rule", choices=("end", "mean"), default="mean",
+                           help="power given to the thermal step of a window: mean, the mean "
+                                "of the powers at its start and end (default), or end, the "
+                                "power at its end")
             s.add_argument("--time-scheme", default="bdf2")
             s.add_argument("--step", type=float, default=None,
                            help="largest neutronics step inside a window (default: the window)")

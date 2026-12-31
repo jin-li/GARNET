@@ -32,6 +32,9 @@ thermal solver and the implicit scheme, in the windows of their runs on r = 4:
 python -m garnet.benchmarks.neacrp_coupled transient B2 --adapter internal --refine 8 --nz 57 --scheme implicit
 ```
 
+Note of 2026-12-31: since the commit of 2026-12-31 the default of `--power-rule` is `mean`. The
+four runs used `end`, the default then; add `--power-rule end` to repeat them.
+
 They were started together at 01:03 on 2026-12-28, side by side, one thread each, from the
 final copy of the sources of `neacrp-coupled.md`, section 9, which also ran A2 on r = 8. The
 record of B2 carries that copy's checksums (13b0b78c784cefaa over the 17 files, package

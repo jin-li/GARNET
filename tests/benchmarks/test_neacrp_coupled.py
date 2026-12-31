@@ -19,6 +19,7 @@ docs/th_coupling.md, section 8), on the coarsest mesh, r = 1, nz = 14.
 """
 
 import copy
+import inspect
 import json
 
 import numpy as np
@@ -231,6 +232,52 @@ def test_tp3_3_ratio_of_the_gaps():
     assert row.status == "not run" and "explicit 5 ms" in row.measured
 
 
+def later_mean_runs():
+    """Mean-rule records of the TP3-3 runs, finished after the end-rule ones, with other gaps."""
+    out = gap_runs((4.0, 3.0, 0.5), p_implicit=120.0)
+    for r in out:
+        r.update(power_rule="mean", finished="2026-12-26T00:00:00")
+    return out
+
+
+def test_tp3_3_takes_only_end_rule_records():
+    end = gap_runs((4.0, 2.0, 1.0))
+    (alone,) = rows_of(nc.criteria(end), "TP3-3")
+    (both,) = rows_of(nc.criteria(end + later_mean_runs()), "TP3-3")
+    assert both == alone and both.status == "pass"
+    (mean_only,) = rows_of(nc.criteria(later_mean_runs()), "TP3-3")
+    assert mean_only.status == "not run"
+
+
+def test_tp3_3_counts_a_record_without_the_power_rule_as_end():
+    old = gap_runs((4.0, 2.0, 1.0))
+    (with_key,) = rows_of(nc.criteria(old), "TP3-3")
+    for r in old:
+        del r["power_rule"]
+    (without,) = rows_of(nc.criteria(old + later_mean_runs()), "TP3-3")
+    assert without == with_key and without.status == "pass"
+
+
+@pytest.mark.parametrize("rule, other_rule", [("mean", "end"), ("end", "mean")])
+def test_other_adapters_pairs_records_of_the_same_power_rule(rule, other_rule):
+    def run(adapter, power_rule, name, day):
+        rec = transient("A2", 108.0, 0.1, (103.6, 556.0, 1700.0, 324.9), adapter=adapter)
+        rec.update(power_rule=power_rule, file=name, finished=f"2026-12-{day}T00:00:00",
+                   steady=dict(critical_boron_ppm=1000.0, edits=dict(doppler_C=500.0)))
+        return rec
+
+    records = [run("genfoam", rule, "g.json", 25), run("internal", rule, "same.json", 25),
+               run("internal", other_rule, "later.json", 26)]
+    (row,) = nc.other_adapters(records)
+    assert row["internal_file"] == "same.json"
+    # a record without the key is an end-rule record, on either side of the pair
+    for r in records:
+        if r["power_rule"] == "end":
+            del r["power_rule"]
+    (row,) = nc.other_adapters(records)
+    assert row["internal_file"] == "same.json"
+
+
 def test_planted_boron_and_field_differences_fail(a2_internal):
     a = nc.record(a2_internal)
     b = copy.deepcopy(a)
@@ -282,6 +329,18 @@ def test_a2_ejection_on_the_coarse_mesh_rises_and_turns():
     assert 0.05 <= tr.summary["time_of_max_power_s"] <= 0.2
     assert tr.summary["final_power_percent"] < tr.summary["max_power_percent"]
     assert tr.summary["rod_worth"]["worth_pcm"] > 0.0
+
+
+# ---- the power rule: the default of the benchmark's runner -----------------------------------
+def test_command_line_power_rule_defaults_to_mean_and_keeps_end():
+    base = ["transient", "A2", "--out", "x.json"]
+    assert nc._parser().parse_args(base).power_rule == "mean"
+    for rule in ("end", "mean"):
+        assert nc._parser().parse_args(base + ["--power-rule", rule]).power_rule == rule
+
+
+def test_rod_ejection_power_rule_default_is_mean():
+    assert inspect.signature(nc.rod_ejection).parameters["power"].default == "mean"
 
 
 # ---- adapter options and the adapters outside the criteria ----------------------------------

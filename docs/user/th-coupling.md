@@ -360,9 +360,19 @@ Options of `steady` and `transient`, with their defaults:
 
 `transient` adds `--scheme` (`implicit`), `--window` (KOMODO's widths: full power
 10 ms to 1 s, then 100 ms; zero power 5 ms to 1 s, then 50 ms), `--t-end` (5 s),
-`--power-rule` (`end`), `--time-scheme` (`bdf2`), `--step` (largest neutronics
-step inside a window; default the window), `--window-iterations` (30), `--null`
-(hold the rod) and `--no-rod-worth`.
+`--power-rule` (`mean`; see below), `--time-scheme` (`bdf2`), `--step` (largest
+neutronics step inside a window; default the window), `--window-iterations` (30),
+`--null` (hold the rod) and `--no-rod-worth`.
+
+`--power-rule` sets the power that the thermal step of a window receives: `mean`,
+the mean of the powers at the window's start and end, or `end`, the power at its
+end. The default of this command and of `rod_ejection` is `mean`. The general
+driver `coupled_transient` keeps its own default, `end`. Note of 2026-12-31:
+`end` was the default here until this date. The recorded runs of TP3 and TP4 were
+made with `end`; add `--power-rule end` to repeat them. `report` takes the
+transients of the TP3 and TP4 rows only from records made with `end`, so a
+transient made with the default shows there as `not run`. Its comparison of
+other adapters pairs records of the same power rule.
 
 Use nz = 57: the planes at 30 and 397.3 cm then lie 0.014 cm from a cell face.
 `--refine 4` is the affordable mesh and `--refine 8` the one for results that
@@ -414,4 +424,6 @@ definitions are the specification's own choices (section 8).
   below the limit of a vanishing window, and `--power-rule mean` one 2.5 to
   2.7 % below it, in no more passes (criteria TP5, six runs that ended on
   2026-12-31; `vv/verification/th-coupling/neacrp-time-step.md`). The other
-  cases and the mesh r = 8 were not run with smaller windows.
+  cases and the mesh r = 8 were not run with smaller windows. Note of
+  2026-12-31: the default is now `mean`. It was `end` until this date, and the
+  recorded runs of TP3 and TP4 were made with `end`.

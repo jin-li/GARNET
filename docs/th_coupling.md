@@ -545,6 +545,11 @@ commit that adds this section, each on one thread of an Intel Core Ultra 7 265KF
 | T4 | 2.5 ms | 2.5 ms | mean | `--window 0.0025 --t-end 0.5 --power-rule mean` |
 | T5 | 5 ms | 2.5 ms | end | `--window 0.005 --step 0.0025 --t-end 0.5` |
 
+**Note of 2026-12-31.** Since the commit of 2026-12-31 the default of `--power-rule` in
+`neacrp_coupled` is `mean`. The options of T0, T1, T2 and T5 above relied on the old default;
+add `--power-rule end` to repeat those runs. The same holds for the runs of TP3 and TP4. The
+driver `coupled_transient` keeps its default `end`.
+
 "The maximum" of a run is here the vertex of the parabola through the logarithm of the power at
 the window end with the highest power and at its two neighbours, so that the place of the window
 ends does not enter; the highest value at a window end is reported beside it. The growth rate is

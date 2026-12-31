@@ -175,6 +175,10 @@ limits):
 - **The six cases are run again with the mean power** (TP6 in `docs/th_coupling.md`). The
   default of `--power-rule` is unchanged (`end`).
 
+Note of 2026-12-31: since the commit of 2026-12-31 the default of `--power-rule` in
+`neacrp_coupled` is `mean`; the last sentence above describes the state before it. Runs T0, T1,
+T2 and T5 of section 1 used `end`; add `--power-rule end` to repeat them.
+
 ## 6. Not done, not determined
 
 - Only case C1, only the mesh r = 4, only the internal solver, only up to 0.5 s. Each run was

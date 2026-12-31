@@ -107,6 +107,10 @@ To reproduce a job, from `<workspace>/garnet` in the Python container with `PYTH
         --scheme explicit --window 0.02 --t-end 0.5 --out <results>/tp33_A2_r2_explicit_20ms.json
     python -m garnet.benchmarks.neacrp_coupled report <results>
 
+Note of 2026-12-31: since the commit of 2026-12-31 the default of `--power-rule` is `mean`. The
+`transient` commands above, and the jobs built from them, were run with `end`, the default then;
+add `--power-rule end` to repeat them.
+
 MOOSE jobs add `--adapter-option runner=spool:<spool>/moose2 --adapter-option work_dir=<cases>`;
 GeN-Foam jobs add `--adapter-option runner=spool:<spool>/genfoam --adapter-option
 work_dir=<cases> --adapter-option 'solid_reference_temperature={"fuel":900.0,"clad":600.0}'`
