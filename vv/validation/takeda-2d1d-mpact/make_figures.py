@@ -3,9 +3,10 @@
     MPLCONFIGDIR=/tmp/garnet-matplotlib PYTHONPATH=../../.. python make_figures.py
 
 Inputs: data/2d1d/*.json and data/3d/*.json (tools/bench_takeda.py records),
-data/cartesian_fd.json (cartesian_fd_check.py), data/mpact_references.json
-(published MPACT values). Outputs: figures/*.pdf|png, tables/*.tex,
-tables/numbers.tex.
+data/cartesian_2d1d/*.json (takeda_cart.py records of GH200 job 1397684, see
+data/cartesian_2d1d/PROVENANCE.md), data/cartesian_fd.json
+(cartesian_fd_check.py), data/mpact_references.json (published MPACT values).
+Outputs: figures/*.pdf|png, tables/*.tex, tables/numbers.tex.
 """
 
 from __future__ import annotations
@@ -44,6 +45,14 @@ RUNS3D = [json.loads(f.read_text()) for f in sorted((DATA / "3d").glob("*.json")
 CART = json.loads((DATA / "cartesian_fd.json").read_text())
 MPACT = json.loads((DATA / "mpact_references.json").read_text())
 M_DIFF, M_SP3 = MPACT["stimpson2017"][0], MPACT["stimpson2017"][1]
+# Cartesian 2D/1D (CartSN2D1DSolver, nodal axial, 5 cm planes): quarter core
+# (the benchmark's and MPACT's domain) and full core, warm-up + 3 timed solves
+CART2 = {}
+for f in sorted((DATA / "cartesian_2d1d").glob("*.json")):
+    r = json.loads(f.read_text())
+    if r.get("status") != "ok":
+        raise SystemExit(f"{f.name}: status {r.get('status')}")
+    CART2[(int(r["case"]), bool(r["quarter"]), float(r["h_cm"]), r["axial"])] = r
 AX = ("diffusion", "sp3")
 LABEL = {"diffusion": "diffusion", "sp3": "SP$_3$"}
 REGIONS = ("core", "reflector", "channel")
@@ -80,6 +89,25 @@ for a in AX:
                    route_a=route_a, route_b=route_b, value=0.5 * (route_a + route_b),
                    additivity=(dk(2, 20, 1, a) - dk(2, 10, 1, a))
                    - (dk(2, 20, 2.5, a) - dk(2, 10, 2.5, a)))
+
+# Cartesian nodal mesh limit: Richardson on the three finest quarter-core
+# radial cells (h, 2h, 4h), observed order. The quarter core is the full
+# core's discrete problem (same k at every mesh), so it is the model's limit.
+H_CART = sorted({h for (c, q, h, a) in CART2 if c == 2 and q})
+CART_LIM = {}
+for a in AX:
+    fine, mid, coarse = (CART2[(2, True, h, a)]["dk_pcm"] for h in H_CART[:3])
+    order = math.log2((coarse - mid) / (mid - fine))
+    CART_LIM[a] = dict(value=fine + (fine - mid) / (2 ** order - 1), order=order,
+                       h=H_CART[:3])
+
+
+def cart2(h, a, quarter=True, case=2):
+    return CART2[(case, quarter, float(h), a)]
+
+
+def timed(r):
+    return [x for x in r["runs"] if not x.get("warm")]
 
 
 # ------------------------------------------------------------------ helpers
@@ -148,20 +176,48 @@ def flux_cells(err):
     return [s2(err[r][g]) for r in REGIONS for g in (0, 1)]
 
 
-rows = [["MPACT", "NEM diffusion", "nodal planes", s0(M_DIFF["dk_pcm"]), f"{M_DIFF['outers']}",
-         f"{M_DIFF['seconds']}"],
-        ["MPACT", "NEM-SP$_3$", "nodal planes", s0(M_SP3["dk_pcm"]), f"{M_SP3['outers']}",
-         f"{M_SP3['seconds']}"]]
+def s1(x):
+    return f"\\ensuremath{{-}}{abs(x):.1f}" if x < 0 else f"{x:.1f}"
+
+
+def f1(x):
+    return f"\\ensuremath{{-}}{abs(x):.1f}" if x < 0 else f"\\ensuremath{{+}}{x:.1f}"
+
+
+# accuracy only: the triangle FD runs are the axial-closure study, not timed
+# against MPACT
+rows = [["MPACT", "NEM diffusion", "nodal planes", s0(M_DIFF["dk_pcm"])],
+        ["MPACT", "NEM-SP$_3$", "nodal planes", s0(M_SP3["dk_pcm"])]]
 for n, dz in ((10, 0.5), (10, 0.25), (20, 1)):
     for a in AX:
-        r = run(2, n, dz, a)
-        rows.append(["\\garnet{}", f"FD {LABEL[a]}", f"$n={n}$, {dz:g} cm", s0(r["dk_pcm"]),
-                     f"{r['outers']}", f"{r['solve_s']:.0f}"])
+        rows.append(["\\garnet{}", f"FD {LABEL[a]}", f"triangles $n={n}$, {dz:g} cm",
+                     s0(run(2, n, dz, a)["dk_pcm"])])
 for a in AX:
-    rows.append(["\\garnet{}", f"FD {LABEL[a]}", "mesh-converged",
-                 f"\\textbf{{{s0(CONV[a]['value'])}}}", "", ""])
-write("mpact.tex", tabular("|l|l|l|r|r|r|", ["code", "axial solver", "mesh", "$\\Delta k$ (pcm)",
-                                            "outers", "time (s)"], rows))
+    rows.append(["\\garnet{}", f"FD {LABEL[a]}", "triangles, extrapolated",
+                 f"{s0(CONV[a]['value'])}"])
+for a in AX:
+    rows.append(["\\garnet{}", f"nodal {LABEL[a]}", "Cartesian, mesh limit (computed)",
+                 f"\\textbf{{{s1(CART_LIM[a]['value'])}}}"])
+write("mpact.tex", tabular("|l|l|l|r|", ["code", "axial solver", "mesh", "$\\Delta k$ (pcm)"], rows))
+
+# time to accuracy: Cartesian nodal 2D/1D, quarter core (MPACT's domain);
+# full-core solve time beside it (8x the cells, the same k)
+rows = []
+for a, lab in (("sp3", "SP$_3$"), ("diffusion", "diffusion")):
+    for h in sorted(H_CART, reverse=True):
+        q = cart2(h, a)
+        full = CART2.get((2, False, float(h), a))
+        rows.append([lab, f"{h:g}", f"{q['cells']:,}".replace(",", "\\,"), f"{q['outers']}",
+                     f"{q['solve_median_s']:.2f}",
+                     f"{full['solve_median_s']:.2f}" if full else "--",
+                     f"{q['k']:.5f}", s1(q["dk_pcm"]), f1(q["dk_pcm"] - CART_LIM[a]["value"])])
+    rows.append([lab, "limit", "", "", "", "", "", f"\\textbf{{{s1(CART_LIM[a]['value'])}}}", "0"])
+    m = M_SP3 if a == "sp3" else M_DIFF
+    rows.append([f"MPACT NEM{'-SP$_3$' if a == 'sp3' else ''}", "MOC$^a$", "", f"{m['outers']}",
+                 f"{m['seconds']}$^b$", "", f"{m['k']:.5f}", s0(m["dk_pcm"]), "n/p$^c$"])
+write("cart_tta.tex", tabular("|l|r|r|r|r|r|r|r|r|",
+      ["axial", "$h$ (cm)", "cells", "outers", "solve (s)", "full core (s)", "$k$",
+       "$\\Delta k$ ref.", "$\\Delta k$ limit"], rows, size="\\small"))
 
 rows = [["MPACT NEM diffusion", *flux_cells(M_DIFF["region_error_pct"])],
         ["MPACT NEM-SP$_3$", *flux_cells(M_SP3["region_error_pct"])]]
@@ -236,6 +292,68 @@ N = {
     "finestTime": f"{run(2, 20, 1, 'sp3')['solve_s']:.0f}",
     "finestGB": f"{run(2, 20, 1, 'sp3')['peak_mb'] / 1024:.1f}",
 }
+# FD triangle records: protocol facts (setup, build, tolerances, inner work)
+P4A64 = [r for k, r in RUNS.items() if k[4:] == (4, 64)]
+loose = sorted({(k[1], k[2]) for k, r in RUNS.items() if float(r["tol_source"]) > 2e-6})
+N.update({
+    "setupMin": f"{min(r['setup_s'] for r in RUNS.values()):.1f}",
+    "setupMax": f"{max(r['setup_s'] for r in RUNS.values()):.1f}",
+    "buildMin": f"{min(r['build_s'] for r in RUNS.values()):.1f}",
+    "buildMax": f"{max(r['build_s'] for r in RUNS.values()):.1f}",
+    "innerMin": f"{min(r['inner_iterations'] for r in P4A64)}",
+    "innerMax": f"{max(r['inner_iterations'] for r in P4A64)}",
+    "outerMin": f"{min(r['outers'] for r in P4A64)}",
+    "outerMax": f"{max(r['outers'] for r in P4A64)}",
+    "looseRuns": ", ".join(sorted({f"$n = {n}$" if n == 20 else f"$n = {n}$, $\\Delta z = {dz:g}$~cm"
+                                   for n, dz in loose})),
+})
+# Cartesian nodal, quarter core: mesh limit, MPACT-level points, case 1
+SPREADS = sorted(((100 * (max(x["solve_s"] for x in timed(r)) / min(x["solve_s"] for x in timed(r)) - 1), r)
+                  for r in CART2.values()), key=lambda t: t[0])     # timed-solve spread, %
+qa, qb = cart2(1.25, "sp3"), cart2(0.625, "sp3")
+da, db = cart2(1.25, "diffusion"), cart2(0.625, "diffusion")
+c1s, c1d = cart2(1.25, "sp3", case=1), cart2(1.25, "diffusion", case=1)
+full_gb = max(r["pool_end"]["total_bytes"] for (c, q, h, a), r in CART2.items() if not q) / 2**30
+quarter_gb = max(r["pool_end"]["total_bytes"] for (c, q, h, a), r in CART2.items() if q) / 2**30
+full_small = [r["solve_median_s"] for (c, q, h, a), r in CART2.items() if c == 2 and not q and h >= 1.25]
+N.update({
+    "cartLimSP": s1(CART_LIM["sp3"]["value"]), "cartLimDiff": s1(CART_LIM["diffusion"]["value"]),
+    "cartOrder": f"{min(CART_LIM[a]['order'] for a in AX):.2f}",
+    "cartGapSP": f"{CART_LIM['sp3']['value'] - M_SP3['dk_pcm']:.0f}",
+    "cartGapDiff": f"{CART_LIM['diffusion']['value'] - M_DIFF['dk_pcm']:.0f}",
+    "triLowSP": f"{CART_LIM['sp3']['value'] - CONV['sp3']['value']:.0f}",
+    "triLowDiff": f"{CART_LIM['diffusion']['value'] - CONV['diffusion']['value']:.0f}",
+    "cartTimeSPa": f"{qa['solve_median_s']:.2f}", "cartTimeSPb": f"{qb['solve_median_s']:.2f}",
+    "cartTimeDiffa": f"{da['solve_median_s']:.2f}", "cartTimeDiffb": f"{db['solve_median_s']:.2f}",
+    "cartSPa": s1(qa["dk_pcm"]), "cartSPb": s1(qb["dk_pcm"]),
+    "cartDiffa": s1(da["dk_pcm"]), "cartDiffb": s1(db["dk_pcm"]),
+    "cartErrSPa": f"{qa['dk_pcm'] - CART_LIM['sp3']['value']:+.1f}".replace("-", "\\ensuremath{-}"),
+    "cartErrSPb": f"{qb['dk_pcm'] - CART_LIM['sp3']['value']:+.1f}".replace("-", "\\ensuremath{-}"),
+    "cartErrSPaAbs": f"{abs(qa['dk_pcm'] - CART_LIM['sp3']['value']):.1f}",
+    "cartErrSPbAbs": f"{abs(qb['dk_pcm'] - CART_LIM['sp3']['value']):.1f}",
+    "cartMpactGapSPa": f"{abs(qa['dk_pcm'] - M_SP3['dk_pcm']):.1f}",
+    "cartMpactGapSPb": f"{abs(qb['dk_pcm'] - M_SP3['dk_pcm']):.1f}",
+    "cartOutersSPa": f"{qa['outers']}",
+    "cartCellsSPa": f"{qa['cells']:,}".replace(",", "\\,"),
+    "cartFullTimeMin": f"{min(full_small):.2f}", "cartFullTimeMax": f"{max(full_small):.2f}",
+    "cartFullTimeSPb": f"{cart2(0.625, 'sp3', quarter=False)['solve_median_s']:.1f}",
+    "cartFullTimeDiffb": f"{cart2(0.625, 'diffusion', quarter=False)['solve_median_s']:.1f}",
+    "cartQuarterGB": f"{quarter_gb:.1f}", "cartFullGB": f"{full_gb:.1f}",
+    "cartFinestH": f"{H_CART[0]:g}",
+    "cartFinestTimeSP": f"{cart2(H_CART[0], 'sp3')['solve_median_s']:.1f}",
+    "cartFinestTimeDiff": f"{cart2(H_CART[0], 'diffusion')['solve_median_s']:.1f}",
+    "cartCaseOneSP": s1(c1s["dk_pcm"]), "cartCaseOneDiff": s1(c1d["dk_pcm"]),
+    "cartCaseOneTimeSP": f"{c1s['solve_median_s']:.2f}",
+    "cartCaseOneTimeDiff": f"{c1d['solve_median_s']:.2f}",
+    "cartCaseOneOutersSP": f"{c1s['outers']}", "cartCaseOneOutersDiff": f"{c1d['outers']}",
+    "cartSpread": f"{SPREADS[-2][0]:.0f}",
+    "cartOutlier": (f"{SPREADS[-1][0]:.0f}\\pct{{}}: one solve of the {SPREADS[-1][1]['h_cm']:g}~cm "
+                    f"{LABEL[SPREADS[-1][1]['axial']]} {'quarter' if SPREADS[-1][1]['quarter'] else 'full'}-core "
+                    f"run took {max(x['solve_s'] for x in timed(SPREADS[-1][1])):.2f}~s against "
+                    f"{min(x['solve_s'] for x in timed(SPREADS[-1][1])):.2f}~s"),
+    "cartMaxDkQF": (lambda d: "$< 10^{-4}$" if d < 1e-4 else f"{d:.4f}")(
+        max(abs(1e5 * (CART2[(c, True, h, a)]["k"] - r["k"])) for (c, q, h, a), r in CART2.items() if not q)),
+})
 (TAB / "numbers.tex").write_text("".join(f"\\newcommand{{\\{k}}}{{{v}}}\n" for k, v in N.items()))
 print(json.dumps({a: {k: round(v, 1) for k, v in CONV[a].items()} for a in AX}, indent=1))
 
@@ -378,3 +496,35 @@ ax.set_xticks(range(len(cases)), [f"$n={n}$\n{dz:g} cm" for n, dz in cases])
 ax.set(ylabel="solve time (s), one GH200", title="SP$_3$ 2D/1D, rodded core: where the time goes")
 ax.legend(fontsize=7)
 save(fig, "cost_split")
+
+# time to accuracy: Cartesian nodal 2D/1D, quarter (filled) and full core
+# (hollow); left the error against the benchmark reference with MPACT's
+# published points, right the error against GARNET's own mesh limit
+fig, axs = plt.subplots(1, 2, figsize=(8.8, 3.5))
+for a, c, mk in (("sp3", C_SP3, "o"), ("diffusion", C_DIFF, "s")):
+    for quarter, ls, mfc, dom in ((True, "-", c, "quarter core"), (False, "--", "white", "full core")):
+        hs = sorted((h for (cc, q, h, aa) in CART2 if cc == 2 and q == quarter and aa == a), reverse=True)
+        t = [cart2(h, a, quarter)["solve_median_s"] for h in hs]
+        e = [cart2(h, a, quarter)["dk_pcm"] for h in hs]
+        axs[0].plot(t, e, mk + ls, color=c, mfc=mfc, ms=5, lw=1.4, label=f"{LABEL[a]}, {dom}")
+        axs[1].plot(t, [abs(x - CART_LIM[a]["value"]) for x in e], mk + ls, color=c, mfc=mfc, ms=5,
+                    lw=1.4, label=f"{LABEL[a]}, {dom}")
+        if quarter:
+            for i, (h, x, y) in enumerate(zip(hs, t, e)):        # alternate below / above
+                axs[0].annotate(f"{h:g}", (x, y), textcoords="offset points",
+                                xytext=(3, 5) if i % 2 else (3, -10), fontsize=6.5, color="0.25")
+    axs[0].axhline(CART_LIM[a]["value"], color=c, lw=0.8, ls=":")
+for m, mk in ((M_SP3, "o"), (M_DIFF, "s")):
+    axs[0].plot([m["seconds"]], [m["dk_pcm"]], mk, color=C_MPACT, ms=8, mfc="none", mew=1.6)
+axs[0].plot([], [], "o", color=C_MPACT, mfc="none", mew=1.6,
+            label="MPACT, 500 Titan processors\n(scope, tolerances unstated)")
+axs[0].set(xscale="log", xlabel="median solve time (s), GARNET on one GH200",
+           ylabel="$\\Delta k$ against reference (pcm)",
+           title="Case 2, nodal 5 cm planes (labels: $h$ in cm; dotted: limit)")
+axs[0].set_ylim(-1360, -680)
+axs[0].legend(fontsize=6.5, loc="center right")
+axs[1].set(xscale="log", yscale="log", xlabel="median solve time (s), GARNET on one GH200",
+           ylabel="$|\\Delta k - \\Delta k_{\\rm limit}|$ (pcm)",
+           title="Error against GARNET's own mesh limit")
+axs[1].legend(fontsize=6.5)
+save(fig, "time_to_accuracy")

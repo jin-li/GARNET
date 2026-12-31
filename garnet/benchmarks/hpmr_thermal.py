@@ -158,8 +158,11 @@ _DOPPLER_SHAPE = {FUEL: 1.0}
 #: density law of :class:`~garnet.feedback.ThermalFeedback` (every fuel cross
 #: section times f, D / f) by central difference f = 1 +/- 0.01 on the 2D core
 #: at refine 3, drums out (180 deg). Positive: denser fuel is more reactive.
-#: Library-dependent by a factor of ~4, so it is quoted per set, not assumed:
-FUEL_DENSITY_WORTH_PCM = {"2-group": 1952.0, "11-group": 7500.0}
+#: Library-dependent by a factor of ~4, so it is quoted per set, not assumed.
+#: "11-group" is measured on the prepared data (net absorption, out-scatter
+#: transport correction, the default since 2026-12-16): 7596 pcm; it was
+#: 7500 pcm on the raw library data (the same procedure gives it back).
+FUEL_DENSITY_WORTH_PCM = {"2-group": 1952.0, "11-group": 7596.0}
 
 
 def hpmr_feedback(n_materials: int, target_pcm_per_K: float = -2.5,
@@ -227,6 +230,34 @@ def hpmr_endfb8_builtin(three_d: bool = False):
     placeholders carry no ``kappa_fission``, so the power density silently
     falls back to nu-weighting and the temperature shape is tilted by the
     local spectrum.
+
+    The data are prepared for diffusion (since 2026-12-16, the defaults of
+    :func:`~garnet.griffin_xs.volume_homogenize` and
+    :func:`~garnet.benchmarks.hpmr.hpmr_materials_builtin`): every material
+    that carries P1+ moments goes through
+    :func:`garnet.griffin_xs.prepare_material` -- net absorption first
+    (:func:`garnet.materials.net_absorption`: Total minus the P0 out-scatter
+    sum, which keeps the Be (n,2n) gain the library absorption loses), then
+    the out-scatter transport correction
+    (:func:`garnet.materials.transport_corrected`: transport-corrected total,
+    D = 1/(3 Sigma_tr), no moments). On the refine-3 2-D core (polar
+    absorber, diffusion; re-run 2026-12-16) k is 1.066088 with the drums in (0 deg) and
+    1.145856 out (180 deg), a worth of 6530 pcm, against 1.088620,
+    1.150950 and 4975 pcm on the raw library data used until then (library
+    absorption, D = 1/(3 Sigma_t) with the true total). The pin-resolved
+    anisotropic S_N P2 reference (refine 16) gives 1.0159931, 1.1126178 and
+    8548 pcm: what remains is diffusion at the B4C arc and flat-flux
+    homogenization without SPH. Pin powers with the drums in got worse at
+    refine 4 (the raw data had compensating errors), better with them out.
+
+    The Doppler coefficient quoted by :func:`hpmr_tabulated_feedback` and
+    ``FUEL_DENSITY_WORTH_PCM["11-group"]`` are these prepared materials'
+    (re-pinned 2026-12-16). Measured 2026-12-16 (refine 3,
+    drums out, polar absorber, diffusion): the tabulated Doppler is
+    -3.60 pcm/K over 600-1200 K (-4.03 across 600-700 K, -3.37 across
+    1000-1200 K), and the fuel-density worth W = 7596 pcm; the same
+    procedure on the raw data gives back -3.54 pcm/K (-3.98, -3.31) and
+    W = 7500 pcm.
     """
     from ..griffin_xs import volume_homogenize
     from .hpmr import _ASSEMBLY_VOLUME_FRACTIONS, _XS_FUEL_COMPACT, hpmr_materials_builtin
@@ -243,10 +274,10 @@ def hpmr_endfb8_builtin(three_d: bool = False):
 #: Fallback 11-group boundaries in eV, high to low, used ONLY when no library
 #: speeds are available. The G11 structure is a property of the VTB Griffin
 #: library the cross sections came from, and that library carries its own
-#: ``Velocity`` block -- but the vendored ``.npz`` extracts in this repo predate
-#: :func:`garnet.griffin_xs.read_velocity` and stored only the six cross-section
-#: arrays, so nothing here can recover the real numbers. Prefer
-#: :func:`hpmr_velocities_from_library` whenever the XML is to hand.
+#: ``Velocity`` block. The vendored ``.npz`` extracts carry those speeds too
+#: (``velocity``, the fuel compact's at "3 3", re-extracted by
+#: ``tools/extract_hpmr_xs.py``), so the reconstruction below is reached only
+#: with an older extract that lacks them.
 _G11_BOUNDS_EV = (2.0e7, 1.353e6, 4.979e5, 6.738e4, 9.119e3, 1.301e2,
                   3.928e0, 1.855e0, 6.250e-1, 1.800e-1, 5.000e-2, 1.000e-5)
 
@@ -377,15 +408,35 @@ def hpmr_tabulated_feedback(strict: bool = True):
     solve interpolates evaluated data instead of scaling one node.
 
     Measured on the refine-3 core, this gives a Doppler coefficient of
-    **-3.5 pcm/K** averaged over 600-1200 K, and it is not constant:
-    -3.98 pcm/K across 600-700 K easing to -3.30 across 1000-1200 K, the
+    **-3.6 pcm/K** averaged over 600-1200 K (-3.60, on the data prepared by
+    default since 2026-12-16; -3.5 on the raw library data), and it is not
+    constant: -4.03 pcm/K across 600-700 K easing to -3.37 across
+    1000-1200 K (raw data: -3.98 and -3.30), the
     familiar flattening of resonance broadening with temperature. A single
     fitted coefficient cannot represent that, which is the argument for using
     the branches.
+
+    Outside 600-1200 K the branches are extrapolated from the end interval
+    (:data:`garnet.feedback.EXTRAPOLATION`: absorption, production, total and
+    1/D linear in sqrt(T), the group transfer linear in T), and
+    :class:`~garnet.feedback.TabulatedFeedback` warns the first time a fuel
+    cell leaves the range. Until 2026-12-16 they were clamped to the end node,
+    so the Doppler feedback stopped growing above 1200 K, which is
+    non-conservative for a hot excursion. Measured 2026-12-16 on the refine-2
+    core (drums at 180 deg, uniform fuel temperature): k at 1300 K is 315 pcm
+    lower than the clamp gave, at 1500 K 922 pcm lower (-3.1 pcm/K past the
+    table, against -3.3 across 1000-1200 K). Dropping an end node and
+    predicting it from the others misses k by +29 pcm at 1200 K (from
+    600-1000 K) and -3 pcm at 600 K (from 700-1200 K), where the clamp missed
+    by +659 and -395 pcm. The solver's own fuel data is the 800 K node, index
+    2, which is the class's default ``reference``.
     """
     from ..feedback import TabulatedFeedback
     from .hpmr import FUEL
 
+    # "chi" is passed for completeness only: TabulatedFeedback leaves chi
+    # alone (a ratio would not keep its sum at 1, and the branches move it by
+    # at most 1.4e-4), so the table is never read.
     keys = {"diffusion": "fuel_branch.D", "sigma_a": "fuel_branch.sa",
             "nu_sigma_f": "fuel_branch.nsf", "sigma_s": "fuel_branch.ss",
             "chi": "fuel_branch.chi", "sigma_t": "fuel_branch.total"}

@@ -1,11 +1,11 @@
 {
  "provenance": {
-  "date": "2026-12-04T14:25:05",
-  "commit": "97b1fa6",
-  "branch": "main",
+  "date": "2026-12-16T10:52:26",
+  "commit": "b47a355",
+  "branch": "fix/review-1-easy",
   "host": "PC15901",
   "cpu": "x86_64",
-  "python": "3.12.3",
+  "python": "3.12.16",
   "numpy": "2.5.5",
   "scipy": "1.18.1",
   "threads": "1"
@@ -44,14 +44,21 @@
    "value": -32.8,
    "ref": "$<500$",
    "ok": true,
-   "date": "2026-12-04T09:24:00"
+   "date": "2026-12-16T10:52:26"
   },
   {
    "name": "IAEA active cells at $r=2$ ($241\\times19\\times8$)",
    "value": 36632,
    "ref": 36632,
    "ok": true,
-   "date": "2026-12-04T09:24:00"
+   "date": "2026-12-16T10:52:26"
+  },
+  {
+   "name": "IAEA planes octant-symmetric, rodded reflector above the 13 rods",
+   "value": "yes",
+   "ref": "yes",
+   "ok": true,
+   "date": "2026-12-16T10:52:26"
   }
  ]
 }

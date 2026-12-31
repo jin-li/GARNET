@@ -250,7 +250,8 @@ def test_reconstruction_is_shape_times_form():
 
     flat_mix = hpmr_pin_core_materials(absorption="library")[0][CORE_FUEL]
     core = build_hpmr2d(refine=4, drum_angle_deg=180.0, absorber="polar",
-                        materials=hpmr_materials_builtin(flat_mix))
+                        materials=hpmr_materials_builtin(flat_mix, transport_correction=None,
+                                                         absorption="library"))
     r = TriDiffusionEigenSolver(core.grid, core.materials, core.material_map,
                                 active=core.active, mask_bc=core.mask_bc,
                                 mix_material=core.mix_material,
@@ -413,7 +414,8 @@ def _homogenized_core_flux(angle):
 
     flat_mix = hpmr_pin_core_materials(absorption="library")[0][CORE_FUEL]
     core = build_hpmr2d(refine=4, drum_angle_deg=angle, absorber="polar",
-                        materials=hpmr_materials_builtin(flat_mix))
+                        materials=hpmr_materials_builtin(flat_mix, transport_correction=None,
+                                                         absorption="library"))
     r = TriDiffusionEigenSolver(core.grid, core.materials, core.material_map,
                                 active=core.active, mask_bc=core.mask_bc,
                                 mix_material=core.mix_material,

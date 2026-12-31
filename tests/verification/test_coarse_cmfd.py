@@ -334,8 +334,10 @@ def test_cartesian_coarse_cmfd_with_partial_blocks_converges_to_the_fine_fixed_p
 
 def test_coarse_cmfd_rejects_unsupported_settings():
     grid, mats, mm, active = _c5g7_rodded(nz=4)
-    with pytest.raises(ValueError):
-        TriSN2D1DSolver(grid, mats, mm, active=active, cmfd_coarsening=2, cmfd_eigen="power")
+    # coarsened, the coarse CMFD takes its own Wielandt solve whatever
+    # cmfd_eigen says (a ValueError until 2026-12-27)
+    s = TriSN2D1DSolver(grid, mats, mm, active=active, cmfd_coarsening=2, cmfd_eigen="power")
+    assert s._coarse is not None
     with pytest.raises(ValueError):
         TriSN2D1DSolver(grid, mats, mm, active=active, cmfd_coarsening=0)
 
@@ -422,8 +424,9 @@ def test_standalone_coarse_cmfd_rejects_unsupported_settings():
     from garnet.benchmarks.c5g7 import c5g7_materials
     m = c5g7_materials()["UO2"]
     g2, g3 = TriGrid((4, 4, 2), 1.26), TriGrid((4, 4, 2, 2), 1.26, height=4.0)
-    with pytest.raises(ValueError):                      # needs the Wielandt CMFD
-        TriSNTransportSolver(g2, m, cmfd_coarsening=2)
+    with pytest.raises(ValueError):                      # needs the CMFD outers
+        TriSNTransportSolver(g2, m, cmfd_coarsening=2, outer_acceleration="power")
+    TriSNTransportSolver(g2, m, cmfd_coarsening=2)       # cmfd_eigen "power": Wielandt
     with pytest.raises(ValueError):
         TriSNTransportSolver(g2, m, cmfd_eigen="wielandt", cmfd_coarsening=0)
     with pytest.raises(ValueError):                      # z blocks need prisms

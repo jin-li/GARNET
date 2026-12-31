@@ -672,34 +672,6 @@ def product_accumulate(xp, out, x, y, alpha=1.0):
     return out
 
 
-# --------------------------------------------------------------------------
-# SP3 / SDP1 two-moment coupling
-# --------------------------------------------------------------------------
-
-
-def sp3_couple(xp, out, u, coupling):
-    """Finish the SP3 block apply in place, given the two moment leakages.
-
-    On entry ``out`` holds (A1 Phi1, A2 phi2); on exit it holds the coupled
-    block  (A1 Phi1 - c phi2,  5 A2 phi2 - c Phi1). Written as one kernel
-    because the two rows share both inputs, so the coupling costs one pass
-    rather than four.
-    """
-    if use_fused(xp, "block"):
-        if "sp3_couple" not in _kernels:
-            import cupy
-
-            _kernels["sp3_couple"] = cupy.ElementwiseKernel(
-                "T u0, T u1, T c", "T o0, T o1",
-                "o0 -= c * u1; o1 = 5 * o1 - c * u0;", "garnet_sp3_couple")
-        _kernels["sp3_couple"](u[0], u[1], coupling, out[0], out[1])
-    else:
-        out[0] -= coupling * u[1]
-        out[1] *= 5.0
-        out[1] -= coupling * u[0]
-    return out
-
-
 def clear_cache() -> None:
     """Drop the compiled-kernel cache (tests / repeated dtype sweeps)."""
     _kernels.clear()

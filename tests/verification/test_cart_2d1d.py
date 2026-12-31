@@ -271,3 +271,111 @@ def test_gpu_fused_sweep_matches_the_wavefront_sweep(shape):
             np.testing.assert_allclose(cp.asnumpy(a), cp.asnumpy(b), rtol=1e-11, atol=1e-13)
         np.testing.assert_allclose(cp.asnumpy(fused._sweep_dev(g, cp.asarray(q))[0]), pv,
                                    rtol=1e-12, atol=1e-14)
+
+
+def _mixed_cell_case():
+    """Fuel (explicit total), a transport-corrected moderator with an explicit
+    total below its removal in group 1 (negative self-scatter, kept as the
+    data say), the same moderator with total = 1/(3D) (clipped) and one with
+    another explicit total, on a 5x4x2 lattice whose mixed cells cover every
+    case of the tri S_N keep rule."""
+    def mat(st, sa, ss, nsf, explicit):
+        st = np.array(st)
+        return Material(diffusion=1 / (3 * st), sigma_a=np.array(sa),
+                        nu_sigma_f=np.array(nsf), sigma_s=np.array(ss),
+                        total=st if explicit else None, chi=np.array([1.0, 0.0]))
+    ss_mod = [[0.0, 0.06], [0.0, 0.85]]
+    mats = [mat([0.22, 1.0], [0.008, 0.12], [[0.19, 0.022], [0.0, 0.88]], [0.009, 0.29], True),
+            mat([0.05, 0.9], [0.001, 0.02], ss_mod, [0.0, 0.0], True),    # explicit, ss_11 < 0
+            mat([0.04, 0.9], [0.001, 0.02], ss_mod, [0.0, 0.0], False),   # total = 1/(3D)
+            mat([0.045, 0.9], [0.001, 0.02], ss_mod, [0.0, 0.0], True)]   # explicit, another total
+    nx, ny, nz = 5, 4, 2
+    mm = np.ones((nx, ny, nz), int)
+    mm[1:4, 1:3, :] = 0
+    mix = np.full(mm.shape, -1)
+    w = np.zeros(mm.shape)
+    # (cell, partner, weight): explicit+implicit partner -> clipped (the cells
+    # the old rule got wrong); explicit+explicit -> kept (with the fuel the
+    # blend is positive anyway); implicit partner at w = 0 -> kept; no partner
+    # (mix -1, any weight) -> kept; implicit cell -> clipped; w = 1 of an
+    # implicit partner -> clipped
+    cases = {(0, 0, 0): (1, 2, 0.3), (0, 1, 0): (1, 3, 0.3), (4, 3, 1): (1, 0, 0.3),
+             (0, 2, 0): (1, 2, 0.0),
+             (0, 3, 0): (1, -1, 0.5), (4, 0, 1): (2, 1, 0.4), (4, 1, 1): (1, 2, 1.0),
+             (4, 2, 0): (1, 2, 0.6)}
+    for c, (m, p, wt) in cases.items():
+        mm[c], mix[c], w[c] = m, p, wt
+    return mats, mm, mix, w, cases
+
+
+def test_mixed_cell_self_scatter_follows_the_tri_sn_rule():
+    """The planar Sigma_t and within-group scatter of a mixed cell are the
+    volume blend, and a negative self-scatter is kept only where the cell
+    material AND its mix partner (or no partner / weight 0) have an explicit
+    total, as garnet.tri_sn. Until 2026-12-27 the partner was ignored, so
+    the explicit+implicit cells kept a negative value tri S_N clips."""
+    mats, mm, mix, w, cases = _mixed_cell_case()
+    nx, ny, nz = mm.shape
+    h = 5.0
+    grid = Grid((nx, ny, nz), (nx * h, ny * h, 2 * h))
+    s = CartSN2D1DSolver(grid, mats, mm, mix_material=mix, mix_weight=w,
+                         n_polar=2, n_azi=8)
+    # independent blend: (1 - w) cell + w partner where a partner is named
+    sig_t = np.array([m.sigma_t for m in mats])          # (M, G)
+    rem = np.array([m.removal for m in mats])
+    explicit = np.array([m.total is not None for m in mats])
+    part = np.where(mix >= 0, mix, mm)
+    wt = np.where(mix >= 0, w, 0.0)
+    st = (1 - wt)[None] * sig_t[mm].transpose(3, 0, 1, 2) + wt[None] * sig_t[part].transpose(3, 0, 1, 2)
+    rm = (1 - wt)[None] * rem[mm].transpose(3, 0, 1, 2) + wt[None] * rem[part].transpose(3, 0, 1, 2)
+    keep = explicit[mm] & ((mix < 0) | (w <= 0.0) | explicit[part])
+    ss = np.where(keep[None], st - rm, np.maximum(st - rm, 0.0))
+    # stacked planar layout (G, nz, nx, ny)
+    stacked = lambda a: np.moveaxis(a, 3, 1)
+    p = s.planar
+    assert np.allclose(p.st, stacked(st), rtol=0, atol=1e-15)
+    assert np.allclose(p.ss_self, stacked(ss), rtol=0, atol=1e-15)
+    # the discriminating cells: blended self-scatter negative, clipped
+    for c in [(0, 0, 0), (4, 2, 0)]:
+        i, j, k = c
+        assert st[0, i, j, k] - rm[0, i, j, k] < -5e-3
+        assert p.ss_self[0, k, i, j] == 0.0
+    # explicit+explicit and pure explicit cells keep their negative value
+    for i, j, k in [(0, 1, 0), (0, 2, 0), (0, 3, 0)]:
+        assert p.ss_self[0, k, i, j] < -5e-3
+
+
+def test_mixed_cell_k_matches_the_per_cell_blended_materials():
+    """k of the mixed-cell core equals k of the same core with each mixed cell
+    given its own pure blended material, whose total is explicit exactly when
+    both constituents' are (the tri S_N rule). The old rule (explicit when the
+    cell material's is) moves k well beyond the tolerance."""
+    mats, mm, mix, w, cases = _mixed_cell_case()
+    nx, ny, nz = mm.shape
+    h = 5.0
+    grid = Grid((nx, ny, nz), (nx * h, ny * h, 2 * h))
+    kw = dict(n_polar=2, n_azi=8)
+    solve = lambda s: s.solve(tol_k=1e-11, tol_source=1e-9)
+
+    def pure(old_rule):
+        out, cells = list(mats), mm.copy()
+        for c, (m, p, wt) in cases.items():
+            if p < 0 or wt == 0.0:
+                continue
+            a, b = mats[m], mats[p]
+            lin = lambda x, y: (1 - wt) * np.asarray(x) + wt * np.asarray(y)
+            st = lin(a.sigma_t, b.sigma_t)
+            both = a.total is not None and (old_rule or b.total is not None)
+            out.append(Material(diffusion=1 / (3 * st), sigma_a=lin(a.sigma_a, b.sigma_a),
+                                nu_sigma_f=lin(a.nu_sigma_f, b.nu_sigma_f),
+                                sigma_s=lin(a.sigma_s, b.sigma_s), chi=np.array([1.0, 0.0]),
+                                total=st if both else None))
+            cells[c] = len(out) - 1
+        return CartSN2D1DSolver(grid, out, cells, **kw)
+
+    r = solve(CartSN2D1DSolver(grid, mats, mm, mix_material=mix, mix_weight=w, **kw))
+    ref = solve(pure(False))
+    kept = solve(pure(True))
+    assert r.converged and ref.converged and kept.converged
+    assert r.k_eff == pytest.approx(ref.k_eff, abs=1e-9)
+    assert abs(kept.k_eff - ref.k_eff) > 1e-6

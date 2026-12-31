@@ -92,16 +92,20 @@ Annular volumes are used for cylindrical power and diagnostics.
 
 Six test modules were migrated where these public methods express the same
 problem. The original modules are preserved byte-for-byte under `tests/legacy`
-and are collected only with `--run-legacy`. All 58 test functions and 149
-assertions in those modules remain; specialized solver-internal cases continue
+and are collected only with `--run-legacy`. [2026-12-16: `tests/legacy` and
+`--run-legacy` were removed; each legacy module had a same-named module in
+the main suite.] All 58 test functions and 149 assertions in those modules
+remain; specialized solver-internal cases continue
 to use the low-level interfaces. See the
 [recorded V&V results](qa/check_log_2026-10.md#transient-api-and-cylindrical-check).
 
 ## Compatibility and remaining work
 
 `run`, complete material lists, component-array kinetics and the raw solver
-classes remain available. Invalid inputs that previously slipped through now
-raise errors. A box or mesh selector must hit at least one cell centre;
+classes remain available. [2026-12-08: `run()` and the `set_kinetics`
+component keywords were removed; use `steady()` and a `Kinetics` object.]
+Invalid inputs that previously slipped through now raise errors. A box or
+mesh selector must hit at least one cell centre;
 calling `fill` deliberately resets the painting and material list.
 
 Partial material callbacks resolve against the base model at every time: `{}`
@@ -114,6 +118,9 @@ The next useful API work is bounded:
 
 1. `MeshModel` remains steady diffusion-only. Transient, adjoint and thermal
    methods need mesh-specific solver support and verification before exposure.
+   [2026-12-16: `MeshModel` now has diffusion adjoint and transient solves;
+   thermal coupling, steppers and the analysis methods raise
+   `garnet.Unsupported`, see [capability tables](_generated/capabilities.md).]
 2. A public transient checkpoint/restart format should preserve precursor,
    temperature and multistep history as well as mesh and cross-section
    compatibility. Reusing an initial steady eigenpair does not provide that

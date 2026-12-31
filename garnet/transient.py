@@ -41,23 +41,25 @@ from enum import Enum, auto
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
+from .capabilities import Unsupported, refuse
 from .grid import Grid
 from .linalg import (clip_roundoff_negatives, get_linear_solver,
                      mixed_precision_preconditioner, neumann_preconditioner,
                      pcg, pcg_workspaces, mix_source_history as _anderson_mix)
 from .materials import Kinetics
+from .precursor_drift import DRIFT_STEADY_TOLERANCE
 from ._kinetics import DelayedEmission
 from ._diffusion_step import (MonolithicDiffusionStep, map_kinetic_fields,
                               time_weights)
 from .sn import SNTransportSolver
-from .sp3 import SP3GroupOperator
 from .spn import SDPNGroupOperator, _SDPN_G, _SPN_C, _SPN_G, _marshak_applies
+from .problem_state import normalize_problem
 from .timescheme import (BDF, BDFStepController, ExponentialBDF2, ExponentialTheta,
-                         FrequencyTransform, ThetaMethod, graded_bdf_widths,
+                         FrequencyTransform, ThetaMethod, TimeScheme, graded_bdf_widths,
                          make_time_scheme, physical_state_errors,
                          physical_history_prediction)
 from .stencil import BC_VACUUM, BC_ZERO_FLUX, GroupOperator
-from .solver import (DiffusionEigenSolver, Fields, Result, SDP1EigenSolver,
+from .solver import (DiffusionEigenSolver, Fields, Result,
                      SDPNEigenSolver, scatter_stack)
 from . import kernels
 
@@ -168,10 +170,70 @@ def _amplitude_tolerance(tol_step: float, fixed_total: float,
     if not (fixed_total > 0.0 and delayed_total > 0.0):
         return tol_step
     target = tol_step * min(1.0, delayed_total / fixed_total)
+    return max(target, min(tol_step, _amplitude_noise(fixed_total, emission_total, dtype)))
+
+
+def _amplitude_noise(fixed_total: float, emission_total: float, dtype=np.float64) -> float:
+    """Noise level of the amplitude estimate W(delta) / Fx (see
+    :func:`_amplitude_tolerance`): max(_AMPLITUDE_TOL_FLOOR,
+    _AMPLITUDE_ROUNDOFF_FACTOR * eps) * max(1, W / Fx)."""
     eps = float(np.finfo(np.dtype(dtype)).eps)
-    noise = (max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps)
-             * max(1.0, emission_total / fixed_total))
-    return max(target, min(tol_step, noise))
+    ratio = emission_total / fixed_total if fixed_total > 0.0 else 1.0
+    return max(_AMPLITUDE_TOL_FLOOR, _AMPLITUDE_ROUNDOFF_FACTOR * eps) * max(1.0, ratio)
+
+
+class StepNotConverged(RuntimeError):
+    """A time step whose within-step fixed point (or implicit feedback loop)
+    ran out of iterations. A RuntimeError, as before; the adaptive BDF march
+    (:class:`garnet.time_march.AdaptiveMarch`) catches this class alone and
+    retries the step narrower, where the time shift 1/(v dt) damps the fixed
+    point more. ``t``: the step's end; ``sweeps`` / ``feedback_iterations``:
+    what the step spent (None where not counted)."""
+
+    def __init__(self, message, *, t=None, sweeps=None, feedback_iterations=None):
+        super().__init__(message)
+        self.t, self.sweeps, self.feedback_iterations = t, sweeps, feedback_iterations
+
+
+def _step_not_converged(t, sweeps, change, amplitude, amplitude_tol, tol_step,
+                        fixed_total, emission_total, dtype=np.float64) -> RuntimeError:
+    """The error of a within-step fixed point that ran out of sweeps. The
+    amplitude target is capped at tol_step, so a tol_step below the
+    estimate's noise level cannot be met by more sweeps (issue #5: W / Fx
+    = 132 to 244 put the noise at 1.3e-9 to 2.4e-9 under tol_step 1e-10);
+    the message then says so and names the smallest tol_step that can."""
+    message = (f"time step at t={t:g} s did not converge ({sweeps} sweeps, source change "
+               f"{change:.2e}, amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+    noise = _amplitude_noise(fixed_total, emission_total, dtype)
+    if fixed_total > 0.0 and noise > amplitude_tol:
+        message += (f"; the amplitude estimate's noise level on this step is {noise:.1e} "
+                    f"(W / Fx = {emission_total / fixed_total:.0f}), above the target: "
+                    f"tol_step={tol_step:g} cannot be resolved here, use tol_step >= "
+                    f"{noise:.1e}")
+    return StepNotConverged(message, t=t, sweeps=sweeps)
+
+
+def _non_physical_step(t, iterations, unit, total) -> StepNotConverged | None:
+    """The refusal of a diffusion step whose end-of-step fission source
+    (``total``: the power it implies) is not positive or not finite, else
+    None. The step equations then have no positive solution at this width: a
+    prompt-supercritical step under backward Euler amplifies by
+    1 / (1 - alpha dt), negative once alpha dt > 1. +2.55 $ on the 8x8
+    2-group core at BE 10 ms gave P = -2.714, 1.93, -3.84, 3.33 with the
+    fixed point (rebalance off, the default) and the same to 1e-6 with the
+    monolithic solve (the linear BE system's own solution), where 5 ms steps
+    give 16.4, 174, 1793 (rb-2, 2026-12-26; the transport steppers since
+    rb-0, garnet._step_kernel.FixedPointDriver.solve). Refused as
+    unconverged, so the adaptive BDF march retries narrower and a
+    fixed-width march stops; the message is rb-0's."""
+    if np.isfinite(total) and total > 0.0:
+        return None
+    return StepNotConverged(
+        f"time step at t={t:g} s converged in {iterations} {unit} to a non-physical "
+        f"fission source (total {total:.3e}, not positive): the step equations "
+        f"have no positive solution at this width (a prompt-supercritical step "
+        f"too wide for the time scheme); take a narrower step",
+        t=t, sweeps=iterations)
 
 
 def _n_steps(t_end: float, dt: float) -> int:
@@ -205,24 +267,49 @@ def _step_schedule(t_end: float, dt):
     if not np.isfinite(t_end) or t_end < 0.0 or not np.isclose(
             times[-1], t_end, rtol=1e-12, atol=1e-14 * max(1.0, t_end)):
         raise ValueError("explicit step widths must sum to t_end")
+    # The march ends on t_end exactly, not on the widths' rounded sum
+    # ([0.1] * 3 ended at 0.30000000000000004, graded schedules alike, for
+    # every method; 2026-12-16). Only the last step end moves, by the last
+    # bits; the widths (the schemes' coefficients) stay as given.
+    times[-1] = float(t_end)
     return times, widths
 
 
 def _require_global_kinetics(kin: Kinetics, who: str, *,
-                             per_family_chi_delayed: bool = False):
+                             per_family_chi_delayed: bool = False, grid=None, method=None):
     """Per-material kinetics (2D velocities/beta) are implemented only by the
     diffusion TransientSolver. Per-family (2D) chi_delayed additionally needs
-    the DelayedEmission projection, which the SDP1/SDPN solvers use and the
-    S_N driver does not (``per_family_chi_delayed`` says which)."""
+    the DelayedEmission projection, which every transport transient takes
+    since 2026-12-16 (SP_N/SDP_N, S_N and 2D/1D through
+    garnet._step_kernel.StepSource); ``per_family_chi_delayed=False`` refuses
+    it for a solver without. Refused through the capability registry
+    (``grid`` and the registry ``method`` of the solver ``who``)."""
     if kin.per_material:
-        raise NotImplementedError(
-            f"{who} supports only global kinetics data; per-material "
-            f"velocities/beta need TransientSolver (diffusion)")
+        refuse(grid, method, "per_material_kinetics",
+               otherwise=f"{who} supports only global kinetics data; per-material "
+                         f"velocities/beta need TransientSolver (diffusion)")
     if (not per_family_chi_delayed and kin.chi_delayed is not None
             and kin.chi_delayed.ndim == 2):
-        raise NotImplementedError(
-            f"{who} supports a single shared chi_delayed only; per-family "
-            f"chi_delayed needs TransientSolver or the SDP1/SDPN solvers")
+        refuse(grid, method, "chi_per_family",
+               otherwise=f"{who} supports a single shared chi_delayed only; per-family "
+                         f"chi_delayed needs TransientSolver or the SP_N/SDP_N solvers")
+
+
+def _spn_method(cls, order):
+    """The capability-registry method of an SP_N/SDP_N transient class and
+    order (``"sp3"``, ``"sdp2"``, ...), None for an order outside them."""
+    try:
+        order = int(order)
+    except (TypeError, ValueError):
+        return None
+    return f"sp{2 * order + 1}" if cls._coeffs is _SPN_C else f"sdp{order}"
+
+
+def _refuse_graded_adaptive(solver):
+    """A graded start-up with adaptive control: refused through the registry
+    (the solver's grid and ``_capability_method``)."""
+    refuse(solver.grid, solver._capability_method, "graded_adaptive",
+           otherwise="bdf_startup='graded' does not combine with adaptive_bdf")
 
 
 _CURRENT = object()   # sentinel: TransientSolver._step_operators uses the current bcf
@@ -237,6 +324,13 @@ def _volume_weights(grid, xp, dtype):
         return xp.asarray(weights(), dtype=dtype)
     met = getattr(grid, "cylindrical_metrics", lambda: None)()
     return None if met is None else xp.asarray(met[0], dtype=dtype)
+
+
+def _tri_moment_operator(grid):
+    """The per-moment stencil of the SP_N/SDP_N transients: TriGroupOperator
+    on a triangular lattice, None (the structured GroupOperator) otherwise."""
+    from .tri import TriGrid, TriGroupOperator
+    return TriGroupOperator if isinstance(grid, TriGrid) else None
 
 
 def _masked_fields(xp, grid, materials, material_map, dtype, active, **kwargs):
@@ -331,6 +425,7 @@ class _DiffusionMarch:
     error_state: object = None       # flux + precursors (adaptive error fields)
     startup_rates: object = None     # startup_rates(h): explicit-Euler start rates
     step_iterations: object = None   # the accepted steps' iteration counts
+    feedback_iterations: object = None  # ... and their feedback iteration counts
     startup_prediction: object = None  # startup_prediction(h): flux + precursors
 
 
@@ -511,6 +606,10 @@ class TransientResult:
     # linear-transformed, linear-physical, quadratic-physical or BE fallback.
     step_precursor_productions: list = field(default_factory=list)
     operator_rebuilds: int = 0
+    # Moving fuel (precursor_flow): per family, the inlet and the outlet
+    # (flow-weighted mean) concentrations at t = 0 and every accepted step.
+    precursor_inlet: list = field(default_factory=list)
+    precursor_outlet: list = field(default_factory=list)
 
     @property
     def flux_numpy(self) -> np.ndarray:
@@ -522,6 +621,30 @@ class TransientResult:
             f"k0={self.k0:.6f}, P(end)={self.power[-1]:.4f} P0, "
             f"{self.total_inner_iterations} inners, {self.solve_seconds:.2f} s on {self.device})"
         )
+
+
+def _refuse_steady_only_options(bcf, face_df, boundary_df):
+    """Refuse the steady eigen solvers' boundary/discontinuity-factor options
+    as transient constructor options.
+
+    ``bcf`` is time data: it reaches the step operators and the t = 0 eigen
+    solve as the 5th element of ``problem_at``'s return (``MeshModel.transient``:
+    an ``at(t)`` returning ``(materials, cell_material, mix, weight, bcf)``), so
+    a static constructor copy would be a second, conflicting source. The mesh
+    ``face_df``/``boundary_df`` are not carried by the step operators at all
+    (:func:`garnet.mesh.refuse_transient_discontinuity_factors`); unit factors
+    change nothing and pass."""
+    if bcf is not None:
+        raise Unsupported(
+            "bcf is not a transient solver option: return it as the 5th element of "
+            "problem_at(t) -- (materials, material_map, mix_material, mix_weight, bcf); "
+            "with MeshModel.transient, an at(t) returning (materials, cell_material, "
+            "mix, weight, bcf) -- so the t = 0 eigen solve and every step use it")
+    if face_df is not None or boundary_df is not None:
+        from types import SimpleNamespace
+        from .mesh import refuse_transient_discontinuity_factors
+        refuse_transient_discontinuity_factors(
+            SimpleNamespace(face_df=face_df, boundary_df=boundary_df))
 
 
 class TransientSolver:
@@ -592,7 +715,24 @@ class TransientSolver:
                  non-symmetric linear_solver and the default group_operator).
                  A :class:`garnet.mesh.MeshGrid` carries its own boundary
                  classes, so ``bc`` is ignored on it.
+    precursor_flow : optional :class:`garnet.precursor_drift.PrecursorFlow`
+                 (or a callable t -> PrecursorFlow, the field at the end of
+                 each step) carrying the precursors with a liquid fuel. The
+                 t = 0 steady state then includes the drift (the eigenproblem
+                 emits chi_d lambda (lambda + U)^-1 beta nuSigma_f phi); each
+                 step solves the precursor transport inside the fission-source
+                 sweep (fixed point) or eliminates it into the FGMRES operator
+                 (monolithic). Backward Euler, BDF and the theta-method, fixed
+                 or adaptive steps, structured grids; not FTM. Needs
+                 ``kinetics.chi_delayed``. See docs/precursor_drift.md.
+    bcf, face_df, boundary_df : refused (NotImplementedError) when given, so
+                 that a model passing a steady solve's options fails before
+                 any solve: ``bcf`` goes through ``problem_at`` (5th element);
+                 mesh discontinuity factors other than 1 are steady-only.
     """
+
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "diffusion"
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  bc=BC_ZERO_FLUX, device: str = "auto", dtype=np.float64,
@@ -605,9 +745,23 @@ class TransientSolver:
                  xs_update_at=None, on_step=None, feedback_iteration=None,
                  adaptive_error_state=None, adaptive_order_error_state=None,
                  adaptive_order_callback=None,
-                 phase_context=None):
+                 phase_context=None, precursor_flow=None, *,
+                 bcf=None, face_df=None, boundary_df=None):
+        # Steady-solver options are refused here, before any solve, with the
+        # route that works (review of 2026-12-15, Wave 3 E, 2026-12-16):
+        # MeshModel.transient(solver_kwargs={"bcf"|"face_df"|"boundary_df": ...})
+        # used to stop with "unexpected keyword argument" from this signature.
+        _refuse_steady_only_options(bcf, face_df, boundary_df)
         self.grid = grid
         self.problem_at = problem_at
+        # Moving fuel (garnet.precursor_drift): a PrecursorFlow, or a callable
+        # t -> PrecursorFlow returning the SAME object while it is unchanged.
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        self.precursor_flow = precursor_flow
         self.xs_update_at = xs_update_at
         self.on_step = on_step
         self.feedback_iteration = feedback_iteration
@@ -740,26 +894,12 @@ class TransientSolver:
                 "production_weights": xp.stack([fields.nu_sigma_f[g] for g in range(G)])}
 
     def _unpack(self, spec):
-        """Normalize problem_at's return to (materials, material_map,
-        mix_material, mix_weight, bcf), defaulting the blend to the static one
-        and the boundary coefficients to None."""
-        if len(spec) == 2:
-            mats, mmap = spec
-            return mats, mmap, self.mix_material, self.mix_weight, None
-        if len(spec) == 4:
-            return tuple(spec) + (None,)
-        if len(spec) == 5:
-            bcf = spec[4]
-            if bcf is not None:
-                shape = np.shape(bcf)
-                if (len(shape) != 1 + len(self.grid.shape)
-                        or tuple(shape[1:]) != tuple(self.grid.shape)):
-                    raise ValueError(f"problem_at bcf must be (G, *grid.shape), got {shape}")
-            return tuple(spec)
-        raise ValueError("problem_at must return (materials, material_map), "
-                         "(materials, material_map, mix_material, mix_weight) or "
-                         "(materials, material_map, mix_material, mix_weight, bcf), "
-                         f"got {len(spec)} elements")
+        """problem_at's return as a :class:`~garnet.problem_state.ProblemState`
+        (materials, material_map, mix_material, mix_weight, bcf): the blend
+        defaults to the static one, the boundary coefficients to None, a
+        given bcf must be (G, *grid.shape)."""
+        return normalize_problem(spec, default_mix=(self.mix_material, self.mix_weight),
+                                 grid_shape=tuple(self.grid.shape))
 
     def _loop_solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
               max_sweeps: int = 200, anderson_depth: int = 5,
@@ -767,7 +907,7 @@ class TransientSolver:
               steady_kwargs: dict | None = None,
               initial_steady: Result | None = None,
               initial_precursors=None,
-              rebalance: bool = False,
+              rebalance: bool | None = None,
               linsolve_kwargs: dict | None = None,
               reuse_krylov_workspaces: bool = True,
               step_solver: str = "fixed-point",
@@ -835,7 +975,11 @@ class TransientSolver:
             near criticality: 4.5x fewer iterations than plain Picard at an
             answer that agrees to 1.2e-6. Does NOT combine with Anderson -- the
             correction is a rational function of S, so the map stops being
-            affine and Anderson's premise fails.
+            affine and Anderson's premise fails. Default (None): off, except
+            with ``precursor_flow``, where the drift's lagged transport slows
+            the amplitude mode and the rebalance (which carries the drift's
+            linear part in its emission weight) halved the sweeps (372
+            against 784 on the 1-D salt slab, 2026-12-11).
         linsolve_kwargs : extra keyword arguments forwarded to every inner
             linear solve. The one that matters on GPU is ``check_every``: PCG's
             convergence test is a device->host reduction, i.e. a full pipeline
@@ -892,7 +1036,10 @@ class TransientSolver:
             pre-step material from which the steady state was computed. Its
             second order applies to data continuous at t=0, and is kept
             across ``bdf_restart_times`` (the restart re-seeds F^n from the
-            post-event fields).
+            post-event fields). The theta-method takes any widths, as for
+            the other schemes (2026-12-16: one rule for every method; the
+            carried explicit half is rescaled to each width; observed CN
+            order 2.01 on widths alternating 0.6 h / 1.4 h).
         time_weight : legacy theta-method weight; it cannot be combined with a
             named BDF scheme.
         ftm_kwargs : experimental diffusion-only frequency-transform controls:
@@ -930,10 +1077,13 @@ class TransientSolver:
             observed orders 2.97 and 4.19, against 2.09 and 2.00). Every
             graded step is an ordinary step, reported in ``result.times`` and
             to ``on_step``; ``t_end`` need not then be a multiple of ``dt``.
-            BDF1 and BDF2 keep the constant ``dt``; BDF5 and BDF6 are refused,
+            BDF1 and BDF2 are refused (they keep their order at a constant
+            ``dt``); BDF5 and BDF6 are refused,
             because they diverge on growing steps. It needs a scalar ``dt``
             and does not combine with ``adaptive_bdf`` (which grades by its
-            error control) or ``step_alignment_times``.
+            error control) or ``step_alignment_times``. The model API's
+            ``event_times`` reach it as ``bdf_restart_times`` with the
+            scalar ``dt`` (2026-12-16), so it regrades after each event.
         adaptive_bdf : experimental BDF local-error controller. A dictionary
             with ``rtol`` (required in production; default 1e-3), optional
             ``atol``, ``min_dt``, ``max_dt``, ``safety``, ``min_factor``,
@@ -1054,6 +1204,30 @@ class TransientSolver:
         step_solver = str(step_solver).lower()
         if step_solver not in ("fixed-point", "monolithic"):
             raise ValueError("step_solver must be 'fixed-point' or 'monolithic'")
+        drift = None
+        if getattr(self, "precursor_flow", None) is not None:
+            # Moving fuel (garnet.precursor_drift; plan: "Future: moving
+            # precursors"): the BDF-form and theta-method precursor
+            # recursions, inside the fixed-point sweep or eliminated into the
+            # monolithic operator. FTM integrates a local precursor ODE.
+            if not (type(scheme) is TimeScheme
+                    or isinstance(scheme, (BDF, ThetaMethod))):
+                raise Unsupported(
+                    f"precursor drift supports backward Euler, BDF and the theta-method, "
+                    f"not {scheme.name!r}")
+            if adaptive_ftm is not None:
+                raise Unsupported("precursor drift does not support adaptive_ftm")
+            if kin.chi_delayed is None:
+                raise ValueError("precursor drift needs kinetics.chi_delayed: precursors "
+                                 "carried out of the fuel emit with it, not a material chi")
+            from .tri import TriGrid
+            if not isinstance(self.grid, (Grid, TriGrid)):
+                raise Unsupported("precursor drift: structured and triangular grids only")
+            from .precursor_drift import DriftCoupling
+            drift = DriftCoupling(self.precursor_flow, self.grid, self.active, kin,
+                                  xp, self.dtype)
+        # None: rebalance the steps whose field moves (precursor drift) only
+        rebalance = None if rebalance is None else bool(rebalance)
         if is_ftm and scheme.frequency_iterations:
             if step_solver != "monolithic":
                 raise ValueError("frequency refinement currently requires monolithic steps")
@@ -1190,11 +1364,10 @@ class TransientSolver:
             target_times, step_widths = _step_schedule(t_end, dt)
             n_steps = len(step_widths)
             dt_step = (float(step_widths[0]) if n_steps else float(dt))
-        if np.ndim(dt) != 0 and not (
-                scheme.name == "backward-euler" or is_ftm
-                or scheme.name.startswith("bdf")):
-            raise NotImplementedError(
-                "explicit nonuniform steps currently support BDF and FTM schemes only")
+        # (2026-12-16: no refusal of the theta-method on explicit widths here:
+        # ThetaMethod.prepare_step rescales its carried explicit half to a new
+        # width, as the SP_N and S_N steppers use it; one width rule for every
+        # method, review 2026-12-15 section 5)
         restart_steps = set()
         restart_times = np.empty(0)
         if bdf_restart_times is not None:
@@ -1281,12 +1454,22 @@ class TransientSolver:
                 if table.ndim == 2 and len(table) != n_mats:
                     raise ValueError(f"per-material kinetics.{name} must have one "
                                      f"row per entry of the materials list")
+            drift_at_start = drift is not None and drift.moving(0.0)
+            if drift_at_start:
+                # the eigenproblem emits the drifting families' decay
+                eig.delayed_drift = drift.eigen_hook(
+                    map_kinetic_fields(eig.fields, kin, dt_step, self.dtype)[0],
+                    eig.fields.chi, delayed_emission)
             # Forward and coarse-adjoint initialization share precision-aware
             # defaults. Explicit solver tolerances retain their strict meaning,
             # including failure below the arithmetic accuracy floor.
+            # Fork: upstream's defaults (tighter with moving fuel) under the
+            # fork's precision floor.
             eps = np.finfo(self.dtype).eps
-            steady_defaults = dict(tol_k=max(1e-8, 8 * eps),
-                                   tol_source=max(1e-7, 64 * eps))
+            base = (DRIFT_STEADY_TOLERANCE if drift_at_start
+                    else dict(tol_k=1e-8, tol_source=1e-7))
+            steady_defaults = dict(tol_k=max(base["tol_k"], 8 * eps),
+                                   tol_source=max(base["tol_source"], 64 * eps))
             eigen_kwargs = steady_kwargs or steady_defaults
             if initial_steady is None:
                 steady = eig.solve(**eigen_kwargs)
@@ -1387,7 +1570,10 @@ class TransientSolver:
         for g in range(G):
             phi[g] *= scale
         fission_source = fission_source * scale
-        if initial_precursors is None:
+        if initial_precursors is None and drift is not None and drift.moving(0.0):
+            # the drifting equilibrium (lambda + U) C = beta S, loop closed
+            precursors = drift.initial(beta, fission_source)
+        elif initial_precursors is None:
             # Per-material beta is a mapped device field: a host scalar cast
             # would fail on CuPy (and a NumPy-scalar decay would promote FP32).
             precursors = [(beta[i] / float(lam[i]) if kin.beta.ndim == 2
@@ -1404,6 +1590,10 @@ class TransientSolver:
             if bool(xp.any(supplied < 0.0)):
                 raise ValueError("initial_precursors must be non-negative")
             precursors = [supplied[i].copy() for i in range(kin.n_families)]
+        if drift is not None and drift.delay is None and not drift.inlet_trace:
+            # supplied precursors, or a field at rest at t = 0 (the local
+            # equilibrium, bit for bit): the loop starts from their outlet
+            drift.start_from(precursors)
         if ftm_active is not None:
             for c in precursors:
                 c[~ftm_active] = 0.0
@@ -1538,7 +1728,31 @@ class TransientSolver:
                 c + step_width * (start["beta"][i] * start["source"]
                                   - float(lam[i]) * c)
                 for i, c in enumerate(start["precursors"])]
+            if drift is not None and drift.moving(start["time"]):
+                # the drift's share of dC/dt: -(U C - b_in C_in)
+                rates = drift.transport_rates(start["time"], start["precursors"])
+                predicted_precursors = [c - step_width * r
+                                        for c, r in zip(predicted_precursors, rates)]
             return predicted_flux, predicted_precursors
+
+        def drift_delayed_sources():
+            """Moving fuel: set the drift up for the step ending at t and
+            return its source-free delayed source D(0); the part linear in S
+            joins the sweep (fixed point) or the operator (monolithic)."""
+            if isinstance(scheme, ThetaMethod):
+                drift.prepare_step(t, None, dt_step, precursor_history[0], beta,
+                                   removed_delayed_fractions, rhs_weight, theta=scheme.w,
+                                   previous=(previous_fission_source, beta))
+            else:
+                drift.prepare_step(
+                    t, scheme.a0(n), dt_step,
+                    (scheme._history(precursor_history, n) if isinstance(scheme, BDF)
+                     else scheme._history(precursor_history)),
+                    beta, removed_delayed_fractions, rhs_weight)
+            return drift.delayed(None, fields.chi, delayed_emission)
+
+        def drift_linear(source):
+            return drift.linear(source, fields.chi, delayed_emission)
 
         seed_exponential_derivative()
         startup = None
@@ -1972,8 +2186,11 @@ class TransientSolver:
 
             # Carried flux is the scheme's weighted history, fixed during this solve.
             carried_flux = flux_scheme.carried(n)
-            # Delayed emission from decayed precursors, constant within the step.
-            delayed_sources = delayed_source_by_group(n, dt_step)
+            # Delayed emission from decayed precursors, constant within the step
+            # (moving fuel: the source-free part, see drift_delayed_sources).
+            drift_now = drift is not None and drift.needed(t, isinstance(scheme, ThetaMethod))
+            delayed_sources = (drift_delayed_sources() if drift_now
+                               else delayed_source_by_group(n, dt_step))
 
             if step_solver == "monolithic":
                 # The precursor substitution above makes the end-of-step
@@ -1983,11 +2200,15 @@ class TransientSolver:
                 coupled_it = 0
                 outer_total = 0
                 while True:
+                    if (monolithic_step is not None
+                            and (monolithic_step.drift is not None) != drift_now):
+                        monolithic_step = None       # the fuel started or stopped
                     if monolithic_step is None:
                         monolithic_step = MonolithicDiffusionStep(
                             ops, fields, fission_emission_weights, k0,
                             rhs_weight=rhs_weight, group_batch=batch,
-                            options=mg_kw, precond_degree=self.precond_degree)
+                            options=mg_kw, precond_degree=self.precond_degree,
+                            drift=drift_linear if drift_now else None)
                     phi_stack = batch["phi"] if batch is not None else xp.stack(phi)
                     endpoint = monolithic_step.solve(
                         phi_stack, carried_flux, time_history_weight, delayed_sources,
@@ -2029,9 +2250,10 @@ class TransientSolver:
                     if accepted:
                         break
                     if coupled_it >= int(max_feedback_iterations):
-                        raise RuntimeError(
+                        raise StepNotConverged(
                             f"implicit feedback at t={t:g} s did not converge "
-                            f"in {max_feedback_iterations} iterations")
+                            f"in {max_feedback_iterations} iterations",
+                            t=t, sweeps=outer_total, feedback_iterations=coupled_it)
 
                     # Roll back the neutron/precursor/BDF acceptance (none of
                     # it has been pushed yet), rebuild at the callback's new
@@ -2041,13 +2263,23 @@ class TransientSolver:
                     load_fields(mats, mmap, mix_m, mix_w, upd)
                     map_kinetics()
                     rebuild_step_operators()
-                    delayed_sources = delayed_source_by_group(n, dt_step)
+                    delayed_sources = (drift_delayed_sources() if drift_now
+                                       else delayed_source_by_group(n, dt_step))
                     last_upd = upd
 
-                trial_precursors = [xp.asarray(c, dtype=self.dtype) for c in
-                           scheme.precursor_update(
-                               n, precursor_history, fission_source,
-                               previous_fission_source, beta, lam, dt_step)]
+                # A non-positive endpoint is the BE system's own solution on
+                # a too-wide prompt-supercritical step: refused (rb-2). Not
+                # under adaptive FTM, whose controller already rejects a
+                # trial with a non-positive population (error inf).
+                refusal = (None if ftm_adaptive else _non_physical_step(
+                    t, outer_total, "FGMRES applies", total_power(fission_source)))
+                if refusal is not None:
+                    raise refusal
+                trial_precursors = (drift.update(fission_source) if drift_now else
+                                    [xp.asarray(c, dtype=self.dtype) for c in
+                                     scheme.precursor_update(
+                                         n, precursor_history, fission_source,
+                                         previous_fission_source, beta, lam, dt_step)])
                 if ftm_adaptive:
                     # The full step is discarded. The two half steps form a
                     # provisional fine trajectory, including its own fitted
@@ -2157,6 +2389,10 @@ class TransientSolver:
                     accepted_widths.append(dt_step)
 
                 commit_march(trial_precursors)
+                if drift_now:
+                    drift.commit(t)
+                elif drift is not None:        # a field at rest: the local path
+                    drift.commit_static(t, precursors)
                 commit_time_diagnostics()
                 if ftm_adaptive:
                     frequency_refinements[-1] = sum(
@@ -2176,6 +2412,13 @@ class TransientSolver:
             # whole-core balance has a unique solution for f. That balance
             # drives the rebalance and the amplitude half of the stopping test.
             rhs_scale = rhs_weight if rhs_weight is not None else 1.0
+            emission_weight_n = total_emission_weight
+            if drift_now:
+                # Moving fuel: the delayed source is D(S) = lambda C(S) -
+                # (beta - bcoef) S, re-evaluated every sweep. Its source-free
+                # part D(0) (above) is the step's fixed delayed source; its
+                # part linear in S joins the emission weight of the rebalance.
+                emission_weight_n = total_emission_weight + drift.emission_weight
             fixed_total = 0.0
             delayed_total = 0.0
             for g in range(G):
@@ -2183,7 +2426,7 @@ class TransientSolver:
                 fixed_total += float(xp.sum(term * rhs_scale))
                 if np.ndim(delayed_sources[g]):   # a group with no delayed emission is 0.0
                     delayed_total += float(xp.sum(delayed_sources[g] * rhs_scale))
-            emission_total = float(xp.sum(total_emission_weight * fission_source * rhs_scale))
+            emission_total = float(xp.sum(emission_weight_n * fission_source * rhs_scale))
             # The amplitude test is scaled to the delayed source, which holds
             # the power up; see _amplitude_tolerance (V&V 2026-12, item 1).
             amplitude_tol = _amplitude_tolerance(
@@ -2206,6 +2449,9 @@ class TransientSolver:
             anderson_used = False
             hist = []  # (S_j, G(S_j)) pairs, oldest first
             for sweep in range(1, max_sweeps + 1):
+                if drift_now:
+                    delayed_sources = drift.delayed(fission_source, fields.chi,
+                                                    delayed_emission)
                 # Solve well below both the current sweep change and the step
                 # tolerance, so CG noise never becomes the fixed point's floor.
                 # The first sweep has no change to scale by and must resolve
@@ -2289,10 +2535,11 @@ class TransientSolver:
                 # sweep and was accepted unchanged. The rebalance therefore
                 # runs on every sweep; switching it off below 10 tol_step left
                 # that last stretch to unaccelerated Picard.
-                w_delta = float(xp.sum(total_emission_weight * delta * rhs_scale))
+                w_delta = float(xp.sum(emission_weight_n * delta * rhs_scale))
                 denom = fixed_total - w_delta
                 amplitude = _amplitude_error(fixed_total, w_delta)
-                if rebalance and fixed_total > 0.0 and denom > 0.0:
+                if ((drift_now if rebalance is None else rebalance)
+                        and fixed_total > 0.0 and denom > 0.0):
                     # Far from 1 means the balance is being asked to
                     # extrapolate through the critical pole; clamp and let
                     # the sweeps carry the rest.
@@ -2337,16 +2584,25 @@ class TransientSolver:
                     fission_source = _anderson_mix(hist, fission_source, xp)
                     anderson_used = True
             else:
-                raise RuntimeError(
-                    f"time step at t={t:g} s did not converge "
-                    f"({max_sweeps} sweeps, source change {change:.2e}, "
-                    f"amplitude error {amplitude:.2e} vs target {amplitude_tol:.1e})")
+                raise _step_not_converged(t, max_sweeps, change, amplitude, amplitude_tol,
+                                          tol_step, fixed_total, emission_total,
+                                          fission_source.dtype)
+            # converged, but possibly to a non-positive source (rb-2)
+            refusal = _non_physical_step(t, sweep, "sweeps", total_power(fission_source))
+            if refusal is not None:
+                raise refusal
 
             accepted_widths.append(dt_step)
-            commit_march([xp.asarray(c, dtype=self.dtype) for c in
-                          scheme.precursor_update(
-                              n, precursor_history, fission_source,
-                              previous_fission_source, beta, lam, dt_step)])
+            if drift_now:
+                commit_march(drift.update(fission_source))
+                drift.commit(t)
+            else:
+                commit_march([xp.asarray(c, dtype=self.dtype) for c in
+                              scheme.precursor_update(
+                                  n, precursor_history, fission_source,
+                                  previous_fission_source, beta, lam, dt_step)])
+                if drift is not None:          # a field at rest: the local path
+                    drift.commit_static(t, precursors)
             commit_time_diagnostics()
             record_step(sweep, 1)
             if verbose and (n % max(1, n_steps // 20) == 0 or n == n_steps):
@@ -2425,7 +2681,14 @@ class TransientSolver:
                 frequency_refinements=frequency_refinements,
                 frequency_log_defects=frequency_log_defects,
                 ftm_fallback_reasons=ftm_fallback_reasons,
-                precursor_productions=precursor_productions))
+                precursor_productions=precursor_productions,
+                # the steps marked to restart the multistep history
+                # (restart_next, bdf_restart_times): step indices repeat
+                # after a restore, so a mark set by a discarded branch
+                # would fire on another step of the re-march
+                restart_steps=restart_steps,
+                # moving fuel: the delay line (the loop's outlet history)
+                drift=None if drift is None else drift.state()))
 
         def restore(snapshot):
             """Return to a captured march state (the snapshot is not consumed).
@@ -2464,6 +2727,8 @@ class TransientSolver:
             startup_cache.clear()
             startup_cache.update(snap.get('startup_cache', {}))
             restarted_events = snap['restarted_events']
+            restart_steps.clear()               # in place: the closures hold the set
+            restart_steps.update(snap['restart_steps'])
             ftm_history = snap['ftm_history']
             ftm_attempt = snap['ftm_attempt']
             next_adaptive_dt = snap['next_adaptive_dt']
@@ -2497,6 +2762,8 @@ class TransientSolver:
             frequency_log_defects = snap['frequency_log_defects']
             ftm_fallback_reasons = snap['ftm_fallback_reasons']
             precursor_productions = snap['precursor_productions']
+            if drift is not None:
+                drift.set_state(snap["drift"])
             flux_scheme = scheme                # the alias the flux recursion uses
             last_upd = snap["last_upd"]
             # rebuild fields + operators next step: the held ones may belong
@@ -2610,6 +2877,8 @@ class TransientSolver:
                 ftm_fallback_reasons=ftm_fallback_reasons,
                 step_precursor_productions=precursor_productions,
                 operator_rebuilds=operator_rebuilds,
+                precursor_inlet=[] if drift is None else list(drift.inlet_trace),
+                precursor_outlet=[] if drift is None else list(drift.outlet_trace),
                 solve_seconds=time.perf_counter() - t0,
                 device=self.device,
             )
@@ -2622,6 +2891,7 @@ class TransientSolver:
                                 startup_rates=march_startup_rates,
                                 startup_prediction=march_startup_prediction,
                                 step_iterations=lambda: step_its,
+                                feedback_iterations=lambda: feedback_its,
                                 step_count=lambda: n, time=lambda: times[-1],
                                 power=lambda: power[-1], flux=lambda: phi,
                                 fission_source=lambda: fission_source, scheme=lambda: scheme)
@@ -2642,7 +2912,7 @@ class TransientSolver:
               steady_kwargs: dict | None = None,
               initial_steady: Result | None = None,
               initial_precursors=None,
-              rebalance: bool = False,
+              rebalance: bool | None = None,
               linsolve_kwargs: dict | None = None,
               reuse_krylov_workspaces: bool = True,
               step_solver: str = "fixed-point",
@@ -2672,6 +2942,10 @@ class TransientSolver:
                         adaptive_bdf=adaptive_bdf, adaptive_ftm=adaptive_ftm)
         if _march_only:                       # garnet.diffusion_stepper's entry
             return self._loop_solve(t_end, dt, _march_only=True, **options, **schedule)
+        if (getattr(self, "precursor_flow", None) is not None
+                and _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm)):
+            raise Unsupported("precursor drift does not support the FTM family (its analytic "
+                              "precursor integration assumes a local ODE)")
         if _requests_ftm(time_scheme, time_weight, ftm_kwargs, adaptive_ftm):
             # The FTM family is not on the shared driver: the frozen loop
             # (garnet.reference.diffusion_loop, transient.py at ddf4523) runs
@@ -2679,6 +2953,7 @@ class TransientSolver:
             from .reference.diffusion_loop import TransientSolver as _FrozenLoop
             frozen = _FrozenLoop.__new__(_FrozenLoop)
             frozen.__dict__ = self.__dict__
+            options["rebalance"] = bool(rebalance)    # None: off, as there
             return _FrozenLoop.solve(frozen, t_end, dt, **options, **schedule)
         from .diffusion_stepper import DiffusionDriverStepper
         from .time_march import adaptive_march, march
@@ -2687,7 +2962,7 @@ class TransientSolver:
                 # the loop's own refusal, first as there
                 raise ValueError("adaptive_bdf currently requires step_solver='monolithic'")
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             # garnet.time_march's adaptive BDF controller (the port of this
             # loop's, which is retired) over the loop's step body: per-material
             # kinetics through the step body's own start-up prediction, a
@@ -2698,10 +2973,9 @@ class TransientSolver:
                                   align_times=step_alignment_times)
         # Fixed steps: the shared driver (garnet.time_march) -- its schedule,
         # events, graded start and alignment checks -- over this loop's step body.
-        if np.ndim(dt) != 0 and isinstance(make_time_scheme(time_scheme, time_weight),
-                                           ThetaMethod):
-            raise NotImplementedError(
-                "explicit nonuniform steps currently support BDF and FTM schemes only")
+        # The theta-method / Crank-Nicolson takes any widths, as for SP_N and
+        # S_N (2026-12-16, one width rule): ThetaMethod.prepare_step rescales
+        # its carried (1 - w) v h F^n half to the new width.
         return march(DiffusionDriverStepper(self, options), t_end, dt,
                      restart_times=bdf_restart_times, startup=bdf_startup,
                      align_times=step_alignment_times)
@@ -2719,106 +2993,6 @@ class TransientSolver:
         (2026-12-11: the loop's own BDF controller and schedule are retired;
         only the FTM family keeps a controller of its own).""")
 
-class TransientSDP1Solver:
-    """Time-dependent multigroup SDP1 (simplified double-P1) solver.
-
-    The transient counterpart of :class:`~garnet.SDP1EigenSolver`: the same
-    two-moment (Phi1 = phi0 + 2 phi2, phi2) block as the steady SDP1, marched in
-    time with backward Euler and the same delayed-precursor / Anderson machinery
-    as :class:`TransientSolver`. The even-moment time derivatives couple through
-    the exact (symmetric) time matrix theta * sum_m c^(m) -- see the theta note
-    on :class:`~garnet.operator.SP3GroupOperator` -- so the transient block stays
-    SPD and the within-step solve uses CG, exactly like the steady SDP1.
-    Odd-moment time derivatives are neglected (the standard quasi-static
-    closure of time-SP3 kinetics). Captures the transport correction to reactor
-    kinetics (steeper
-    gradients, stronger absorbers) that diffusion kinetics misses, at ~2x the
-    per-step cost. Same ``problem_at`` / ``Kinetics`` interface and
-    :class:`TransientResult` as the diffusion solver.
-    """
-
-    def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
-                 bc=BC_ZERO_FLUX, device: str = "auto", dtype=np.float64,
-                 active=None, mask_bc=BC_VACUUM, precond_degree: int = 0, on_step=None):
-        _require_global_kinetics(kinetics, "TransientSDP1Solver",
-                                 per_family_chi_delayed=True)
-        if on_step is not None and not callable(on_step):
-            raise TypeError("on_step must be callable")
-        self.grid = grid
-        self.problem_at = problem_at
-        self.kinetics = kinetics
-        self.on_step = on_step
-        self.bc = bc
-        self.active = active
-        self.mask_bc = mask_bc
-        self.precond_degree = int(precond_degree)
-        self._linsolve = get_linear_solver("cg")
-        self.xp = get_backend(device)
-        self.device = device_name(self.xp)
-        self.dtype = np.dtype(dtype)
-
-    @staticmethod
-    def _phi0(state_g):
-        return state_g[0] - 2.0 * state_g[1]
-
-    def _build_ops(self, xp, fields, inv_vdt, G):
-        ops = [SP3GroupOperator(xp, self.grid, fields.diffusion[g],
-                                fields.sigma_t[g], fields.removal[g], bc=self.bc,
-                                active=self.active, mask_bc=self.mask_bc,
-                                variant="sdp1", theta=inv_vdt[g])
-               for g in range(G)]
-        preconds = [neumann_preconditioner(op.apply, op.inv_diag,
-                                           self.precond_degree) for op in ops]
-        return ops, preconds
-
-    # The SDP1 block in the language of garnet.spn_stepper (its operator, the
-    # SP3 one, carries no moment-weight attributes): state (Phi1, phi2),
-    # phi0 = Phi1 - 2 phi2; the isotropic source enters the rows as (q, -2 q);
-    # the exact time terms are theta (phi0, 5 phi2 - 2 phi0), i.e. the matrix
-    # [[1, -2], [-2, 9]] on (Phi1, phi2).
-    order = 1
-    _moment_weights = ([1.0, -2.0], [1.0, -2.0], [[1.0, -2.0], [-2.0, 9.0]])
-
-    def _initial_eigen_solver(self, mats, mmap):
-        return SDP1EigenSolver(self.grid, mats, mmap, bc=self.bc,
-                               device="cpu" if self.xp is np else "gpu",
-                               dtype=self.dtype, active=self.active, mask_bc=self.mask_bc)
-
-    @_time_typed(deprecate_loose=True)
-    def solve(self, t_end: float, dt: float, tol_step: float = 1e-6,
-              max_sweeps: int = 200, anderson_depth: int = 5,
-              steady_kwargs: dict | None = None,
-              verbose: bool = False, time_scheme: str = "backward-euler",
-              time_weight: float | None = None, bdf_restart_times=None,
-              bdf_startup: str = "uniform", adaptive_bdf: dict | None = None,
-              initial_steady=None) -> TransientResult:
-        """March from the steady SDP1 state at t=0 to t_end: the shared
-        parameters and time schemes of :meth:`TransientSDPNSolver.solve`
-        (BE, BDF1-6, theta/CN, adaptive BDF), the march of
-        :class:`~garnet.spn_stepper.SDPNTransientStepper` on the SDP1 block.
-        Until 2026-12-09 this class had its own backward-Euler loop; the
-        stepper reproduces it to the step tolerance -- the same iteration, the
-        time source summed in another order (x-z and r-z cores, tol_step 1e-10:
-        6.4e-11 and 9.7e-12 relative after 8 steps;
-        results/time-unify/sdp1_snapshot.py). ``initial_steady``: as for
-        :meth:`TransientSDPNSolver.solve`."""
-        from .spn_stepper import SDPNTransientStepper
-        from .time_march import march
-        stepper = SDPNTransientStepper(self, tol_step=tol_step, max_sweeps=max_sweeps,
-                                       anderson_depth=anderson_depth,
-                                       steady_kwargs=steady_kwargs, verbose=verbose,
-                                       time_scheme=time_scheme, time_weight=time_weight,
-                                       initial_steady=initial_steady)
-        if adaptive_bdf is not None:
-            from .time_march import adaptive_march
-            if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
-            return adaptive_march(stepper, t_end, dt, adaptive_bdf,
-                                  restart_times=bdf_restart_times)
-        return march(stepper, t_end, dt, restart_times=bdf_restart_times,
-                     startup=bdf_startup)
-
-
 class TransientSDPNSolver:
     """Time-dependent multigroup SDPN solver in the diffusive U-form, order N
     in {1, 2, 3} (M = N+1 moments) -- the transient counterpart of
@@ -2830,8 +3004,7 @@ class TransientSDPNSolver:
     1/(v dt); ``SDPNGroupOperator.time_weights``), and the step source adds
     the matching theta * time_weights . U_old per moment row. Odd-moment time
     derivatives are neglected -- the standard quasi-static closure of
-    time-SPN kinetics, the same approximation as :class:`TransientSDP1Solver`
-    (which order 1 reproduces through the dedicated two-moment block). Same
+    time-SPN kinetics. Same
     ``problem_at`` / ``Kinetics`` interface, delayed-precursor treatment and
     :class:`TransientResult` as :class:`TransientSolver`; the within-step
     block is non-symmetric (double-PN closure), so it is solved with CG in a
@@ -2842,17 +3015,31 @@ class TransientSDPNSolver:
     """
 
     _coeffs = None                 # None -> SDPN tables (operator default)
+
+    @property
+    def _capability_method(self):
+        """The capability-registry method (garnet.capabilities)."""
+        return _spn_method(type(self), self.order)
     _g_coeffs = _SDPN_G            # Marshak boundary matrices for this family
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  order: int = 3, bc=BC_ZERO_FLUX, device: str = "auto",
                  dtype=np.float64, active=None, mask_bc=BC_VACUUM,
                  precond_degree: int = 0, symmetrize: bool | None = None,
-                 linear_solver=None, marshak_vacuum: bool | None = None, on_step=None):
+                 linear_solver=None, marshak_vacuum: bool | None = None, on_step=None,
+                 precursor_flow=None):
         _require_global_kinetics(kinetics, "TransientSDPNSolver",
-                                 per_family_chi_delayed=True)
+                                 per_family_chi_delayed=True, grid=grid,
+                                 method=_spn_method(type(self), order))
         if on_step is not None and not callable(on_step):
             raise TypeError("on_step must be callable")
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        # moving fuel (garnet.precursor_drift), carried by the stepper
+        self.precursor_flow = precursor_flow
         self.grid = grid
         self.problem_at = problem_at
         self.kinetics = kinetics
@@ -2862,6 +3049,9 @@ class TransientSDPNSolver:
         self.active = active
         self.mask_bc = mask_bc
         self.precond_degree = int(precond_degree)
+        # the per-moment stencil: TriGroupOperator on a triangular lattice (as
+        # the steady TriSDPN/TriSPN solvers), the structured one otherwise
+        self._op_cls = _tri_moment_operator(grid)
         # Symmetrize like the steady solver (the exact time matrix
         # theta * sum_m c^(m) transforms along with A, so the transient block
         # is symmetric exactly when the steady one is) and run CG; otherwise
@@ -2876,9 +3066,17 @@ class TransientSDPNSolver:
         # the per-moment Robin term. The steady state is solved with the same
         # choice, so an unperturbed core starts in equilibrium.
         from .spn import _SDPN_C, _congruence_available, _diag_similarity
+        # symmetrize=True where the Marshak term applies by default raises, as
+        # in the steady SDPNEigenSolver (before 2026-12-16 the transient
+        # silently switched to the per-moment Robin term)
         if marshak_vacuum is None:
-            marshak_vacuum = symmetrize is not True and _marshak_applies(
-                grid, bc, active, mask_bc)
+            marshak_vacuum = _marshak_applies(grid, bc, active, mask_bc, self._op_cls)
+            if marshak_vacuum and symmetrize:
+                raise ValueError(
+                    "symmetrize=True cannot carry the coupled Marshak vacuum this "
+                    "problem gets by default; pass marshak_vacuum=False as well for "
+                    "the per-moment Robin vacuum on the symmetrized path, or leave "
+                    "symmetrize unset to keep the Marshak vacuum")
         self.marshak_vacuum = bool(marshak_vacuum)
         tabs = (self._coeffs if self._coeffs is not None else _SDPN_C)[self.order]
         r = _diag_similarity(tabs)
@@ -2918,7 +3116,7 @@ class TransientSDPNSolver:
                                          active=self.active,
                                          mask_bc=self.mask_bc,
                                          coeffs=self._coeffs,
-                                         theta=inv_vdt[g])
+                                         theta=inv_vdt[g], op_cls=self._op_cls)
                    for g in range(G)]
         else:
             ops = [SDPNGroupOperator(xp, self.grid, fields.diffusion[g],
@@ -2926,7 +3124,7 @@ class TransientSDPNSolver:
                                      order=self.order, bc=self.bc,
                                      active=self.active, mask_bc=self.mask_bc,
                                      coeffs=self._coeffs, theta=inv_vdt[g],
-                                     symmetrize=self._symmetrize,
+                                     symmetrize=self._symmetrize, op_cls=self._op_cls,
                                      boundary_g=(self._g_coeffs[self.order]
                                                  if self.marshak_vacuum else None))
                for g in range(G)]
@@ -2941,7 +3139,8 @@ class TransientSDPNSolver:
               verbose: bool = False, time_scheme: str = "backward-euler",
               time_weight: float | None = None, bdf_restart_times=None,
               bdf_startup: str = "uniform", adaptive_bdf: dict | None = None,
-              initial_steady=None) -> TransientResult:
+              initial_steady=None, scatter_subsweeps: int | None = None,
+              rebalance: bool | None = None) -> TransientResult:
         """March from the steady SDPN state at t=0 to t_end (see
         :meth:`TransientSolver.solve` for the shared parameters, with the same
         meaning: ``dt`` a constant width or a list of widths summing to
@@ -2956,18 +3155,50 @@ class TransientSDPNSolver:
         ``initial_steady``: a converged steady result of the same
         discretization (its ``solver`` and ``raw``, e.g. a model's
         ``steady(method)``) to start from instead of solving one; the
-        operators are checked to agree at t = 0."""
+        operators are checked to agree at t = 0.
+        ``scatter_subsweeps``: as for :meth:`TransientSolver.solve`
+        (Gauss-Seidel passes over the groups per sweep, 6 by default with
+        upscatter, else 1). ``rebalance``: the whole-core rebalance of every
+        iterate, as for :meth:`TransientSolver.solve` but on by default here
+        (None), with or without moving precursors; ``rebalance=False`` turns
+        it off. Until 2026-12-26 the default was moving precursors only, as
+        for diffusion; the 11-group HP-MR SP3/SDP3 drum transients (dt
+        10 ms) then stopped at 200 sweeps 130x and 500x above the amplitude
+        target, and converge in 25-54 sweeps a step with it. The rebalance,
+        default or ``rebalance=True``, is given up for the rest of a step
+        where it does not apply (Fx - W(delta) <= 0, or its factor clamped
+        ``FALLBACK_CLAMPS`` sweeps in a row: a prompt-supercritical step,
+        where Anderson over the clamped iterates stalled) if
+        ``anderson_depth > 1``; Anderson then restarts, and the stepper
+        counts these steps in ``rebalance_fallbacks``. With
+        ``anderson_depth=1`` it stays on and the step issues one
+        RuntimeWarning. A step that converges to
+        a non-positive fission source raises ``StepNotConverged`` (no
+        positive solution at that width). On a strongly
+        upscattering library take the HP-MR settings of the diffusion step:
+        ``rebalance=True, anderson_depth=1, max_sweeps=4000`` (11-group HP-MR,
+        r1 z10, dt 0.1 s: 37 and 27 sweeps for the first two SP1 steps, as
+        diffusion, against 1339 and 1119 with the default Anderson step; one
+        pass per sweep did not converge in 4000). The within-step fixed point
+        is the S_N steppers' (garnet._step_kernel.FixedPointDriver, since
+        2026-12-16): Anderson's history restarts on a growing source change,
+        and with ``anderson_depth=1`` a Picard 2-cycle switches the step to
+        Anderson over two pairs and an overshooting rebalance is relaxed
+        (SP3 on a small prism core at BE 1.25 ms: 9-13 sweeps a step, where
+        it raised StepNotConverged before)."""
         from .spn_stepper import SDPNTransientStepper
         from .time_march import march
         stepper = SDPNTransientStepper(self, tol_step=tol_step, max_sweeps=max_sweeps,
                                        anderson_depth=anderson_depth,
+                                       scatter_subsweeps=scatter_subsweeps,
+                                       rebalance=rebalance,
                                        steady_kwargs=steady_kwargs, verbose=verbose,
                                        time_scheme=time_scheme, time_weight=time_weight,
                                        initial_steady=initial_steady)
         if adaptive_bdf is not None:
             from .time_march import adaptive_march
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             return adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                   restart_times=bdf_restart_times)
         return march(stepper, t_end, dt, restart_times=bdf_restart_times,
@@ -2980,7 +3211,12 @@ class TransientSDP3Solver(TransientSDPNSolver):
     :class:`TransientSDPNSolver`."""
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics, **kwargs):
-        kwargs.pop("order", None)
+        # The order is fixed at 3. order=3 is accepted; any other order raises
+        # (before 2026-12-27 it was dropped silently, so order=1 ran SDP3).
+        order = kwargs.pop("order", 3)
+        if order != 3:
+            raise ValueError(f"TransientSDP3Solver is fixed at order 3, got order={order!r}; "
+                             f"use TransientSDPNSolver(order={order!r}) for another order")
         super().__init__(grid, problem_at, kinetics, order=3, **kwargs)
 
 
@@ -3016,8 +3252,10 @@ class TransientSNSolver:
     Parameters
     ----------
     grid, problem_at, kinetics : as for :class:`TransientSolver`. Only global
-        kinetics data is supported (per-material velocities/beta and per-family
-        chi_delayed remain diffusion-only).
+        kinetics data is supported (per-material velocities/beta remain
+        diffusion-only); chi_delayed may be shared or one spectrum per family
+        (garnet._step_kernel.StepSource projects each family with its own,
+        since 2026-12-16).
     engine_cls : the steady S_N solver class used as the transport engine --
         :class:`~garnet.sn.SNTransportSolver` (2D Cartesian) or
         :class:`~garnet.tri_sn.TriSNTransportSolver` (triangles and extruded
@@ -3044,18 +3282,34 @@ class TransientSNSolver:
     """
 
     STEP_ACCELERATIONS = ("auto", "none", "cmfd")
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "sn"
 
     def __init__(self, grid: Grid, problem_at, kinetics: Kinetics,
                  engine_cls=SNTransportSolver, bc: str = "vacuum",
                  device: str = "cpu", dtype=np.float64,
-                 step_acceleration: str = "auto", on_step=None, **engine_kwargs):
-        _require_global_kinetics(kinetics, "TransientSNSolver")
+                 step_acceleration: str = "auto", on_step=None, precursor_flow=None,
+                 **engine_kwargs):
+        _require_global_kinetics(kinetics, "TransientSNSolver", per_family_chi_delayed=True,
+                                 grid=grid, method="sn")
+        # the hybrid S_N/diffusion engine has no transient adapter (removed
+        # 2026-12-16 as unused): refuse here, not with an AttributeError mid-run
+        from .hybrid_sn import HybridSNDiffusionSolver
+        if isinstance(engine_cls, type) and issubclass(engine_cls, HybridSNDiffusionSolver):
+            refuse(grid, "hybrid-sn", "transient")
+        if precursor_flow is not None and not callable(precursor_flow):
+            from .precursor_drift import PrecursorFlow
+            if not isinstance(precursor_flow, PrecursorFlow):
+                raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                                "t -> PrecursorFlow")
+        # moving fuel (garnet.precursor_drift), carried by the stepper
+        self.precursor_flow = precursor_flow
         if step_acceleration not in self.STEP_ACCELERATIONS:
             raise ValueError(f"step_acceleration must be one of "
                              f"{self.STEP_ACCELERATIONS}")
         self.step_acceleration = step_acceleration
-        # optional callable (t, flux, power) after each accepted step (and at
-        # t = 0 with the normalized steady flux), as in TransientSolver
+        # optional callable (t, flux, power) after each accepted step, as in
+        # TransientSolver
         self.on_step = on_step
         self.grid = grid
         self.problem_at = problem_at
@@ -3067,19 +3321,23 @@ class TransientSNSolver:
         self.xp = get_backend(device)
         self.device = device_name(self.xp)
         self.dtype = np.dtype(dtype)
+        # The S_N engines sweep in float64 only (they take no dtype): refuse
+        # another precision here instead of marching in float64 under a
+        # float32 request (found by refactor Stage 2, 2026-12-26).
+        if self.dtype != np.float64:
+            raise Unsupported(f"the S_N transients run in float64 only; dtype={self.dtype} "
+                              "was requested (use method='spn'/'sdpn' or diffusion for "
+                              "float32 transients)")
 
     @staticmethod
     def _problem(spec):
         """``problem_at(t)`` -> (materials, material_map, mix_material,
-        mix_weight): a 2-tuple, or a 4-tuple with the volume blend of the
-        mixed cells (e.g. a rotating drum's absorber arc)."""
-        spec = tuple(spec)
-        if len(spec) == 2:
-            return spec + (None, None)
-        if len(spec) == 4:
-            return spec
-        raise ValueError("problem_at must return (materials, material_map) or "
-                         "(materials, material_map, mix_material, mix_weight)")
+        mix_weight): 2 entries, 4 with the volume blend of the mixed cells
+        (e.g. a rotating drum's absorber arc), 5 with bcf None, or a
+        ProblemState (:func:`~garnet.problem_state.normalize_problem`; a
+        non-None bcf is refused: S_N has no boundary-condition factors).
+        Until 2026-12-16 a 5-entry return was refused even with bcf None."""
+        return normalize_problem(spec, bcf="none", who="S_N").arrays
 
     def _engine(self, prob, **extra):
         mats, mmap, mix_material, mix_weight = prob
@@ -3107,14 +3365,22 @@ class TransientSNSolver:
         current-accumulating transport sweep per group builds it; the coarse
         fixed point on S is then solved with cheap sparse back-solves.
 
+        With ``cmfd_coarsening`` = b > 1 on the engine (Cartesian: b x b
+        cells; triangles: b x b rhombi) the coarse step runs on those blocks
+        instead (the engine's ``t_cmfd_coarse``, one coupled multigroup LU;
+        until 2026-12-27 the triangular option ``cmfd_aggregate``).
+
         Returns the accelerated fission source, or None to fall back."""
         xp, G = self.xp, ctx["G"]
-        if getattr(eng, "cmfd_aggregate", 0) > 1 and hasattr(eng, "t_cmfd_coarse"):
+        if getattr(eng, "cmfd_coarsening", 1) > 1 and hasattr(eng, "t_cmfd_coarse"):
             out = eng.t_cmfd_coarse(S, phi, ctx)
             events = getattr(self, "_cmfd_events", None)
             if events is not None:
+                # a rejection says why (CoarseMeshCMFD.transient_step:
+                # "undefined", "singular" or "negative")
                 events.append(("ok", "aggregated") if out is not None
-                              else ("negative", "aggregated"))
+                              else (getattr(eng, "t_cmfd_reject", None) or "negative",
+                                    "aggregated"))
             return out
         facs = []
         for g in range(G):
@@ -3125,6 +3391,15 @@ class TransientSNSolver:
                     qext = qext + s * phi[gf]
             facs.append(eng.t_cmfd_factor(g, ctx["ss"][g] * phi[g] + qext,
                                           ctx["psi_old"][g], ctx["state"][g]))
+        if any(f is None for f in facs):
+            # an engine with no coarse operator of this iterate (undefined
+            # drift, a failed factorization) says so with None: the step goes
+            # on with Anderson (both engines since 2026-12-27; the Cartesian
+            # one returned a NaN back-solve before, a "negative" event)
+            events = getattr(self, "_cmfd_events", None)
+            if events is not None:
+                events.append(("undefined", 0))
+            return None
         # Coarse fixed point on the fission source: identical structure to the
         # transport fixed point but with sparse back-solves instead of sweeps,
         # and the same two stopping tests. A coarse source converged in change
@@ -3240,6 +3515,18 @@ class TransientSNSolver:
                         restart=40, maxiter=10,
                         callback=lambda _: counter.__setitem__(0, counter[0] + 1),
                         callback_type="pr_norm")
+        # Whole-core balance of the coarse solution, as the fission-source
+        # fixed point used before enforced with its own amplitude test: the
+        # GMRES residual (rtol >= 1e-12) left in the amplitude mode reaches
+        # the step's amplitude test magnified by W / Fx (bl20 at tol_step
+        # 1e-11: 1.9e-11 against 1e-11 for 200 sweeps; cc-1, 2026-12-27).
+        # The cell rows have equal volumes and conserve the face currents, so
+        # their sum is the core balance; a round-off-sized factor only.
+        if info == 0:
+            loss = float(np.sum(matvec(x)))
+            f = float(np.sum(b)) / loss if loss != 0.0 else np.nan
+            if np.isfinite(f) and abs(f - 1.0) < 1e-6:
+                x = x * f
         self._gmres_seconds = time.perf_counter() - t_gmres
         events = getattr(self, "_cmfd_events", None)
         X = x.reshape(G, N)
@@ -3287,7 +3574,7 @@ class TransientSNSolver:
             change understates the amplitude error. Use with
             ``anderson_depth=1``.
         update_in_place : when ``problem_at`` changes, update an engine that
-            offers ``t_update_materials`` (the 2-D level-scheduled tri engine)
+            offers ``t_update_materials`` (the level-scheduled tri engine, 2-D and prisms)
             instead of rebuilding it -- for a moving control the rebuild redoes
             the sweep schedule and corner geometry every step.
 
@@ -3330,7 +3617,7 @@ class TransientSNSolver:
         from .time_march import adaptive_march, march
         if adaptive_bdf is not None:
             if bdf_startup != "uniform":
-                raise ValueError("bdf_startup='graded' does not combine with adaptive_bdf")
+                _refuse_graded_adaptive(self)
             return adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                   restart_times=bdf_restart_times)
         return march(stepper, t_end, dt, restart_times=bdf_restart_times,

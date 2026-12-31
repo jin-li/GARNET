@@ -3,14 +3,10 @@
 The repository has four active layers: focused feature modules directly in
 `tests/`, mathematical/API checks in `tests/verification/`, code-to-code and
 analytic benchmark comparisons in `tests/benchmarks/`, and Monte Carlo or
-experimental comparisons in `tests/validation/`. `tests/legacy/` is a separate opt-in comparison
-with earlier low-level entry points. Its retained cases include fixture
-adaptations made during integration: in
-`legacy/verification/test_transient_point_kinetics.py`, the monolithic-feedback
-case requests tighter eigenvalue/source convergence and asserts balance, and the
-schedule-validation case expects the current BDF/FTM error wording. The archive
-is not a byte-for-byte snapshot of every original module. Consult source history when reproducing an
-earlier revision.
+experimental comparisons in `tests/validation/`. The opt-in `tests/legacy/` copies of
+earlier low-level entry points were removed on 2026-12-16; each had a same-named
+module in the current suite. Consult source history when reproducing an earlier
+revision.
 
 ## Root feature modules
 

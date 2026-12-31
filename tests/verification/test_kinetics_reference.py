@@ -23,9 +23,8 @@ import pytest
 from scipy.integrate import solve_ivp
 from scipy.linalg import expm
 
-from garnet import (Grid, Kinetics, Material, TransientSDP1Solver,
-                    TransientSDPNSolver, TransientSNSolver, TransientSolver,
-                    TransientSPNSolver)
+from garnet import (Grid, Kinetics, Material, TransientSDPNSolver, TransientSNSolver,
+                    TransientSolver, TransientSPNSolver)
 from garnet.timescheme import graded_bdf_widths
 
 
@@ -269,10 +268,15 @@ def test_adaptive_bdf_startup_defect_is_second_order():
 
 
 def _event_problem(base, first, second, t_event):
+    """Post-event data strictly after t_event. The step meant to end on the
+    event must end on it exactly (garnet.time_march snaps it, review
+    2026-12-15 2.1): this used to read ``t <= t_event*(1+1e-12)``, which hid
+    graded and replayed schedules ending that step past the event by the
+    last bit."""
     def problem_at(t):
         if t <= 0:
             return [base], None
-        return ([first] if t <= t_event * (1 + 1e-12) else [second]), None
+        return ([first] if not t > t_event else [second]), None
     return problem_at
 
 
@@ -516,7 +520,8 @@ def test_slow_steps_are_solved_not_accepted_unchanged(dollars, outer):
 # 1.2e-6 (step tolerance left, ~1x tol_step); both 2.0e-10. The fixed point
 # floors near 2e-10 in amplitude (tol_step 1e-12 raises "did not converge").
 _O13_MODELS = {
-    "sdp1": lambda p: TransientSDP1Solver(GRID, p, KIN, bc="reflective", device="cpu"),
+    "sdp1": lambda p: TransientSDPNSolver(GRID, p, KIN, order=1, bc="reflective",
+                                          device="cpu"),
     "sp3": lambda p: TransientSPNSolver(GRID, p, KIN, order=1, bc="reflective",
                                         device="cpu"),
     "sdp3": lambda p: TransientSDPNSolver(GRID, p, KIN, order=3, bc="reflective",

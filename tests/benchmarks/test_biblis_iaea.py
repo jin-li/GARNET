@@ -173,7 +173,11 @@ def _iaea_errors(r):
     vv/verification/code-to-code/biblis-iaea/run_cases.py). The relative error is taken
     over the 3009 fuel nodes of the reference map; returns (dk, max, rms, per-node rel).
     """
-    p = build_iaea(cells_per_node=r)
+    # layout="femffusion" (2026-12-16): the FE3 k and node map were solved on
+    # FEMFFUSION's rod layout (top-reflector rod at (4, 11)); build_iaea now
+    # defaults to the specification layout, (4, 12), which moves node
+    # [z=17, 4, 11] by 2-7 %. IAEA_MEASURED is on the FEMFFUSION layout.
+    p = build_iaea(cells_per_node=r, layout="femffusion")
     res = _solve(p)
     assert res.converged
     w = np.stack([np.asarray(m.nu_sigma_f) for m in p.materials])

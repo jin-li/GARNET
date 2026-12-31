@@ -11,7 +11,7 @@ measurement. Phase 0 exists to fix that.
 |---|---|---|
 | 0 — instrumentation | **done** | `garnet/profiling.py` |
 | 1 — fused 7-point stencil | **done** | `garnet/kernels.py`, `stencil.py:apply` |
-| 2 — fused SPN/SDPN block | **done** | `sp3.py:apply`, `spn.py:apply` (both blocks) |
+| 2 — fused SPN/SDPN block | **done** | `sp3.py:apply`, `spn.py:apply` (both blocks) [2026-12-16: `sp3.py` removed; SP3/SDP1 run on `spn.py`'s order-1 block] |
 | 3 — fused/de-synchronized Krylov | **done** (except pipelining) | `kernels.py`, `linalg.py:pcg`, `cocg` |
 | 1b — fused **triangular** stencil | **done** | `tri.py:TriGroupOperator.apply` |
 | 4 — CUDA graph capture | not started | |
@@ -39,7 +39,7 @@ Python dispatch). In units of that probe kernel, per apply:
 | operator | unfused | fused |
 |---|---|---|
 | `GroupOperator` | 50.5 | 7.9 |
-| `SP3GroupOperator` | 187 | 25.7 |
+| `SP3GroupOperator` [2026-12-16: removed; SP3/SDP1 use the order-1 `SDPNGroupOperator`] | 187 | 25.7 |
 | `SDPNGroupOperator` order 3 | 738 | **195** |
 
 Read the ratios, not the absolute counts: a stencil operation costs several
@@ -695,8 +695,8 @@ Two observations frame the whole plan.
    (`_levels_exec`, `tri_sn.py:877-921`) — including the subtle detail of
    avoiding cuBLAS calls inside the captured region because graph capture cannot
    record them (`tri_sn.py:849`). None of that discipline has propagated to
-   `stencil.py`, `spn.py`, `sp3.py`, `solver.py`, `linalg.py`, or the Cartesian
-   `sn.py`.
+   `stencil.py`, `spn.py`, `sp3.py` [2026-12-16: removed], `solver.py`,
+   `linalg.py`, or the Cartesian `sn.py`.
 
 So this is largely a matter of applying an approach already validated in one
 module to the rest of the code.
@@ -718,7 +718,7 @@ the stack:
 | Operator | Kernels per apply |
 |---|---|
 | `GroupOperator` (diffusion), `stencil.py:268` | ~13 |
-| `SP3GroupOperator`, `sp3.py:161-165` | ~32 |
+| `SP3GroupOperator`, `sp3.py:161-165` [2026-12-16: removed] | ~32 |
 | `SDPNGroupOperator` order 3, `spn.py:107-123` | **~145** |
 
 The SDPN figure comes from `apply()` nesting a full `L.apply()` inside a loop
@@ -806,7 +806,9 @@ All three block operators now go through `garnet.kernels`:
 
 - **SP3/SDP1 (2x2)**, `sp3.py:apply` — each moment's leakage is written straight
   into its row via `apply(out=...)`, then one `kernels.sp3_couple` pass over
-  both rows. 3 kernels instead of ~32.
+  both rows. 3 kernels instead of ~32. [2026-12-16: `sp3.py` and
+  `kernels.sp3_couple` removed with the dedicated SP3/SDP1 blocks; SP3 and
+  SDP1 run on the order-1 `SDPNGroupOperator` below.]
 - **`SDPNGroupOperator` (per-moment order-N)**, `spn.py:apply` — M leakages
   written in place, then the whole M x M off-diagonal reaction in one
   `kernels.dense_react_add`. M+1 kernels instead of ~M(M+1).

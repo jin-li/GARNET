@@ -9,7 +9,9 @@ against the published PANIC map (Cherezov et al., Ann. Nucl. Energy 206 (2024)
 110575, Fig. 2; biblis.assembly_power_published); the effect of FEMFFUSION's
 material-1 Sigma_a2 (xs="femffusion") is measured at r = 8 and 16. IAEA-3D: k
 against the published 1.02903 and the FEMFFUSION FE3 limit, node powers against
-the FEMFFUSION FE3 node map stored in ../garnet-vs-femffusion/data/reference
+the FEMFFUSION FE3 node map stored in ../garnet-vs-femffusion/data/reference,
+for FEMFFUSION's layout (build_iaea(layout="femffusion"), like with like) and
+for the default layout with the top-reflector rod at (4, 12) (since 2026-12-16).
 Writes data/biblis.json, data/iaea.json, data/checks.json; with a section
 argument only that family's data (and its checks; the other family's stored
 checks are kept).
@@ -131,15 +133,21 @@ if "biblis" in SECTIONS:
         femffusion_data_rows=shift, rows=biblis))
 
 # -------------------------------------------------------------------- IAEA
+# Two layouts since 2026-12-16 (code review of 2026-12-15): "femffusion" is
+# FEMFFUSION's map, the problem of its FE3 reference and of the stored GH200
+# records, so its rows stay the like-with-like comparison; "specification"
+# (build_iaea's default) moves the top-reflector rod of row 4 from (4, 11) to
+# (4, 12), above the rod. Its rows give the k and power shift of that fix.
 ref_node = np.array([[[np.nan if v is None else v for v in row] for row in pl]
                      for pl in FF_IAEA["node_power"]])          # [z][y][x]
-iaea = []
-for r in (1, 2, 4) if "iaea" in SECTIONS else ():
-    p = build_iaea(cells_per_node=r)
+fuel = ref_node > 1e-5
+
+
+def iaea_case(r, layout):
+    p = build_iaea(cells_per_node=r, layout=layout)
     res, sec = solve(p)
     node, _ = node_power(p, res.flux_numpy, r, (17, 17, 19))
     node = node.transpose(2, 0, 1)                               # [z][x][y] -> compare below
-    fuel = ref_node > 1e-5
     # find the layout orientation that matches the reference ([z][y][x])
     best = None
     for cand in (node, node.transpose(0, 2, 1)):
@@ -147,19 +155,45 @@ for r in (1, 2, 4) if "iaea" in SECTIONS else ():
         if best is None or rel.max() < best[1].max():
             best = (cand, rel)
     node, rel = best
-    iaea.append(dict(r=r, cells=int(p.active.sum()), k=res.k_eff,
-                     err_pcm_ff=(res.k_eff - FF_IAEA["k"]) * 1e5,
-                     err_pcm_pub=(res.k_eff - K_IAEA_PUB) * 1e5,
-                     outers=res.outer_iterations, inners=res.inner_iterations, seconds=sec,
-                     rss_mb=rss_mb(), power_max_rel=float(rel.max()),
-                     power_rms_rel=float(np.sqrt(np.mean(rel ** 2))),
-                     node_power=np.where(np.isfinite(node), node, np.nan).tolist()))
-    print(f"IAEA r={r} k={res.k_eff:.7f} vsFF={(res.k_eff - FF_IAEA['k']) * 1e5:+7.2f} "
-          f"maxP={rel.max() * 100:.2f}% rms={np.sqrt(np.mean(rel ** 2)) * 100:.2f}% "
-          f"{sec:6.1f}s rss={rss_mb():.0f}MB", flush=True)
-    R.save_json("iaea.json", dict(provenance=vv.provenance(), k_published=K_IAEA_PUB,
-                                  k_femffusion=FF_IAEA["k"], femffusion_source=FF_IAEA["source"],
-                                  femffusion_node_power=ref_node.tolist(), rows=iaea))
+    row = dict(r=r, layout=layout, cells=int(p.active.sum()), k=res.k_eff,
+               err_pcm_ff=(res.k_eff - FF_IAEA["k"]) * 1e5,
+               err_pcm_pub=(res.k_eff - K_IAEA_PUB) * 1e5,
+               outers=res.outer_iterations, inners=res.inner_iterations, seconds=sec,
+               rss_mb=rss_mb(), power_max_rel=float(rel.max()),
+               power_rms_rel=float(np.sqrt(np.mean(rel ** 2))),
+               node_power=np.where(np.isfinite(node), node, np.nan).tolist())
+    print(f"IAEA {layout:13s} r={r} k={res.k_eff:.7f} vsFF={row['err_pcm_ff']:+7.2f} "
+          f"vsPub={row['err_pcm_pub']:+7.2f} maxP={rel.max() * 100:.2f}% "
+          f"rms={np.sqrt(np.mean(rel ** 2)) * 100:.2f}% {sec:6.1f}s rss={rss_mb():.0f}MB", flush=True)
+    return row, node
+
+
+iaea, spec = [], []
+for r in (1, 2, 4) if "iaea" in SECTIONS else ():
+    row_ff, node_ff = iaea_case(r, "femffusion")
+    row_sp, node_sp = iaea_case(r, "specification")
+    shift = np.abs(node_sp[fuel] - node_ff[fuel]) / node_ff[fuel]
+    worst = np.unravel_index(np.argmax(np.where(fuel, np.abs(node_sp - node_ff), 0.0)), fuel.shape)
+    row_sp.update(dk_layout_pcm=(row_sp["k"] - row_ff["k"]) * 1e5,
+                  node_shift_max_rel=float(shift.max()),
+                  node_shift_max_at_zyx=[int(v) for v in worst])
+    print(f"  rod (4,11) -> (4,12): dk={row_sp['dk_layout_pcm']:+.3f} pcm, node power "
+          f"max shift {shift.max() * 100:.2f}% at [z,y,x]={row_sp['node_shift_max_at_zyx']}",
+          flush=True)
+    iaea.append(row_ff)
+    spec.append(row_sp)
+if "iaea" in SECTIONS:
+    R.save_json("iaea.json", dict(
+        provenance=vv.provenance(), k_published=K_IAEA_PUB,
+        k_published_source="ANL-7416 Suppl. 2 (1977), benchmark problem 11-A2, as quoted in "
+                           "garnet/benchmarks/iaea.py (K_PUBLISHED); the book's reference "
+                           "assembly power map is not transcribed in the repository",
+        k_femffusion=FF_IAEA["k"], femffusion_source=FF_IAEA["source"],
+        femffusion_node_power=ref_node.tolist(),
+        rows_layout="femffusion (top-reflector rod at (4, 11), the FE3 reference's problem)",
+        rows=iaea,
+        spec_rows_layout="specification (build_iaea default since 2026-12-16: rod at (4, 12))",
+        spec_rows=spec))
 
 # ------------------------------------------------------------------ checks
 checks = []
@@ -179,6 +213,14 @@ if "iaea" in SECTIONS:
     p = build_iaea(cells_per_node=2)
     checks.append(dict(name="IAEA active cells at $r=2$ ($241\\times19\\times8$)",
                        value=int(p.active.sum()), ref=241 * 19 * 8, ok=int(p.active.sum()) == 241 * 19 * 8))
+    m = build_iaea(cells_per_node=1).material_map
+    sym = all(np.array_equal(m[:, :, z], m[:, :, z].T) and np.array_equal(m[:, :, z], m[::-1, :, z])
+              and np.array_equal(m[:, :, z], m[:, ::-1, z]) for z in range(19))
+    rods = {tuple(x) for x in np.argwhere(m[:, :, 17] == 5)}
+    above = {tuple(x) for x in np.argwhere(m[:, :, 18] == 2)}
+    checks.append(dict(name="IAEA planes octant-symmetric, rodded reflector above the 13 rods",
+                       value="yes" if sym and rods == above and len(rods) == 13 else "no",
+                       ref="yes", ok=bool(sym and rods == above and len(rods) == 13)))
     p = build_iaea(cells_per_node=1)
     k_alb = solve(p)[0].k_eff
     k_ref = solve(p, bc="reflective", mask_bc="reflective")[0].k_eff

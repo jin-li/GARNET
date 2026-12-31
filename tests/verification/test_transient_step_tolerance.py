@@ -21,8 +21,7 @@ import numpy as np
 import pytest
 
 import garnet.transient as transient
-from garnet import (Grid, Kinetics, Material, TransientSDP1Solver,
-                   TransientSDPNSolver, TransientSNSolver)
+from garnet import Grid, Kinetics, Material, TransientSDPNSolver, TransientSNSolver
 from garnet import TimeControl
 
 D, SIGMA_A, NU_SIGMA_F = 1.3, 0.030, 0.035
@@ -69,7 +68,7 @@ def test_sdp1_default_step_tolerance_holds_at_small_dt():
     Broken on purpose (``_amplitude_tolerance`` returning tol_step): 2.6e-4,
     50x the bound.
     """
-    err = _end_error_spn(lambda p: TransientSDP1Solver(GRID, p, KIN, device="cpu"))
+    err = _end_error_spn(lambda p: TransientSDPNSolver(GRID, p, KIN, order=1, device="cpu"))
     assert err < 5e-6, err
 
 
@@ -210,24 +209,24 @@ def test_sdpn_step_not_accepted_on_anderson_zero_crossing():
 
 
 @pytest.mark.parametrize("make", [
-    lambda p: TransientSDP1Solver(GRID, p, KIN, device="cpu"),
+    lambda p: TransientSDPNSolver(GRID, p, KIN, order=1, device="cpu"),
     lambda p: TransientSDPNSolver(GRID, p, KIN, order=3, device="cpu")],
     ids=["sdp1", "sdpn"])
 def test_spn_family_reports_step_iterations(make):
     """step_iterations holds one fixed-point sweep count per accepted step
-    (it was left empty by TransientSDP1Solver / TransientSDPNSolver)."""
+    (it was left empty by the SDP1 block and TransientSDPNSolver)."""
     res = make(_absorption_step(1e-4)).solve(t_end=5e-3, dt=1e-3)
     assert len(res.step_iterations) == 5
     assert all(isinstance(n, int) and n >= 1 for n in res.step_iterations)
 
 
-def test_sn_step_not_accepted_on_anderson_dip():
+def test_sn_step_not_accepted_on_anderson_dip(monkeypatch):
     """The S_N step loop (``TransientSNSolver``, plain Anderson fixed point,
     ``step_acceleration="none"``: the path of the tri LU engine and 3-D
-    prisms) on bl20, 6 steps of 10 ms, tol_step 3e-9, against the CMFD-
-    accelerated loop at tol_step 1e-11 (an independent path: no Anderson
-    iterate is accepted there). Max |P/P_ref - 1| = 3.5e-9 (1.2 tol_step),
-    at 136 sweeps.
+    prisms) accepts a step only on a clean Picard sweep, never on an Anderson
+    iterate whose amplitude estimate dips. bl20, 6 steps of 10 ms, tol_step
+    3e-9, against the CMFD-accelerated loop at tol_step 2e-9 (an independent
+    path: no Anderson iterate is accepted there).
 
     As in the SDP1/SDPN loops, an Anderson iterate can make the amplitude
     estimate W(delta)/Fx dip through or near zero while the step is
@@ -238,23 +237,79 @@ def test_sn_step_not_accepted_on_anderson_dip():
     300+ sweeps at tol_step 1e-10 on this core; all loops keep it since
     2026-12-05, see test_failed_confirmation_keeps_anderson_history).
 
-    Broken on purpose (confirmation removed, a patched copy of the S_N
-    solve): 1.65e-8 at step 5, 3.3x the bound (5.5 tol_step), at 128 sweeps.
+    Whether a natural dip lands on a sweep that passes the change test is
+    round-off luck: on the current driver none does here (the confirmation
+    removed gives the same 2.9e-9 as with it, le-1 2026-12-27, where the
+    break recorded earlier gave 1.65e-8 at step 5). So the dip is forced: every Anderson iterate's
+    amplitude reading (the sweep after transient._anderson_mix) is reported
+    as 0, and only clean sweeps read the true value. Max |P/P_ref - 1|:
+    1.9e-9 plain, 2.1e-9 with the forced dips (77 of them, 17-18 sweeps a
+    step), bound 3 tol_step = 9e-9.
+
+    The reference sits at the driver's amplitude noise estimate, not below it:
+    W / Fx = 93-120 puts that noise (garnet.transient._amplitude_noise,
+    1e-11 W / Fx) at 0.93e-9 to 1.2e-9, and the amplitude target is capped at
+    tol_step, so the former reference tolerance 1e-11 asked for 100x less than
+    the noise and passed only because this machine's round-off sat lower
+    (as the Anderson-restart test of ft-7 did not on another CPU). At 2e-9
+    every step's target is the noise level itself (8-10 sweeps; 1.4e-9 from
+    the 1e-11 march). Checked on every reference step below.
+
+    Broken on purpose (confirmation removed, a patched copy of
+    FixedPointDriver.solve: ``if anderson_used and not confirming:`` ->
+    ``if False:``): with the forced dips 2.0e-7, 22x the bound (each step
+    accepted on its first Anderson iterate whose change passes, true amplitude
+    error >= 8.8e-9 against targets of 1.5e-9 to 1.8e-9). Broken guard
+    (reference at 1e-11 again): noise 1.2e-9 > tol_step fails the check.
     """
     grid, prob, kin, bc = _bl20_absorption_step()
     steady = dict(tol_k=1e-11, tol_source=1e-10)
+    tol, ref_tol = 3e-9, 2e-9
 
-    def run(accel, tol):
+    def run(accel, tol_step):
         s = TransientSNSolver(grid, prob, kin, bc=bc, step_acceleration=accel,
                               n_polar=2, n_azi=4, acceleration="dsa")
-        return s.solve(t_end=0.06, dt=1e-2, tol_step=tol, steady_kwargs=steady)
+        res = s.solve(t_end=0.06, dt=1e-2, tol_step=tol_step, steady_kwargs=steady)
+        assert len(res.step_iterations) == 6
+        return np.asarray(res.power)
 
-    ref = run("cmfd", 1e-11)
-    res = run("none", 3e-9)
-    err = np.max(np.abs(np.asarray(res.power) / np.asarray(ref.power) - 1.0))
-    assert np.asarray(ref.power)[-1] > 1.3          # the perturbation acts
-    assert err < 5e-9, err
-    assert len(res.step_iterations) == 6
+    noise, amplitude_noise = [], transient._amplitude_noise
+
+    def recorded(fixed_total, emission_total, dtype=np.float64):
+        noise.append(amplitude_noise(fixed_total, emission_total, dtype))
+        return noise[-1]
+
+    monkeypatch.setattr(transient, "_amplitude_noise", recorded)
+    ref = run("cmfd", ref_tol)
+    monkeypatch.undo()
+    # the reference's tol_step is above the driver's noise on every step, so
+    # its target is not capped below what the estimate can resolve
+    assert len(noise) == 6 and max(noise) < ref_tol, noise
+    assert ref[-1] > 1.3                            # the perturbation acts
+
+    plain = run("none", tol)
+    mix, error = transient._anderson_mix, transient._amplitude_error
+    mixed, dips = [False], [0]
+
+    def mixing(*args, **kwargs):
+        mixed[0] = True
+        return mix(*args, **kwargs)
+
+    def dipping(fixed_total, w_delta):
+        if mixed[0]:                                # an Anderson iterate: a dip
+            mixed[0] = False
+            dips[0] += 1
+            return 0.0
+        return error(fixed_total, w_delta)
+
+    monkeypatch.setattr(transient, "_anderson_mix", mixing)
+    monkeypatch.setattr(transient, "_amplitude_error", dipping)
+    dipped = run("none", tol)
+    monkeypatch.undo()
+    assert dips[0] >= 6, dips                       # the dips were offered
+    for power in (plain, dipped):
+        err = np.max(np.abs(power / ref - 1.0))
+        assert err < 3 * tol, err
 
 
 @pytest.mark.parametrize("solver", ["sn", "sdp3"])

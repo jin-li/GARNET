@@ -60,7 +60,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import garnet.sph as S                                                 # noqa: E402
 from garnet import (DiffusionEigenSolver, Grid, Material, PWR_TWO_GROUP,  # noqa: E402
-                    SP3EigenSolver, flux_weighted_homogenize, region_average,
+                    SP3UEigenSolver, flux_weighted_homogenize, region_average,
                     sph_correct)
 
 POISON = Material(name="poison", diffusion=[1.15, 0.55], sigma_a=[0.009, 0.12],
@@ -97,8 +97,8 @@ def coarse_problem():
 
 def reference(bc, marshak):
     grid, mmap, region, dV = fine_problem()
-    r = SP3EigenSolver(grid, MATS, material_map=mmap, bc=bc, device="cpu",
-                       marshak_vacuum=marshak).solve(**TIGHT)
+    r = SP3UEigenSolver(grid, MATS, material_map=mmap, bc=bc, device="cpu",
+                        marshak_vacuum=marshak).solve(**TIGHT)
     assert r.converged
     hm, rflux, rvol = flux_weighted_homogenize(r.flux_numpy, MATS, mmap, region,
                                                cell_volume=dV)
@@ -397,8 +397,8 @@ def part_f(marshak):
         x = np.digitize((np.arange(n_x) + 0.5) * size, cuts)
         return np.broadcast_to(x[:, None, None], (n_x, n_y, 1)).astype(np.int64).copy()
     region = region_map(nx, ny, h)
-    ref = SP3EigenSolver(grid, mats, material_map=mmap, bc=VACUUM_X, device="cpu",
-                         marshak_vacuum=marshak).solve(**TIGHT)
+    ref = SP3UEigenSolver(grid, mats, material_map=mmap, bc=VACUUM_X, device="cpu",
+                          marshak_vacuum=marshak).solve(**TIGHT)
     hm, rflux, rvol = flux_weighted_homogenize(ref.flux_numpy, mats, mmap, region,
                                                cell_volume=h * h)
     fuel = np.array([False, True, True, True, False])
@@ -429,7 +429,7 @@ def part_f(marshak):
 
 def part_g(marshak):
     """HP-MR 2-D formulations (slow: two full-core TriSP3 solves)."""
-    from garnet import TriDiffusionEigenSolver, TriSP3EigenSolver
+    from garnet import TriDiffusionEigenSolver, TriSP3UEigenSolver
     from garnet.benchmarks.hpmr import (BE_REFLECTOR, CENTRAL, DRUM_ABSORBER,
                                         DRUM_BE, FUEL, build_hpmr2d)
     print("\n=== G. HP-MR 2-D, refine 4, raster absorber, TriSP3 reference, one "
@@ -439,7 +439,8 @@ def part_g(marshak):
         p = build_hpmr2d(refine=4, drum_angle_deg=angle, absorber="raster")
         common = dict(active=p.active, mask_bc=p.mask_bc)
         region = p.material_map
-        ref = TriSP3EigenSolver(p.grid, p.materials, region, **common).solve(**tight)
+        ref = TriSP3UEigenSolver(p.grid, p.materials, region, marshak_vacuum=marshak,
+                                 **common).solve(**tight)
         dif = TriDiffusionEigenSolver(p.grid, p.materials, region, **common).solve(**tight)
         hm, rflux, rvol = flux_weighted_homogenize(ref.flux_numpy, p.materials, region,
                                                    region, cell_volume=p.grid.cell_volume)

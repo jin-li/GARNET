@@ -26,9 +26,12 @@ With one moment (T = 1, unit weights) every expression is the diffusion one.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
 
 from .backend import asnumpy
+from .capabilities import Unsupported
 
 from .materials import Kinetics
 
@@ -225,19 +228,23 @@ class SDPNShapes:
 
 
 # ---- the SP_N/SDP_N corrector: a stepper started from a given state ---------------------
-def sdpn_eigen_solver(transient, materials, material_map):
+def sdpn_eigen_solver(transient, materials, material_map, mix_material=None,
+                      mix_weight=None):
     """The SP_N/SDP_N eigen solver a transient solver's march lives with: the
     same order class, coefficient tables, (symmetrized) basis and vacuum
     treatment as :meth:`SDPNTransientStepper.initialize` builds, so shapes
-    from it can seed the march."""
+    from it can seed the march; ``mix_material``/``mix_weight`` the per-cell
+    volume mix (drum cores), as there."""
     from .solver import SDPNEigenSolver
     eig_cls = type(f"_SDPN{transient.order}Eig", (SDPNEigenSolver,),
                    {"_order": transient.order, "_coeffs": transient._coeffs,
-                    "_g_coeffs": transient._g_coeffs})
+                    "_g_coeffs": transient._g_coeffs,
+                    "_moment_op_cls": getattr(transient, "_op_cls", None)})
     return eig_cls(transient.grid, materials, material_map, bc=transient.bc,
                    device="cpu" if transient.xp is np else "gpu", dtype=transient.dtype,
                    active=transient.active, mask_bc=transient.mask_bc,
-                   symmetrize=transient._symmetrize, marshak_vacuum=transient.marshak_vacuum)
+                   symmetrize=transient._symmetrize, marshak_vacuum=transient.marshak_vacuum,
+                   mix_material=mix_material, mix_weight=mix_weight)
 
 
 def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **stepper_kwargs):
@@ -253,48 +260,23 @@ def started_sdpn_stepper(transient, U, precursors, k0, steady, dt=None, **steppe
 
     Started from the eigenstate with equilibrium precursors it is the
     ordinary ``initialize`` march (tested bit for bit)."""
-    from .spn_stepper import SDPNTransientStepper
+    from .spn_stepper import SDPNTransientStepper, problem_arrays
 
     class _Started(SDPNTransientStepper):
         def initialize(self, dt=None):
-            from ._kinetics import DelayedEmission
             from .backend import synchronize
-            from .transient import _volume_weights
             import time
-            s, xp, kin = self.solver, self.xp, self.solver.kinetics
+            s, xp = self.solver, self.xp
             synchronize(xp)
             self._t_start = time.perf_counter()
-            mats, mmap = self._raw_problem(0.0)
-            eig = sdpn_eigen_solver(s, mats, mmap)
+            prob = problem_arrays(self._raw_problem(0.0))
+            eig = sdpn_eigen_solver(s, *prob)
             G = self.G = eig.n_groups
             self.M = s.order + 1
-            self.steady, self.k0 = steady, float(k0)
-            self._vol_w = _volume_weights(s.grid, xp, s.dtype)
-            fields = eig.fields
-            self._w_phi = eig.ops[0].phi0_weights
-            self._w_src = eig.ops[0].src_weights
-            tw = self._tw = eig.ops[0].time_weights
-            self._p0_row = np.linalg.solve(np.array(tw, dtype=float).T,
-                                           np.array(self._w_phi, dtype=float))
-            self._p0_src = float(self._p0_row @ np.array(self._w_src, dtype=float))
             state = [xp.asarray(U[g], dtype=s.dtype).copy() for g in range(G)]
-            S = fields.fission_source([self._phi0_of(state[g]) for g in range(G)]) / self.k0
-            scale = self.start_scale = 1.0 / self._total_power(S)
-            for g in range(G):
-                state[g] *= scale
-            S = S * scale
-            self._U, self._S, self._S_prev = state, S, S
-            self._C_hist = [[xp.asarray(precursors[i], dtype=s.dtype) * scale
-                             for i in range(kin.n_families)]]
-            self._scheme.start([u.copy() for u in state])
-            self._restart_pending = False
-            self._delayed = DelayedEmission(kin, G)
-            self._fields, self._ops_prob, self._ops_key = fields, (mats, mmap), None
-            if dt is not None:
-                self._scheme.prepare_step(1, float(dt))
-                self._build(float(dt), 1, self._scheme)
-            self._start_clock(dt)
-            self._times, self._power, self._step_its = [0.0], [1.0], []
+            # the rest as SDPNTransientStepper.initialize, with these precursors
+            self.start_scale = self._seed(eig, prob, state, float(k0), steady, dt,
+                                          precursors=precursors)
 
     stepper = _Started(transient, **stepper_kwargs)
     stepper.initialize(dt)
@@ -333,11 +315,14 @@ class SDPNShapeFamily(SDPNShapes):
         return self.transient_cls(grid, problem_at, kinetics, **self.options)
 
     def build(self, ctx, spec, hook):
-        mats, mmap, mix, _weight = spec
-        if mix is not None or hook is not None:
-            raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no volume mixing "
-                                      "and no thermal feedback yet")
-        return sdpn_eigen_solver(self.transient(ctx.grid, None, ctx.kinetics), mats, mmap)
+        # the volume mix (drum cores) goes to the eigen solver as in the
+        # steady SP_N solve; refused until 2026-12-16 (review 1.1)
+        mats, mmap, mix, weight = spec
+        if hook is not None:
+            raise Unsupported("SP_N/SDP_N quasi-static shapes have no thermal "
+                              "feedback yet")
+        return sdpn_eigen_solver(self.transient(ctx.grid, None, ctx.kinetics), mats, mmap,
+                                 mix, weight)
 
     def corrector(self, ctx, local_problem, width, substeps, start_shape, start_precursors,
                   k0, steady, **scheme):
@@ -345,16 +330,17 @@ class SDPNShapeFamily(SDPNShapes):
         ``substeps`` steps from the shape and the precursors, with P = 1 at
         the start as the diffusion corrector. Returns (result, end shape /
         P, end precursors / P, P)."""
-        def two_arrays(t):
-            mats, mmap, mix, _w = local_problem(t)
-            if mix is not None:
-                raise NotImplementedError("SP_N/SDP_N quasi-static shapes have no volume mixing")
-            return mats, mmap
-
-        transient = self.transient(ctx.grid, two_arrays, ctx.kinetics)
+        # local_problem gives the four arrays (the mix included), which the
+        # stepper takes as they are (spn_stepper.problem_arrays)
+        transient = self.transient(ctx.grid, local_problem, ctx.kinetics)
         dt = width / substeps
+        # the diffusion corrector's step settings beyond two groups (rebalanced
+        # Picard, 6 scatter passes): with upscatter the default Anderson step
+        # needs about 35x the sweeps (11-group HP-MR, SP1 and diffusion alike)
+        tuned = ({"rebalance": True, "anderson_depth": 1, "max_sweeps": 4000,
+                  "scatter_subsweeps": 6} if ctx.materials[0].n_groups > 2 else {})
         stepper = started_sdpn_stepper(transient, start_shape, start_precursors, k0, steady,
-                                       dt=dt, **{**self.corrector_options, **scheme})
+                                       dt=dt, **{**tuned, **self.corrector_options, **scheme})
         for _ in range(substeps):
             stepper.advance(dt)
         result = stepper.result()
@@ -492,32 +478,46 @@ class SNShapeFamily:
 
     name = "sn"
 
+    #: Engines kept per cache (forward, adjoint): the most recently used.
+    #: The driver works with the anchor's, the current shape's and the
+    #: current step's operators; a spec that returns after its engine was
+    #: dropped gets a new one (a construction, no solve is lost). Unbounded,
+    #: a ramp whose materials are new objects at every time kept one or two
+    #: forward engines per fine step and an adjoint one per shape update for
+    #: the whole transient (16 MiB each on 2048 triangles, level engine).
+    ENGINE_CACHE = 4
+
     def __init__(self, transient, corrector_options=None):
         self.transient = transient
         self.corrector_options = dict(corrector_options or {})
-        self._engines, self._adjoints = {}, {}
+        self._engines, self._adjoints = OrderedDict(), OrderedDict()
 
     # ---- engines (cached by the identity of the problem spec) -----------------
-    def engine(self, prob):
+    def _cached(self, cache, prob, build):
         key = tuple(id(a) for a in prob)
-        if key not in self._engines:
-            self._engines[key] = (prob, self.transient._engine(prob))
-        return self._engines[key][1]
+        if key in cache:
+            cache.move_to_end(key)
+        else:
+            # prob is kept with its engine: the ids stay unique while cached
+            cache[key] = (prob, build(prob))
+            while len(cache) > self.ENGINE_CACHE:
+                cache.popitem(last=False)
+        return cache[key][1]
+
+    def engine(self, prob):
+        return self._cached(self._engines, prob, self.transient._engine)
 
     def adjoint_engine(self, prob):
-        key = tuple(id(a) for a in prob)
-        if key not in self._adjoints:
+        def build(prob):
             from .tri_sn import TriSNTransportSolver
             if issubclass(self.transient.engine_cls, TriSNTransportSolver):
-                eng = self.transient._engine(prob, adjoint=True)
-            else:
-                eng = _transposed_engine(self.transient._engine(prob))
-            self._adjoints[key] = (prob, eng)
-        return self._adjoints[key][1]
+                return self.transient._engine(prob, adjoint=True)
+            return _transposed_engine(self.transient._engine(prob))
+        return self._cached(self._adjoints, prob, build)
 
     def build(self, ctx, spec, hook):
         if hook is not None:
-            raise NotImplementedError("S_N quasi-static shapes have no thermal feedback yet")
+            raise Unsupported("S_N quasi-static shapes have no thermal feedback yet")
         return _SNShapeSolver(self, ctx, spec)
 
     # ---- shapes -------------------------------------------------------------------
@@ -637,22 +637,17 @@ class SNShapeFamily:
         if not np.isfinite(predicted) or predicted <= 0.0:
             raise RuntimeError("IQS corrector produced invalid amplitude")
         xp, G, grid = stepper.xp, stepper.G, ctx.grid.shape
-        kin = ctx.kinetics
         eng = stepper._eng
         F = self._fields_of(eng, grid)
         phi = xp.stack([xp.asarray(p).reshape(grid) for p in stepper._phi])
         S = xp.asarray(stepper._S).reshape(grid)
         C = [xp.asarray(c).reshape(grid) for c in stepper._C_hist[0]]
-        beta_total = float(sum(stepper.beta))
-        delayed = sum(lam * c for lam, c in zip(stepper.lam, C))
+        # prompt fission + precursor decay (every delayed spectrum, one per
+        # family included), in the S_N stepper's own arithmetic
+        emission = stepper._step_source().local_emission(S, C, F["chi"], factored=True)
         loss = []
         for g in range(G):
-            if kin.chi_delayed is not None:
-                cd = float(kin.chi_delayed[g])
-                emission = (F["chi"][g] - cd * beta_total) * S + cd * delayed
-            else:
-                emission = F["chi"][g] * ((1.0 - beta_total) * S + delayed)
-            loss.append(emission - xp.asarray(stepper._rate_end[g]).reshape(grid))
+            loss.append(emission[g] - xp.asarray(stepper._rate_end[g]).reshape(grid))
         shape = SNShape(phi, [p.copy() for p in stepper._psi], xp.stack(loss),
                         stepper._eng_prob)
         return (result, shape / predicted, xp.stack(C) / predicted, predicted)
@@ -685,36 +680,15 @@ def started_sn_stepper(transient, shape, precursors, k0, steady, dt=None, **step
             self._sweeps_done, self._sweeps0 = 0, eng._sweep_count
             self._load_fields()
             layout = np.shape(eng.st[0])
-            self._phi = [xp.asarray(shape.phi[g]).reshape(layout).copy() for g in range(G)]
-            self._psi = [xp.asarray(p).copy() for p in shape.psi]
-            self._state = eng.t_state0()
-            if dt is not None:
-                self._dt_anchor = float(dt)
-                self._configure(self._theta_for(1, float(dt)))
-            S = self._fission_source(self._phi) / self.k0
-            scale = self.start_scale = 1.0 / float(xp.sum(S))
-            self._rescale(scale)
-            S = S * scale
-            self._S = S
-            self._sweeps_done, self._sweeps0 = 0, self._eng._sweep_count
-            self._start_clock(dt)
-            self._C_hist = [[xp.asarray(precursors[i]).reshape(layout) * scale
-                             for i in range(kin.n_families)]]
-            self._history_limit = int(getattr(self.scheme, "max_order", 1))
-            self._S_prev = S
-            self._sch_psi, self._sch_phi = self.scheme, _copy_scheme(self.scheme)
-            self._sch_psi.start(self._psi)
-            self._sch_phi.start([p.copy() for p in self._phi])
-            self._restart_pending = False
-            self._rate_end = [0.0] * G
-            self._rate_end_psi = None
-            self._times, self._power, self._step_its = [0.0], [1.0], []
+            phi = [xp.asarray(shape.phi[g]).reshape(layout).copy() for g in range(G)]
+            psi = [xp.asarray(p).copy() for p in shape.psi]
+            S = self._fission_source(phi) / self.k0
+            # the rest as SNTransientStepper.initialize, with these precursors
+            self.start_scale = self._seed(
+                phi, psi, eng.t_state0(), S, dt,
+                precursors=[xp.asarray(precursors[i]).reshape(layout)
+                            for i in range(kin.n_families)])
 
     stepper = _Started(transient, **stepper_kwargs)
     stepper.initialize(dt)
     return stepper
-
-
-def _copy_scheme(scheme):
-    import copy as _copy
-    return _copy.deepcopy(scheme)

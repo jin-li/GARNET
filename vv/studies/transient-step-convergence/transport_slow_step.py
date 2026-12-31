@@ -17,7 +17,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[3] / "tests" / "verifica
 import numpy as np
 import garnet
 assert garnet.__file__.startswith(code_root), garnet.__file__
-from garnet import (Grid, Kinetics, Material, TransientSolver, TransientSDP1Solver,
+from garnet import (Grid, Kinetics, Material, TransientSolver,
                     TransientSDPNSolver, TransientSPNSolver, TransientSNSolver)
 tol, reps = float(tol), int(reps)
 
@@ -64,7 +64,7 @@ def make():
     if solver == "diffusion":
         return TransientSolver(*args, bc=c["bc"], device="cpu", **extra), dict(time_scheme="backward-euler")
     if solver == "sdp1":
-        return TransientSDP1Solver(*args, bc=c["bc"], device="cpu", **extra), {}
+        return TransientSDPNSolver(*args, order=1, bc=c["bc"], device="cpu", **extra), {}
     if solver == "sp3":
         return TransientSPNSolver(*args, order=1, bc=c["bc"], device="cpu", **extra), {}
     if solver == "sdp3":

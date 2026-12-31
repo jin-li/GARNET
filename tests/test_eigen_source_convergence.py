@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 from types import SimpleNamespace
 
-from garnet import (Grid, Material, DiffusionEigenSolver, SP3EigenSolver, SP5EigenSolver,
-                   SDP1EigenSolver, MeshDiffusionEigenSolver)
+from garnet import (Grid, Material, DiffusionEigenSolver, SP3UEigenSolver, SP5EigenSolver,
+                    SDP1UEigenSolver, SDP2EigenSolver, MeshDiffusionEigenSolver)
 from garnet.nodal_mesh import build_rectilinear_mesh_3d
 from garnet import solver as solver_module
 
@@ -63,18 +63,18 @@ def dense_pencil(mesh, mat, material_map=None):
 def actual_balance(solver, result, adjoint=False):
     prod = solver.chi if adjoint else solver.nu_sigma_f
     emit = solver.nu_sigma_f if adjoint else solver.chi
-    source = sum(prod[g]*solver._phi(solver.state[g]) for g in range(solver.n_groups))
+    source = sum(prod[g]*solver._phi(solver.state[g], adjoint) for g in range(solver.n_groups))
     residual, norm = 0., 0.
     for g in range(solver.n_groups):
         q = emit[g]*source/result.k_eff
         for origin in range(solver.n_groups):
             scatter = solver.sigma_s[g][origin] if adjoint else solver.sigma_s[origin][g]
             if origin != g and scatter is not None:
-                q = q+scatter*solver._phi(solver.state[origin])
+                q = q+scatter*solver._phi(solver.state[origin], adjoint)
         if solver._src_weight is not None:
             q = q*solver._src_weight
-        loss = solver.ops[g].apply(solver.state[g])
-        residual += np.sum((loss-solver._rhs(g, q))**2)
+        loss = solver._linear_components(g, adjoint)[0](solver.state[g])
+        residual += np.sum((loss-solver._rhs(g, q, adjoint))**2)
         norm += np.sum(loss**2)
     return np.sqrt(residual/norm)
 
@@ -171,7 +171,7 @@ def test_up_down_and_bidirectional_scattering_dense_reference(scatter):
     assert result.balance_error < 1e-9
 
 
-@pytest.mark.parametrize('cls', [DiffusionEigenSolver, SP3EigenSolver, SDP1EigenSolver])
+@pytest.mark.parametrize('cls', [DiffusionEigenSolver, SP3UEigenSolver, SDP1UEigenSolver])
 def test_moment_rhs_hooks_adjoint_and_warm_start(cls):
     grid = Grid((3, 2, 1), (9., 7., 3.))
     solver = cls(grid, material(), bc=('vacuum', 'vacuum', 'reflective'), device='cpu')
@@ -337,7 +337,7 @@ def test_many_group_fixed_source_matches_independent_dense_solve(budget):
                                    rtol=2e-10, atol=2e-10)
 
 
-@pytest.mark.parametrize('cls', [DiffusionEigenSolver, SP3EigenSolver, SDP1EigenSolver])
+@pytest.mark.parametrize('cls', [DiffusionEigenSolver, SP3UEigenSolver, SDP1UEigenSolver])
 @pytest.mark.parametrize('adjoint', [False, True])
 def test_many_group_krylov_preserves_moment_and_adjoint_equations(cls, adjoint):
     mat = slow_scattering_material()
@@ -353,6 +353,31 @@ def test_many_group_krylov_preserves_moment_and_adjoint_equations(cls, adjoint):
     warm = solver.solve(adjoint=adjoint, state0=solver.state,
                         tol_k=1e-10, tol_source=1e-9)
     assert warm.converged and warm.k_eff == pytest.approx(truth, abs=1e-9)
+
+
+def test_many_group_float32_gmres_stops_at_its_rounding_level():
+    """The Krylov-accelerated group sweeps (three or more groups) precondition
+    with within-group GMRES solves started from zero. On 1 cm cells float32
+    cannot reach the nominal rtol of the true residual there; the solves take
+    the rounding floor of the current state, as the plain sweeps do.
+
+    Broken on purpose (2026-12-28): the nominal rtol in
+    ``scattering_preconditioner`` raises "GMRES failed to converge".
+    """
+    scatter = np.zeros((4, 4))
+    scatter[0, 1], scatter[1, 2], scatter[2, 3], scatter[3, 2] = .06, .05, .09, .02
+    mat = Material(diffusion=[1.9, 1.2, .8, .4], sigma_a=[.004, .006, .03, .09],
+                   nu_sigma_f=[.009, .003, .03, .14], sigma_s=scatter,
+                   chi=[.75, .25, 0., 0.], total=[.2, .3, .5, 1.])
+    bc = (("vacuum", "vacuum"), ("vacuum", "vacuum"), "reflective")
+    k = {}
+    for dtype in (np.float64, np.float32):
+        solver = SDP2EigenSolver(Grid((24, 24, 1), (24., 24., 1.)), mat, bc=bc,
+                                 device="cpu", dtype=dtype)
+        result = solver.solve(tol_k=1e-6, tol_source=1e-5)
+        assert result.converged, result
+        k[dtype] = result.k_eff
+    assert k[np.float32] == pytest.approx(k[np.float64], abs=2e-5)
 
 
 def test_many_group_krylov_nonconstant_sp5_forward_and_adjoint():

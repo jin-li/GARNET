@@ -124,7 +124,10 @@ def _fuel_branch(xml):
         gi = f"{i + 1} {i + 1}"                     # 1-based, diagonal
         lib = {mid: read_material(xml, mid, gi) for mid in PIN_IDS}
         fuel = volume_homogenize(lib, _ASSEMBLY_VOLUME_FRACTIONS,
-                                 chi_from=_XS_FUEL_COMPACT, name="fuel")
+                                 chi_from=_XS_FUEL_COMPACT, name="fuel",
+                                 # vendor the raw library tables (2026-12-16:
+                                 # volume_homogenize prepares by default)
+                                 transport_correction=None, absorption="library")
         for attr, key in (("diffusion", "D"), ("sigma_a", "sa"),
                           ("nu_sigma_f", "nsf"), ("sigma_s", "ss"),
                           ("chi", "chi"), ("sigma_t", "total")):

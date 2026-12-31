@@ -30,8 +30,8 @@ Axial closures: finite-difference diffusion or SP3, and the nodal (NEM)
 closures (``axial_discretization="nodal"``), whose leakage is the FD operator
 plus the drift fitted to the nodal currents. In the transient the drift is
 refitted once per step, at its start, from the latest flux (the previous
-step's; after an adaptive rejection, the rejected attempt's: an O(dt)
-change of a closure coefficient), with the
+step's, also after an adaptive rejection or a checkpoint restore: the
+closure's state is part of the checkpoint), with the
 steady nodal source (fission at k0, in-scatter, nodal source moments) and the
 effective transverse leakage
 
@@ -43,12 +43,20 @@ terms), which the planar balance of the step folds into one node-average
 source; the nodal solve gives it the quadratic intra-node shape of a
 transverse leakage. At equilibrium it is the steady radial leakage, so an
 unperturbed core stays at P = 1. The drift and the nodal source moments
-carry over from the steady solve and from step to step.
+carry over from the steady solve and from step to step; with the flux of
+the last group solves they are the closure's carried state, which
+:class:`SN2D1DTransientStepper` checkpoints with the march.
 
 Grids: an extruded :class:`~garnet.tri.TriGrid` (step or SCB, LU or level
-engine) or a Cartesian :class:`~garnet.grid.Grid` (diamond difference, the
-vectorized wavefront of :class:`~garnet.cart_2d1d.CartesianPlanes`).
-Isotropic scattering only.
+engine) or a Cartesian :class:`~garnet.grid.Grid` (diamond difference: on
+the GPU the fused one-launch sweep of all planes,
+:meth:`~garnet.cart_2d1d.CartesianPlanes._sweep_wavefront_fused`, when
+``CartesianPlanes.WAVEFRONT_ENGINE`` resolves to "fused" -- the GPU default
+since cs-2 --, else the vectorized wavefront). Isotropic scattering only.
+The Cartesian planes' reflective radial sides (``radial_bc``, at most one per
+axis: a symmetry quarter) carry into the transient: its sweeps are the
+planes' staged reflective sweeps with the time source and the angular flux,
+and the shifted planar DSA keeps the reflective sides.
 """
 
 from __future__ import annotations
@@ -56,6 +64,7 @@ from __future__ import annotations
 import numpy as np
 
 from .backend import asnumpy, get_backend
+from .capabilities import Unsupported, refuse
 from .materials import Kinetics
 from .sn_stepper import SNTransientStepper
 from .transient import _time_typed
@@ -88,7 +97,12 @@ def _cartesian_sweep(p, g, q, q_ang=None, want_psi=True):
     per-ordinate source ``q_ang`` and the angular flux returned, both in the
     sweep's own layout (4 quadrants, M/4 directions, nz planes, nx ny cells in
     swept coordinates): the transient form of ``CartesianPlanes._sweep_planes``
-    (vectorized wavefront, NumPy or CuPy). Returns (phi (N,), psi)."""
+    (vectorized wavefront, NumPy or CuPy). Returns (phi (N,), psi).
+    Reflective radial sides (``radial_bc``): the planes' staged sweep
+    (:meth:`~garnet.cart_2d1d.CartesianPlanes._sweep_batched_ang`), the same
+    layouts."""
+    if p.reflective:
+        return p._sweep_batched_ang(g, q, q_ang, want_psi)
     xp, nx, ny, nz = p.xp, p.nx, p.ny, p.nz
     p._sweep_count += 1
     Mq = p.M // 4
@@ -120,6 +134,16 @@ def _cartesian_sweep(p, g, q, q_ang=None, want_psi=True):
     return phi.reshape(-1), psi_sw
 
 
+def _cartesian_sweep_fused(p, g, q, q_ang=None, want_psi=True):
+    """:func:`_cartesian_sweep` as one launch of the fused wavefront kernel
+    (+ the phi sum): psi and ``q_ang`` in the kernel's physical layout
+    (M, nz, nx ny), ordinates in quadrature order; a cell field (nz, nx ny)
+    is a ``q_ang`` too. Returns (phi (N,), psi or None)."""
+    p._sweep_count += 1
+    phi, _, psi = p._sweep_wavefront_fused(g, q, q_ang=q_ang, want_psi=want_psi)
+    return phi, psi
+
+
 class _Engine2D1D:
     """The stacked planar S_N solver of a 2D/1D problem with the transient
     interface of :class:`~garnet.sn_stepper.SNTransientStepper` and the axial
@@ -128,6 +152,12 @@ class _Engine2D1D:
     construction)."""
 
     T_SHIFT_AT_CONSTRUCTION = True
+    #: the steady solve keeps its CMFD with precursor drift (the drift rides
+    #: in the CMFD's fission spectrum, TriSN2D1DSolver.solve)
+    T_DRIFT_IN_ACCELERATION = True
+    #: moving fuel: F -> per-group extra emission, set by the stepper for the
+    #: t = 0 eigenproblem (stacked layout)
+    delayed_drift = None
 
     def __init__(self, transient, prob, sigma_t_shift=None):
         from .cart_2d1d import CartSN2D1DSolver
@@ -153,7 +183,6 @@ class _Engine2D1D:
                 p.st = s2d.planar.st + shift[:, None, None, None]
                 p._st_dev = [p.xp.asarray(p.st[g].reshape(p.nz, p.nx * p.ny))
                              for g in range(self.G)]
-                p.fused = False
                 self.planar = p
             else:
                 planar_kw = {k: kw.get(k, v) for k, v in _PLANAR_DEFAULTS.items()}
@@ -169,9 +198,16 @@ class _Engine2D1D:
                                                dict(planar_kw, sigma_t_shift=shift))
         p = self.planar
         if getattr(p, "_aniso", False):
-            raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
+            refuse(transient.grid, "sn-2d1d", "anisotropic_transient",
+                   otherwise="the 2D/1D transient takes isotropic scattering only")
         self.xp = p.xp if p.engine == "levels" else np
         self.levels = p.engine == "levels" and not self.cartesian
+        # Cartesian: the fused one-launch sweep (cs-2) or the batched
+        # wavefront, fixed here for the engine's life: the angular flux the
+        # stepper carries is in that sweep's layout (physical (M, nz, nx ny)
+        # or swept (4, M/4, nz, nx ny))
+        self.fused_sweep = (self.cartesian
+                            and s2d.planar._wavefront_engine() == "fused")
         # the stepper's fields: the UNSHIFTED cross sections (the stepper
         # subtracts sigma_t_shift where it needs the true total)
         b = self.base
@@ -207,7 +243,8 @@ class _Engine2D1D:
         with the prepared time source when ``with_time``. Returns (phi, psi)."""
         p = self.planar if planar is None else planar
         if self.cartesian:
-            return _cartesian_sweep(p, g, src, q_ang if with_time else None, want_psi)
+            sweep = _cartesian_sweep_fused if self.fused_sweep else _cartesian_sweep
+            return sweep(p, g, src, q_ang if with_time else None, want_psi)
         if self.levels:
             phi, psi = p._t_sweep(g, src, None, time_source=with_time)
             return phi.copy(), (psi.copy() if want_psi else None)
@@ -228,7 +265,16 @@ class _Engine2D1D:
 
     # ---- steady -----------------------------------------------------------------
     def solve(self, **kwargs):
-        return self._steady(self.s2d.solve(**kwargs))
+        self.s2d.delayed_drift = self.delayed_drift
+        try:
+            return self._steady(self.s2d.solve(**kwargs))
+        finally:
+            self.s2d.delayed_drift = None
+
+    def t_drift_layout(self):
+        """The stepper's cell layout for precursor drift: the stacked planes
+        and the stacked position of every grid cell."""
+        return self.layout, np.asarray(self.transient._index).ravel()
 
     def t_adopt_steady(self, initial):
         """A converged steady 2D/1D solve (``initial.solver``, ``initial.raw``)
@@ -272,6 +318,9 @@ class _Engine2D1D:
         flux = [np.asarray(self.s2d.to_stacked(result.flux[g])).reshape(self.layout)
                 for g in range(self.G)]
         self.transient._k0 = float(result.k_eff)
+        # moving fuel: the steady solve's fission spectrum chi_eff (the
+        # drift's emission in it), for the nodal refit; None at rest
+        self.transient._chi_refit = getattr(self.s2d, "last_drift_spectrum", None)
         self._phi_now = [f.reshape(-1).copy() for f in flux]
         self._save_nodal()
         return _SteadyResult(result, [self.xp.asarray(f) for f in flux])
@@ -292,7 +341,8 @@ class _Engine2D1D:
         couple = self.s2d._neighbour_coupling(g, xp)
         phi = xp.asarray(self._phi_now[g])
         if self.cartesian:
-            _, psi = _cartesian_sweep(self.base, g, flat + couple(phi), None, True)
+            sweep = _cartesian_sweep_fused if self.fused_sweep else _cartesian_sweep
+            _, psi = sweep(self.base, g, flat + couple(phi), None, True)
             return psi, state
         psi, state = self.base.t_seed_psi(g, flat + couple(phi), state)
         return psi, state
@@ -350,10 +400,13 @@ class _Engine2D1D:
         """A stacked cell field in the angular-flux layout of the marching
         planes: the triangular planar engine's own map; for the Cartesian
         planes the swept layout (4 quadrants, M/4, nz, nx ny), each quadrant's
-        cells in its sweep order."""
+        cells in its sweep order; with the fused sweep the physical one: the
+        field itself as (nz, nx ny), broadcast over the ordinates."""
         if not self.cartesian:
             return self.planar.t_cell_to_psi(field)
         p, xp = self.planar, self.xp
+        if self.fused_sweep:
+            return xp.array(field, dtype=float).reshape(p.nz, p.nx * p.ny)
         if getattr(self, "_swept_perm", None) is None:
             perm = np.zeros((4, p.nx * p.ny), dtype=np.int64)
             for _isw, _jsw, swf, fph in p._diags:
@@ -390,7 +443,14 @@ class _Engine2D1D:
         st = [np.asarray(b.st[g], float).reshape(-1) for g in range(G)]
         ss = [np.asarray(b.ss_self[g], float).reshape(-1) for g in range(G)]
         nsf = [np.asarray(b.nsf[g], float).reshape(-1) for g in range(G)]
-        chi = [np.asarray(b.chi[g], float).reshape(-1) for g in range(G)]
+        # Moving fuel: the t = 0 solve's chi_eff (TriSN2D1DSolver.solve), in
+        # TL and in the nodal solve alike -- at equilibrium the refit is then
+        # that solve's nodal problem (with the material chi the drift's
+        # emission took TL's quadratic shape instead of the fission source's,
+        # and a null transient drifted 7e-3)
+        chi_eff = self.transient._chi_refit
+        spectrum = b.chi if chi_eff is None else chi_eff
+        chi = [np.asarray(spectrum[g], float).reshape(-1) for g in range(G)]
         fission = sum(nsf[g] * phi[g] for g in range(G)) / k0
         leak = s2d.axial_leakage(phi)
         tl = []
@@ -403,9 +463,15 @@ class _Engine2D1D:
             tl.append(r)
         cols = s2d._cols
         nod = s2d.axial_nodal
-        J = asnumpy(nod.currents(np.stack([f[cols] for f in phi]), k0,
-                                 np.stack([t[cols] for t in tl]), s2d.nodal_sweeps,
-                                 tl_shape=s2d.nodal_transverse))
+        material_chi = nod.chi
+        if chi_eff is not None:
+            nod.chi = nod.xp.asarray(np.stack([c[cols] for c in chi]))
+        try:
+            J = asnumpy(nod.currents(np.stack([f[cols] for f in phi]), k0,
+                                     np.stack([t[cols] for t in tl]), s2d.nodal_sweeps,
+                                     tl_shape=s2d.nodal_transverse))
+        finally:
+            nod.chi = material_chi
         avg = asnumpy(nod.average)
         Jfd = s2d.axial.currents(avg)
         cond = s2d.axial.face_conductance
@@ -413,6 +479,18 @@ class _Engine2D1D:
             s2d._drift_cur[g] = drift_bands(J[g], Jfd[g], avg[g], s2d.axial.widths,
                                             cond[g] if s2d.axial_drift_positive else None)
         self._save_nodal()
+
+    def _restore_nodal(self, state):
+        """Put a checkpoint's closure state (:meth:`_save_nodal`) back into
+        this engine. The next step refits the drift from it, as the step
+        after the checkpoint did."""
+        nod = self.s2d.axial_nodal
+        if nod is None or state is None:
+            return
+        self.s2d._drift_cur = list(state["drift"])
+        nod.moments[...] = nod.xp.asarray(state["moments"])
+        self._phi_now = None if state.get("phi") is None else list(state["phi"])
+        self._step_marker = None
 
     def _save_nodal(self):
         nod = self.s2d.axial_nodal
@@ -432,7 +510,30 @@ class SN2D1DTransientStepper(SNTransientStepper):
     coupling map (``CellFieldMap``) indexes the grid's cells, so the stacked
     layout would be refused (triangular: another size) or, worse, read in
     another cell order (Cartesian). The checkpoint stays in the engine
-    layout (it is restored into the same stepper type)."""
+    layout (it is restored into the same stepper type).
+
+    The checkpoint also holds the nodal axial closure's carried state
+    (``_nodal``: the drift, the nodal source moments and the flux of the last
+    group solves; None with a finite-difference closure). It lives on the
+    solver and its engine, not in the stepper's own march arrays, and every
+    step's drift refit starts from it: without it a restore after discarded
+    steps, or onto a fresh stepper, refitted from the other march's closure
+    (power off by 2e-4 to 7e-3 on the first steps after the restore)."""
+
+    _MARCH_KEYS = SNTransientStepper._MARCH_KEYS + ("_nodal",)
+
+    @property
+    def _nodal(self):
+        return self.solver._nodal_state
+
+    @_nodal.setter
+    def _nodal(self, state):
+        # restore_state: back on the solver (an engine built later loads it
+        # in its constructor) and into the live engine
+        self.solver._nodal_state = state
+        engine = getattr(self, "_eng", None)
+        if engine is not None:
+            engine._restore_nodal(state)
 
     @property
     def flux(self):
@@ -443,6 +544,16 @@ class SN2D1DTransientStepper(SNTransientStepper):
         """sum_g nu Sigma_f,g phi_g / k0 per cell, grid layout (its sum is
         :attr:`power`)."""
         return self.solver.to_grid([self._S])[0]
+
+    def _drift_field_shape(self, grid):
+        # the stacked planes: set once the engine exists (t_drift_layout)
+        return None
+
+    def _on_step_flux(self):
+        # copies in the stacked-plane layout: the solver's on_step wrapper
+        # maps them to the grid layout (TransientSN2D1DSolver.to_grid); a
+        # callable set on solver.on_step directly gets them as they are
+        return [p.copy() for p in self._phi]
 
     def _after_restore(self):
         # the 2D/1D engine reads k0 from its transient (the nodal axial
@@ -466,15 +577,33 @@ class TransientSN2D1DSolver:
     (``n_polar``, ``n_azi``, ``scheme``, ``axial_bc``, ``axial_solver``,
     ``axial_discretization``, ``device``, ...).
 
-    ``problem_at(t)`` returns ``(materials, material_map)`` or
-    ``(materials, material_map, mix_material, mix_weight)``; the same
+    ``problem_at(t)`` returns ``(materials, material_map)``,
+    ``(materials, material_map, mix_material, mix_weight)``, the same with a
+    fifth entry ``None`` (no bcf) or a :class:`~garnet.ProblemState`; the same
     ``Kinetics`` and ``TransientResult`` as the other transients.
     """
 
-    def __init__(self, grid, problem_at, kinetics: Kinetics, *, on_step=None, **solver_kwargs):
+    #: the capability-registry method (garnet.capabilities)
+    _capability_method = "sn-2d1d"
+
+    def __init__(self, grid, problem_at, kinetics: Kinetics, *, on_step=None,
+                 precursor_flow=None, **solver_kwargs):
         from .grid import Grid
+        from .precursor_drift import PrecursorFlow
+        from .transient import _require_global_kinetics
+        if precursor_flow is not None and not callable(precursor_flow) \
+                and not isinstance(precursor_flow, PrecursorFlow):
+            raise TypeError("precursor_flow must be a PrecursorFlow or a callable "
+                            "t -> PrecursorFlow")
+        #: moving fuel (garnet.precursor_drift), on ``grid``
+        self.precursor_flow = precursor_flow
+        # the march is SNTransientStepper's: one beta per family, chi_delayed
+        # shared or per family (as TransientSNSolver)
+        _require_global_kinetics(kinetics, "TransientSN2D1DSolver",
+                                 per_family_chi_delayed=True, grid=grid, method="sn-2d1d")
         if solver_kwargs.get("scattering_order", 0):
-            raise NotImplementedError("the 2D/1D transient takes isotropic scattering only")
+            refuse(grid, "sn-2d1d", "anisotropic_transient",
+                   otherwise="the 2D/1D transient takes isotropic scattering only")
         self.grid = grid
         self.cartesian = isinstance(grid, Grid)
         self.problem_at = problem_at
@@ -485,14 +614,37 @@ class TransientSN2D1DSolver:
         self.on_step = (None if on_step is None
                         else lambda t, phi, power: on_step(t, self.to_grid(phi), power))
         self.solver_kwargs = dict(solver_kwargs)
+        # float64 only, as TransientSNSolver: refuse another precision (the
+        # 2D/1D engine takes no dtype); an explicit float64 is accepted
+        dtype = np.dtype(self.solver_kwargs.pop("dtype", np.float64))
+        if dtype != np.float64:
+            raise Unsupported(f"the 2D/1D transients run in float64 only; dtype={dtype} "
+                              "was requested")
         self.step_acceleration = "none"
         self.engine_cls = _Engine2D1D
         self.device_arg = solver_kwargs.get("device", "cpu")
         self.xp = get_backend(self.device_arg)
         self.device = "cpu" if self.xp is np else "gpu"
+        self.dtype = np.dtype(np.float64)
         self._cmfd_events = []
         self._nodal_state = None
         self._k0 = None
+        self._chi_refit = None
+
+    @property
+    def drift_symmetry_faces(self):
+        """The domain faces a precursor flow must not cross
+        (:class:`~garnet.precursor_drift.DriftCoupling`): the Cartesian
+        planes' reflective radial sides, symmetry planes by construction (at
+        most one per axis; a flow through one would be an inlet or outlet
+        that the full core does not have). The axial ends are not: a
+        reflective z end is also an infinite-layer idealization."""
+        if not self.cartesian:
+            return ()
+        from .cart_2d1d import _radial_reflection
+        refl = _radial_reflection(self.solver_kwargs.get("radial_bc", "vacuum"))
+        names = {"x0": "x_lo", "x1": "x_hi", "y0": "y_lo", "y1": "y_hi"}
+        return tuple(names[side] for side, on in refl.items() if on)
 
     def to_grid(self, fields):
         """Stacked-plane fields (..., *planar layout) -> the grid layout
@@ -508,13 +660,10 @@ class TransientSN2D1DSolver:
 
     @staticmethod
     def _problem(spec):
-        spec = tuple(spec)
-        if len(spec) == 2:
-            return spec + (None, None)
-        if len(spec) == 4:
-            return spec
-        raise ValueError("problem_at must return (materials, map) or "
-                         "(materials, map, mix_material, mix_weight)")
+        from .problem_state import normalize_problem
+        # 2, 4 or 5 entries (bcf None) or a ProblemState; a non-None bcf is
+        # refused (until 2026-12-16 any 5-entry return was)
+        return normalize_problem(spec, bcf="none", who="2D/1D").arrays
 
     def _engine(self, prob, **extra):
         return _Engine2D1D(self, prob, sigma_t_shift=extra.get("sigma_t_shift"))
@@ -531,8 +680,22 @@ class TransientSN2D1DSolver:
         fission-source iteration is slow near criticality: 116-182 sweeps
         per step on a k0 = 1.002 core (results/time-unify/t6_reference.py,
         24 layers), 120 falling to 12 with these defaults (depth 5 with
-        rebalance: 196 to 35)."""
+        rebalance: 196 to 35; depth 2: 189 to 81, 2026-12-16). A step whose
+        Picard updates fall into a 2-cycle switches to Anderson over two
+        pairs (``SNTransientStepper.CYCLE_SWEEPS``): small leaky prism cores
+        at dt <= 1.25 ms never converged before (200 sweeps), and take 10-11
+        sweeps now; the core above and the 4-layer test cores never switch
+        and are unchanged bit for bit. A step whose amplitude error flips
+        sign every sweep while it contracts (the rebalance overshooting: its
+        fixed source, mostly the thermal time source, yields about twice the
+        fission of a fast fission neutron; ``SNTransientStepper.
+        _relaxed_rebalance``) lowers the rebalance weight
+        (``SNTransientStepper.REFLECT_RATIO``): the same prism core at
+        1.25-5 ms took 22-200+ sweeps a step (StepNotConverged at tol_step
+        1e-7 and below, BDF3 at T/8 at the default) and takes 9-17 now; the
+        cores above are unchanged bit for bit (2026-12-16)."""
         self._nodal_state = None
+        self._chi_refit = None
         return SN2D1DTransientStepper(
             self, tol_step=tol_step, max_sweeps=max_sweeps, anderson_depth=anderson_depth,
             steady_kwargs=steady_kwargs, time_scheme=time_scheme, time_weight=time_weight,
@@ -547,7 +710,9 @@ class TransientSN2D1DSolver:
               adaptive_bdf: dict | None = None, rebalance: bool = True,
               initial_steady=None):
         """March from the 2D/1D eigenstate at t = 0 (the schedule, schemes and
-        controls of :meth:`garnet.transient.TransientSNSolver.solve`)."""
+        controls of :meth:`garnet.transient.TransientSNSolver.solve`, its
+        refusals included: a graded ``bdf_startup`` does not combine with
+        ``adaptive_bdf``, whose error control sets the start-up widths)."""
         from .time_march import adaptive_march, march
         stepper = self.stepper(tol_step=tol_step, max_sweeps=max_sweeps,
                                anderson_depth=anderson_depth, steady_kwargs=steady_kwargs,
@@ -555,6 +720,10 @@ class TransientSN2D1DSolver:
                                verbose=verbose, rebalance=rebalance,
                                initial_steady=initial_steady)
         if adaptive_bdf is not None:
+            if bdf_startup != "uniform":
+                # as the other transients (garnet.transient): refused, not ignored
+                from .transient import _refuse_graded_adaptive
+                _refuse_graded_adaptive(self)
             result = adaptive_march(stepper, t_end, dt, adaptive_bdf,
                                     restart_times=bdf_restart_times)
         else:

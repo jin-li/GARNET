@@ -277,7 +277,8 @@ def test_model_api_sn_2d1d_transient(axial):
         N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     assert result.power[-1] > 1.02
     np.testing.assert_allclose(result.power, direct.power, rtol=1e-12)
-    np.testing.assert_allclose(seen, result.power, rtol=1e-12)
+    # no on_step call at t = 0 (since 2026-12-16, as every other method)
+    np.testing.assert_allclose(seen, result.power[1:], rtol=1e-12)
     # grid layout (nx, ny, nz): the top layers carry the perturbed fuel
     from garnet.backend import asnumpy
     flux = np.asarray(asnumpy(direct.flux))

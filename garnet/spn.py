@@ -8,8 +8,8 @@ Marshak boundary matrices ``_SDPN_G`` / ``_SPN_G``), the plain per-moment block
 (:class:`SDPNGroupOperator`), and the symmetrizing-congruence CG path for tables
 that admit no diagonal similarity (:class:`CongruentSDPNOperator`).
 
-The dedicated 2x2 SP3/SDP1 block lives in ``sp3.py``; both reuse the structured
-stencil and boundary vocabulary from ``stencil.py``.
+Both reuse the structured stencil and boundary vocabulary from
+``stencil.py``.
 """
 
 from __future__ import annotations
@@ -18,8 +18,9 @@ import numpy as np
 
 from . import kernels
 from .backend import asnumpy
+from .capabilities import Unsupported
 from .stencil import (BC_REFLECTIVE, BC_VACUUM, BC_ZERO_FLUX, GroupOperator,
-                      _face_valid, normalize_bc)
+                      _face_valid, normalize_bc, normalize_tri_bc)
 
 
 class CongruentSDPNOperator:
@@ -53,8 +54,8 @@ class CongruentSDPNOperator:
             raise ValueError(f"order-{order} tables admit no symmetrizing "
                              "congruence")
         if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
-            raise NotImplementedError("congruence path is not implemented for "
-                                      "cylindrical grids")
+            raise Unsupported("congruence path is not implemented for "
+                              "cylindrical grids")
         bc_n = normalize_bc(bc)
         faces = [f for axis in bc_n for f in axis]
         if any(f not in self._ALLOWED for f in faces):
@@ -422,11 +423,12 @@ def _strip_vacuum(bc):
 def _marshak_applies(grid, bc, active=None, mask_bc=BC_VACUUM, op_cls=None,
                      hybrid=False):
     """True when the coupled Marshak vacuum is available and has a face to act
-    on: a Cartesian, non-cylindrical grid with the GroupOperator stencil (the
-    triangular stencil has no coupled face term; the r-z one has, but only the
-    SP3 block applies it, and only on request, marshak=True), no hybrid
-    mask, and a vacuum box face or, with an active mask, a vacuum mask
-    boundary. The SPN/SDPN solvers apply Marshak by default exactly when this
+    on: a Cartesian or r-z grid with the GroupOperator stencil (r-z since
+    2026-12-15: its outer radius and z ends, no vacuum active mask),
+    a triangular lattice (TriGroupOperator,
+    whose ``has_vacuum_face`` says whether it has a vacuum face), or an
+    unstructured mesh, with no hybrid mask, and a vacuum box face or, with an
+    active mask, a vacuum mask boundary. The SPN/SDPN solvers apply Marshak by default exactly when this
     holds and fall back to the per-moment Robin term otherwise."""
     if grid is not None and hasattr(grid, "boundary_blocks"):
         # An unstructured mesh (garnet.mesh.MeshGrid): per-face classes, and
@@ -439,15 +441,32 @@ def _marshak_applies(grid, bc, active=None, mask_bc=BC_VACUUM, op_cls=None,
         except (ValueError, TypeError):
             return False
         return any(s == "vacuum" for s in specs)
-    if hybrid or op_cls not in (None, GroupOperator) or grid is None:
+    if hybrid or grid is None:
         return False
-    if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
+    has_vacuum_face = getattr(op_cls, "has_vacuum_face", None)
+    if has_vacuum_face is not None:
+        # a moment stencil with its own coupled face term: the triangular
+        # TriGroupOperator (garnet.tri.tri_marshak_faces, 2026-12-15)
+        try:
+            return has_vacuum_face(grid, bc, active, mask_bc)
+        except (ValueError, TypeError):
+            return False
+    if op_cls not in (None, GroupOperator):
         return False
     try:
         faces = [f for axis in normalize_bc(bc) for f in axis]
     except (ValueError, TypeError):
         return False
     mask_vacuum = active is not None and _face_valid(mask_bc) == BC_VACUUM
+    if getattr(grid, "cylindrical_metrics", lambda: None)() is not None:
+        # r-z (2026-12-15, before on request only): the box faces with a
+        # surface -- the outer radius and the z ends (not the r = 0 axis or
+        # the azimuthal seam); _marshak_faces has no active-mask faces there,
+        # so a vacuum mask keeps the per-moment term
+        if mask_vacuum:
+            return False
+        nb = normalize_bc(bc)
+        return nb[0][1] == BC_VACUUM or BC_VACUUM in nb[2]
     return mask_vacuum or any(f == BC_VACUUM for f in faces)
 
 
@@ -501,8 +520,8 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
     metrics = getattr(grid, "cylindrical_metrics", lambda: None)()
     if metrics is not None and active is not None and mask_bc is not None \
             and _face_valid(mask_bc) == BC_VACUUM:
-        raise NotImplementedError("coupled Marshak on active-mask faces is "
-                                  "Cartesian only")
+        raise Unsupported("coupled Marshak on active-mask faces is "
+                          "Cartesian only")
     M = len(D_list)
     gm = xp.asarray(g, dtype=D_list[0].dtype)                # (M, M)
     spacing = tuple(grid.spacing)
@@ -544,6 +563,25 @@ def _marshak_faces(xp, grid, bc, D_list, g, active=None, mask_bc=None):
                 K = K * (weight if axis == 0 else weight[:, None, None])
             out.append((index, K))
     return out
+
+
+def _vacuum_blocks(xp, grid, bc, D_list, g, active=None, mask_bc=None, op_cls=None,
+                   boundary_df=None):
+    """The coupled Marshak term ``[(index, K)]`` of a block on ``grid`` with
+    moment stencil ``op_cls``: the mesh's own ``boundary_blocks``, the
+    stencil's ``marshak_faces`` (the triangular lattice), or the Cartesian /
+    r-z :func:`_marshak_faces`. ``bc`` is the solver's spec, not stripped.
+    ``boundary_df`` (meshes only) is the common-trace moment factor per
+    boundary face."""
+    boundary_blocks = getattr(grid, "boundary_blocks", None)
+    if boundary_blocks is not None:
+        return boundary_blocks(xp, bc, D_list, g,
+                               **({} if boundary_df is None else {"boundary_df": boundary_df}))
+    faces = getattr(op_cls, "marshak_faces", None)
+    if faces is not None:
+        return faces(xp, grid, bc, D_list, g, active=active, mask_bc=mask_bc)
+    return _marshak_faces(xp, grid, normalize_bc(bc), D_list, g,
+                          active=active, mask_bc=mask_bc)
 
 
 def _apply_marshak(xp, out, u, marshak, transpose=False):
@@ -693,7 +731,9 @@ class SDPNGroupOperator:
         D_list = [D1 if i == 0 else 1.0 / ((4 * (i + 1) - 1) * sig_l(2 * i + 1))
                   for i in range(M)]
         mesh_boundary = getattr(grid, "moment_boundary_conditions", None)
-        bc_mom = (normalize_bc(bc) if mesh_boundary is None else
+        # normalize_tri_bc keeps "periodic" for the triangular moment operator
+        # (a Cartesian GroupOperator refuses it itself)
+        bc_mom = (normalize_tri_bc(bc) if mesh_boundary is None else
                   mesh_boundary(bc, strip_vacuum=boundary_g is not None))
         mask_bc_mom = mask_bc
         self.marshak = None
@@ -712,7 +752,9 @@ class SDPNGroupOperator:
         # smoothly out of the region (the SDPN boundary layer, no interface
         # closure, well-posed on the tri mesh); True excises them outside the
         # mask (pinned to zero, bit-exact diffusion there) with hybrid_mask_bc
-        # on the interface -- see SP3GroupOperator for the trade-off.
+        # on the interface -- an interface closure (reflective by default)
+        # that over/under-predicts a drum worth unless the region extends
+        # until the higher moments have decayed at its boundary.
         # Incompatible with the coupled Marshak boundary (its g couples moments
         # on the domain surface).
         self.hybrid_mask = None
@@ -759,13 +801,9 @@ class SDPNGroupOperator:
         self.rhs_weight = w
         diag = xp.stack([m.diag for m in self.moments])   # (M, *grid)
         if boundary_g is not None:
-            boundary_blocks = getattr(grid, "boundary_blocks", None)
-            self.marshak = (_marshak_faces(xp, grid, normalize_bc(bc), D_list, boundary_g,
-                                            active=active, mask_bc=mask_bc)
-                            if boundary_blocks is None else
-                            boundary_blocks(xp, bc, D_list, boundary_g,
-                                            **({"boundary_df": moment_boundary_df}
-                                               if use_moment_df else {})))
+            self.marshak = _vacuum_blocks(xp, grid, bc, D_list, boundary_g,
+                                          active=active, mask_bc=mask_bc, op_cls=op_cls,
+                                          boundary_df=moment_boundary_df)
             # Fold the coupled boundary's diagonal (i,i) into the Jacobi diagonal.
             for index, K in self.marshak:
                 for i in range(M):
@@ -784,13 +822,28 @@ class SDPNGroupOperator:
         """
         if transpose:
             if self._stacked_coupling_t is None:
-                self._stacked_coupling_t = kernels.stack_pairs(
-                    self.xp, self._coupling_t, self.M, u.shape[1:], u.dtype)
+                self._stacked_coupling_t = self._with_marshak(kernels.stack_pairs(
+                    self.xp, self._coupling_t, self.M, u.shape[1:], u.dtype), True)
             return self._stacked_coupling_t
         if self._stacked_coupling is None:
-            self._stacked_coupling = kernels.stack_pairs(
-                self.xp, self.coupling, self.M, u.shape[1:], u.dtype)
+            self._stacked_coupling = self._with_marshak(kernels.stack_pairs(
+                self.xp, self.coupling, self.M, u.shape[1:], u.dtype), False)
         return self._stacked_coupling
+
+    def _with_marshak(self, C, transpose):
+        """The coupled Marshak term folded into the dense stack: K (K^T for
+        the transpose), diagonal included, on its boundary cells -- one
+        kernel per apply instead of a gather, a batched M x M product and a
+        scatter per moment (2026-12-15: those made the GPU SP_N/SDP_N solves
+        2-4x slower with the term on, HP-MR r2 z30). The generic (CPU) path
+        keeps the sparse :func:`_apply_marshak`."""
+        if self.marshak is not None:
+            for index, K in self.marshak:
+                for i in range(self.M):
+                    for j in range(self.M):
+                        k = K[:, j, i] if transpose else K[:, i, j]
+                        C[i, j][index] += k.astype(C.dtype, copy=False)
+        return C
 
     @property
     def _coupling_t(self):
@@ -833,6 +886,7 @@ class SDPNGroupOperator:
                  if kernels.use_fused(xp, "block") else None)
         pairs = self._coupling_t if transpose else self.coupling
         kernels.dense_react_add(xp, out, u, stack, pairs)
-        if self.marshak is not None:
+        if self.marshak is not None and stack is None:
+            # (the fused stack carries the term itself: _with_marshak)
             _apply_marshak(xp, out, u, self.marshak, transpose)
         return out

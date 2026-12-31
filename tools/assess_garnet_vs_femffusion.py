@@ -9,8 +9,9 @@
 
 Cases (all diffusion, all posed exactly as FEMFFUSION's inputs pose them):
 
-- ``iaea3d``: :func:`garnet.benchmarks.iaea.build_iaea` (FEMFFUSION
-  examples/3D_IAEA), ``--mesh`` cells per 20 cm node.
+- ``iaea3d``: :func:`garnet.benchmarks.iaea.build_iaea` with
+  ``layout="femffusion"`` (FEMFFUSION examples/3D_IAEA), ``--mesh`` cells per
+  20 cm node.
 - ``langenbuch3d``: :func:`garnet.benchmarks.langenbuch.build_langenbuch` at
   t = 0 with ``excise_corners=True`` (examples/3D_Langenbuch).
 - ``hpmr3d``: the hex-homogenized 3-D HP-MR, 11-group ENDF/B-VIII.0, drums
@@ -81,7 +82,9 @@ def _power_weight(m):
 def build(case, mesh, nz):
     """Solver inputs plus the node map: (problem dict, node_of_cell, node layout)."""
     if case == "iaea3d":
-        p = build_iaea(mesh)
+        # FEMFFUSION's own rod layout (build_iaea defaults to the
+        # specification layout since 2026-12-16)
+        p = build_iaea(mesh, layout="femffusion")
         return dict(grid=p.grid, materials=p.materials, material_map=p.material_map,
                     active=p.active, bc=p.bc, mask_bc=p.mask_bc,
                     solver=DiffusionEigenSolver), ("cartesian", mesh, (17, 17, 19))

@@ -12,7 +12,7 @@ Two modes:
 
 * fixed steps (the default): one step per :meth:`advance`, every time scheme
   -- backward Euler, BDF (any width: variable coefficients), the
-  theta-method / Crank-Nicolson (constant width), FTM / FTM2 / FTM-BDF2 --
+  theta-method / Crank-Nicolson (any width), FTM / FTM2 / FTM-BDF2 --
   both step solvers (fixed point, monolithic with implicit feedback),
   batching, meshes;
 * adaptive (``adaptive_bdf`` or ``adaptive_ftm``, with the coupled run's
@@ -58,6 +58,7 @@ import copy
 import numpy as np
 
 from .backend import asnumpy
+from .capabilities import Unsupported, refuse
 from .rollback import backend_name, checkpoint_from_bytes, checkpoint_to_bytes
 
 _FIXED_ONLY_REFUSED = ("bdf_restart_times", "step_alignment_times")
@@ -82,10 +83,11 @@ class DiffusionTransientStepper:
         if not self.adaptive:
             for key in _FIXED_ONLY_REFUSED:
                 if solve_options.get(key) is not None:
-                    raise NotImplementedError(f"{key} with fixed steps is not supported "
-                                              f"by the stepper (use solve, or adaptive)")
+                    raise Unsupported(f"{key} with fixed steps is not supported by the "
+                                      f"stepper (use solve, or adaptive)")
         if solve_options.get("bdf_startup", "uniform") != "uniform":
-            raise NotImplementedError("a graded bdf_startup drives the widths: use solve")
+            refuse(getattr(solver, "grid", None), "diffusion", "stepper_graded",
+                   otherwise="a graded bdf_startup drives the widths: use solve")
         self.solver = solver
         self.t_end = None if t_end is None else float(t_end)
         #: adaptive BDF: restart the history at every window start (default):
@@ -177,9 +179,9 @@ class DiffusionTransientStepper:
         return self._t_anchor + (count - self._n_anchor + 1) * dt, False
 
     def advance(self, dt: float):
-        """One step of width ``dt`` to ``time + dt``. Backward Euler, BDF and
-        FTM accept any width; the theta-method / Crank-Nicolson only its first."""
-        from .timescheme import ThetaMethod
+        """One step of width ``dt`` to ``time + dt``. Every scheme accepts any
+        width: the theta-method / Crank-Nicolson rescales the (1 - w) half it
+        carries to the new width (ThetaMethod.prepare_step)."""
         if self._march is None:
             raise RuntimeError("call initialize() first")
         dt = float(dt)
@@ -189,8 +191,11 @@ class DiffusionTransientStepper:
             return self._window.advance(dt)
         if self.adaptive:
             return self._advance_window(dt)
-        if dt != self._dt_anchor and isinstance(self._march.scheme(), ThetaMethod):
-            raise ValueError("the theta-method carries F^n of its width: no width change")
+        # No theta-method refusal of a width change (removed 2026-12-16): the
+        # loop's ThetaMethod.prepare_step rescales the carried (1 - w) v h F^n
+        # half to the new width, and CN stays second order on alternating
+        # 0.6h/1.4h widths (observed order 2.01, review wave 2 A; see
+        # tests/verification/test_review_cn_widths.py).
         t, reanchor = self._target_time(dt)
         t_before, n_before = self.time, self.step_count
         self._march.set_target(t, dt)
@@ -216,6 +221,20 @@ class DiffusionTransientStepper:
         if reanchor:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         return self.time
+
+    def restart(self) -> None:
+        """The next step leaves a discontinuity: restart the multistep history
+        there, as a ``bdf_restart_times`` event of :meth:`TransientSolver.solve`
+        (the other steppers' ``restart()``; Model.stepper's docstring has
+        promised it since T7, issue raised with PR #8). Fixed steps mark the
+        next step; adaptive BDF restarts its window controller now; adaptive
+        FTM (step doubling) carries no multistep history."""
+        if self._march is None:
+            raise RuntimeError("call initialize() first")
+        if self._bdf_adaptive:
+            self._window.restart()
+        elif not self.adaptive:
+            self._march.restart_next()
 
     # ---- checkpoints ------------------------------------------------------------------
     def save_state(self) -> dict:
@@ -258,7 +277,10 @@ class DiffusionTransientStepper:
                     adaptive=self.adaptive, backend=backend_name(self.xp),
                     # adaptive BDF: the shared controller's state (2026-12-11),
                     # not the retired loop controller's -- refused by name
-                    **(dict(controller="time_march") if self._bdf_adaptive else {}))
+                    **(dict(controller="time_march") if self._bdf_adaptive else {}),
+                    # moving fuel: the checkpoint carries the loop's delay line
+                    **(dict(precursor_drift=True)
+                       if getattr(self.solver, "precursor_flow", None) is not None else {}))
 
     def result(self):
         """The :class:`~garnet.transient.TransientResult` of the march so far."""
@@ -336,12 +358,10 @@ class DiffusionDriverStepper:
 
     def advance(self, dt: float, *, to: float | None = None):
         """One step of width ``dt``, to ``time + dt`` (anchored: n dt exactly
-        at a constant width, as the loop's own schedule) or to ``to``."""
-        from .timescheme import ThetaMethod
+        at a constant width, as the loop's own schedule) or to ``to``. Every
+        scheme accepts any width (the theta-method rescales its carried half;
+        the refusal was removed 2026-12-16)."""
         dt = float(dt)
-        if dt != self._dt_anchor and isinstance(self.scheme, ThetaMethod):
-            raise NotImplementedError(
-                "explicit nonuniform steps currently support BDF and FTM schemes only")
         t_before, n_before = self.time, self.step_count
         if to is not None:
             t, reanchor = float(to), True
@@ -358,9 +378,11 @@ class DiffusionDriverStepper:
         if reanchor:
             self._t_anchor, self._n_anchor, self._dt_anchor = t_before, n_before, dt
         its = self._march.step_iterations()
+        feedback = self._march.feedback_iterations()
         return StepInfo(time=self.time, dt=dt, power=self.power,
                         sweeps=int(its[-1]) if its else 0,
-                        seconds=_time.perf_counter() - t0)
+                        seconds=_time.perf_counter() - t0,
+                        feedback_iterations=int(feedback[-1]) if feedback else None)
 
     def restart(self) -> None:
         self._march.restart_next()

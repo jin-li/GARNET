@@ -2,7 +2,8 @@
 
 Inputs: data/biblis.json, data/iaea.json, data/checks.json (run_cases.py) and
 the stored GH200 IAEA ladder of ../garnet-vs-femffusion/data/perf/
-(GARNET r = 1..28, same node-power layout and FEMFFUSION reference).
+(GARNET r = 1..28, same node-power layout and FEMFFUSION reference; run with
+FEMFFUSION's top-reflector rod at (4, 11), as the "rows" of data/iaea.json).
 """
 
 from __future__ import annotations
@@ -79,6 +80,17 @@ R.table("iaea_cpu.tex", "|r|r|r|r|r|r|r|r|r|",
         [[r["r"], f"{r['cells']:,}".replace(",", "\\,"), f"{r['k']:.7f}", vv.f(r["err_pcm_ff"], 2),
           vv.f(r["err_pcm_pub"], 2), f"{100 * r['power_max_rel']:.2f}\\%",
           f"{100 * r['power_rms_rel']:.2f}\\%", r["outers"], f"{r['seconds']:.1f}"] for r in irows])
+# Default layout since 2026-12-16 (top-reflector rod at (4, 12)): k against
+# the published benchmark value and the FE3 limit, and the shift from
+# FEMFFUSION's layout (same mesh).
+srows = I.get("spec_rows", [])
+R.table("iaea_spec.tex", "|r|r|r|r|r|r|r|r|",
+        ["cells/node", "$k$", "$\\Delta k$ vs 1.02903", "$\\Delta k$ vs FEMFFUSION",
+         "rod shift $\\Delta k$ (pcm)", "max node shift", "max $|\\Delta P|$", "RMS $\\Delta P$"],
+        [[r["r"], f"{r['k']:.7f}", vv.f(r["err_pcm_pub"], 2), vv.f(r["err_pcm_ff"], 2),
+          vv.f(r["dk_layout_pcm"], 3), f"{100 * r['node_shift_max_rel']:.2f}\\%",
+          f"{100 * r['power_max_rel']:.2f}\\%", f"{100 * r['power_rms_rel']:.2f}\\%"]
+         for r in srows])
 R.table("iaea_gpu.tex", "|r|r|r|r|r|r|r|",
         ["cells/node", "unknowns", "$k$", "$\\Delta k$ (pcm)", "max $|\\Delta P|$", "RMS $\\Delta P$",
          "GH200 solve (s)"],
@@ -115,6 +127,12 @@ R.number("iCpuMaxR", irows[-1]["r"])
 R.number("iCpuMaxErr", vv.f(irows[-1]["err_pcm_ff"], 1))
 R.number("iCpuMaxPow", f"{100 * irows[-1]['power_max_rel']:.1f}")
 R.number("iFF", f"{K_FF:.7f}")
+R.number("iPub", f"{I['k_published']:.5f}")
+if srows:
+    R.number("iRodShiftK", f"{max(abs(r['dk_layout_pcm']) for r in srows):.2f}")
+    R.number("iRodShiftNode", f"{100 * srows[-1]['node_shift_max_rel']:.1f}")
+    R.number("iRodShiftR", srows[-1]["r"])
+    R.number("iSpecPubErr", vv.f(srows[-1]["err_pcm_pub"], 1))
 R.number("nChecks", len(CHK))
 R.number("nChecksPass", sum(c["ok"] for c in CHK))
 R.number("runDate", PROV["date"][:10])

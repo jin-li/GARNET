@@ -24,6 +24,7 @@ from typing import Callable
 import numpy as np
 
 from .backend import asnumpy, synchronize
+from .capabilities import Unsupported
 from .materials import Kinetics
 from .solver import DiffusionEigenSolver, Result
 
@@ -124,6 +125,20 @@ class QuasiStaticResult:
     fallback_times: np.ndarray = field(default_factory=lambda: np.empty(0))
     phase_seconds: dict = field(default_factory=dict)
     counters: dict = field(default_factory=dict)
+    # The per-step record of the full transients (TransientResult), one entry
+    # per accepted fine step, for every shape method (review 1.10,
+    # 2026-12-16: the capability sweep found it missing on 184 quasi-static
+    # cases). ``time_scheme`` is the amplitude march's scheme (the IQS
+    # corrector's backward Euler or BDF; backward Euler otherwise);
+    # ``time_orders`` the BDF order each step used (it ramps from 1 after
+    # each restart of the amplitude history); ``step_iterations`` the
+    # point-kinetics solves of the step (1, plus the IQS corrector re-marches
+    # of its accepted interval; the spatial work is in ``counters``);
+    # ``step_widths`` the fine widths.
+    time_scheme: str = "backward-euler"
+    time_orders: list = field(default_factory=list)
+    step_iterations: list = field(default_factory=list)
+    step_widths: list = field(default_factory=list)
 
     def __repr__(self):
         peak = np.asarray(self.peak_temperature, dtype=float)
@@ -549,16 +564,20 @@ class _AmplitudeMarch:
         from .timescheme import BDF, make_time_scheme
         scheme = make_time_scheme(time_scheme)
         self.max_order = scheme.max_order if isinstance(scheme, BDF) else 1
+        self.name = scheme.name
         self.history = []
+        self.order = 1               # the order of the last step (the record)
 
     def advance(self, parameters, dt, amplitude, precursors):
         if self.max_order == 1:
+            self.order = 1
             return advance_point_kinetics(parameters, dt, amplitude, precursors)
         from .timescheme import _BDF_COEFFICIENTS
         y = np.concatenate(([float(amplitude)], np.asarray(precursors, dtype=float)))
         if not self.history or not np.array_equal(y, self.history[0]):
             self.history = [y]
         q = min(len(self.history), self.max_order)
+        self.order = q
         a = [float(c) for c in _BDF_COEFFICIENTS[q]]
         rhs = sum(-a_j * y_j for a_j, y_j in zip(a[1:], self.history))
         state = np.linalg.solve(a[0] * np.eye(len(y)) - float(dt) * _point_kinetics_matrix(
@@ -630,14 +649,31 @@ def integrate_point_kinetics(parameters_at: EffectiveKinetics | Callable,
 
 
 def _unpack_problem(spec, mix_material, mix_weight):
-    if len(spec) == 2:
-        materials, material_map = spec
-        return materials, material_map, mix_material, mix_weight
-    if len(spec) == 4:
-        return tuple(spec)
-    raise ValueError("problem_at must return (materials, material_map) or "
-                     "(materials, material_map, mix_material, mix_weight), "
-                     f"got {len(spec)} elements")
+    """``problem_at(t)`` as (materials, material_map, mix_material,
+    mix_weight, bcf), as :meth:`garnet.transient.TransientSolver._unpack`
+    reads it: a 2-tuple takes the context's blend; ``bcf`` (G, *grid)
+    boundary coefficients, None unless given as a 5th element. Carried so
+    that an SPH-DF model's boundary factors reach the shape solves and the
+    IQS corrector steps alike (2026-12-16; they used to be refused here)."""
+    from .problem_state import normalize_problem
+    return normalize_problem(spec, default_mix=(mix_material, mix_weight))
+
+
+#: Wielandt shift (delta k, adaptive mode) of the quasi-static adjoint shape
+#: solves unless adjoint_kwargs sets one (see _coupled_quasistatic)
+QS_ADJOINT_WIELANDT_SHIFT = 0.05
+
+
+def _takes_wielandt(solver):
+    """True when ``solver.solve`` accepts a Wielandt shift (the power-iteration
+    eigen solvers; not the S_N engines) and no moving precursor field forbids
+    it."""
+    import inspect
+    try:
+        params = inspect.signature(solver.solve).parameters
+    except (TypeError, ValueError):
+        return False
+    return "wielandt_shift" in params and getattr(solver, "delayed_drift", None) is None
 
 
 def _coupled_quasistatic(
@@ -698,9 +734,17 @@ def _coupled_quasistatic(
     With ``shape_dt=None`` the time-zero spatial shape remains fixed. Otherwise
     ``shape_method`` selects either periodic adiabatic eigen re-anchoring or a
     time-dependent IQS corrector.
+
+    The conduction source is the amplitude times a unit heat-deposition shape:
+    the flux shape weighted by kappa*Sigma_f with the per-cell, per-group
+    ratio the feedback applied to nu*Sigma_f in that shape's operator -- the
+    scaling the steady and full coupled-transient power edits use. Like the
+    flux shape, it is refreshed at shape updates and frozen in between.
+    Fissile cells need a heat capacity (``ThermalMaterial.heat_capacity`` >
+    0); the 0.0 default is refused there.
     """
     from .coupling import (CoupledResult, CoupledSolver, _CoupledPhaseProfiler,
-                           _fuel_mask)
+                           _fission_scale, _fuel_mask, _require_heat_capacity)
     from .thermal import ConductionSolver
 
     if ctx.kinetics is None:
@@ -776,13 +820,21 @@ def _coupled_quasistatic(
         raise ValueError("iqs_max_iterations must be positive")
     if shapes is not None:
         if has_thermal:
-            raise NotImplementedError("transport quasi-static shapes are neutron-only so far")
+            raise Unsupported("transport quasi-static shapes are neutron-only so far")
+        startup = (iqs_kwargs or {}).get("bdf_startup")
+        if startup not in (None, "uniform", "graded"):
+            raise ValueError("startup must be 'uniform' or 'graded'")
+        if startup == "graded":
+            # shapes.corrector marches uniform substeps (garnet._qs_shapes)
+            raise Unsupported("a graded start-up of the IQS corrector is available "
+                              "with diffusion shapes only; the transport shape "
+                              "correctors march uniformly")
         if initial_coupled is not None:
-            raise NotImplementedError("transport quasi-static shapes solve their own "
-                                      "initial state")
+            raise Unsupported("transport quasi-static shapes solve their own "
+                              "initial state")
         if (residual_tol is not None or fallback_residual is not None
                 or adjoint_residual_tol is not None):
-            raise NotImplementedError("the projected-residual triggers are diffusion only")
+            raise Unsupported("the projected-residual triggers are diffusion only")
     elif (isinstance(ctx.solver_cls, type)
             and not issubclass(ctx.solver_cls, DiffusionEigenSolver)):
         raise TypeError("quasi-static transients support diffusion-family "
@@ -805,12 +857,26 @@ def _coupled_quasistatic(
 
     if has_thermal:
         xp = ctx.thermal_solver().xp
+        # Before the coupled steady solve: a fuel cell left at the
+        # heat_capacity=0.0 default would march as quasi-steady conduction.
+        _require_heat_capacity(ctx)
     else:
         from .backend import get_backend
         xp = get_backend(ctx.device)
     profiler = _CoupledPhaseProfiler(xp, enabled=profile)
     counters = profiler.counters
     initial_shape_state = None
+    # boundary coefficients of the t = 0 problem (a 5th problem_at element):
+    # the initial eigen solve takes them as the shape solves and steps do
+    bcf_init = (None if problem_at is None else
+                _unpack_problem(problem_at(0.0), ctx.mix_material, ctx.mix_weight)[4])
+    if bcf_init is not None and shapes is not None:
+        raise Unsupported("problem_at boundary coefficients (bcf) are a diffusion "
+                          "operator term; the transport quasi-static shapes have none")
+    if bcf_init is not None and has_thermal and isinstance(ctx.solver_cls, type):
+        raise ValueError("a problem_at bcf needs ctx.solver_cls carrying the same boundary "
+                         "coefficients for the coupled steady state (e.g. functools.partial("
+                         "TriDiffusionEigenSolver, bcf=...), as the model API builds it)")
     if initial_coupled is None:
         if has_thermal:
             with profiler.region("initial_coupled_solve"):
@@ -825,7 +891,8 @@ def _coupled_quasistatic(
                                else ctx.solver_cls(
                     ctx.grid, spec_init[0], spec_init[1], bc=ctx.bc, active=ctx.active,
                     mask_bc=ctx.mask_bc, mix_material=spec_init[2],
-                    mix_weight=spec_init[3], device=ctx.device, dtype=ctx.dtype))
+                    mix_weight=spec_init[3], device=ctx.device, dtype=ctx.dtype,
+                    **({} if bcf_init is None else {"bcf": bcf_init})))
                 options = dict(ctx.eigen_kwargs)
                 options.update(steady_kwargs or {})
                 steady = init_solver.solve(**options)
@@ -857,13 +924,18 @@ def _coupled_quasistatic(
         temperature = feedback_hook = None
 
     def build_solver(spec, hook):
+        mats, mmap, mix_m, mix_w, bcf = spec
         if shapes is not None:
-            return shapes.build(ctx, spec, hook)
-        mats, mmap, mix_m, mix_w = spec
+            if bcf is not None:
+                raise Unsupported("problem_at boundary coefficients (bcf) are a "
+                                  "diffusion operator term; the transport "
+                                  "quasi-static shapes have none")
+            return shapes.build(ctx, spec[:4], hook)
         return ctx.solver_cls(
             ctx.grid, mats, mmap, bc=ctx.bc, active=ctx.active,
             mask_bc=ctx.mask_bc, mix_material=mix_m, mix_weight=mix_w,
-            device=ctx.device, dtype=ctx.dtype, xs_update=hook)
+            device=ctx.device, dtype=ctx.dtype, xs_update=hook,
+            **({} if bcf is None else {"bcf": bcf}))
 
     with profiler.region("operator_rebuild"):
         anchor_solver = build_solver(spec0, feedback_hook)
@@ -873,6 +945,16 @@ def _coupled_quasistatic(
                              "quasi-static transients")
     adjoint_options = dict(ctx.eigen_kwargs)
     adjoint_options.update(adjoint_kwargs or {})
+    # The adjoint power iteration runs without Anderson (it can lock onto a
+    # subdominant importance mode), so it converges at the dominance ratio:
+    # ~1700 outers on the VVER-440 at t = 0, past max_outer (2000) at the
+    # ramp's shape updates. A Wielandt shift (adaptive, 0.05) takes 45-51
+    # outers there and 22 on the 11-group HP-MR, the same eigenpair, 2-6x
+    # faster (2026-12-15). Default wherever the shape solver takes one;
+    # adjoint_kwargs={"wielandt_shift": None} keeps the plain iteration.
+    if "wielandt_shift" not in adjoint_options and _takes_wielandt(anchor_solver):
+        adjoint_options.update(wielandt_shift=QS_ADJOINT_WIELANDT_SHIFT,
+                               wielandt_mode="adaptive")
     reserved = {"adjoint", "state0"} & adjoint_options.keys()
     if reserved:
         raise ValueError("adjoint_kwargs cannot set "
@@ -967,13 +1049,18 @@ def _coupled_quasistatic(
             start_result.flux = xp.asarray(start_flux, dtype=ctx.dtype)
 
         def local_problem(t):
+            # the diffusion corrector (a TransientSolver) takes the bcf as the
+            # 5th element; the transport shape correctors take 4 (no bcf:
+            # refused in build_solver)
             if t <= 0.0:
-                return start_spec
-            if start_time is None or substeps == 1:
-                return end_spec
-            return _unpack_problem(
-                get_problem(float(start_time) + float(t)),
-                ctx.mix_material, ctx.mix_weight)
+                spec = start_spec
+            elif start_time is None or substeps == 1:
+                spec = end_spec
+            else:
+                spec = _unpack_problem(
+                    get_problem(float(start_time) + float(t)),
+                    ctx.mix_material, ctx.mix_weight)
+            return spec if shapes is None else spec[:4]
 
         def local_feedback(t):
             return start_hook if t <= 0.0 else end_hook
@@ -981,7 +1068,7 @@ def _coupled_quasistatic(
         if shapes is not None:
             scheme = {k: v for k, v in (iqs_kwargs or {}).items()
                       if k in ("time_scheme", "time_weight", "tol_step", "max_sweeps",
-                               "anderson_depth")}
+                               "anderson_depth", "scatter_subsweeps", "rebalance")}
             return shapes.corrector(ctx, local_problem, width, substeps,
                                     start_flux if not hasattr(start_flux, "shape")
                                     else xp.asarray(start_flux), start_precursors,
@@ -1031,19 +1118,26 @@ def _coupled_quasistatic(
     active_dev = (None if ctx.active is None
                   else xp.asarray(ctx.active).astype(bool))
 
-    def normalized_power_shape(spec, flux):
+    def normalized_power_shape(solver, spec, flux):
+        """Unit-integral heat-deposition shape of ``flux``. ``solver`` is the
+        shape operator built from ``spec`` under the current feedback hook:
+        kappa*Sigma_f takes the per-cell, per-group ratio that feedback applied
+        to nu*Sigma_f, as the steady and full-transient power edits do, so the
+        time-zero shape is the coupled steady state's own and a null transient
+        stays put under a density or tabulated feedback."""
         from .blend import MaterialBlend
         from .power import fission_energy_xs
 
         if not has_thermal:
             return None                     # it only feeds the conduction source
-        mats, mmap, mix_m, mix_w = spec
+        mats, mmap, mix_m, mix_w = spec[:4]
         table, _ = fission_energy_xs(mats)
         blend = MaterialBlend(
             xp, ctx.grid.shape, mmap, len(mats), dtype=thermal.dtype,
             mix_material=mix_m, mix_weight=mix_w)
         kappa_xs = xp.stack(
             [blend.linear(table[:, g]) for g in range(table.shape[1])])
+        kappa_xs = kappa_xs * _fission_scale(solver.fields)
         flux_stack = flux if hasattr(flux, "shape") else xp.stack(flux)
         raw = xp.sum(kappa_xs * flux_stack, axis=0)
         if active_dev is not None:
@@ -1054,7 +1148,8 @@ def _coupled_quasistatic(
         return raw / integral
 
     with profiler.region("power_shape"):
-        unit_power_shape = normalized_power_shape(spec0, forward_flux)
+        unit_power_shape = normalized_power_shape(anchor_solver, spec0,
+                                                  forward_flux)
 
     if has_thermal:
         steady_temperature = np.asarray(steady.temperature)
@@ -1067,6 +1162,12 @@ def _coupled_quasistatic(
     amplitudes = [amplitude]
     power_shape_factors = [power_shape_factor]
     rhos = [0.0]
+    # per accepted fine step (QuasiStaticResult.time_orders, step_iterations);
+    # interval_solves: amplitude solves of the current IQS interval's steps
+    # in the passes and re-marches before the present one
+    step_orders = []
+    step_solves = []
+    interval_solves = 0
     peaks = [cached_peak]
     means = [cached_mean]
     power_accum = None
@@ -1141,7 +1242,7 @@ def _coupled_quasistatic(
         # exact end operator.
         flux, _, scale = normalized_neutron_shape(shape_solver, flux)
         with profiler.region("power_shape"):
-            power_shape = normalized_power_shape(spec, flux)
+            power_shape = normalized_power_shape(shape_solver, spec, flux)
         return {"flux": flux, "precursors": precursor_shape / scale,
                 "predicted": predicted, "power_shape": power_shape,
                 "key": tuple(id(item) for item in spec) + (id(hook),)}
@@ -1169,7 +1270,7 @@ def _coupled_quasistatic(
         effective = checkpoint["precursors"]
         remarch = _AmplitudeMarch(amplitude_scheme)
         t0 = float(times[first_step - 1])
-        history = {"amplitude": [], "power": [], "factor": [], "rho": []}
+        history = {"amplitude": [], "power": [], "factor": [], "rho": [], "order": []}
         for j, start in enumerate(interval_start_parameters):
             weight = (float(times[first_step + j]) - t0) / width
             kinetics = _interpolated_kinetics(
@@ -1180,6 +1281,7 @@ def _coupled_quasistatic(
                       / ((1.0 - weight) * correction["T0"]
                          + weight * correction["T1"]))
             history["amplitude"].append(value)
+            history["order"].append(remarch.order)
             history["power"].append(value * factor)
             history["factor"].append(factor)
             history["rho"].append(kinetics.rho)
@@ -1299,9 +1401,13 @@ def _coupled_quasistatic(
                 spatial_precursors = (fallback_physical_power
                                       * spatial_precursor_shape)
                 with profiler.region("power_shape"):
-                    unit_power_shape = normalized_power_shape(spec, forward_flux)
+                    # current_solver is the end operator (spec, feedback_hook)
+                    # the fallback step just advanced through
+                    unit_power_shape = normalized_power_shape(
+                        current_solver, spec, forward_flux)
                 edit_shape = unit_power_shape
                 fallback_times.append(t)
+                step_order = 1          # a one-step full march from its start
                 counters["full_diffusion_fallbacks"] += 1
                 counters["fallback_inner_iterations"] += \
                     fallback.total_inner_iterations
@@ -1311,6 +1417,7 @@ def _coupled_quasistatic(
                 with profiler.region("amplitude_solve"):
                     amplitude, precursors = amplitude_march.advance(
                         parameters, dt, amplitude, precursors)
+                step_order = amplitude_march.order
                 physical_power = amplitude * power_shape_factor
                 # Maintain an actual spatial precursor field between IQS
                 # corrections. The macro corrector replaces this approximation
@@ -1331,6 +1438,8 @@ def _coupled_quasistatic(
             powers.append(physical_power)
             power_shape_factors.append(power_shape_factor)
             rhos.append(parameters.rho)
+            step_orders.append(step_order)
+            step_solves.append(1)
             edit_power = physical_power
             if has_thermal:
                 with profiler.region("power_edit"):
@@ -1440,6 +1549,7 @@ def _coupled_quasistatic(
                         current_solver, end_shape, start_parameters,
                         anchor_importance)
                     trial = remarch_amplitude(correction, first_step, width)
+                    remarches = 1
                     trial_power = trial["power"][-1]
                     change = abs(trial_power - powers[-1]) / trial_power
                     iqs_converged = change <= iqs_iteration_tol
@@ -1454,6 +1564,7 @@ def _coupled_quasistatic(
                             anchor_importance)
                         trial = remarch_amplitude(
                             correction, first_step, width)
+                        remarches += 1
                         trial_power = trial["power"][-1]
                     corrector_power = (anchor_amplitude
                                        * anchor_power_shape_factor
@@ -1489,6 +1600,10 @@ def _coupled_quasistatic(
                             q0=anchor_power_shape_factor, t0=anchor_time,
                             width=width, n_end=n, due_interval=due_interval,
                             due_final=due_final, due_residual=due_residual)
+                    # this pass's solves of every interval step: its march
+                    # and its re-marches (a rejection starts a new count)
+                    interval_solves = (0 if rewind == "reject"
+                                       else interval_solves + 1 + remarches)
                     if rewind is not None:
                         cp = checkpoint
                         amplitude = cp["amplitude"]
@@ -1510,6 +1625,8 @@ def _coupled_quasistatic(
                                         power_shape_factors, rhos, peaks,
                                         means):
                             del history[cp["history"]:]
+                        for record in (step_orders, step_solves):
+                            del record[cp["history"] - 1:]
                         if rewind == "reject":
                             del residual_times[cp["residuals"]:]
                             del residual_values[cp["residuals"]:]
@@ -1530,6 +1647,8 @@ def _coupled_quasistatic(
                     powers[start:] = trial["power"]
                     power_shape_factors[start:] = trial["factor"]
                     rhos[start:] = trial["rho"]
+                    step_orders[start - 1:] = trial["order"]
+                    step_solves[start - 1:] = [interval_solves] * len(trial["order"])
                     amplitude = trial["amplitude"][-1]
                     precursors = trial["precursors"]
                     accepted_power = trial_power
@@ -1667,7 +1786,7 @@ def _coupled_quasistatic(
                 if new_unit_power_shape is None:
                     with profiler.region("power_shape"):
                         new_unit_power_shape = normalized_power_shape(
-                            spec, forward_flux)
+                            shape_solver, spec, forward_flux)
                 unit_power_shape = new_unit_power_shape
                 corrected_power = amplitude * power_shape_factor
                 powers[-1] = corrected_power
@@ -1759,6 +1878,7 @@ def _coupled_quasistatic(
             if shape_event:
                 checkpoint = snapshot(n)
                 interval_start_parameters = []
+                interval_solves = 0
 
     synchronize(xp)
     seconds = time.perf_counter() - march_start
@@ -1812,7 +1932,9 @@ def _coupled_quasistatic(
             predictor_disagreement_times),
         predictor_disagreement=np.asarray(predictor_disagreement_values),
         fallback_times=np.asarray(fallback_times),
-        phase_seconds=phase_seconds, counters=dict(counters))
+        phase_seconds=phase_seconds, counters=dict(counters),
+        time_scheme=amplitude_march.name, time_orders=list(step_orders),
+        step_iterations=list(step_solves), step_widths=[dt] * steps)
 
 
 def fixed_shape_coupled_transient(ctx, t_end, dt, **kwargs):

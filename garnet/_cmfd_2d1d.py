@@ -232,13 +232,14 @@ class StackedCMFD:
         operator, built once on the host and moved to the backend; coarsest
         level inverted densely on the backend."""
         if self._amg[g] is None:
-            import pyamg
+            from .linalg import seeded_sa_solver
             xp = self.xp
             ones = np.where(self.p._act_flat, 1.0, 0.0)
             A = asnumpy(self.matrix(g, ones, self.marshak_currents(g)).data)
             A = sp.csr_matrix((A, asnumpy(self._indices), asnumpy(self._indptr)),
                               shape=(self.N, self.N))
-            ml = pyamg.smoothed_aggregation_solver(A, max_coarse=500)
+            # seeded, global RNG untouched: bit-reproducible levels
+            ml = seeded_sa_solver(A, max_coarse=500)
             if _debug():
                 print(f"    amg g={g}: levels={len(ml.levels)} "
                       f"operator complexity={ml.operator_complexity():.2f} "
@@ -537,3 +538,28 @@ def prism_families(p):
         axial = n[2] != 0.0
         dist = 0.5 * p.dz if axial else p.h / (2.0 * np.sqrt(3.0))
         yield (src, src_act, nbr, nbr_act, Lv, beta_fn, hd, dist)
+
+
+def cartesian_families(nx, ny, nz, hx, hy, reflective=None):
+    """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
+    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j.
+    ``reflective``: optional {"x0", "x1", "y0", "y1": bool}; the faces of a
+    reflective lattice side are left out of their family (``src_act``
+    False), so they carry no current: no CMFD term, no Marshak start term
+    and no radial leakage (the transport net current there is zero)."""
+    refl = dict(reflective or {})
+    idx = np.arange(nx * ny * nz).reshape(nz, nx, ny)
+    ii = np.broadcast_to(np.arange(nx)[None, :, None], idx.shape)
+    jj = np.broadcast_to(np.arange(ny)[None, None, :], idx.shape)
+    out = []
+    for axis, step, h, side in ((1, 1, hx, "x1"), (1, -1, hx, "x0"), (2, 1, hy, "y1"),
+                                (2, -1, hy, "y0")):
+        n_axis = nx if axis == 1 else ny
+        pos = ii if axis == 1 else jj
+        nbr_act = (pos + step >= 0) & (pos + step < n_axis)
+        nbr = np.roll(idx, -step, axis=axis)
+        src_act = nbr_act | (not refl.get(side, False))
+        src_act = np.broadcast_to(src_act, idx.shape).copy()
+        out.append((idx, src_act, nbr, nbr_act, 1.0 / h,
+                    (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h, 0.5 * h))
+    return out
