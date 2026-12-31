@@ -29,7 +29,10 @@ GPU checks (``GARNET_TEST_DEVICE=gpu``): the CUDA kernel against the CPU
 batched sweep (psi to 1e-15 relative, phi and currents to 1e-14) up to
 100 x 100 x 4 at S3 x 12, against the GPU batched sweep and the old GPU
 default (the atomic kernel), and steady k / transient power with the fused
-engine against the old GPU path and the CPU.
+engine against the old GPU path and the CPU. On an AMD device (ROCm) the
+atomic kernel is refused, because it hangs the device: there the plane-sweep
+test checks the refusal after the batched comparison, and the end-to-end
+test takes the batched sweep as the old GPU path (``_old_gpu_engine``).
 
 Breaks checked on 2026-12-27 (results/code-review-2026-12-15/cart-2d1d-gpu/
 break_fused_2d1d.py: one line of the fused path recompiled broken in a
@@ -56,7 +59,7 @@ import numpy as np
 import pytest
 
 from garnet import Grid, Kinetics, Material, sn2d1d_stepper
-from garnet.backend import asnumpy
+from garnet.backend import asnumpy, get_backend, is_rocm
 from garnet.cart_2d1d import CartesianPlanes, CartSN2D1DSolver
 from garnet.sn2d1d_stepper import TransientSN2D1DSolver, _cartesian_sweep, _cartesian_sweep_fused
 
@@ -310,6 +313,13 @@ def test_fused_engine_transient_end_to_end_on_numpy(monkeypatch):
 GPU_SHAPES = SHAPES + [(17, 40, 2), (100, 100, 4)]
 
 
+def _old_gpu_engine():
+    """The GPU sweep from before the fused kernel that the device can run:
+    "atomic", or "batched" on ROCm, where ``CartesianPlanes`` refuses the
+    atomic kernel (its atomic adds of doubles hang an AMD device)."""
+    return "batched" if is_rocm(get_backend("gpu")) else "atomic"
+
+
 def _quad(shape):
     return (3, 12) if shape[0] >= 100 else (2, 8)
 
@@ -332,13 +342,18 @@ def test_gpu_fused_plane_sweep_matches_cpu_batched(shape, q_ang_kind):
 def test_gpu_fused_plane_sweep_matches_the_old_gpu_paths(shape):
     """Against the GPU batched sweep (steady and transient: the transient's
     GPU path before cs-2) and the atomic kernel (the steady GPU default
-    before cs-2; FMA contraction and atomic sums, so round-off only)."""
+    before cs-2; FMA contraction and atomic sums, so round-off only). On
+    ROCm the atomic kernel must be refused instead of launched."""
     gpu = _planes(shape, device="gpu")
     q, qa, qa_sw = _inputs(gpu, 13, "full")
     ref = _sweeps(gpu, "batched", q, qa_sw)
     got = _sweeps(gpu, "fused", q, qa)
     _compare(got, ref, exact_tol=1e-15, sum_tol=1e-14)
     gpu.WAVEFRONT_ENGINE = "atomic"
+    if is_rocm(gpu.xp):
+        with pytest.raises(ValueError, match="hangs AMD devices"):
+            gpu._sweep_currents(1, gpu.xp.asarray(q))
+        return
     phi_a, J_a = gpu._sweep_currents(1, gpu.xp.asarray(q))
     gpu.WAVEFRONT_ENGINE = "auto"
     np.testing.assert_allclose(got["phi"], np.asarray(phi_a), rtol=1e-12, atol=0)
@@ -349,8 +364,9 @@ def test_gpu_fused_plane_sweep_matches_the_old_gpu_paths(shape):
 
 @ON_GPU
 def test_gpu_steady_and_transient_fused_match_the_old_gpu_path_and_cpu(monkeypatch):
+    old = _old_gpu_engine()
     rf, calls_f = _steady(monkeypatch, "fused", device="gpu", cmfd_solver="mg")
-    ra, calls_a = _steady(monkeypatch, "atomic", device="gpu", cmfd_solver="mg")
+    ra, calls_a = _steady(monkeypatch, old, device="gpu", cmfd_solver="mg")
     rc, _ = _steady(monkeypatch, "auto")
     assert calls_f > 0 and calls_a == 0
     assert rf.k_eff == pytest.approx(ra.k_eff, abs=1e-9)
@@ -359,7 +375,7 @@ def test_gpu_steady_and_transient_fused_match_the_old_gpu_path_and_cpu(monkeypat
     np.testing.assert_allclose(flux_f / flux_f.max(), flux_c / flux_c.max(),
                                rtol=1e-6, atol=1e-10)
     tf, calls_f, _ = _transient(monkeypatch, "fused", device="gpu")
-    ta, calls_a, _ = _transient(monkeypatch, "atomic", device="gpu")
+    ta, calls_a, _ = _transient(monkeypatch, old, device="gpu")
     tc, _, _ = _transient(monkeypatch, "auto")
     assert calls_f > 0 and calls_a == 0
     p_f, p_a, p_c = (np.asarray(asnumpy(t.power)) for t in (tf, ta, tc))

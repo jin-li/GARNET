@@ -114,7 +114,10 @@ def test_axial_leakage_follows_the_flux(monkeypatch):
     try:
         broken = _run("vacuum", insert, tol_step=1e-7, max_sweeps=40).power[-1]
     except RuntimeError as error:
-        assert "did not converge" in str(error)
+        # Fork: with pyamg installed the CMFD is preconditioned by AMG, and the
+        # broken step can also diverge into the driver's non-physical check
+        # (total -6e155 after 14 sweeps, CI on Python 3.13): the same failure
+        assert "did not converge" in str(error) or "non-physical" in str(error)
     except np.linalg.LinAlgError:
         # the frozen coupling makes the group operator affine, and FGMRES
         # can break down on it (seen on the GPU): the same failure

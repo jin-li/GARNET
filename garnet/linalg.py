@@ -886,12 +886,10 @@ def _fgmres_workspace_solve(apply_A, b, x0, xp, M, *, rtol, atol,
             if kernels.is_cupy(xp):
                 # Two-pass classical Gram--Schmidt (CGS2) retains MGS-level
                 # orthogonality, but both projection passes remain on device.
-                basis = V[:j + 1].reshape(j + 1, -1)
-                flat_w = w.reshape(-1)
-                first_projection = basis @ flat_w
+                first_projection = kernels.basis_project(xp, V, w, j + 1)
                 kernels.basis_accumulate(
                     xp, w, V, first_projection, j + 1, alpha=-1.0)
-                second_projection = basis @ flat_w
+                second_projection = kernels.basis_project(xp, V, w, j + 1)
                 kernels.basis_accumulate(
                     xp, w, V, second_projection, j + 1, alpha=-1.0)
                 projection_device = first_projection + second_projection

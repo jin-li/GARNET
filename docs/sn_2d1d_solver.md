@@ -715,6 +715,16 @@ small core at 5 cm, diffusion; 23 → 14 with SP3; same k to 10 digits).
 / 13 outers with 3 passes): not the default, since each pass costs a CMFD
 eigensolve.
 
+**Memory.** The node responses of all groups are kept over the sweeps of a
+call, and the batched solves that build them need several times their size in
+temporaries: about 0.11 MB per pin column for 7 groups, 12 nodes and SP3
+(`AxialNodalSolver.column_bytes`). The columns are independent, so a call
+solves them in blocks whose working arrays stay within `block_bytes`
+(default 1 GiB; `solver.axial_nodal.block_bytes`, None for one block).
+100,000 such columns would need 11 GB at once. The result does not depend on
+the blocking (`test_column_blocks_give_the_unblocked_solve`, bit for bit on
+the host).
+
 ### Verification
 
 `tests/verification/test_axial_nodal.py` and the nodal tests of
@@ -967,11 +977,12 @@ quadrants × M/4 directions × planes × diagonal cells; on CuPy one launch of
 `garnet.sn`'s fused wavefront kernel with a block per ordinate and plane,
 steady and transient sweeps alike, `CartesianPlanes.WAVEFRONT_ENGINE`;
 `GARNET_FUSED=0` keeps the older atomic-add kernel for steady sweeps and the
-per-diagonal sweep for transient ones); its currents
+per-diagonal sweep for transient ones, except on ROCm, where the atomic adds
+hang the device and the per-diagonal sweep takes over); its currents
 enter the CMFD as four face families (±x, ±y), the same `StackedCMFD`.
-Isotropic scattering, implicit coupling. Radial sides are vacuum, or
-reflective on at most one side per axis (`radial_bc`, garnet.sn's
-((x_lo, x_hi), (y_lo, y_hi)) form; steady and transient, and through the
+Implicit coupling. Radial sides are vacuum or reflective (`radial_bc`,
+garnet.sn's ((x_lo, x_hi), (y_lo, y_hi)) form; with one reflective side per
+axis steady and transient, and through the
 model API's `set_boundary(x=..., y=...)`): the ordinates are
 sorted by the number of reflective sides they enter through and swept in
 that order, each stage taking its incoming edge flux on a reflective side
@@ -983,6 +994,35 @@ current and are reflective in the planar DSA. With it,
 problem restricted to one octant
 (`tests/verification/test_takeda_quarter_core.py`: k and octant flux to
 round-off, |Δk| ≤ 2e-13 at 2.5 cm cells).
+
+**Memory of the fused sweep** (fork). The kernel writes the angular flux of
+every ordinate, and in a sweep with currents two face fluxes, before the
+ordinate sums: M values per cell and array, 2 GB each for 256 ordinates on a
+million cells. The planes are independent, so the steady solver launches the
+kernel on blocks of planes whose arrays stay within
+`CartesianPlanes.SWEEP_BYTES` (2 GiB; `None`: all planes at once); the results
+are those of one launch bit for bit. The transient keeps the angular flux
+anyway and is not blocked.
+
+**Facing mirrors** (fork; steady state only). With both sides of an axis
+reflective (a pin cell, an assembly in an infinite lattice, a strip) no
+ordinate starts at a vacuum side of that axis. The flux entering at the upper
+side is then an unknown of the within-group Krylov solve, next to the scalar
+flux (`CartesianPlanes.n_boundary` values a group), and the sweep returns what
+the mirror ordinates carried out there: still one exact linear map, no
+boundary iteration. Both sweep engines take it. The transient's sweeps do not
+carry the unknown and refuse two facing mirrors.
+
+**Anisotropic scattering** (fork; `scattering_order` L > 0, steady state only;
+materials with `sigma_s_moments` and the true total, as for the triangular
+solver): the harmonic basis, the per-cell Legendre tables (mixed cells blended
+linearly) and the moment source are the triangular solver's. The per-diagonal
+sweep forms the angular source q_m = sum_j (2 l_j + 1) R_j(O_m) S_j of each
+ordinate on the anti-diagonal it is sweeping and accumulates the flux moments
+there; the fused kernel takes it as its per-ordinate source, an array of the
+size of the angular flux. The within-group unknown stacks the scalar flux, the
+moments and, with facing mirrors, the entering flux; the DSA uses
+D = 1/(3 (Σt − Σs1,gg)).
 
 Rectangular cores are represented exactly: on Takeda every region boundary
 lies on a cell face (`garnet.benchmarks.takeda.build_takeda1_cartesian`),
@@ -1001,6 +1041,25 @@ Verification (`tests/verification/test_cart_2d1d.py`, 6 cases):
 Negative controls: the y streaming term replaced by the x one (sweep test
 off by 0.65), the −x current sign flipped (2.7), group transfer dropped
 (78,000 pcm), nodal drift zeroed (the FD answer, −194 pcm).
+
+Facing mirrors and P1 (`tests/verification/test_cart_2d1d_facing_mirrors.py`):
+
+| Check | Reference | Result |
+|---|---|---|
+| Fixed point of the sweep with its boundary vector, both engines | `garnet.sn` sweep with its own reflection, 400 passes | flux and currents to 1e-10 |
+| k and flux of a fuel box in a reflector, one or both axes closed | `garnet.sn` eigenvalue | 1e-8 in k, 1e-6 in flux |
+| Homogeneous block, all six sides reflective: diffusion start and transport | analytic k∞ | 1e-7 relative, fine and coarse CMFD |
+| Fused kernel (transcription), 16 side combinations, P0 and P1 | per-diagonal sweep | 1e-11 |
+| Fused sweep in blocks of 1, 2 and 3 of 5 planes | all planes at once | bit for bit |
+| P1 slab, two groups with upscatter and group-to-group P1, both sides of the other axis reflective | 1D diamond-difference S_N over the same cosines with the source 3 μ Σs1 J written out | 1e-10 in k (P1 moves k by 5,000 to 13,000 pcm), flux 1e-8 |
+| P1, 3D with SP3: reflective quarter; zero P1 moments | the whole with vacuum sides; the isotropic solve | 2e-9 in k; 1e-10 |
+
+Broken on purpose (2026-12-29), each fails there: the boundary vector taken
+from the entering ordinates, the upper mirror treated as an earlier stage, the
+(2l+1) factor left out, flux moments not mapped back from the swept order, the
+within-group P1 source left out with facing mirrors. The entering flux not
+kept between outers gives the same answer after 173 outers instead of 9; the
+test bounds the outer count.
 
 Takeda (above): at 1.25 cm cells the Cartesian solve is 21.8 pcm from its mesh
 limit (13.5 pcm from MPACT's value).
@@ -1188,6 +1247,114 @@ n = 20 SP3 112 s (December, cold). The warm records of 2026-12-27 (job
 (n = 10 SP3) and 79.3 s (n = 20 SP3); job 1395263 gave 21–24 s for n = 10
 SP3. HP-MR is back to its tuned times (one stall at refine 8, so its
 memory is that of the larger space). The Cartesian Takeda runs never stall.
+
+### Cells without a usable flux (`negative_flux="exclude"`)
+
+The drift coefficient of a face, (J + β(φ_n − φ_s)) / (φ_s + φ_n), needs a
+positive flux sum. Diamond differencing leaves small negative fluxes far from
+the sources (a reflector that ends in a vacuum corner), a few coarse cells end
+up with a non-positive average, and the default (`negative_flux="reject"`)
+gives up the CMFD step: the outer iteration then runs unaccelerated, correct
+but slow.
+
+`cmfd_options=dict(negative_flux="exclude")` (coarse-mesh CMFD only,
+`cmfd_coarsening > 1`) takes those cells out of the operator instead:
+
+- A (cell, group) pair is excluded when its coarse flux is not positive or
+  below `exclude_below` (default 1e-3) of the group's largest. Once excluded
+  it stays so for the rest of the solve; a flux hovering at the level
+  otherwise enters and leaves from outer to outer and the iteration cycles.
+- An excluded row keeps its removal diagonal and gets no source, so its CMFD
+  flux is zero, and its fine fluxes are left as the transport sweep gave them
+  (prolongation factor 1). So is a cell where the CMFD flux itself comes
+  back non-positive.
+- A face between a cell that stays and an excluded one carries the transport
+  current through the staying cell's own flux, J / φ, as a boundary face
+  does, radially and axially. What an excluded group scatters into a group
+  that stays in the same cell is carried the same way, as a reduction of the
+  receiving row's removal.
+- Every row that stays therefore still balances for the transport flux: the
+  fixed point of the transport–CMFD iteration is unchanged
+  (`test_excluded_cells_leave_the_rows_of_the_other_cells_in_balance`,
+  1e-15).
+- A step is rejected, as before, when the excluded cells hold more than
+  `exclude_limit` (default 0.5 %) of a group's flux.
+- The within-group solves are held to `exclude_below` × the outer residual
+  instead of 0.05 ×. They stop on a residual relative to the whole group, so
+  in a cell at 1e-3 of the peak their relative error is 1000 times larger,
+  and the CMFD takes the flux and currents of such cells at face value.
+- With the nodal axial solver the axial drift of a face is a nodal current
+  over nodal fluxes, so it needs the same care. A cell whose nodal average
+  is not positive, or below `exclude_below` of its group's largest, gets no
+  drift on its faces (they keep the two-point current) and stays out for the
+  rest of the solve. In a column with such cells the coarse mesh restricts
+  the transport flux and the currents the planes' axial operator gives it,
+  in place of the nodal pair: the two differ there also at the fixed point.
+  Without the exclusion only the cells with a non-positive nodal average are
+  left out, outer by outer; fitting a drift to them gave coefficients of
+  order 1e290 and singular within-group operators
+  (`test_nodal_drift_leaves_out_the_cells_without_a_usable_flux`).
+  Without its drift a face keeps another axial discretization, so with the
+  nodal solver k depends on the level (6e-5 on C5G7 at 1e-2, below). The
+  finite-difference axial coupling has no such dependence.
+
+Fuel block in the reflective corner of a thick reflector, vacuum beyond (two
+groups, 2 × 2 blocks unless noted; `tol_k=1e-9`, `tol_source=1e-7`; the same
+k within 4e-9 and the same normalized flux within 1e-7 of its peak in every
+row):
+
+| cells × planes, fuel, pitch | outers, reject | of them rejected | outers, exclude | excluded flux |
+|---|---|---|---|---|
+| 12² × 4, 4², 5 cm | 29 | 29 | 18 | 0.15 % |
+| 16² × 4, 4², 5 cm | 29 | 29 | 18 | 0.16 % |
+| 16² × 4, 8², 5 cm | 65 | 65 | 22 | 0.06 % |
+| 20² × 6, 12², 5 cm | 27 | 1 | 21 | 0.05 % |
+| 24² × 4, 12², 4 cm | 81 | 81 | 18 | 0.05 % |
+| 24² × 4, 12², 4 cm, 3 × 3 blocks | 84 | 84 | 26 | 0.05 % |
+| 32² × 4, 16², 2.5 cm | 40 | 0 | 12 | 0.07 % |
+
+The last row has no non-positive coarse cell, and the CMFD is still better
+without its low-flux cells.
+
+The level, on the 24² × 4 core with 4 cm cells and 2 × 2 blocks (81 outers
+unaccelerated; k within 5e-9 in every row; CPU, 2026-12-29):
+
+| `exclude_below` | `exclude_limit` | excluded flux | outers |
+|---|---|---|---|
+| 0 (non-positive cells only) | 0.5 % | 0.0001 % | 17 |
+| 1e-4 | 0.5 % | 0.005 % | 18 |
+| 1e-3 | 0.5 % | 0.05 % | 18 |
+| 1e-2 | 0.5 % | 0.53 % | 69, of them 66 rejected |
+| 1e-2 | none | 0.53 % | 18 |
+| 0.1 | none | 4.5 % | 18 |
+
+Multigroup cores are less forgiving than this one. On the 3D C5G7 core no
+CMFD step is rejected, and the exclusion only does harm, at the default level
+too (`build_c5g7_3d("unrodded", cells_per_pin=2, dz=7.14, full_core=False)`:
+102 × 102 × 9 cells, 7 groups; `n_polar=2`, `n_azi=8`, SP3 axial, 2 × 2
+blocks, `tol_k=1e-8`, `tol_source=1e-6`, at most 80 outers; CPU, 2026-12-29):
+
+| `exclude_below` | excluded flux | outers, nodal | k, nodal | outers, finite difference | k, finite difference |
+|---|---|---|---|---|---|
+| no exclusion | – | 16 | 1.1450725 | 11 | 1.1458589 |
+| 0 | 0 | 16 | 1.1450725 | | |
+| 1e-4 | 0.004 % | 30 | 1.1450725 | | |
+| 1e-3 (default) | 0.46 % / 0.11 % | not converged | – | not converged | – |
+| 1e-2 | 1.2 % | 60, all rejected | 1.1450080 | 61, all rejected | 1.1458589 |
+| 1e-2, `exclude_limit=1` | 1.5 % / 2.0 % | not converged, 1.4e-4 off in k | – | not converged | – |
+
+So use the option only on a problem whose steps are rejected
+(`solver.cmfd_undefined_drift`), start from `exclude_below=0`, and raise the
+level no further than the coarse eigensolves need. Too low a level, and the
+cells whose flux is noise against the group's residual can make the coarse
+operator unsolvable. Too high, and the excluded region carries real physics:
+the scattering it feeds into the groups that stay is modelled as proportional
+to the receiving flux, which is exact at the fixed point but a poor model away
+from it. `exclude_limit` rejects a step with too large a share, at the cost of
+the acceleration.
+
+Excluded cells are not accelerated: they converge at the rate of the
+unaccelerated iteration, driven by the accelerated cells around them.
 
 ### Against full 3D on the same prisms (refine 8, nz = 20)
 
@@ -1406,6 +1573,9 @@ cases.
 - The transport–CMFD residual floor seen at n = 20, dz = 5 on Takeda (FD,
   ~4e-6) was the CMFD's shifted solves stalling at their iteration cap
   ([Thick planes](#thick-planes-stalled-shifted-solves)); fixed.
+- `negative_flux="exclude"` removes cells from the CMFD, not negative
+  fluxes from the solution: the diamond-difference fluxes stay as they are
+  ([Cells without a usable flux](#cells-without-a-usable-flux-negative_fluxexclude)).
 - Forward only: no adjoint, hence no effective kinetics or first-order
   worth. The transient ([Transients](#transients)) takes isotropic
   scattering and global kinetics (a shared or per-family `chi_delayed`),

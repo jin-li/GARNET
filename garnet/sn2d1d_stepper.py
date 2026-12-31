@@ -606,6 +606,14 @@ class TransientSN2D1DSolver:
                    otherwise="the 2D/1D transient takes isotropic scattering only")
         self.grid = grid
         self.cartesian = isinstance(grid, Grid)
+        if self.cartesian:
+            # Fork: the steady solver takes two facing mirrors (the entering
+            # flux at one of them joins its Krylov solve); the time step's
+            # sweeps do not carry that unknown.
+            from .cart_2d1d import _facing_axes, _radial_reflection
+            for ax in _facing_axes(_radial_reflection(solver_kwargs.get("radial_bc", "vacuum"))):
+                raise Unsupported("the 2D/1D transient takes at most one reflective face per "
+                                  f"axis: the {ax} faces are both reflective")
         self.problem_at = problem_at
         self.kinetics = kinetics
         self._index = None

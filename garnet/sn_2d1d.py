@@ -835,6 +835,7 @@ class TriSN2D1DSolver:
         # ---- nodal axial solver (NEM), on the planar solver's cell data ------
         self.axial_nodal = None
         self._drift_cur = [None] * self.G            # drift in the Krylov operator
+        self._nodal_out = [None] * self.G            # cells the nodal drift leaves out
         if axial_discretization == "nodal":
             from .axial_nodal import AxialNodalSolver
             cols = self._cols
@@ -866,6 +867,9 @@ class TriSN2D1DSolver:
             from ._coarse_cmfd import AggregatedCMFD
             self._coarse = AggregatedCMFD(self, self._coarse_aggregation(r),
                                           backend=cmfd_coarse_backend)
+        elif self.cmfd_options.get("negative_flux", "reject") != "reject":
+            raise ValueError("cmfd_options['negative_flux'] needs the coarse-mesh CMFD "
+                             "(cmfd_coarsening > 1)")
 
     # ---- geometry hooks (triangular here; garnet.cart_2d1d for Cartesian) -----
     @staticmethod
@@ -1136,21 +1140,54 @@ class TriSN2D1DSolver:
         (current, flux) pair consistent: on 1D columns that converged in 12
         CMFD-nodal iterations where the transport-flux fit took 111 or
         diverged (5 and 2.5 cm nodes)."""
-        from .axial_nodal import drift_bands
+        from .axial_nodal import (drift_coefficients, drift_currents, drift_faces,
+                                  drift_operator)
         cols = self._cols
         phi = np.stack([np.asarray(f)[cols] for f in fluxes])
         tl = np.stack([self.radial_leakage(J6)[cols] for J6 in currents])
         nod = self.axial_nodal
         from .backend import asnumpy
-        J = asnumpy(nod.currents(phi, k, tl, self.nodal_sweeps,
-                                 tl_shape=self.nodal_transverse))
-        avg = asnumpy(nod.average)
-        self._last_nodal = (J, avg)            # for a coarse-mesh CMFD
+        J = np.array(asnumpy(nod.currents(phi, k, tl, self.nodal_sweeps,
+                                          tl_shape=self.nodal_transverse)), float)
+        avg = np.array(asnumpy(nod.average), float)
         Jfd = self.axial.currents(avg)
         cond = self.axial.face_conductance
-        return [drift_bands(J[g], Jfd[g], avg[g], self.axial.widths,
-                            cond[g] if self.axial_drift_positive else None)
-                for g in range(self.G)]
+        # No drift where the nodal flux is not usable: non-positive, or, with
+        # the CMFD cell exclusion, below its level relative to the group's
+        # peak. The faces of those cells keep the two-point current. With the
+        # exclusion a cell stays out for the rest of the solve, as the coarse
+        # cells do (CoarseCMFD._restrict_state): a flux hovering around the
+        # level otherwise switches the axial law of its faces from outer to
+        # outer.
+        cm = None if self._coarse is None else self._coarse.cmfd
+        level = (cm.exclude_below if cm is not None and cm.negative_flux == "exclude" else 0.0)
+        coef, mixed = [], []
+        for g in range(self.G):
+            out = avg[g] <= level * max(float(avg[g].max()), 0.0)
+            if level > 0.0:
+                if self._nodal_out[g] is not None:
+                    out |= self._nodal_out[g]
+                self._nodal_out[g] = out
+            faces = drift_faces(avg[g], out=out)
+            mixed.append(~faces.all(axis=1))
+            # (a face that keeps its two-point current gets no drift)
+            coef.append(drift_coefficients(np.where(faces, J[g], Jfd[g]), Jfd[g], avg[g],
+                                           cond[g] if self.axial_drift_positive else None))
+        # The (current, flux) pairs a coarse-mesh CMFD restricts: the nodal
+        # ones, which the planes reproduce at the fixed point. Not in a
+        # column with cells left out: there the planes' two-point-plus-drift
+        # currents differ from the nodal ones also at the fixed point, and
+        # the pair is the transport flux with the currents the planes' axial
+        # operator gives it, so that both meshes hold one axial law.
+        if any(m.any() for m in mixed):
+            planes = self.axial.currents(phi)
+            for g in range(self.G):
+                if mixed[g].any():
+                    m = mixed[g][:, None]
+                    J[g] = np.where(m, planes[g] + drift_currents(coef[g], phi[g]), J[g])
+                    avg[g] = np.where(m, phi[g], avg[g])
+        self._last_nodal = (J, avg)            # for a coarse-mesh CMFD
+        return [drift_operator(c, self.axial.widths) for c in coef]
 
     def _cmfd_solver(self, A):
         """CMFD group solve that returns exact zeros off the active cells (the
@@ -1453,6 +1490,7 @@ class TriSN2D1DSolver:
 
     def _solve(self, tol_k, tol_source, max_outer, verbose, relaxation):
         t0 = time.perf_counter()
+        self._nodal_out = [None] * self.G           # a new solve: no cells left out
         p = self.planar
         G, N = self.G, p.N
         act = p._act_flat
@@ -1473,6 +1511,18 @@ class TriSN2D1DSolver:
         fiss = sum(nsf[g] * phi[g] for g in range(G))
         total = fiss.sum()
         prev_rel = 1.0
+        # negative_flux="exclude": the CMFD keeps the cells down to
+        # exclude_below of a group's largest flux, and takes the transport
+        # flux and currents there at face value. The within-group solves stop
+        # on a residual relative to the whole group, so their error in such a
+        # cell is 1 / exclude_below larger in relative terms; at the usual
+        # tolerance (0.05 of the outer residual) the CMFD amplifies it, and
+        # the outer iteration of a large multigroup core can stop converging
+        # and then grow. They are solved to exclude_below of the outer
+        # residual instead.
+        cm = None if self._coarse is None else self._coarse.cmfd
+        low = (cm.exclude_below if cm is not None and cm.negative_flux == "exclude"
+               and cm.exclude_below > 0.0 else None)
         k_hist = []
         converged = False
         failures = 0
@@ -1489,6 +1539,8 @@ class TriSN2D1DSolver:
             if chi_material is not None:
                 chi = self._apply_spectrum(self._drift_spectrum(chi_material, fs), chi_material)
             tol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-10))
+            if low is not None:
+                tol = min(tol, max(low * prev_rel, 1e-10))
             ta = time.perf_counter()
             phi_L = [x.copy() for x in phi] if outer == 1 else [
                 a + relaxation * (b - a) for a, b in zip(phi_L, phi)]

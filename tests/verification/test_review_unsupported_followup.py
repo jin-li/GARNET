@@ -68,10 +68,11 @@ def test_hybrid_region_on_a_non_vacuum_face_is_unsupported():
 
 
 def test_cartesian_2d1d_non_vacuum_radial_face_is_unsupported():
+    # Fork: two facing reflective faces run (test_cart_2d1d_facing_mirrors.py)
     model = (Model(size=(20.0, 20.0, 20.0), cells=(2, 2, 2)).fill(ONE)
-             .set_boundary(x="reflective", y="vacuum", z="vacuum"))
+             .set_boundary(x="zero-flux", y="vacuum", z="vacuum"))
     _refused(lambda: model.steady("sn-2d1d", device="cpu", transport=SN2D1D()),
-             "vacuum radial")
+             "vacuum and reflective radial")
 
 
 def test_sph_corrected_model_refusals_are_unsupported():

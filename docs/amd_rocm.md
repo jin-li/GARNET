@@ -120,6 +120,77 @@ SN row sweeps and TriSN LU are CPU paths. External preCICE, large full-core
 transport, multi-GPU execution and long coupled transients require separate
 validation.
 
+## Batched dense solves
+
+`cupy.linalg.solve` on a stack of small matrices (hipBLAS batched LU) returned
+wrong, non-reproducible values on halo (2026-12-12, the environment above) for
+more than about a thousand 10 × 10 systems that need row exchanges, and a
+memory access fault at 4e5 of them; `cupy.linalg.inv` was wrong at 4e4 such
+matrices. 2 × 2 inverses were right up to 1.7e6. The node responses of the
+nodal axial solver (`garnet/axial_nodal.py`: SP3 nodes are 10 × 10 with zero
+diagonal entries) therefore run their small solves on the host on ROCm and
+copy the result back; on CUDA they stay on the device.
+`test_node_responses_of_many_nodes_on_the_gpu_equal_the_host` compares 6,000
+nodes with the host (device solve: off by 1.6e3 relative).
+
+## Cartesian 2D/1D sweep on halo, 2026-12-31
+
+`CartSN2D1DSolver` sweeps its planes on a GPU with `garnet.sn`'s fused
+wavefront kernel, which has no atomic additions. The older kernel adds doubles
+atomically, and on this device a launch of it from idle hangs the GPU, which
+resets the driver for every process on the card. `CartesianPlanes` therefore
+refuses that kernel on ROCm: `WAVEFRONT_ENGINE = "atomic"` raises, and
+`GARNET_FUSED=0` takes the per-diagonal "batched" sweep instead.
+
+Checked on `gfx1151` with CuPy 14.2.0, ROCm 7.2.3 and Linux 7.3.7. Every job
+started from an idle device, and the kernel log since its start was saved:
+
+- **No device reset and no GPU line in the kernel log**, in any job.
+- **Tests.** `GARNET_TEST_GPU=1` on the nine 2D/1D, nodal, CMFD and GPU-path
+  files: 250 passed, 29 skipped (NVIDIA: 251 and 28; the difference is the HIP
+  graph-capture skip). With `GARNET_TEST_DEVICE=gpu`:
+  `test_cart_2d1d_fused.py` 47 passed, `test_cart_2d1d_facing_mirrors.py` 56
+  passed, six more device-neutral 2D/1D and transient files 261 passed.
+  `test_gpu_fused_plane_sweep_matches_the_old_gpu_paths` checks the refusal.
+- **Launches after idle gaps.** Fused sweeps, each after a gap of 0.2 to 3 s
+  (192 × 192 × 12 cells 40 times, 384 × 384 × 12 cells 12 times, 64
+  directions), equal the batched sweep to 9e-16 and their own repeats bit for
+  bit.
+
+Which sweep is faster depends on the problem. Seconds per sweep of 256
+directions (median of the repeats in one process; the two sweeps agree to
+1.5e-15):
+
+| Cells | Sweep | Flux only | With currents |
+|---|---|---:|---:|
+| 384 × 384 × 1 | fused | 0.045 | 0.152 |
+| 384 × 384 × 1 | batched | 0.107 | 0.168 |
+| 384 × 384 × 12 | fused | 0.514 | 2.517 |
+| 384 × 384 × 12 | batched | 0.400 | 0.508 |
+
+With currents on twelve planes the fused sweep is five times slower than the
+batched one on this device. The plane blocks (`CartesianPlanes.SWEEP_BYTES`,
+six blocks of two planes here) are not the reason: with all planes in one
+block it takes 2.563 s.
+
+The C5G7 3D quarter core (unrodded, 2 cells per pin, 102 × 102 × 9 cells;
+`n_polar=2`, `n_azi=8`, nodal SP3 axial, `cmfd_coarsening=2`; `tol_k=1e-8`,
+`tol_source=1e-6`; best of three identical runs on the idle machine, the CPU
+with 12 threads; Δ against the builder's `k_reference` 1.14554; inners are the
+solver's `inner_iterations`):
+
+| Device, sweep | k | Δ [pcm] | Outers | Inners | Plane sweeps | Solve [s] |
+|---|---|---:|---:|---:|---:|---:|
+| AMD GPU, fused (default) | 1.1450725 | −46.75 | 16 | 70 | 447 | 42.75 |
+| AMD GPU, batched | 1.1450725 | −46.75 | 16 | 70 | 447 | 92.37 |
+| CPU | 1.1450725 | −46.75 | 16 | 70 | 447 | 190.07 |
+
+The two device sweeps give the same k to round-off (the CPU differs by
+1.0e-11), and the fused one is 2.2 times faster here: the iteration counts
+are equal, so the gain is per sweep. For many large planes
+`CartesianPlanes.WAVEFRONT_ENGINE = "batched"` is worth a timing run on an AMD
+device. These are single-host measurements.
+
 ## Measured on halo, 2026-10-05
 
 The [reviewed report](https://github.com/jin-li/GARNET/blob/main/benchmark-results/amd-rocm-halo/README.md) records

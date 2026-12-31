@@ -175,22 +175,38 @@ def test_model_route_is_the_direct_solver(sides):
         np.testing.assert_allclose(np.asarray(result.flux), flux, rtol=1e-10)
 
 
+@pytest.mark.parametrize("bc, axis", [
+    (dict(x=("reflective", "reflective")), "x"), (dict(y="reflective"), "y")],
+    ids=["facing-x", "facing-y"])
+def test_facing_mirrors_run_steady_and_are_refused_in_the_transient(bc, axis):
+    """Fork: two facing reflective faces on one axis are the steady solver's
+    radial_bc, as every other pair; upstream refuses them. The transient's
+    sweeps do not carry the entering flux at the second mirror and refuse
+    (Unsupported, an option combination outside the registry: cell None)."""
+    model = _model().set_boundary(**bc)
+    result = model.steady("sn-2d1d", device="cpu", transport=SN2D1D(**QUAD), keep_solver=True)
+    assert result.converged and result.solver.planar.n_boundary > 0
+    faces = {"x": ("vacuum", "vacuum"), "y": ("vacuum", "vacuum"), axis: ("reflective",) * 2}
+    raw = CartSN2D1DSolver(model.grid, list(model._materials), model._map, axial_bc="vacuum",
+                           radial_bc=(faces["x"], faces["y"]), device="cpu", **QUAD).solve()
+    assert raw.converged and result.k_eff == pytest.approx(raw.k_eff, abs=1e-6)
+    with pytest.raises(Unsupported, match=f"{axis} faces are both reflective") as err:
+        model.transient(0.01, 0.005, method="sn-2d1d", device="cpu", transport=SN2D1D(**QUAD))
+    assert err.value.cell is None and "at most one reflective face per axis" in str(err.value)
+
+
 @pytest.mark.parametrize("bc, match", [
-    (dict(x=("reflective", "reflective")), "x faces are both reflective"),
-    (dict(y="reflective"), "y faces are both reflective"),
     (dict(x=("zero-flux", "vacuum")), "not 'zero-flux'"),
     (dict(y=("vacuum", 0.5)), "not 0.5"),
-], ids=["facing-x", "facing-y", "zero-flux", "albedo"])
+], ids=["zero-flux", "albedo"])
 def test_radial_faces_the_solver_cannot_take_are_refused(bc, match):
-    """Two facing reflective faces on one axis (no vacuum face to start the
-    staged sweep), and zero-flux or albedo radial faces: the model API's
-    Unsupported (an option combination outside the registry: cell None),
-    steady and transient alike."""
+    """Zero-flux or albedo radial faces: the model API's Unsupported (an
+    option combination outside the registry: cell None), steady and transient
+    alike."""
     model = _model().set_boundary(**bc)
     with pytest.raises(Unsupported, match=match) as err:
         model.steady("sn-2d1d", device="cpu", transport=SN2D1D(**QUAD))
     assert err.value.cell is None
-    assert "at most one reflective face per axis" in str(err.value)
     with pytest.raises(Unsupported, match=match):
         model.transient(0.01, 0.005, method="sn-2d1d", device="cpu",
                         transport=SN2D1D(**QUAD))
