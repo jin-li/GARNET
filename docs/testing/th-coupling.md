@@ -167,7 +167,10 @@ installed, usually in the solver's container:
   the peaking factors from a 2015 paper that cites the results report. One value
   is marked UNCONFIRMED and no test uses it. The benchmark documents
   (NEACRP-L-335 and NEA/NSC/DOC(93)25) were not opened first-hand
-  (`neacrp-coupled.md`, section 10).
+  (`neacrp-coupled.md`, section 10). Note of 2026-12-31: both have since been
+  read on scans. The results report prints every value of `REFERENCES` except
+  the unconfirmed one with the same digits, and the source strings now name it
+  (`neacrp-neutronics.md`, the note below the table of published values).
 - **Conformance reference problem.** Two channels (the second half an assembly)
   of 12 cells with PWR assembly data. Its solid laws, densities and geometry were
   written from memory of the NEACRP benchmark and equal those of the KOMODO data

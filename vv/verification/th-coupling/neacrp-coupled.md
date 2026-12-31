@@ -712,8 +712,21 @@ checksum.
   has since been read and compared with the data file (`neacrp-neutronics.md`, section 1.5);
   the results report has not. One open point for the thermal side is recorded there: the
   specification gives the fuel density without dishing and a dishing of 1.248 %, and the data
-  file uses the density without dishing.
+  file uses the density without dishing. Second note of 2026-12-31: the results report has
+  now been read too, on a scan and by two readers independently (Tables 3.1 and 3.2 and the
+  reference rows of Tables 5.1 to 5.11). It prints every value of `REFERENCES` with the same
+  digits, and the source strings there now name it. Two rows are the report's own rounding
+  (its Tables 5.4 and 5.5): Table 3.1 gives the rod worth as 821.8, 89.5, 831.0, 99.1, 958.0
+  and 78.1 pcm for A1, A2, B1, B2, C1 and C2, and Table 3.2 gives the time of the maximum as
+  0.517 s for B1 and 0.268 s for C1. The stored values, and with them every difference quoted
+  in this record, are unchanged. The report says of its reference that no spatially and
+  temporally converged solution was attempted, and its Tables 4.1 to 4.3 show how far its
+  maxima move with mesh and time step (`neacrp-time-step.md`, section 6;
+  `neacrp-neutronics.md`, the note below the table of published values).
 - The reference code's mesh (and so which rod its centre temperature is of) was not determined.
+  Note of 2026-12-31: the results report gives the mesh of the reference solution: PANTHER
+  with 4 radial nodes per assembly and 16 axial layers (Tables 3.1 and 3.2). Of the centre
+  temperature its tables say no more than "maximum fuel centerline temperature".
 - The benchmark's definition of the rod worth was not determined (section 6).
 - Never run: B2 transient on r = 8; the zero-power cases on r = 8; C1 and C2 transients on any
   mesh other than r = 4; the r = 2 transients of A2 and B2 to 5 s exist only as diagnosis runs

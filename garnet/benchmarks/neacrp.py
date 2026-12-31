@@ -102,20 +102,33 @@ TRANSIENT_KWARGS = dict(step_solver="monolithic", tol_step=1e-8)
 #: tol_source 1e-6, 1.5e-7 with 1e-8, case A1 without rod motion)
 TRANSIENT_STEADY_KWARGS = dict(tol_k=1e-10, tol_source=1e-8)
 
-#: Published results, each with the public document it was read in (the
-#: benchmark reports themselves were not available). The comparison is in
+#: Published results, each with the document it was read in. The reference
+#: solution was first taken second-hand (the 2022 table named below); on
+#: 2026-12-31 the results report itself, NEA/NSC/DOC(93)25, was read on a scan,
+#: by two readers independently: it prints every value below with the same
+#: digits. The comparison is in
 #: vv/verification/th-coupling/neacrp-neutronics.md. "Final" values are at 5 s.
 REFERENCES: dict = {
     "sources": {
         "reference_solution": (
-            "The benchmark's reference solution (PANTHER, 1993) as tabulated in "
-            "NuScale Power, response to NRC RAI 9936 on TR-0716-50350 'Rod "
-            "Ejection Accident Methodology', 2022, Table A-1, column 'NEACRP': "
+            "H. Finnemann, H. Bauer, A. Galati and R. Martinelli, 'Results of LWR "
+            "Core Transient Benchmarks', NEA/NSC/DOC(93)25, October 1993: the "
+            "reference solution (PANTHER, 4 radial nodes per assembly, 16 axial), "
+            "Tables 3.1 and 3.2 and the rows 'REF.SOL.' of Tables 5.1 to 5.11: "
+            "https://www.oecd-nea.org/science/docs/1993/nsc-doc93-25.pdf. "
+            "'rod_worth_pcm' and 'time_of_max_power_s' are the rounded rows of "
+            "Tables 5.4 and 5.5; Table 3.1 gives 821.8, 89.5, 831.0, 99.1, 958.0, "
+            "78.1 pcm (A1, A2, B1, B2, C1, C2) and Table 3.2 gives 0.517 s for B1 "
+            "and 0.268 s for C1. First taken from NuScale Power, response to NRC "
+            "RAI 9936 on TR-0716-50350 'Rod Ejection Accident Methodology', 2022, "
+            "Table A-1, column 'NEACRP', which has the same values: "
             "https://www.nrc.gov/docs/ML2225/ML22257A188.pdf"),
         "peaking_factor": (
-            "T. M. Sembiring, S. Pinem and P. H. Liem, J. Tek. Reaktor Nukl. Tri "
-            "Dasa Mega 17(3), 2015, 141-148, Table 2, reference column (from "
-            "NEA/NSC/DOC(93)25): https://ejournal.brin.go.id/tridam/article/view/2331"),
+            "F_Q of Table 3.1 of NEA/NSC/DOC(93)25, which Table 5.2 calls the "
+            "nodal power peaking factor. First taken from T. M. Sembiring, "
+            "S. Pinem and P. H. Liem, J. Tek. Reaktor Nukl. Tri Dasa Mega 17(3), "
+            "2015, 141-148, Table 2, reference column, which has the same values: "
+            "https://ejournal.brin.go.id/tridam/article/view/2331"),
         "k_at_567.7_ppm_vacuum": (
             "UNCONFIRMED: attributed to K. M. Kim and Y. S. Jung, arXiv:2610.36716, "
             "Table 5: case A1 at 567.7 ppm with a vacuum outer boundary, "
@@ -137,9 +150,10 @@ REFERENCES: dict = {
                                            C1=676.1, C2=1733.5),
     "final_outlet_temperature_C": dict(A1=293.1, A2=324.6, B1=297.6, B2=324.7,
                                        C1=291.5, C2=324.5),
-    # "power peaking factor" of the initial state; the paper does not define
-    # it. Compared here with ``peaking()["nodal"]``: the largest (assembly,
-    # axial layer) power density over the core mean.
+    # "nodal power peaking factor" of the initial state (F_Q of the report's
+    # Table 3.1, which has it for all six cases; the report does not define
+    # it further). Compared here with ``peaking()["nodal"]``: the largest
+    # (assembly, axial layer) power density over the core mean.
     "peaking_factor": dict(C1=2.187, C2=2.221),
     "k_at_567.7_ppm_vacuum": dict(A1=0.999291),
 }

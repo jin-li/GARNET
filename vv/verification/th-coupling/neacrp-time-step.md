@@ -187,3 +187,26 @@ limits):
 - The published maximum is second-hand (`neacrp-coupled.md`, section 10). A refined reference
   solution of 1997 exists. It was not read: a search on 2026-12-31 found its values only
   third-hand, and they are not used here.
+
+**Note of 2026-12-31, after the results report of 1993 was read.** The report
+(NEA/NSC/DOC(93)25) was read later on the same day, on a scan and by two readers independently
+(`neacrp-neutronics.md`, the note below the table of published values). It bears on section 5
+in three ways:
+
+- It prints the published maximum of C1 as 4.773 of the rated power at 0.268 s, with 295 time
+  steps (Table 3.2), the smallest 2 ms (Table 4.3); the 0.27 s used above is the rounding of
+  its Table 5.5.
+  The limit of this record, 0.2532 s, is 0.015 s before 0.268 s.
+- Of its reference it says (page 5): "No attempt has been made up to now to obtain spatially
+  and temporally converged reference solutions." The reference is PANTHER with 4 radial nodes
+  per assembly and 16 axial layers.
+- Its Table 4.3 gives, for C1, the same two sensitivities this record and `neacrp-fine-mesh.md`
+  measure. PANTHER with one node per assembly instead of four gives 5.572 at 0.264 s instead
+  of 4.773 at 0.268 s, which is 16.7 % more. PANBOX with one node per assembly gives 5.432,
+  4.936 and 4.718 with a smallest time step of 5 ms, 2.5 ms and 0.8 ms (the last with automatic
+  step control), at 0.270, 0.265 and 0.266 s: 13.1 % less with the smallest step than with
+  5 ms. PANBOX's maximum falls as the step shrinks; with both rules of this record it rises.
+
+The 15.5 to 15.7 % between the limit of this record and the published maximum are therefore
+of the size by which the report's own codes move with mesh and time step. Which of the values
+is nearer to the exact solution of the benchmark this does not show.

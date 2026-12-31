@@ -415,6 +415,35 @@ Where the copies were checked: every value of `REFERENCES` in `neacrp.py` except
 says that reference solution was computed with PANTHER) or of [S] (Table 2, 2.187 and 2.221);
 the [J] numbers 2.865, 1.926, 2.203, 2.101 and their percentages occur in the text copy of [J].
 
+Note of 2026-12-31: the results report itself (H. Finnemann, H. Bauer, A. Galati and
+R. Martinelli, "Results of LWR Core Transient Benchmarks", NEA/NSC/DOC(93)25, October 1993,
+<https://www.oecd-nea.org/science/docs/1993/nsc-doc93-25.pdf>) has since been read on a scan,
+by two readers independently, the second without knowledge of the first reading or of the
+stored values: Tables 3.1 and 3.2 and the reference rows of Tables 5.1 to 5.11. The two
+readings agree in all 90 values of Tables 3.1 and 3.2 that were compared, and every value of
+`REFERENCES` except `k_at_567.7_ppm_vacuum` is printed in the report with the same digits (82
+comparisons; most values are printed in two tables). `REFERENCES` keeps its values; its source
+strings now name the report. What the report adds to the table above:
+
+- The reference solution is PANTHER with 4 radial nodes per assembly and 16 axial layers.
+- Reactivity release, Table 3.1: 821.8 (A1), 831.0 (B1), 958.0 (C1), 89.5 (A2), 99.1 (B2) and
+  78.1 pcm (C2). The row above is the report's own rounding of these in its Table 5.4.
+- Nodal power peaking factor F_Q, Table 3.1 and the reference row of Table 5.2: 2.874 (A1),
+  1.932 (B1), 2.187 (C1), 2.221 (A2), 2.109 (B2) and 2.221 (C2). This confirms the two values
+  of [S] and, of the values computed back from [J], those of A2 and B2; for A1 and B1 the
+  report has 2.874 and 1.932 where the table above has "about 2.856" and "about 1.930".
+- F_xy, Table 3.1: 1.909 (A1), 1.276 (B1), 1.445 (C1), 1.198 (A2), 1.170 (B2) and 1.198 (C2).
+- Table 5.3, "homogeneous power peaking factor", has no reference row.
+- Of its reference the report says (page 5): "No attempt has been made up to now to obtain
+  spatially and temporally converged reference solutions. However, results of nodal
+  calculations with 2x2 neutronic and thermal hydraulic meshes per assembly are used as
+  references for the purpose of evaluation of the individual solutions." The values are the
+  revised PANTHER results of a letter of 3 September 1993 (its reference 2). Its Tables 4.1 to
+  4.3 give the sensitivity of A2, A1 and C1 to the mesh and to the time step: for A1, PANTHER
+  has a maximum of 0.899 at 0.647 s with one node per assembly and 1.179 at 0.560 s with four;
+  for C1 see `neacrp-time-step.md`, section 6; for A2 the maximum stays between 1.077 and
+  1.080.
+
 Not found in any public document that could be read: the assembly-wise power map and the axial
 power shape of the reference solution; the refined reference solution of 1997 (a search-engine
 summary of <https://www.sciencedirect.com/science/article/pii/S1738573323000955> says 561.2 ppm
