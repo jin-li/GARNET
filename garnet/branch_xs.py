@@ -441,11 +441,12 @@ class BranchLibrary:
 
 @dataclass(frozen=True, init=False)
 class BenchmarkModeratorPath(TabulatedModeratorPath):
-    """Legacy 155-bar PRATIC compatibility wrapper, not an equation of state.
+    """Legacy 155-bar compatibility wrapper, not an equation of state.
 
     Historical defaults and the restriction to decreasing density at 155 bar
     are retained. New applications should use ``TabulatedModeratorPath``.
-    Changed benchmark knots require a caller-defined path identity.
+    Changed benchmark knots require a caller-defined path identity. The default
+    ``path_id`` is kept as it was first written: stored libraries carry it.
     """
     temperatures: tuple = (558.15, 573.15, 588.15)
     densities: tuple = (.75572, .72683, .69325)

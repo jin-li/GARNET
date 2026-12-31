@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -25,9 +26,10 @@ def frozen_operator():
     # This local evidence snapshot is deliberately not a second production
     # implementation. Source archives without it still run the independent
     # dense/face/eigen oracles in test_corrected_native_moments.py.
-    root = Path(__file__).resolve().parents[4]
-    snapshot = root / '.scratch/pratic-subpin/evidence/software-snapshots/c613ef7'
-    if not snapshot.is_dir():
+    # GARNET_FROZEN_SNAPSHOTS names the local folder that holds it.
+    root = os.environ.get('GARNET_FROZEN_SNAPSHOTS')
+    snapshot = Path(root or '.') / 'c613ef7'
+    if not root or not snapshot.is_dir():
         pytest.skip('local immutable c613ef7 evidence snapshot unavailable')
     manifest = json.loads((snapshot / 'manifest.json').read_text())
     assert manifest['commit'] == 'c613ef7d3380c6c1b6c86427dc1cc7d63e2ffb21'

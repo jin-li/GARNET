@@ -16,7 +16,7 @@ from garnet.branch_xs import (
 
 
 def state(name, temperature, metadata):
-    # A three-group, full-rank fission source, unrelated to PRATIC inputs.
+    # A three-group, full-rank fission source.
     return BranchState(
         name, {'fuel_temperature': temperature}, ('salt',), [20., 1., .01, 0.],
         [[1., 2., 3.]], [[.1, .2, .3]], np.zeros((1, 3, 3)),
