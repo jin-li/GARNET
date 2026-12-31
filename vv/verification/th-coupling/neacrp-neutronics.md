@@ -99,6 +99,10 @@ half-core maps with the quarter-core maps, and `A1t_coarse` with `A1t`: 160 comp
 
 ### 1.4 Comparison with what is public about the specification
 
+Note of 2026-12-31: the report has since been read; section 1.5 compares it with the data file
+and settles the disagreement and the unconfirmed list below. The text of 2026-12-25 follows
+unchanged.
+
 The report NEACRP-L-335 was not obtained (the NEA site refuses automated requests). The
 following statements of it, found in public documents, agree with the data file:
 
@@ -132,6 +136,146 @@ viscosity 0.1436, 0.1959, 0.2208e-6 m^2/s against 0.1167, 0.1154, 0.1148e-6; Pra
 753.4308 kg/m^3 by linear interpolation in KOMODO's table (the model's default) and
 753.6069 kg/m^3 by IF97; the difference is worth +3.6 pcm or +0.37 ppm of critical boron (A1;
 B1 +3.5 pcm, C1 +3.7 pcm).
+
+### 1.5 Comparison with the specification itself (2026-12-31)
+
+The report was read on 2026-12-31: NEACRP-L-335 Revision 1 with the addendum letter of
+18 February 1992, a scan of 75 pages without a text layer (SHA-256 of the file
+`1d95cce6519fa66f765cb5f3290eb2a95c0b03459410223fb7a87557c03521c3`). Neither the scan nor the
+transcription made from it is in the repository. Section 1.4 stays as written on 2026-12-25.
+
+**How the pages were read.** By a script from the page bitmaps: each character of the numeric
+tables was cut out, the characters were grouped by shape, and the groups were labelled by eye.
+Every digit of Tables 2.6.1 to 2.6.11 (4666 digits) was checked a second time by the number of
+closed loops of its shape and classified once more with the specks of the scan removed;
+characters on which the passes disagreed, or whose margin was small, were looked at one by one,
+which corrected three digits. The reader had seen parts of the data file beforehand (its
+structure, the first values of each table, the kinetics data, the maps): the reading is
+independent in procedure, not blind. Read a second time by eye on enlarged page images, all as
+transcribed: Tables 2.5.1 and 2.5.2 (all numbers), Tables 2.6.1, 2.6.4 and 2.6.10 (all numbers,
+among them the three corrected digits) and the fuel-density sentence of Section 2.7. One map
+cell is uncertain: Figure 2.5, third row from the top, tenth column, where the scan is damaged.
+It reads 11, as its three mirror cells do, and lies in the half of the core that the data file
+does not store.
+
+**What was compared.** 2251 pairs of numbers, by a script. A changed digit, a changed map cell
+and a changed rod mark were each planted once and found.
+
+| Quantity | Place in the specification | Pairs |
+|---|---|---|
+| Cross sections of the 11 compositions | Tables 2.6.1 to 2.6.11 | 99 |
+| Their derivatives (boron, moderator temperature, density, root of the fuel temperature) | the same | 396 |
+| Reference values of the derivatives (1200.2 ppm, 306.6 C, 0.7125 g/cm^3, 618.3 C) | the same | 44 |
+| Composition maps, half core and quarter core | Figures 2.3 to 2.5 | 702 |
+| Control-assembly positions | Figure 2.2 | 153 |
+| Steps at each position, six cases | Figures 3.1 to 3.6 | 630 |
+| Rod increments in the core | Table 2.5.1 | 18 |
+| Rod increments in the upper reflector | Table 2.5.2 | 27 |
+| Layers, cell widths, boundary condition, rod tip heights | Sections 2.1 and 2.2 | 128 |
+| Ejected rod, ejection time, power | addendum letter, pages 15 and 38 of the scan | 30 |
+| Kinetics data | Tables 2.1 and 2.2 | 14 |
+| Inlet temperature, mass flow, pressure, rod-cell dimensions, heat split | Tables 2.7 and 2.8 | 10 |
+
+**Agreement.** Every number in the first seven rows and in the last four agrees in every printed
+digit. The specification tabulates the fission cross section and the energy per fission
+(0.3213e-10 and 0.3206e-10 J); the data file holds their product, and 23 of the products (6
+cross sections, 17 derivatives) are one unit off in the sixth digit, at most 9e-6 relative.
+They scale the power and do not enter k. A handwritten remark in the scan asks for kelvin
+under the root of the fuel temperature; the data file and the model use kelvin.
+
+**Two differences, both in the upper axial reflector** (the layer from 397.3 to 427.3 cm), ten
+numbers of Table 2.5.2:
+
+1. *Driver section.* The absorber is 362.159 cm long. Above it the specification puts a driver
+   section with increments of its own. The data file has neither the length nor these
+   increments, and the model treats everything above the rod tip as absorber (section 5,
+   item 2). Only a rod below 17.2 steps has its driver section inside the model: the fully
+   inserted rods of A1 (41 assemblies), B1 (9) and C1 (17). In A2, B2 and C2 the absorber ends
+   at 559 cm or higher.
+2. *Absorber type 2.* The data file stores the increments per composition, and the reflector
+   composition carries those of type 1. The specification uses type 2 above the 8 assemblies
+   that have type 2 in the core. All six cases.
+
+| Increment (1/cm) | Data file, whole reflector (type 1) | Specification, type 2 | Specification, driver section |
+|---|---|---|---|
+| transport, group 1 | 0.0037322 | 0.00374092 | 0.00697102 |
+| scattering 1 to 2 | -0.00319253 | -0.00314239 | -0.00119034 |
+| absorption, group 1 | 0.0024777 | 0.00242926 | 0.0000879034 |
+| transport, group 2 | -0.0219926 | -0.0167503 | -0.0113498 |
+| absorption, group 2 | 0.0255875 | 0.0256478 | 0.00170043 |
+
+**What the two differences are worth.** Computed with the core model on 2026-12-31: a script
+replaces, in memory, the cross sections of the cells that touch the layer; the package is not
+changed. Uniform state at 286 C, nz = 57, the boron fixed at the critical boron of the
+unchanged data on the same mesh, `tol_k` 1e-11 and `tol_source` 1e-9, one thread. The table
+gives specification minus data file, both differences together; the boron column uses the
+model's own boron worth (-9.35 to -9.70 pcm/ppm, one more solve at +10 ppm).
+
+| Case | r | Worth of the ejected rod, data file (pcm) | k, rods at their start (pcm) | Critical boron (ppm) | Worth of the ejected rod (pcm) |
+|---|---|---|---|---|---|
+| A1 | 2 | 750.06 | +0.376 | +0.039 | -0.065 |
+| A1 | 4 | 796.67 | +0.397 | +0.041 | -0.071 |
+| B1 | 2 | 846.94 | +0.037 | +0.004 | -0.023 |
+| B1 | 4 | 837.26 | +0.039 | +0.004 | -0.024 |
+| C1 | 2 | 981.67 | +0.070 | +0.008 | -0.049 |
+| C1 | 4 | 967.15 | +0.074 | +0.008 | -0.051 |
+
+- The driver section makes all of it. Type 2 alone changes k by 0.0002 pcm or less in every
+  case, A2, B2 and C2 included (0.00002 pcm there, at 286 C with KOMODO's boron).
+- Numerical noise is 0.0001 pcm: the difference of two k values and the exact perturbation
+  formula (adjoint flux of the unchanged data, flux of the changed data) agree within
+  0.00004 pcm wherever both were made (every row but C1 on r = 4). A tenfold tightening of
+  the tolerances changes the A1 value by 1e-5 of itself (0.375897 and 0.375893 pcm).
+- Replacing the layer by the model's own values, as a test of the script, returns the cross
+  sections to 3e-15 and k to 4e-11 pcm. Removing every rod increment of the layer, as a test
+  that the layer acts at all, moves k by +0.65, +0.29 and +0.33 pcm (A1, B1, C1, r = 2).
+- The mesh dominates the uncertainty. A1, k: +0.315, +0.376, +0.397 pcm for r = 1, 2, 4 at
+  nz = 57, and +0.315, +0.321, +0.327, +0.329 pcm for nz = 57, 114, 228, 456 at r = 1. Read off
+  these series without a formal extrapolation, the fine-mesh values of A1 are about +0.43 pcm
+  in k and -0.08 pcm in the rod worth.
+- The package's adjoint solve did not converge for C1 (r = 2), A1 (r = 2, nz = 114) and A1
+  (r = 4, "nonphysical fixed-source iterate"); the script iterates the adjoint itself, and its
+  k equals the forward k within 1e-8. Not examined further.
+
+The model and the data file are left as they are: the largest effect is 0.04 ppm of critical
+boron and 0.08 pcm of rod worth, against the 7 ppm of section 3.4 and the 6 to 25 pcm by which
+the rod worth on r = 4 differs from the reference there.
+
+**What this settles.**
+
+- The list "from KOMODO only" of section 1.4: the cross sections and derivatives, the
+  composition maps, the ejection time of 0.1 s, the delayed-neutron data, the velocities and
+  their unit (cm/s; section 5, item 11), the zero-power level (2775 W, which is 1e-4 %), the
+  mass flow (12893 kg/s), the pressure (155 bar; section 5, item 6) and the zero-flux boundary
+  on the outer reflector surface are as the specification has them.
+- A2 and C2 have 5 control assemblies at 100 steps and 44 at 200 steps (Figures 3.2 and 3.6),
+  as KOMODO and the data file have it, not 17 and 32 (section 1.4; section 5, item 8).
+- A withdrawn rod stands in the upper reflector, and the control-assembly increments hold
+  there with the fission increments set to zero (addendum letter), as the model does it
+  (section 5, item 2). What the specification does not have is absorber up to the top of the
+  model above a fully inserted rod: that is difference 1.
+- The 7 ppm between the reference solution and both KOMODO and this model (section 3.4) do not
+  come from KOMODO's transcription of the nuclear data. Everything that sets the critical
+  boron of A1 at 286 C agrees in every printed digit except the reflector layer, and that
+  layer is worth +0.04 ppm. The offset is also nearly the same in the three cases (7.2, 7.2,
+  7.6 ppm) while the number of inserted rods is 41, 9 and 17. What remains is the reference
+  solution itself (method, mesh) or something outside the tables, such as the water density
+  at the inlet state (+0.37 ppm for one such choice, section 1.4). Which of them was not
+  examined.
+
+**Not compared, and one open point.**
+
+- Not compared: the relations for the properties of fuel and cladding, the gap conductance,
+  the heat-transfer correlation, the definition of the flow area (section 5, item 7; the
+  specification gives guide-tube diameters, which the data file does not have), any statement
+  on water properties, and the BWR part of the report. The fission spectrum (1, 0) of the data
+  file was not found in the specification.
+- Fuel density, open. Section 2.7 of the specification: "The UO2 density without dishing is
+  10.412 g/cm3 (95 % of the theoretical density) at a temperature of 20 °C. The pellet dishing
+  amounts to 1.248 %." The data file has 10412 kg/m^3 (KOMODO's `th_trans`), the value without
+  dishing. With the dishing taken off, the density is 10282 kg/m^3 and the heat capacity of the
+  fuel 1.25 % smaller. Which of the two the reference solution used is not known. Nothing was
+  changed, and the effect on a transient was not computed.
 
 ## 2. Core model
 
@@ -368,7 +512,9 @@ Error of each mesh against the limit, case A1, nz = 57:
   value could not be checked (section 3.1). What is established is only that this model,
   extrapolated, and KOMODO agree with each other; both use KOMODO's transcription of the data.
   Whether the 7 ppm belong to the reference solution or to a difference between KOMODO's data
-  and the specification cannot be decided without the specification.
+  and the specification cannot be decided without the specification. Note of 2026-12-31: with
+  the specification read, KOMODO's nuclear data are excluded as the cause; the one difference
+  that acts on these cases is worth +0.04 ppm (section 1.5).
 - At r = 8 the rod worth is within 1.0 % of the reference (A1 -1.0 %, B1 -0.2 %, C1 -0.4 %) and
   the nodal peaking within 0.5 % (A1 +0.5 %, B1 -0.2 %, C1 -0.1 %). At r = 4: worth -3.1 %,
   +0.8 %, +1.0 %; peaking -0.2 %, -0.6 %, -0.3 %.
@@ -618,6 +764,10 @@ nz = 14 and nearly smooth on nz = 28.
 
 ## 5. Where the sources disagree, and the choices made
 
+Note of 2026-12-31: the specification confirms the choices of items 6, 8, 11 and 13 and of
+item 2 for a withdrawn rod; above a fully inserted rod it has a driver section that the model
+does not have (section 1.5). Item 7 is still open.
+
 1. Map rows against y sizes. KOMODO lists y sizes south to north and prints maps north row
    first; the model follows the map rows (mirrored in y). No effect on results.
 2. Rodded top reflector. A rod at 228 steps ends 3.9 cm above the fuel and KOMODO rods every
@@ -654,7 +804,8 @@ nz = 14 and nearly smooth on nz = 28.
 ## 6. Not found, not done, and observations on existing modules
 
 - The benchmark report was not obtained; everything rests on KOMODO's transcription and the
-  public statements of section 1.4.
+  public statements of section 1.4. Note of 2026-12-31: obtained and compared, section 1.5.
+  Not compared there: the thermal relations and correlations, and the flow-area definition.
 - No published power map, axial shape or feedback coefficient was found. The refined reference
   solution of 1997 was not read.
 - The coupled runs of section 9 are smoke runs of the hooks with the internal thermal solver,

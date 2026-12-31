@@ -700,7 +700,11 @@ checksum.
   report NEA/NSC/DOC(93)25) were not opened first-hand. The reference values in `REFERENCES` of
   `garnet/benchmarks/neacrp.py` come second-hand: the reference solution as tabulated in a 2022
   response to an NRC request for additional information (Table A-1), and the peaking factors
-  from the NODAL3 paper above; see the comments there.
+  from the NODAL3 paper above; see the comments there. Note of 2026-12-31: the specification
+  has since been read and compared with the data file (`neacrp-neutronics.md`, section 1.5);
+  the results report has not. One open point for the thermal side is recorded there: the
+  specification gives the fuel density without dishing and a dishing of 1.248 %, and the data
+  file uses the density without dishing.
 - The reference code's mesh (and so which rod its centre temperature is of) was not determined.
 - The benchmark's definition of the rod worth was not determined (section 6).
 - Never run: B2 transient on r = 8; the zero-power cases on r = 8; C1 and C2 transients on any
