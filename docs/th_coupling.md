@@ -397,6 +397,11 @@ Mesh r = 4, nz = 57 unless said otherwise; implicit windows of KOMODO's widths (
 | TP3-11 | Zero-power cases: core-average Doppler temperature at 5 s (324.3, 349.9, 315.9 °C) | 10 K |
 | TP3-12 | Zero-power cases: maximum power and its time are reported next to the reference (117.9 % at 0.56 s, 244.1 % at 0.52 s, 477.3 % at 0.27 s) with the rod worth of the same mesh | no criterion (see above) |
 
+Note of 2027-01-01: since this date `REFERENCES` holds the report's digits of Table 3.1 for the rod
+worth (821.8, 89.5, 831.0, 99.1, 958.0, 78.1 pcm) and of Table 3.2 for the time of the maximum
+of B1 and C1 (0.517 and 0.268 s). The row TP3-12 was written with the rounded values and no
+verdict changes; `report` now prints the new digits in the rows TP3-12 and TP4-6.
+
 Definitions used, since the benchmark report itself was not at hand: power is the total fission
 power over the rated 2775 MW; the Doppler temperature of a cell is `0.3 T_centre + 0.7
 T_surface` and its core average is weighted with the fuel volume; the outlet temperature is the

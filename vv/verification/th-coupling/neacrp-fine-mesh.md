@@ -78,6 +78,11 @@ The rows of TP2 and TP3 are unchanged: 40 met, 3 not met, 3 without criterion.
 | TP4-6 | B1, r=8, maximum power and its time | 259.6 % at 0.495 s; power inside the forecast, time outside the forecast | no criterion (published 244.1 % at 0.52 s; forecast 242 to 271 % at 0.51 to 0.54 s) | reported |
 | TP4-6 | C1, r=8, maximum power and its time | 428.6 % at 0.255 s; power inside the forecast, time inside the forecast | no criterion (published 477.3 % at 0.27 s; forecast 417 to 445 % at 0.255 to 0.28 s) | reported |
 
+Note of 2027-01-01: since this date `REFERENCES` holds the report's digits of Table 3.1 (rod worth)
+and Table 3.2 (time of the maximum: 0.517 s for B1, 0.268 s for C1). This record was written
+with the rounded values; no verdict changes. `report` now prints 0.517 and 0.268 s as the
+published times in the TP4-6 rows of B1 and C1.
+
 ## 3. Case B2
 
 Measured (`<workspace>/work/final/results_r8/tr_B2_r8_implicit_internal.json`, 01:02:58 to

@@ -203,6 +203,11 @@ Printed at 05:00 on 2026-12-26 by the report command run from the worktree, whic
 | TP3-12 | B1, maximum power | 302 % at 0.465 s, worth 837.3 pcm (1.1017 $) | no criterion (244.1 % at 0.52 s, worth 831.0 pcm) | reported |
 | TP3-12 | C1, maximum power | 474.6 % at 0.245 s, worth 967.4 pcm (1.2728 $) | no criterion (477.3 % at 0.27 s, worth 958.0 pcm) | reported |
 
+Note of 2027-01-01: since this date `REFERENCES` holds the report's digits (Table 3.1 rod worth,
+Table 3.2 time of the maximum). The table above was written with the rounded values; no verdict
+changes. `report` now prints worth 821.8 pcm for A1, 0.517 s for B1 and 0.268 s for C1 in the
+three TP3-12 rows.
+
 Other adapters against internal (no criterion):
 
 | Run | Adapter | Mesh | Critical boron (ppm), difference | Doppler (C), difference | Power history: largest relative difference; max power difference (% of rated); final Doppler difference (K) |
@@ -727,6 +732,10 @@ checksum.
   temporally converged solution was attempted, and its Tables 4.1 to 4.3 show how far its
   maxima move with mesh and time step (`neacrp-time-step.md`, section 6;
   `neacrp-neutronics.md`, the note below the table of published values).
+  Note of 2027-01-01: since this date `REFERENCES` holds the report's digits of Table 3.1 for the
+  rod worth (821.8, 89.5, 831.0, 99.1, 958.0, 78.1 pcm) and of Table 3.2 for the time of the
+  maximum of B1 and C1 (0.517 and 0.268 s). The differences quoted in this record were written
+  with the rounded values; no verdict changes.
 - The reference code's mesh (and so which rod its centre temperature is of) was not determined.
   Note of 2026-12-31: the results report gives the mesh of the reference solution: PANTHER
   with 4 radial nodes per assembly and 16 axial layers (Tables 3.1 and 3.2). Of the centre

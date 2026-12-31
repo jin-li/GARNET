@@ -206,6 +206,9 @@ in three ways:
   steps (Table 3.2), the smallest 2 ms (Table 4.3); the 0.27 s used above is the rounding of
   its Table 5.5.
   The limit of this record, 0.2532 s, is 0.015 s before 0.268 s.
+  Note of 2027-01-01: since this date `REFERENCES` holds 0.268 s for C1 (Table 3.2), 0.517 s for B1
+  and the rod worth of Table 3.1 (821.8, 89.5, 831.0, 99.1, 958.0, 78.1 pcm). This record was
+  written with the rounded values; no verdict changes.
 - Of its reference it says (page 5): "No attempt has been made up to now to obtain spatially
   and temporally converged reference solutions." The reference is PANTHER with 4 radial nodes
   per assembly and 16 axial layers.

@@ -105,8 +105,8 @@ TRANSIENT_STEADY_KWARGS = dict(tol_k=1e-10, tol_source=1e-8)
 #: Published results, each with the document it was read in. The reference
 #: solution was first taken second-hand (the 2022 table named below); on
 #: 2026-12-31 the results report itself, NEA/NSC/DOC(93)25, was read on a scan,
-#: by two readers independently: it prints every value below with the same
-#: digits. The comparison is in
+#: by two readers independently: it prints every value below except
+#: 'k_at_567.7_ppm_vacuum' with the same digits. The comparison is in
 #: vv/verification/th-coupling/neacrp-neutronics.md. "Final" values are at 5 s.
 REFERENCES: dict = {
     "sources": {
@@ -116,12 +116,13 @@ REFERENCES: dict = {
             "reference solution (PANTHER, 4 radial nodes per assembly, 16 axial), "
             "Tables 3.1 and 3.2 and the rows 'REF.SOL.' of Tables 5.1 to 5.11: "
             "https://www.oecd-nea.org/science/docs/1993/nsc-doc93-25.pdf. "
-            "'rod_worth_pcm' and 'time_of_max_power_s' are the rounded rows of "
-            "Tables 5.4 and 5.5; Table 3.1 gives 821.8, 89.5, 831.0, 99.1, 958.0, "
-            "78.1 pcm (A1, A2, B1, B2, C1, C2) and Table 3.2 gives 0.517 s for B1 "
-            "and 0.268 s for C1. First taken from NuScale Power, response to NRC "
+            "'rod_worth_pcm' and 'time_of_max_power_s' are those of Table 3.1 and "
+            "Table 3.2; until 2026-12-31 they held the rounded rows of Tables 5.4 and 5.5 "
+            "(822, 90, 831, 99, 958, 78 pcm for A1, A2, B1, B2, C1, C2; 0.52 s for B1 "
+            "and 0.27 s for C1). First taken from NuScale Power, response to NRC "
             "RAI 9936 on TR-0716-50350 'Rod Ejection Accident Methodology', 2022, "
-            "Table A-1, column 'NEACRP', which has the same values: "
+            "Table A-1, column 'NEACRP', which has the same values, these two entries "
+            "in their rounded form: "
             "https://www.nrc.gov/docs/ML2225/ML22257A188.pdf"),
         "peaking_factor": (
             "F_Q of Table 3.1 of NEA/NSC/DOC(93)25, which Table 5.2 calls the "
@@ -140,9 +141,9 @@ REFERENCES: dict = {
             "data/neacrp_pwr.json, cases[case]['komodo_boron']"),
     },
     "critical_boron_ppm": dict(A1=567.7, A2=1160.6, B1=1254.6, B2=1189.4, C1=1135.3, C2=1160.6),
-    "rod_worth_pcm": dict(A1=822.0, A2=90.0, B1=831.0, B2=99.0, C1=958.0, C2=78.0),
+    "rod_worth_pcm": dict(A1=821.8, A2=89.5, B1=831.0, B2=99.1, C1=958.0, C2=78.1),
     "max_power_percent": dict(A1=117.9, A2=108.0, B1=244.1, B2=106.3, C1=477.3, C2=107.1),
-    "time_of_max_power_s": dict(A1=0.56, A2=0.10, B1=0.52, B2=0.12, C1=0.27, C2=0.10),
+    "time_of_max_power_s": dict(A1=0.56, A2=0.10, B1=0.517, B2=0.12, C1=0.268, C2=0.10),
     "final_power_percent": dict(A1=19.6, A2=103.5, B1=32.0, B2=103.8, C1=14.6, C2=103.0),
     "final_doppler_temperature_C": dict(A1=324.3, A2=554.6, B1=349.9, B2=552.0,
                                         C1=315.9, C2=553.5),

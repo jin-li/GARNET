@@ -444,6 +444,11 @@ strings now name the report. What the report adds to the table above:
   for C1 see `neacrp-time-step.md`, section 6; for A2 the maximum stays between 1.077 and
   1.080.
 
+Note of 2027-01-01: since this date `REFERENCES` holds the report's digits of Table 3.1 for the rod
+worth (821.8, 89.5, 831.0, 99.1, 958.0, 78.1 pcm) and of Table 3.2 for the time of the maximum
+of B1 and C1 (0.517 and 0.268 s). The table above and the differences in this record were
+written with the rounded values; no verdict changes.
+
 Not found in any public document that could be read: the assembly-wise power map and the axial
 power shape of the reference solution; the refined reference solution of 1997 (a search-engine
 summary of <https://www.sciencedirect.com/science/article/pii/S1738573323000955> says 561.2 ppm
