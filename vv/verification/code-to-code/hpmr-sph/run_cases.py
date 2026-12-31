@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parents[3] / "tests" / "verification"))
 sys.path.insert(0, str(HERE.parents[3] / "tests" / "validation"))
 import vvtools as vv  # noqa: E402
 
-from garnet import (DiffusionEigenSolver, Kinetics, SP3EigenSolver,  # noqa: E402
+from garnet import (DiffusionEigenSolver, Kinetics, SP3UEigenSolver,  # noqa: E402
                     flux_weighted_homogenize, region_average, sph_correct, sph_kinetics)
 from garnet.sph import _scale_material  # noqa: E402
 
@@ -81,7 +81,7 @@ def formulation():
     # 2. reflective assembly, SP3 -> diffusion, flux-volume SPH
     grid, mats, mmap, region, dV = ts._reflective_assembly()
     with vv.Timer() as t:
-        ref = SP3EigenSolver(grid, mats, material_map=mmap, bc="reflective", device="cpu").solve(
+        ref = SP3UEigenSolver(grid, mats, material_map=mmap, bc="reflective", device="cpu").solve(
             tol_k=1e-11, tol_source=1e-10)
         hm, rflux, rvol = flux_weighted_homogenize(ref.flux_numpy, mats, mmap, region, cell_volume=dV)
 
@@ -185,13 +185,13 @@ def formulation():
 
 # ------------------------------------------------------------------ HP-MR
 def hpmr():
-    from garnet import (TriDiffusionEigenSolver, TriSDP1EigenSolver, TriSDP2EigenSolver,
-                        TriSP3EigenSolver)
+    from garnet import (TriDiffusionEigenSolver, TriSDP1UEigenSolver, TriSDP2EigenSolver,
+                        TriSP3UEigenSolver)
     from garnet.benchmarks.hpmr import (CENTRAL, DRUM_ABSORBER, DRUM_BE, FUEL, MATERIAL_NAMES,
                                         build_hpmr2d)
     interior = (FUEL, CENTRAL, DRUM_BE, DRUM_ABSORBER)
     tight = dict(tol_k=1e-9, tol_source=1e-8)
-    fams = dict(SP3=TriSP3EigenSolver, SDP1=TriSDP1EigenSolver, SDP2=TriSDP2EigenSolver)
+    fams = dict(SP3=TriSP3UEigenSolver, SDP1=TriSDP1UEigenSolver, SDP2=TriSDP2EigenSolver)
     rows = []
     # polar (exact-area) absorber as in the tests since 2026-12-04; all three reference
     # families at refine 4, SP3 alone for the mesh ladder 6/8/12 (factors not mesh-converged)

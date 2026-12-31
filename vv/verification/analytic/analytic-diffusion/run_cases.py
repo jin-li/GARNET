@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parents[3]))
 import vvtools as vv  # noqa: E402
 
 from garnet import (DiffusionEigenSolver, Grid, ONE_GROUP_DEMO, PWR_TWO_GROUP,  # noqa: E402
-                    CylindricalModel, Material, SP3EigenSolver, k_bare_box, k_bare_box_sp3,
+                    CylindricalModel, Material, SP3UEigenSolver, k_bare_box, k_bare_box_sp3,
                     k_from_buckling, k_infinite)
 from garnet.mesh import UnstructuredDiffusionSolver  # noqa: E402
 from garnet.tri import TriDiffusionEigenSolver, TriGrid  # noqa: E402
@@ -63,9 +63,9 @@ L.append(ladder("cart_1g", "Cartesian 3D, 1 group, diffusion", (8, 16, 32, 64), 
 L.append(ladder("cart_2g", "Cartesian 3D, 2 groups, diffusion", (8, 16, 32, 64), lambda n: 90 / n,
                 k_bare_box(PWR_TWO_GROUP, BOX), cart(PWR_TWO_GROUP)))
 L.append(ladder("sp3_1g", "Cartesian 3D, 1 group, SP$_3$", (8, 16, 32, 48), lambda n: 90 / n,
-                k_bare_box_sp3(ONE_GROUP_DEMO, BOX), cart(ONE_GROUP_DEMO, SP3EigenSolver)))
+                k_bare_box_sp3(ONE_GROUP_DEMO, BOX), cart(ONE_GROUP_DEMO, SP3UEigenSolver)))
 L.append(ladder("sp3_2g", "Cartesian 3D, 2 groups, SP$_3$", (8, 16, 32, 48), lambda n: 90 / n,
-                k_bare_box_sp3(PWR_TWO_GROUP, BOX), cart(PWR_TWO_GROUP, SP3EigenSolver)))
+                k_bare_box_sp3(PWR_TWO_GROUP, BOX), cart(PWR_TWO_GROUP, SP3UEigenSolver)))
 
 CYL_MAT = Material(diffusion=[1.3], sigma_a=[0.030], nu_sigma_f=[0.035])
 RC, HC, J0 = 80.0, 160.0, 2.404825557695773
@@ -134,7 +134,7 @@ add("Cartesian diffusion, reflective: $k = k_\\infty$",
     DiffusionEigenSolver(Grid((8, 8, 8), BOX), PWR_TWO_GROUP, bc="reflective", device="cpu")
     .solve(**TIGHT).k_eff, kinf2, 1e-6)
 add("Cartesian SP$_3$, reflective: $k = k_\\infty$",
-    SP3EigenSolver(Grid((8, 8, 8), BOX), PWR_TWO_GROUP, bc="reflective", device="cpu")
+    SP3UEigenSolver(Grid((8, 8, 8), BOX), PWR_TWO_GROUP, bc="reflective", device="cpu")
     .solve(**TIGHT).k_eff, kinf2, 1e-6)
 add("tri-z, all reflective: $k = k_\\infty$",
     TriDiffusionEigenSolver(TriGrid((3, 3, 2, 4), side=5.0, height=HT), PWR_TWO_GROUP,

@@ -137,3 +137,73 @@ def test_cmfd_stable_with_optically_thick_cells():
                                                             tol_source=1e-9)
     assert r2.converged
     assert r2.k_eff == pytest.approx(k_infinite(mat), abs=2e-5)
+
+
+# ---- reflective boundaries: the joint Krylov within-group solve (2026-12-10)
+# Under reflection the within-group solve is GMRES on (scalar flux, incoming
+# boundary fluxes), DSA as its preconditioner; the former solve -- source
+# iteration nested in the boundary fixed point -- is kept as
+# T_REFLECTIVE_SOLVE = "nested", the reference here.
+QUARTER = (("reflective", "vacuum"), ("reflective", "vacuum"))
+THICK_FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
+                      nu_sigma_f=[0.007, 0.135], sigma_s=[[0.0, 0.02], [0.0, 0.0]],
+                      total=[0.24, 0.83])
+THICK_REFL = Material(name="refl", diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02],
+                      nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.03], [0.0, 0.0]],
+                      total=[0.26, 1.11])
+
+
+def _thick_quarter_core(**kw):
+    """test_model_transient_methods' core: 10 cm cells, scattering ratio
+    0.88-0.98, where the source iteration's DSA is unstable and switches
+    itself off; reflective on x = 0 and y = 0."""
+    grid = Grid(shape=(6, 6, 1), size=(60.0, 60.0, 1.0))
+    mmap = np.ones((6, 6), int)
+    mmap[:4, :4] = 0
+    return SNTransportSolver(grid, [THICK_FUEL, THICK_REFL], material_map=mmap,
+                             n_polar=2, n_azi=4, bc=QUARTER, **kw)
+
+
+def test_reflective_krylov_steady_equals_the_nested_fixed_point(monkeypatch):
+    """k and flux shape of the Krylov solve equal the nested solve's on a
+    quarter core where both are cheap (2-group, 1-3 mfp cells, source
+    iteration: with DSA the nested solve meets the unstable-DSA fallback and
+    takes 2 min; the Krylov solve with DSA as preconditioner is checked on
+    the thick core below). The steady flux is not normalized -- its scale is
+    where the power iteration stopped (Krylov / nested: a constant 1.0012
+    over the core) -- so the shapes are compared."""
+    mat = Material(diffusion=[1.4, 0.4], sigma_a=[0.01, 0.10],
+                   nu_sigma_f=[0.007, 0.13], sigma_s=[[0.0, 0.018], [0.0, 0.0]],
+                   chi=[1.0, 0.0])
+    refl = Material(diffusion=[1.3, 0.3], sigma_a=[0.001, 0.02], nu_sigma_f=[0.0, 0.0],
+                    sigma_s=[[0.0, 0.03], [0.0, 0.0]], chi=[1.0, 0.0])
+    grid = Grid(shape=(10, 10, 1), size=(40.0, 40.0, 1.0))
+    mmap = np.ones((10, 10), int)
+    mmap[:6, :6] = 0
+    runs = {}
+    for mode in ("nested", "krylov"):
+        monkeypatch.setattr(SNTransportSolver, "T_REFLECTIVE_SOLVE", mode)
+        runs[mode] = SNTransportSolver(grid, [mat, refl], material_map=mmap, n_polar=2,
+                                       n_azi=8, bc=QUARTER, acceleration="si"
+                                       ).solve(tol_k=1e-10, tol_source=1e-9)
+    assert runs["nested"].converged and runs["krylov"].converged
+    assert runs["krylov"].k_eff == pytest.approx(runs["nested"].k_eff, abs=1e-9)
+    shape = {mode: r.flux / r.flux.sum() for mode, r in runs.items()}
+    np.testing.assert_allclose(shape["krylov"], shape["nested"],
+                               rtol=1e-7, atol=1e-7 * shape["nested"].max())
+
+
+def test_reflective_steady_on_thick_scattering_cells(monkeypatch):
+    """On the thick core the default solve (the Krylov one) finds the nested
+    solve's k (the recorded 1.2346981703 at tol_k 1e-10, 2026-12-10) in at
+    most a fifth of its sweeps. The default runs as shipped, so a default
+    set back to "nested" fails here (checked 2026-12-10)."""
+    tols = dict(tol_k=1e-10, tol_source=1e-9)
+    runs = {"krylov": _thick_quarter_core().solve(**tols)}        # the default
+    monkeypatch.setattr(SNTransportSolver, "T_REFLECTIVE_SOLVE", "nested")
+    runs["nested"] = _thick_quarter_core().solve(**tols)
+    assert runs["nested"].converged and runs["krylov"].converged
+    assert runs["nested"].k_eff == pytest.approx(1.2346981703, abs=1e-9)
+    assert runs["krylov"].k_eff == pytest.approx(runs["nested"].k_eff, abs=1e-9)
+    assert 5 * runs["krylov"].n_sweeps < runs["nested"].n_sweeps, \
+        (runs["krylov"].n_sweeps, runs["nested"].n_sweeps)

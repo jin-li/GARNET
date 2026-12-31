@@ -57,7 +57,9 @@ import scipy.sparse as sp
 from scipy.sparse.linalg import LinearOperator, factorized, gmres, splu
 
 from . import kernels
+from ._coarse_cmfd import CoarseGroupFactor
 from .backend import asnumpy, get_backend
+from .capabilities import Unsupported, refuse
 from .materials import Material
 from .sn import SNResult, _anderson, _cmfd_power, quadrature_2d, quadrature_3d
 from .solver import Fields
@@ -176,17 +178,6 @@ def _topological_sweep_levels(dependency_sources, dependency_targets, active_cel
     return level_by_direction
 
 
-class CoarseGroupFactor:
-    """A group's coarse (CMFD) operator for a transient step: callable as its
-    LU back-solve, with the assembled ``matrix`` for Krylov coarse solves."""
-
-    def __init__(self, solve, matrix):
-        self.solve, self.matrix = solve, matrix
-
-    def __call__(self, b):
-        return self.solve(b)
-
-
 #: Largest input of one corner-sum reduction. CuPy's CUB segmented
 #: reduction (cupy 13.6) addresses its input with 32-bit offsets and faults
 #: (CUDA_ERROR_ILLEGAL_ADDRESS) beyond 2**31 elements -- 3.5 M SCB cells x
@@ -282,14 +273,31 @@ class TriSNTransportSolver:
                     retried with a 10 times larger shift).
     cmfd_shift, cmfd_precond ("auto", "amg", "lu"), cmfd_options : see
                     ``cmfd_eigen="wielandt"``.
-    cmfd_coarsening : b (default 1): the eigenvalue CMFD on blocks of b x b
-                    rhombi (2 b^2 triangles, partial at the footprint edge)
-                    instead of one CMFD cell per transport cell
-                    (:class:`garnet._coarse_cmfd.CoarseMeshCMFD`: flux-weighted
-                    restriction, area-averaged face currents, drift-corrected
-                    coarse operator, flux-ratio prolongation; same fixed
-                    point). Needs ``cmfd_eigen="wielandt"``, forward only.
+    cmfd_coarsening : b (default 1): the CMFD on blocks of b x b rhombi
+                    (2 b^2 triangles, partial at the footprint edge) instead
+                    of one CMFD cell per transport cell. Steady: the
+                    eigenvalue CMFD (:class:`garnet._coarse_cmfd.CoarseMeshCMFD`:
+                    flux-weighted restriction, area-averaged face currents,
+                    drift-corrected coarse operator, flux-ratio prolongation;
+                    same fixed point), solved by its own Wielandt-shifted
+                    eigensolve whatever ``cmfd_eigen`` says (the coarse class
+                    has no power iteration; until 2026-12-27 b > 1 with
+                    ``cmfd_eigen="power"`` raised a ValueError); needs
+                    ``outer_acceleration="cmfd"``, forward only. Transient:
+                    the step CMFD on the same blocks (:meth:`t_cmfd_coarse`;
+                    the former ``cmfd_aggregate``, 2-D only until
+                    2026-12-27; on prisms not split by material).
     cmfd_coarsening_z : prisms: layers per coarse CMFD cell (default 1).
+    cmfd_aggregate : deprecated (DeprecationWarning): the transient step's
+                    block size alone, as before 2026-12-27 -- the steady CMFD
+                    stays per triangle (``cmfd_steady_coarse`` False). Use
+                    ``cmfd_coarsening`` to coarsen both.
+    cmfd_split_material : transient coarse step: also split the blocks by
+                    material (as OpenSN; default False: blocks may mix
+                    materials, the flux weighting keeps the fixed point).
+    cmfd_two_level : transient: the per-triangle step CMFD solved by GMRES
+                    preconditioned by a two-grid cycle on b x b rhombus blocks
+                    (0, default: the per-group LU block preconditioner).
     cmfd_coarse_backend : "auto" (host up to
                     :data:`garnet._coarse_cmfd.HOST_MAX_CELLS` coarse
                     cells, else the device), "host" or "device".
@@ -329,7 +337,9 @@ class TriSNTransportSolver:
                     physical scattering is anisotropic. L > 0 scatters
                     anisotropically with the Legendre moments P1..PL of
                     ``Material.sigma_s_moments`` and the TRUE total cross
-                    section, as Griffin's ``NA = L``. 2-D only; both engines.
+                    section, as Griffin's ``NA = L``. 2-D lattices and prisms; both engines
+                    (a transient scatters anisotropically on the 'levels'
+                    engine only, 2-D and prisms).
                     The flux is carried as real spherical-harmonic moments
                     (in 2-D only those even in the z cosine survive:
                     (L+1)(L+2)/2 of them, scalar flux included), the
@@ -371,7 +381,7 @@ class TriSNTransportSolver:
                  dsa_rtol: float = 1e-4, dsa_maxiter: int = 100,
                  cmfd_solver: str = "lu", sigma_t_shift=None,
                  graphs: bool = True, scattering_order: int = 0,
-                 adjoint: bool = False, cmfd_aggregate: int = 0,
+                 adjoint: bool = False, cmfd_aggregate: int | None = None,
                  cmfd_split_material: bool = False, cmfd_two_level: int = 0,
                  quadrature=None, quadrature_check: str = "raise",
                  axial_corners: int = 2, level_cache: str = "all",
@@ -436,14 +446,34 @@ class TriSNTransportSolver:
         self._wl_cmfd = None
         self.cmfd_retries = 0
         self.cmfd_iterations = 0
+        # steady coarse CMFD on the cmfd_coarsening blocks; off when only the
+        # deprecated cmfd_aggregate asked for blocks (it keeps its old meaning,
+        # the transient step alone; maintainer, 2026-12-27)
+        steady_coarse = True
+        if cmfd_aggregate is not None:
+            import warnings
+            warnings.warn("cmfd_aggregate is deprecated; use cmfd_coarsening (the same "
+                          "b x b rhombus blocks, which also coarsen the steady CMFD; "
+                          "cmfd_aggregate alone still coarsens only the transient step)",
+                          DeprecationWarning, stacklevel=2)
+            if int(cmfd_aggregate) > 1:
+                if int(cmfd_coarsening) not in (1, int(cmfd_aggregate)):
+                    raise ValueError("cmfd_aggregate (deprecated) and cmfd_coarsening "
+                                     "disagree; pass cmfd_coarsening alone")
+                steady_coarse = int(cmfd_coarsening) > 1
+                cmfd_coarsening = int(cmfd_aggregate)
         b, bz = int(cmfd_coarsening), int(cmfd_coarsening_z)
         if b < 1 or bz < 1:
             raise ValueError("cmfd_coarsening and cmfd_coarsening_z must be >= 1")
         if bz > 1 and len(grid.shape) != 4:
             raise ValueError("cmfd_coarsening_z needs an extruded (prism) grid")
-        if (b > 1 or bz > 1) and (outer_acceleration != "cmfd" or cmfd_eigen != "wielandt"):
-            raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd' and "
-                             "cmfd_eigen='wielandt'")
+        if bz > 1:
+            steady_coarse = True
+        # coarsened: the coarse class's own Wielandt solve, whatever
+        # cmfd_eigen says (maintainer, 2026-12-26)
+        if (b > 1 or bz > 1) and steady_coarse and outer_acceleration != "cmfd":
+            raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd'")
+        self.cmfd_steady_coarse = steady_coarse
         if cmfd_coarse_backend not in ("auto", "host", "device"):
             raise ValueError("cmfd_coarse_backend must be 'auto', 'host' or 'device'")
         self.cmfd_coarsening, self.cmfd_coarsening_z = b, bz
@@ -503,9 +533,8 @@ class TriSNTransportSolver:
                 raise ValueError("sigma_t_shift must be non-negative")
             self.sigma_t_shift = shift
         self._set_fields(mats, mmap, mix_material, mix_weight)
-        # transient CMFD on aggregated coarse cells (t_cmfd_coarse): b x b
-        # rhombus blocks of one material; 0 keeps one coarse cell per triangle
-        self.cmfd_aggregate = int(cmfd_aggregate)
+        # transient CMFD on aggregated coarse cells (t_cmfd_coarse): the
+        # cmfd_coarsening blocks, split by material on request
         self.cmfd_split_material = bool(cmfd_split_material)
         # transient CMFD on the triangles, its GMRES preconditioned by a
         # two-grid cycle with b x b rhombus aggregates (t_cmfd_preconditioner);
@@ -593,7 +622,13 @@ class TriSNTransportSolver:
         if mix_material is not None:
             mixm = np.asarray(mix_material).reshape(grid.shape)
             mixw = np.asarray(mix_weight, float).reshape(grid.shape)
-            keep = keep & (explicit[np.clip(mixm, 0, len(mats) - 1)] | (mixw <= 0.0))
+            # no partner (sentinel mix_material < 0, whatever its weight: the
+            # blend ignores it) or weight 0 counts as a pure cell. Until
+            # 2026-12-27 the sentinel was clipped to material 0 and checked
+            # against it, so a pure cell was clipped when material 0's total
+            # is 1/(3D).
+            keep = keep & ((mixm < 0) | (mixw <= 0.0)
+                           | explicit[np.clip(mixm, 0, len(mats) - 1)])
         self.ss_self = np.where(keep[None] & self.active[None], self_scatter,
                                 np.maximum(self_scatter, 0.0))
         if self.sigma_t_shift is not None:
@@ -1532,6 +1567,15 @@ class TriSNTransportSolver:
         if not self._lv_group:
             return
         xp, M = self.xp, self.M
+        if self.is3d and self.scheme == "scb":
+            # prism corner blocks (nc = 3 or 6): rebuilt by _scb3d_level_tables
+            # and copied into the cached per-level arrays (level_cache="group"
+            # already refills its one shared table in place)
+            for g, tabs in self._lv_group.items():
+                for tab, new in zip(tabs, self._scb3d_level_tables(g)):
+                    if tab is not new:
+                        tab[...] = new
+            return
         if getattr(self, "_lv_geo", None) is None:
             if self.scheme == "step":
                 out = self._lv_out.reshape(-1)
@@ -1685,17 +1729,21 @@ class TriSNTransportSolver:
                 raise ValueError("cmfd_coarsening > 1 is forward-only")
             from ._cmfd_2d1d import prism_families, triangle_families
             from ._coarse_cmfd import CoarseMeshCMFD
-            shape = self.grid.shape
-            idx = np.indices(shape)
-            b, bz = self.cmfd_coarsening, self.cmfd_coarsening_z
-            coarse = (idx[0] // b) * -(-shape[1] // b) + idx[1] // b
-            if self.is3d:
-                coarse = coarse * -(-shape[3] // bz) + idx[3] // bz
-            fmap = np.where(np.asarray(self._act_flat).reshape(shape), coarse, -1)
             fam = list(prism_families(self) if self.is3d else triangle_families(self))
-            self._ccmfd = CoarseMeshCMFD(self, self, fmap.ravel(), fam,
+            self._ccmfd = CoarseMeshCMFD(self, self, self._coarse_fmap(), fam,
                                          backend=self.cmfd_coarse_backend)
         return self._ccmfd
+
+    def _coarse_fmap(self):
+        """Coarse cell of every cell (-1 off the active mesh): b x b rhombus
+        blocks, on prisms also ``cmfd_coarsening_z`` layers."""
+        shape = self.grid.shape
+        idx = np.indices(shape)
+        b, bz = self.cmfd_coarsening, self.cmfd_coarsening_z
+        coarse = (idx[0] // b) * -(-shape[1] // b) + idx[1] // b
+        if self.is3d:
+            coarse = coarse * -(-shape[3] // bz) + idx[3] // bz
+        return np.where(np.asarray(self._act_flat).reshape(shape), coarse, -1).ravel()
 
     def _run_fused(self, g):
         """The fused sweep (garnet._fused_sweep): one block per direction walks
@@ -2027,10 +2075,10 @@ class TriSNTransportSolver:
         only (the LU engine keeps no angular-flux buffer).
         """
         if self.adjoint:
-            raise NotImplementedError("region_partial_currents is a forward tally; the "
-                                      "adjoint solve carries the reversed angular flux")
+            raise Unsupported("region_partial_currents is a forward tally; the "
+                              "adjoint solve carries the reversed angular flux")
         if self.engine != "levels":
-            raise NotImplementedError("region_partial_currents needs engine='levels'")
+            raise Unsupported("region_partial_currents needs engine='levels'")
         xp, G = self.xp, self.G
         phi = [np.asarray(asnumpy(result.flux[g]), float).reshape(-1) for g in range(G)]
         fs = sum(self.nsf[g].reshape(-1) * phi[g] for g in range(G)) / float(result.k_eff)
@@ -2274,35 +2322,47 @@ class TriSNTransportSolver:
     # via sigma_t_shift, see __init__) and a per-ordinate source theta*psi_old.
     # TransientSNSolver drives this through the t_* methods only and never
     # interprets psi -- which matters here because the step scheme's psi lives on
-    # cells (M, N) while SCB's lives on corner sub-volumes (M, K, 3), and the
-    # time source must enter each corner balance with its own value.
+    # cells (M, N) while SCB's lives on corner sub-volumes (M, K, nc) -- nc = 3
+    # on triangles, 3 or 6 on prisms (axial_corners) -- and the time source
+    # must enter each corner balance with its own value.
 
     T_SHIFT_AT_CONSTRUCTION = True    # the operator is prefactored: shift at build
+
+    @property
+    def cmfd_aggregate(self):
+        """Deprecated name of :attr:`cmfd_coarsening` (read-only)."""
+        return self.cmfd_coarsening
+
     @property
     def T_CMFD_STEP(self):
-        """Drift-corrected step acceleration (``t_cmfd_factor``): the 2-D
-        level-scheduled engine, whose sweep returns the angular flux the face
-        currents are folded from."""
-        return self.engine == "levels" and not self.is3d
+        """Drift-corrected step acceleration (``t_cmfd_factor``): the
+        level-scheduled engine (2-D and prisms), whose sweep returns the
+        angular flux the face currents are folded from."""
+        return self.engine == "levels"
 
     def _t_require_lu(self):
         if self._aniso:
-            raise NotImplementedError("transients with anisotropic scattering need "
-                                      "engine='levels' (the LU engine's transient "
-                                      "path is isotropic)")
+            refuse(self.grid, "sn", "anisotropic_transient",
+                   otherwise="transients with anisotropic scattering need engine='levels' "
+                             "(the LU engine's transient path is isotropic)")
         if self.engine != "lu":
-            raise NotImplementedError("this transient path needs engine='lu'")
+            raise Unsupported("this transient path needs engine='lu'")
 
     def _t_check(self):
         """Which transient path this engine takes: the host LU engine
-        (isotropic, 2-D and 3-D) or the level-scheduled sweep (2-D, isotropic
-        or P_L, numpy or cupy)."""
+        (isotropic, 2-D and prisms) or the level-scheduled sweep (2-D and
+        prisms, step and SCB, isotropic or P_L, numpy or cupy)."""
         if self.adjoint:
-            raise NotImplementedError("adjoint transients are not implemented")
+            raise Unsupported("adjoint transients are not implemented")
         if self.engine == "levels":
-            if self.is3d:
-                raise NotImplementedError("transient tri-S_N with engine='levels' "
-                                          "is 2-D only")
+            if self.is3d and self.cmfd_two_level > 1:
+                # its preconditioner coarsens the triangles into b x b rhombus
+                # blocks of one plane (_cmfd_aggregation). The coarse step
+                # (cmfd_coarsening > 1) runs on prisms since 2026-12-27
+                raise Unsupported("cmfd_two_level (the rhombus-aggregated two-grid "
+                                  "preconditioner of the transient CMFD) is 2-D only; a "
+                                  "prism transient takes the per-cell step CMFD or "
+                                  "cmfd_coarsening > 1 (leave cmfd_two_level at 0)")
             return "levels"
         self._t_require_lu()
         return "lu"
@@ -2449,8 +2509,9 @@ class TriSNTransportSolver:
         ``src_dev`` (N,), optional angular scattering source ``ang_dev`` (M, N)
         and -- when ``time_source`` -- the per-ordinate time source already
         written to the IF (SCB) or tsrc (step) buffer by ``t_solve_group``.
-        Returns (phi (N,), psi) as backend arrays; psi is the (M, K, 3) corner
-        (SCB) or (M, N) cell (step) angular flux, a reused buffer."""
+        Returns (phi (N,), psi) as backend arrays; psi is the (M, K, nc) corner
+        (SCB; nc = 3 on triangles, 3 x axial_corners on prisms) or (M, N) cell
+        (step) angular flux, a reused buffer."""
         self._sweep_count += 1
         xp, bufs, M, N = self.xp, self._bufs, self.M, self.N
         meas = self._measure
@@ -2472,23 +2533,23 @@ class TriSNTransportSolver:
             finally:
                 self._ang_src = saved
             return bufs["phiM"].ravel(), bufs["psi"].reshape(M, N)
-        ac, K = self._ac_dev, self._scb["K"]
+        ac, K, nco = self._ac_dev, self._scb["K"], self._scb.get("nc", 3)
         if self._aniso:
             R = bufs["rhs_ang"].reshape(M, K)
             R[...] = xp.take(src_dev, ac)[None, :]
             if ang_dev is not None:
                 R += xp.take(ang_dev, ac, axis=1)
-            R *= (meas / 3.0)
+            R *= (meas / nco)
         else:
             xp.take(src_dev, ac, out=bufs["rhs"])
-            bufs["rhs"] *= (meas / 3.0)
+            bufs["rhs"] *= (meas / nco)
         if not time_source:
             bufs["IF"].fill(0.0)
         self._levels_exec(g, True)
         pf = bufs["phiN"]
         pf.fill(0.0)
         pf[ac] = bufs["phk"].ravel()
-        return pf, bufs["psi"].reshape(M, K, 3)
+        return pf, bufs["psi"].reshape(M, K, nco)
 
     def _t_moments(self, psi):
         """Flux moments (J, N) of a transient sweep's angular flux."""
@@ -2496,7 +2557,7 @@ class TriSNTransportSolver:
         if self.scheme == "step":
             return self._Rw_dev @ psi
         mom = xp.zeros((len(self._mom_l), self.N))
-        mom[:, self._ac_dev] = (self._Rw_dev / 3.0) @ self._bufs["mk"]
+        mom[:, self._ac_dev] = (self._Rw_dev / self._scb.get("nc", 3)) @ self._bufs["mk"]
         return mom
 
     def _t_time_source(self, g, psi_old):
@@ -2508,8 +2569,9 @@ class TriSNTransportSolver:
         if self.scheme == "step":
             self.xp.multiply(psi_old, theta, out=bufs["tsrc"])
         else:
-            bufs["IF"][...] = (psi_old * (theta * self._measure / 3.0)).reshape(
-                self.M * self._scb["K"], 3)
+            nco = self._scb.get("nc", 3)                 # corner measure: cell / nc
+            bufs["IF"][...] = (psi_old * (theta * self._measure / nco)).reshape(
+                self.M * self._scb["K"], nco)
 
     def _t_solve_group_levels(self, g, qext, psi_old, tol, phi0, state):
         xp = self.xp
@@ -2565,6 +2627,17 @@ class TriSNTransportSolver:
             reg["mom"][g] = self._t_moments(psi)
         return phi.reshape(self.grid.shape), psi, state
 
+    def t_cell_to_psi(self, field):
+        """A cell field broadcast to the transient angular-flux layout: (M, N)
+        cell values for step, (M, K, nc) corner values for SCB (each corner of
+        an active cell takes the cell's value; broadcast over the corner
+        axis); on the level engine's backend, on the host for LU."""
+        xp = self.xp if self._t_check() == "levels" else np
+        f = xp.asarray(field, dtype=float).reshape(-1)
+        if self.scheme == "scb":
+            return f[xp.asarray(self._scb["ac"])][None, :, None]
+        return f[None, :]
+
     def t_solve_group(self, g, qext, psi_old, tol, phi0, state):
         """DSA-accelerated within-group solve for one backward-Euler step, with
         the per-ordinate time source theta*psi_old held fixed. Mirrors the
@@ -2609,9 +2682,11 @@ class TriSNTransportSolver:
         folded into the face currents and the group's drift-corrected coarse
         operator. The operator reads the theta-shifted Sigma_t of this engine,
         so it is the backward-Euler step's coarse balance (TransientSNSolver's
-        ``_cmfd_step``)."""
+        ``_cmfd_step``). On prisms the currents are those of the steady prism
+        CMFD (``_faces_3d``: three lateral faces and two axial caps per cell)
+        and the operator is ``_cmfd_matrix_3d``."""
         if self._t_check() != "levels":
-            raise NotImplementedError("transient CMFD needs the 2-D levels engine")
+            raise Unsupported("transient CMFD needs the levels engine")
         xp = self.xp
         tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
         t0 = time.perf_counter()
@@ -2622,9 +2697,15 @@ class TriSNTransportSolver:
         phi, psi = self._t_sweep(g, xp.asarray(src, dtype=float).reshape(-1), ang)
         p = asnumpy(phi).copy()
         t1 = time.perf_counter()
-        J6 = self._currents_from_psi_dev(psi.reshape(-1))
-        t2 = time.perf_counter()
-        A = self._cmfd_matrix(g, p, J6)
+        if self.is3d:
+            currents = (self._fold_currents_scb_3d(psi, xp) if self.scheme == "scb"
+                        else self._fold_currents_3d(asnumpy(psi).reshape(self.M, self.N)))
+            t2 = time.perf_counter()
+            A = self._cmfd_matrix_3d(g, p, currents)
+        else:
+            J6 = self._currents_from_psi_dev(psi.reshape(-1))
+            t2 = time.perf_counter()
+            A = self._cmfd_matrix(g, p, J6)
         t3 = time.perf_counter()
         solve = None if self.cmfd_two_level > 1 else factorized(A.tocsc())
         t4 = time.perf_counter()
@@ -2637,10 +2718,10 @@ class TriSNTransportSolver:
 
     def _cmfd_aggregation(self, b=None):
         """Coarse cells for the aggregated transient CMFD, built once: b x b
-        rhombus blocks (2 b^2 triangles) split by material and into connected
-        pieces; the coarse faces as sparse sums over the fine edges between
-        two aggregates (and onto the vacuum boundary); coarse centroids."""
-        b = self.cmfd_aggregate if b is None else int(b)
+        rhombus blocks (2 b^2 triangles) split, on request, by material and into connected
+        pieces (the coarse faces and their currents: the shared
+        :class:`garnet._coarse_cmfd.CoarseMeshCMFD`, :meth:`_t_coarse_cmfd`)."""
+        b = self.cmfd_coarsening if b is None else int(b)
         cache = getattr(self, "_agg_by_b", {})
         self._agg_by_b = cache
         if b in cache:
@@ -2671,55 +2752,47 @@ class TriSNTransportSolver:
         agg = np.full(N, -1)
         agg[act] = np.unique(lab[act], return_inverse=True)[1]
         NC = int(agg.max()) + 1
-        # face sums over the fine edge currents J6 (6, nr, nc), from each side
-        fr, fc, br, bc = [], [], [], []
-        pair_c, pair_d = [], []
-        for k, (t, tn, nic, njc, nbr_act, src_act, _) in enumerate(self._nbr_maps):
-            s_ = cell[:, :, t].reshape(-1)
-            n_ = cell[nic, njc, tn].reshape(-1)
-            j6 = k * nr * nc + np.arange(nr * nc)
-            both = (src_act & nbr_act).reshape(-1)
-            cross = both & (agg[s_] != agg[n_])
-            pair_c.append(agg[s_[cross]])
-            pair_d.append(agg[n_[cross]])
-            fc.append(j6[cross])
-            bnd = (src_act & ~nbr_act).reshape(-1)
-            br.append(agg[s_[bnd]])
-            bc.append(j6[bnd])
-        pc, pd = np.concatenate(pair_c), np.concatenate(pair_d)
-        pairs, pidx = np.unique(pc * NC + pd, return_inverse=True)
-        Fint = sp.csr_matrix((np.ones(pc.size), (pidx.ravel(), np.concatenate(fc))),
-                             shape=(pairs.size, 6 * nr * nc))
-        Fbnd = sp.csr_matrix((np.ones(sum(x.size for x in br)),
-                              (np.concatenate(br), np.concatenate(bc))), shape=(NC, 6 * nr * nc))
-        h = self.h
-        av = np.array([h * np.sqrt(3.0) / 2.0, h * 0.5])
-        bv = np.array([0.0, h])
-        O = ii[..., 0][..., None] * bv + jj[..., 0][..., None] * av
-        cen = np.stack([O + (av + bv) / 3.0, O + 2.0 * (av + bv) / 3.0], axis=2).reshape(-1, 2)
         count = np.bincount(agg[act], minlength=NC).astype(float)
-        cC = np.stack([np.bincount(agg[act], weights=cen[act, i], minlength=NC)
-                       for i in (0, 1)], axis=1) / count[:, None]
-        C, D = pairs // NC, pairs % NC
-        cache[b] = dict(agg=agg, NC=NC, count=count, C=C, D=D, Fint=Fint, Fbnd=Fbnd,
-                        n_edges=np.asarray(Fint.sum(axis=1)).ravel(),
-                        dist=np.linalg.norm(cC[C] - cC[D], axis=1))
+        cache[b] = dict(agg=agg, NC=NC, count=count)
         return cache[b]
 
+    def _t_coarse_cmfd(self):
+        """The coarse-mesh CMFD of the transient step (built on first use,
+        again after ``t_update_materials``): the step aggregation
+        (:meth:`_cmfd_aggregation`: b x b rhombus blocks, split into
+        connected pieces and, with ``cmfd_split_material``, by material) as a
+        :class:`garnet._coarse_cmfd.CoarseMeshCMFD` over the triangle face
+        families, on this engine's cell data (built with the step's collision
+        shift). Always on the host: the step is one direct LU."""
+        if getattr(self, "_t_ccmfd", None) is None:
+            from ._cmfd_2d1d import prism_families, triangle_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            if self.is3d:
+                # prisms: the steady coarse CMFD's blocks (b x b rhombi x
+                # cmfd_coarsening_z layers), not split by material
+                fmap, fam = self._coarse_fmap(), list(prism_families(self))
+            else:
+                fmap, fam = self._cmfd_aggregation()["agg"], list(triangle_families(self))
+            self._t_ccmfd = CoarseMeshCMFD(self, self, fmap, fam, backend="host")
+        return self._t_ccmfd
+
     def t_cmfd_coarse(self, S, phi, ctx):
-        """One CMFD step on aggregated coarse cells (``cmfd_aggregate`` = b):
+        """One CMFD step on aggregated coarse cells (``cmfd_coarsening`` = b):
         a transient sweep per group (time source, P_L source) for the face
-        currents; flux-weighted restriction of removal, scattering, fission
-        production and emission, and D; the coarse face currents as sums of
-        the fine net currents with a drift term fitted to them (plus the
-        thick-cell damping of ``_cmfd_matrix``); one direct LU solve of the
-        coupled multigroup coarse step; multiplicative prolongation. Returns
-        (fission source, fine scalar flux (G, N)) or None (skip)."""
-        a = self._cmfd_aggregation()
-        agg, NC, n_C = a["agg"], a["NC"], a["count"]
-        act = self._act_flat
-        ag = agg[act]
-        xp, G, N = self.xp, self.G, self.N
+        currents, then the coarse step shared with the Cartesian engine,
+        :meth:`garnet._coarse_cmfd.CoarseMeshCMFD.transient_step`
+        (flux-weighted restriction, area-averaged face currents with a fitted
+        drift and the thick-cell damping, one direct LU of the coupled
+        multigroup coarse step, multiplicative prolongation). Returns
+        (fission source, fine scalar flux (G, N)) or None (skip).
+
+        Until 2026-12-27 the coarse operator was assembled here, with the
+        face coupling over the aggregate-centroid distance (now the coarse
+        class's d = (V_A + V_B) / (2 S_AB)): same fixed point; on the HP-MR
+        2-D assembly (refine 4, S2x4, 3 steps of 10 ms, tol_step 1e-8) the
+        same sweeps per step (b = 2: 18/18/17 against 18/17/17; b = 4:
+        28/27/26 both) and powers within 2e-8."""
+        xp, G = self.xp, self.G
         tm = self.t_cmfd_times = getattr(self, "t_cmfd_times", {})
         t0 = time.perf_counter()
         P, J = [], []
@@ -2737,72 +2810,21 @@ class TriSNTransportSolver:
                                                            exclude_self=False))
             p, psi = self._t_sweep(g, src, ang)
             P.append(asnumpy(p).copy())
-            J.append(self._currents_from_psi_dev(psi.reshape(-1)).reshape(-1))
+            if not self.is3d:
+                J.append(asnumpy(self._currents_from_psi_dev(psi.reshape(-1))))
+            elif self.scheme == "scb":       # prisms: the faces of t_cmfd_factor
+                J.append([asnumpy(j) for j in self._fold_currents_scb_3d(psi, xp)])
+            else:
+                J.append(self._fold_currents_3d(asnumpy(psi).reshape(self.M, self.N)))
         t1 = time.perf_counter()
-
-        def csum(x):
-            return np.bincount(ag, weights=x[act], minlength=NC)
-
-        tiny = 1e-300
-        pC = [csum(P[g]) for g in range(G)]                    # sums over the cells
-        nsf = [self.nsf[g].reshape(-1) for g in range(G)]
-        Fh = sum(nsf[g] * P[g] for g in range(G))
-        FC = np.maximum(csum(Fh), tiny)
-        k0 = ctx["k0"]
-        Lv = 4.0 / (np.sqrt(3.0) * self.h)
-        C, D, dist, ne = a["C"], a["D"], a["dist"], a["n_edges"]
-        rows, cols, vals = [], [], []
-        rhs = np.empty(G * NC)
-        for g in range(G):
-            w = np.maximum(pC[g], tiny)
-            st = self.st[g].reshape(-1)
-            rem = csum((st - self.ss_self[g].reshape(-1)) * P[g]) / w
-            stC = csum(st * P[g]) / w
-            DC = csum(P[g] / (3.0 * np.maximum(st, 1e-12))) / w
-            phC = pC[g] / n_C                                  # coarse mean flux
-            Iint = Lv * (a["Fint"] @ J[g])                     # per cell area
-            Ib = Lv * (a["Fbnd"] @ J[g])
-            # integrated face coupling per cell area: Lv * edges * D_harm / distance,
-            # plus the thick-cell damping 0.25 (1 - 1/tau) of _cmfd_matrix
-            beta = Lv * ne * (2.0 * DC[C] * DC[D] / np.maximum(DC[C] + DC[D], tiny)) / dist
-            tau = np.maximum(stC[C], stC[D]) * dist
-            beta = beta + Lv * ne * 0.25 * np.maximum(0.0, 1.0 - 1.0 / np.maximum(tau, 1e-30))
-            gh = (Iint + beta * (phC[D] - phC[C])) / np.maximum(phC[C] + phC[D], tiny)
-            gb = Ib / np.maximum(phC, tiny)
-            o = g * NC
-            diag = n_C * rem + gb + np.bincount(C, weights=beta + gh, minlength=NC)
-            rows += [o + np.arange(NC), o + C]
-            cols += [o + np.arange(NC), o + D]
-            vals += [diag, -beta + gh]
-            for gf in range(G):                                # in-scatter
-                sc = self.scatter[gf][g]
-                if gf != g and sc is not None:
-                    sC = csum(sc.reshape(-1) * P[gf]) / np.maximum(pC[gf], tiny)
-                    rows.append(o + np.arange(NC))
-                    cols.append(gf * NC + np.arange(NC))
-                    vals.append(-n_C * sC)
-            wC = csum(ctx["w_fis_h"][g] * Fh) / FC             # emission share
-            for gp in range(G):                                # fission
-                nuC = csum(nsf[gp] * P[gp]) / np.maximum(pC[gp], tiny)
-                if np.any(nuC) and np.any(wC):
-                    rows.append(o + np.arange(NC))
-                    cols.append(gp * NC + np.arange(NC))
-                    vals.append(-n_C * wC * nuC / k0)
-            rhs[o:o + NC] = csum(ctx["dsrc_h"][g] + ctx["theta"][g] * ctx["phi_old_h"][g])
-        A = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-                          shape=(G * NC, G * NC))
-        t2 = time.perf_counter()
-        x = splu(A.tocsc()).solve(rhs).reshape(G, NC)
-        t3 = time.perf_counter()
-        for k_, v in (("sweeps", t1 - t0), ("restriction", t2 - t1), ("coarse LU", t3 - t2)):
-            tm[k_] = tm.get(k_, 0.0) + v
-        if not np.all(np.isfinite(x)) or np.any(x <= 0.0):
+        coarse = self._t_coarse_cmfd()
+        out = coarse.transient_step(P, J, ctx)
+        self.t_cmfd_reject = coarse.reject
+        tm["sweeps"] = tm.get("sweeps", 0.0) + t1 - t0
+        tm["coarse step"] = tm.get("coarse step", 0.0) + time.perf_counter() - t1
+        if out is None:
             return None
-        X = np.zeros((G, N))
-        for g in range(G):
-            ratio = x[g] / np.maximum(pC[g] / n_C, tiny)
-            X[g, act] = P[g][act] * ratio[ag]
-        S_new = sum(nsf[g] * X[g] for g in range(G)) / k0
+        S_new, X = out
         return xp.asarray(S_new.reshape(asnumpy(S).shape)), X
 
     def t_cmfd_two_level_solve(self, facs, ph, S, ctx):
@@ -2908,8 +2930,9 @@ class TriSNTransportSolver:
         return ((S_out, X) if clip_roundoff_negatives(X) else S_out), its
 
     def t_can_update(self):
-        """Whether ``t_update_materials`` applies (the 2-D levels engine)."""
-        return self.engine == "levels" and not self.is3d and not self.adjoint
+        """Whether ``t_update_materials`` applies (the levels engine, 2-D and
+        prisms)."""
+        return self.engine == "levels" and not self.adjoint
 
     def t_update_materials(self, materials, material_map=None, mix_material=None,
                            mix_weight=None):
@@ -2919,10 +2942,10 @@ class TriSNTransportSolver:
         (refreshed IN PLACE so captured CUDA graphs stay valid) and the DSA
         factors (rebuilt on next use). The level-scheduled engine only: the LU
         engine would have to refactorize every (group, ordinate) operator."""
-        if self.engine != "levels" or self.is3d:
-            raise NotImplementedError("t_update_materials needs the 2-D levels engine")
+        if self.engine != "levels":
+            raise Unsupported("t_update_materials needs the levels engine")
         if self.adjoint:
-            raise NotImplementedError("adjoint transients are not implemented")
+            raise Unsupported("adjoint transients are not implemented")
         mats = [materials] if isinstance(materials, Material) else list(materials)
         if mats[0].n_groups != self.G:
             raise ValueError("the group count cannot change")
@@ -2934,6 +2957,7 @@ class TriSNTransportSolver:
         self._dsa_fac = [None] * self.G
         if hasattr(self, "_t_dsa"):
             self._t_dsa = [None] * self.G
+        self._t_ccmfd = None            # the coarse step CMFD reads the fields
         self._refresh_lv_tables()
 
     # ---- simple corner balance (SCB), second-order ------------------------
@@ -3719,6 +3743,12 @@ class TriSNTransportSolver:
                 self._act_flat, (src_flat if ang is None else src_flat + ang[m]) * self.vol,
                 0.0)) for m in range(M)])
             phi = (self.w[:, None] * psi_mn).sum(0)
+        return phi, self._fold_currents_3d(psi_mn)
+
+    def _fold_currents_3d(self, psi_mn):
+        """The per-face net current densities of _sweep_currents_3d from a
+        step angular flux (M, N) on the host (also the transient CMFD's)."""
+        M = self.M
         currents = []
         for (src, src_act, nbr, nbr_act, (nx, ny, nz_), Lv, beta, hd) \
                 in self._faces_3d():
@@ -3733,7 +3763,7 @@ class TriSNTransportSolver:
                     continue
                 J += (self.w[m] * c) * np.where(src_act, face, 0.0)
             currents.append(J)
-        return phi, currents
+        return currents
 
     def _sweep_currents_scb_3d(self, g, src_flat, ang=None):
         """CMFD currents for the SCB prism scheme, in the same _faces_3d
@@ -3753,17 +3783,23 @@ class TriSNTransportSolver:
                 phi, psi = asnumpy(phi).copy(), self._bufs["psi"]
             else:
                 phi, psi = self._sweep_levels(g, src_flat)
-            t_fold = time.perf_counter()
-            Jh, Ja = self._scb3d_corner_currents(psi, self.xp)   # on the device
-        else:
-            self._sweep_count += 1
-            psi3 = np.stack([self._lu(g, m)(np.repeat(
-                (src_flat if ang is None else src_flat + ang[m])[ac] * (self.vol / nco), nco)
-            ).reshape(K, nco) for m in range(M)])
-            phi = np.zeros(N)
-            phi[ac] = (self.w[:, None] * psi3.mean(2)).sum(0)
-            t_fold = time.perf_counter()
-            Jh, Ja = self._scb3d_corner_currents(psi3, np)
+            return phi, self._fold_currents_scb_3d(psi, self.xp)   # on the device
+        self._sweep_count += 1
+        psi3 = np.stack([self._lu(g, m)(np.repeat(
+            (src_flat if ang is None else src_flat + ang[m])[ac] * (self.vol / nco), nco)
+        ).reshape(K, nco) for m in range(M)])
+        phi = np.zeros(N)
+        phi[ac] = (self.w[:, None] * psi3.mean(2)).sum(0)
+        return phi, self._fold_currents_scb_3d(psi3, np)
+
+    def _fold_currents_scb_3d(self, psi, xp):
+        """The per-face currents of _sweep_currents_scb_3d from an SCB corner
+        angular flux (M K nc values on the backend ``xp``; also the transient
+        CMFD's)."""
+        N, d = self.N, self._scb
+        ac, K = d["ac"], d["K"]
+        t_fold = time.perf_counter()
+        Jh, Ja = self._scb3d_corner_currents(psi, xp)
         aidx = np.full(N, -1)
         aidx[ac] = np.arange(K)
         cell = self._cell
@@ -3786,7 +3822,7 @@ class TriSNTransportSolver:
             currents.append(J)
         tm = self.__dict__.setdefault("t_cmfd_parts", {})
         tm["host_fold"] = tm.get("host_fold", 0.0) + time.perf_counter() - t_fold
-        return phi, currents
+        return currents
 
     def _scb3d_corner_currents(self, psi, xp):
         """Per-corner net current densities J = sum_m w_m (Omega.n) psi_upwind
@@ -3961,13 +3997,15 @@ class TriSNTransportSolver:
                 return solve
             xp = self.xp
             return lambda b: xp.asarray(solve(asnumpy(b)))
+        from .linalg import seeded_sa_solver
         try:
-            import pyamg
+            import pyamg  # noqa: F401
         except ImportError as e:                             # optional dependency
             raise ImportError("cmfd_solver='mg' needs pyamg (pip install pyamg) "
                               "-- the O(N) CMFD solve for large 3D meshes") from e
         xp = self.xp
-        ml = pyamg.smoothed_aggregation_solver(A.tocsr(), max_coarse=400)
+        # seeded, global RNG untouched: bit-reproducible levels and solves
+        ml = seeded_sa_solver(A.tocsr(), max_coarse=400)
         if xp is np:
             return lambda b: ml.solve(b, tol=1e-9, accel="bicgstab", maxiter=200)
         import cupyx.scipy.sparse as csp
@@ -4071,6 +4109,12 @@ class TriSNTransportSolver:
         G, N = self.G, self.N
         sweeps0 = self._sweep_count
         self.t_groups = self.t_cmfd = self.t_power = 0.0   # component wall times
+        # Moving fuel (garnet.precursor_drift): F -> per-group extra emission,
+        # set by the transient that owns the flow (as the Cartesian engine)
+        drift = getattr(self, "delayed_drift", None)
+        if drift is not None and (self.outer_acceleration == "cmfd" or self.adjoint):
+            raise Unsupported("precursor drift in the S_N eigenproblem: forward "
+                              "power iteration only (no CMFD outer acceleration)")
         if phi0 is None:
             phi = [np.where(self._act_flat, 1.0, 0.0) for _ in range(G)]
         else:
@@ -4105,8 +4149,11 @@ class TriSNTransportSolver:
             phi_new = [None] * G
             mom_new = [None] * G
             tg = time.perf_counter()
+            extra = None if drift is None else drift(fs)
             for g in order:
                 q = chi[g] * fs
+                if extra is not None and np.ndim(extra[g]):
+                    q = q + np.asarray(asnumpy(extra[g]), dtype=float).reshape(-1)
                 for gf in range(G):
                     if gf != g and scat[gf][g] is not None:
                         src = phi[gf] if phi_new[gf] is None else phi_new[gf]
@@ -4134,7 +4181,8 @@ class TriSNTransportSolver:
                         if gf != g and scat[gf][g] is not None:
                             q = q + scat[gf][g] * phi_new[gf]
                     wl = self.cmfd_eigen == "wielandt"
-                    coarse = self.cmfd_coarsening > 1 or self.cmfd_coarsening_z > 1
+                    coarse = self.cmfd_steady_coarse and (
+                        self.cmfd_coarsening > 1 or self.cmfd_coarsening_z > 1)
                     if aniso and self.is3d:
                         t_a = time.perf_counter()
                         ang = self._expand(self._moment_source(g, mom_new,

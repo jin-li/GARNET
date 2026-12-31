@@ -110,12 +110,18 @@ def test_broken_mesh_operator_without_the_correction_misses_k(meshes):
 
 
 def test_non_orthogonal_mesh_rejects_cg(meshes):
+    """The corrected operator on a non-orthogonal mesh is nonsymmetric: CG is
+    refused, and the default linear solver is GMRES (since 2026-12-11; before,
+    the default was CG and the solver refused to build)."""
+    from garnet.linalg import get_linear_solver
     _, qs = meshes
     q = qs[1]
     grid = MeshGrid(q.mesh, q.alpha_boundary)
+    kw = dict(mix_material=q.mix_material, mix_weight=q.mix_weight, device="cpu")
     with pytest.raises(ValueError, match="gmres"):
-        MeshDiffusionEigenSolver(grid, q.materials, q.cell_material, mix_material=q.mix_material,
-                                 mix_weight=q.mix_weight, device="cpu")
+        MeshDiffusionEigenSolver(grid, q.materials, q.cell_material, linear_solver="cg", **kw)
+    default = MeshDiffusionEigenSolver(grid, q.materials, q.cell_material, **kw)
+    assert default._linsolve is get_linear_solver("gmres")
 
 
 def _stepped(q, step_solver, correction=True):

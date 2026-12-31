@@ -36,22 +36,28 @@ import time
 import numpy as np
 
 from .. import kernels
-from ..materials import Material
 from ..tri import TriDiffusionEigenSolver, TriGroupOperator
 from ..transient import TransientSolver
 from .hpmr import HPMR_KINETICS, build_hpmr2d, build_hpmr3d
 from .hpmr_thermal import hpmr_endfb8_builtin, hpmr_kinetics_11g
 
 # Uniform Sigma_a multiplier worth about +0.5 $ on the 11-group core at
-# refine 4 (measured: +324.9 pcm against beta = 650 pcm). Half a dollar is a
-# large but subcritical step -- the power roughly doubles promptly -- so the
-# fixed point has real work to do on every step without the run diverging.
+# refine 4 (measured: +324.9 pcm against beta = 650 pcm, on the raw library
+# data). On the prepared data the builders return since 2026-12-16 (net
+# absorption, transport-corrected) the same factor is worth +285.6 pcm at
+# refine 2 and 4 (measured 2026-12-16; 0.42 $ against the 680 pcm of
+# hpmr_kinetics_11g). Kept, so the benchmark's perturbation is unchanged.
+# Half a dollar is a large but subcritical step -- the power roughly doubles
+# promptly -- so the fixed point has real work to do on every step without the
+# run diverging.
 SIGMA_A_SCALE = 0.997065
 
 # Gauss-Seidel passes over the energy groups per fixed-point evaluation.
 # THE dominant cost knob on this strongly upscattering 11-group set -- worth
 # ~7x the CG iterations and ~3x the wall time against the 3 that the solver's
-# auto rule used to pick. Measured sweeps/CG for one step, refine 2 and 3:
+# auto rule used to pick. Measured sweeps/CG for one step, refine 2 and 3
+# (on the raw library data, before 2026-12-16; not re-measured on the
+# prepared data):
 #
 #     subsweeps      3          4          5         6         8
 #     refine 2   248/35689  144/23421   43/7661   27/5285   25/5536
@@ -84,12 +90,14 @@ def parse_size(spec: str) -> tuple[int, int]:
 
 
 def scale_absorption(materials, factor):
-    """Uniform bulk perturbation: every material's Sigma_a times ``factor``."""
-    return [Material(name=m.name, diffusion=m.diffusion,
-                     sigma_a=m.sigma_a * factor, nu_sigma_f=m.nu_sigma_f,
-                     sigma_s=m.sigma_s, chi=m.chi if m.is_fissile else None,
-                     kappa_fission=m.kappa_fission)
-            for m in materials]
+    """Uniform bulk perturbation: every material's Sigma_a times ``factor``.
+
+    Every other field is kept (``Material.replace``), the transport-corrected
+    ``total`` included: rebuilding the material without it (as before
+    2026-12-16) fell back on 1/(3D), harmless only while the two agree. The
+    11-group data carry the net absorption, negative in Be's fastest group
+    (the (n,2n) gain), which the factor scales like the rest."""
+    return [m.replace(sigma_a=m.sigma_a * factor) for m in materials]
 
 
 def build_case(refine: int, nz: int = 0, groups: str = "11"):

@@ -1317,23 +1317,30 @@ def fgmres_c(apply_A, b, x0, xp, precond, rtol=1e-8, atol=0.0, maxiter=1000,
 ANDERSON_RESTART_GROWTH = 1.5
 
 
-def mix_source_history(history, raw, xp, *, copy_raw=False):
+def mix_source_history(history, raw, xp, *, copy_raw=False, weights=None):
     """Regularized Anderson mixing of ``(input, map_output)`` source pairs.
 
     Residual differences are measured against the latest pair. The small
     normal equations stay on the host; source arrays stay on their backend.
     A singular system or excessive coefficients falls back to the raw iterate.
     This source mixer has different safeguards from :func:`anderson_step`.
+    ``weights`` (optional, source-shaped) weights the inner products, e.g. by
+    cell volume on an unstructured mesh; None is the plain sum.
     """
     if len(history) < 2:
         return raw
     residuals = [output - source for source, output in history]
     differences = [residual - residuals[-1] for residual in residuals[:-1]]
     count = len(differences)
+
+    def inner(left, right):
+        product = left * right
+        return float(xp.sum(product if weights is None else product * weights))
+
     gram = np.array([
-        [float(xp.sum(left * right)) for right in differences]
+        [inner(left, right) for right in differences]
         for left in differences])
-    rhs = np.array([-float(xp.sum(delta * residuals[-1]))
+    rhs = np.array([-inner(delta, residuals[-1])
                     for delta in differences])
     # Scale the Tikhonov floor with the residual energy to regularize
     # nearly dependent history vectors without imposing an absolute scale.
@@ -1451,3 +1458,29 @@ def get_linear_solver(name):
         raise ValueError(
             f"unknown linear solver {name!r}; use "
             f"{sorted(LINEAR_SOLVERS)} or a callable with pcg's signature")
+
+
+#: Seed of :func:`seeded_sa_solver`: every AMG hierarchy is built from it.
+AMG_SEED = 20261227
+
+
+def seeded_sa_solver(A, seed=AMG_SEED, **kwargs):
+    """``pyamg.smoothed_aggregation_solver(A, **kwargs)`` under a fixed seed.
+
+    pyamg draws from NumPy's global generator while it builds a hierarchy
+    (the random start vector of its spectral-radius estimate, which sets the
+    prolongation smoother's weight), so the levels, and every solve through
+    them, change in the last bits with whatever the caller's code drew
+    before. The hierarchy is built here with ``np.random`` seeded to
+    ``seed``, and the caller's generator state is restored afterwards, also
+    when the build raises: the result is reproducible and the global RNG is
+    left untouched. The save/restore is not thread-safe (it acts on the
+    process-wide generator). ImportError when pyamg is missing."""
+    import pyamg
+
+    state = np.random.get_state()
+    try:
+        np.random.seed(seed)
+        return pyamg.smoothed_aggregation_solver(A, **kwargs)
+    finally:
+        np.random.set_state(state)

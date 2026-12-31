@@ -452,17 +452,20 @@ def test_variable_width_bdf2_converges_at_second_order():
 
 def test_broken_fixed_coefficients_on_variable_widths_lose_an_order(monkeypatch):
     from garnet.timescheme import BDF
-    monkeypatch.setattr(BDF, "prepare_step", lambda self, step, dt: None)
+    # every keyword of the interface too (exact_uniform, since w2-F3)
+    monkeypatch.setattr(BDF, "prepare_step", lambda self, step, dt, **kw: None)
     ratio, errs = _bdf2_error_ratio()
     assert ratio < 2.6, (ratio, errs)                                   # 2.18
 
 
-def test_widths_change_only_where_the_scheme_allows_it():
+def test_widths_change_under_every_scheme():
+    # since 2026-12-16 (code review wave 2 B) a BDF2 stepper takes a width
+    # change without variable_dt: it switches to the variable coefficients
     st = _slab_stepper("bdf2")                       # variable_dt off
     st.initialize(1e-3)
     st.advance(1e-3)
-    with pytest.raises(ValueError, match="variable_dt"):
-        st.advance(5e-4)
+    st.advance(5e-4)
+    assert st.time == pytest.approx(1.5e-3)
     be = _slab_stepper("backward-euler")             # BE: any width
     be.initialize(1e-3)
     be.advance(1e-3)
@@ -712,7 +715,10 @@ def test_controller_windows_and_protocol():
 def test_gpu_rollback_and_serialized_restart():
     """The same identities on the GPU: device-array checkpoints (deep copies
     on the device) and host-serialized bytes restored onto the device."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -744,7 +750,10 @@ def test_gpu_moose_coupling_with_cut_back():
     byte backups restored onto the device, a failed step cut back. The cut-back
     run must equal a clean GPU run with the cut widths, and the coupled answer
     must equal the CPU one to the fixed-point tolerance."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:

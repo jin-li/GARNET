@@ -3,8 +3,8 @@
     OMP_NUM_THREADS=1 PYTHONPATH=../../.. python anderson_history_policy.py run <shard> <nshard> <out.jsonl> [set]
     python anderson_history_policy.py collect <out.jsonl>... -> data/anderson-history-policy-2026-12-05.json
 
-Every transient step loop (TransientSolver, TransientSDP1Solver,
-TransientSDPNSolver and its SPN subclass, TransientSNSolver with
+Every transient step loop (TransientSolver, the SDP1 block transient (removed
+2026-12-16), TransientSDPNSolver and its SPN subclass, TransientSNSolver with
 step_acceleration="none") confirms an Anderson-accelerated acceptance with one
 clean Picard sweep. The question is what the loop does with its Anderson
 history when that confirmation fails:
@@ -45,7 +45,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT / "tests" / "verification"))
 import garnet.transient as gt  # noqa: E402
-from garnet import (Grid, Kinetics, Material, TransientSDP1Solver,  # noqa: E402
+from garnet import (Grid, Kinetics, Material,  # noqa: E402
                     TransientSDPNSolver, TransientSNSolver, TransientSolver,
                     TransientSPNSolver)
 
@@ -94,7 +94,7 @@ def make(solver, c):
     if solver == "sp3":
         return TransientSPNSolver(*a, order=1, device="cpu", **kw), {}
     if solver == "sdp1":
-        return TransientSDP1Solver(*a, device="cpu", **kw), {}
+        return TransientSDPNSolver(*a, order=1, device="cpu", **kw), {}
     if solver == "sdp3":
         return TransientSDPNSolver(*a, order=3, device="cpu", **kw), {}
     if solver == "sdp3-gmres":         # independent reference for the BiCGStab SDP3

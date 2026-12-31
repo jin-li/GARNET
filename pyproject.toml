@@ -11,15 +11,21 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "Mario Poncet" }]
 keywords = ["neutron diffusion", "reactor physics", "GPU", "CUDA", "criticality", "k-eigenvalue"]
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# scipy 1.12: scipy.sparse.linalg.gmres(rtol=) (the hybrid and triangular S_N,
+# the 2D/1D and transient coarse solves); 1.11 raises TypeError on it.
+dependencies = ["numpy>=1.24", "scipy>=1.12"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
 # CUDA component wheels for hosts without a system-wide toolkit (e.g. NixOS).
 cuda12-ctk = ["cupy-cuda12x[ctk]>=14"]
 cuda11 = ["cupy-cuda11x"]
+# AMD GPUs: CuPy for ROCm 7 (Linux x86_64 wheels). The fork pins the release it is
+# validated with.
 rocm = ["cupy-rocm-7-0==14.2.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-test = ["pytest>=7"]
+# sympy: the symbolic re-derivation of the SDP_N coefficient tables
+# (tests/verification/test_sdpn_derivation.py), skipped without it
+test = ["pytest>=7", "sympy"]
 docs = ["sphinx>=8.1,<9", "myst-parser>=4,<5"]
 # External multiphysics coupling (examples/precice). Optional: the internal
 # CoupledSolver never touches preCICE. NOTE pyprecice is source-only on PyPI
@@ -43,18 +49,18 @@ include = ["garnet*"]
 [tool.setuptools.package-data]
 # Vendored cross-section libraries: without this they are dropped when the
 # source zip is pip-installed (e.g. in Colab) and the HP-MR benchmarks fail.
-"garnet.benchmarks" = ["data/*.npz"]
+"garnet.benchmarks" = ["data/*.npz", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
     "slow: expensive full-core solves (deselected by default; run with -m slow)",
-    "legacy: preserved low-level tests collected with --run-legacy",
 ]
 addopts = "-m 'not slow'"
-# A deprecated spelling (garnet.model._deprecated: "X is deprecated; use Y")
-# fails the suite: tests, examples and docs use the canonical API; the old
-# spellings are checked on purpose with pytest.warns.
+# A deprecated spelling (a DeprecationWarning worded "X is deprecated; use Y",
+# as the remaining ones in garnet.model and garnet.transient are) fails the
+# suite: tests, examples and docs use the canonical API; the old spellings are
+# checked on purpose with pytest.warns.
 filterwarnings = [
     "error:.* is deprecated; use :DeprecationWarning",
 ]

@@ -17,9 +17,10 @@ family (``examples/sdpn_benchmark_1d.py``). Same ingredients, one dimension up:
   the anti-diagonal i + j = d depend only on diagonal d - 1, so each diagonal
   is one batched update over (all four quadrants) x (M/4 directions) x (cells
   on the diagonal). That leaves only nx + ny - 1 sequential steps per sweep --
-  the natural structure for both vectorized CPU execution (numpy) and GPU
-  execution (cupy, one kernel batch per diagonal); the sweep itself is written
-  against the backend-agnostic array API (``device=``). ``sweep="rows"`` keeps
+  the natural structure for vectorized CPU execution (numpy, one batched
+  update per diagonal, written against the backend-agnostic array API) and
+  GPU execution (cupy: one fused kernel per sweep, one thread block per
+  ordinate walking the diagonals; ``WAVEFRONT_ENGINE``). ``sweep="rows"`` keeps
   the original per-direction scipy banded row solves as a CPU cross-check.
 
 * **Within-group** -- the scattering fixed point (spectral radius = the
@@ -69,9 +70,12 @@ Cross sections come from garnet ``Material`` objects, reconstructed into a
 transport-consistent problem whose P1/diffusion limit is exactly the diffusion
 data the other solvers use: Sigma_t = material.sigma_t (= 1/(3D) when no total is
 given, i.e. isotropic scattering / no transport correction), within-group
-scatter Sigma_s,gg = Sigma_t - Sigma_a - Sigma_out, group transfer from
-material.sigma_s. So S_N, diffusion and SDPN all approximate the *same* physical
-problem and their k-eigenvalues are directly comparable.
+scatter Sigma_s,gg = Sigma_t - Sigma_a - Sigma_out (the diagonal of
+material.sigma_s is not read), group transfer from material.sigma_s. With an
+explicit total a negative Sigma_s,gg (transport-corrected data) is kept, as the
+triangular S_N keeps it: clipping it would create neutrons. Only the 1/(3D)
+estimate is clipped at 0. So S_N, diffusion and SDPN all approximate the *same*
+physical problem and their k-eigenvalues are directly comparable.
 
 The wavefront sweep, the DSA correction and the within-group GMRES all run on
 numpy or cupy (``device=``): on GPU the DSA operator is moved to the device once
@@ -95,7 +99,9 @@ import scipy.sparse as sp
 from scipy.linalg import solve_banded
 from scipy.sparse.linalg import factorized
 
+from ._coarse_cmfd import CoarseGroupFactor
 from .backend import asnumpy, get_backend
+from .capabilities import Unsupported
 from .linalg import gmres as gmres_dev
 from .grid import Grid
 from .materials import Material
@@ -402,6 +408,202 @@ def _row_solve(q_ang, st_eff, streaming_x, incoming_boundary_flux, forward):
     return psi[idx], outgoing_edge_flux[-1]
 
 
+# ---- fused wavefront sweep (GPU) ----------------------------------------------
+# The batched wavefront below issues ~25-32 CuPy operations per anti-diagonal
+# (gathers, the diamond-difference arithmetic, scatters of the edges, phi, psi
+# and currents); CuPy's fancy indexing adds a few more kernels each, so the
+# 2026-12-26 GH200 profile counted ~74 launches per diagonal, ~30,000 per
+# sweep of a 200 x 200 grid, at ~3.3 us of launch API each: the sweep was
+# launch-bound (121 ms per sweep, 78 % of the run; the GPU slower than the
+# CPU). The fused sweep is one launch per sweep: one CUDA block per ordinate
+# walks that ordinate's anti-diagonals with a block barrier between them, each
+# thread updating whole cells in *physical* indexing (no per-quadrant flips of
+# the sources or the angular flux). The directions are independent within a
+# sweep, so the per-direction angular flux (and, for CMFD, the per-direction
+# face edge fluxes) are written out and reduced over the ordinates by a second,
+# deterministic kernel (one thread per cell or face, a fixed-order sum). The
+# arithmetic is the batched update's, operation for operation, compiled
+# without FMA contraction, so psi and the edges are bit-identical to the
+# batched path; phi and the currents differ by the summation order only.
+# A launch may sweep a stack of independent planes (the Cartesian 2D/1D
+# planes, garnet.cart_2d1d; cs-2): grid (ordinates, planes), block (m, k)
+# owning slab m * nz + k of the edges, psi and faces, plane k of the cell
+# fields, and qa at m * qa_mstride + k * qa_kstride. One plane (nz = 1,
+# qa_kstride 0) is the single-plane sweep, offset for offset.
+_WAVEFRONT_SRC = r"""
+extern "C" __global__ void cart_wavefront_sweep(
+    const int nx, const int ny,
+    const double* __restrict__ q, const double* __restrict__ st,
+    const double* __restrict__ qa, const long long qa_mstride,
+    const long long qa_kstride, const int has_qa,
+    const double* __restrict__ a, const double* __restrict__ b,
+    const int* __restrict__ fx, const int* __restrict__ fy,
+    double* xe, double* ye, double* psi, double* exf, double* eyf,
+    const int want_faces)
+{
+    const int m = blockIdx.x;                  /* one block per ordinate */
+    const int k = blockIdx.y;                  /* ... and plane (gridDim.y planes) */
+    const long long mk = (long long)m * gridDim.y + k;
+    const long long N = (long long)nx * ny;
+    const double am = a[m], bm = b[m];
+    const int px = fx[m], py = fy[m];
+    q += (long long)k * N;                     /* plane k of the cell fields */
+    st += (long long)k * N;
+    double* xem = xe + mk * ny;                /* x-edge per row j (physical) */
+    double* yem = ye + mk * nx;                /* y-edge per column i */
+    double* psim = psi + mk * N;
+    const double* qam = qa + (long long)m * qa_mstride + (long long)k * qa_kstride;
+    double* exm = exf + mk * (nx + 1) * ny;
+    double* eym = eyf + mk * nx * (ny + 1);
+    if (want_faces) {                          /* incoming boundary faces */
+        const int bx = px ? 0 : nx, by = py ? 0 : ny;
+        for (int j = threadIdx.x; j < ny; j += blockDim.x)
+            exm[(long long)bx * ny + j] = xem[j];
+        for (int i = threadIdx.x; i < nx; i += blockDim.x)
+            eym[(long long)i * (ny + 1) + by] = yem[i];
+    }
+    __syncthreads();
+    for (int d = 0; d < nx + ny - 1; ++d) {
+        const int lo = d - ny + 1 > 0 ? d - ny + 1 : 0;
+        const int hi = d < nx - 1 ? d : nx - 1;
+        for (int isw = lo + threadIdx.x; isw <= hi; isw += blockDim.x) {
+            const int jsw = d - isw;
+            const int i = px ? isw : nx - 1 - isw;
+            const int j = py ? jsw : ny - 1 - jsw;
+            const long long c = (long long)i * ny + j;
+            double s = q[c];
+            if (has_qa) s = s + qam[c];
+            const double xin = xem[j], yin = yem[i];
+            const double p = ((s + am * xin) + bm * yin) / ((st[c] + am) + bm);
+            const double exn = 2.0 * p - xin;
+            const double eyn = 2.0 * p - yin;
+            xem[j] = exn;
+            yem[i] = eyn;
+            psim[c] = p;
+            if (want_faces) {
+                exm[(long long)(px ? i + 1 : i) * ny + j] = exn;
+                eym[(long long)i * (ny + 1) + (py ? j + 1 : j)] = eyn;
+            }
+        }
+        __syncthreads();
+    }
+}
+
+extern "C" __global__ void cart_ordinate_sum(
+    const long long n, const int M, const double* __restrict__ w,
+    const double* __restrict__ v, double* out)
+{
+    const long long c = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= n) return;
+    double s = 0.0;
+    for (int m = 0; m < M; ++m) s = s + w[m] * v[(long long)m * n + c];
+    out[c] = s;
+}
+"""
+
+_wavefront_kernels: dict = {}
+
+
+def _wavefront_functions(xp):
+    """(sweep, ordinate_sum) RawKernels, compiled once per process. FMA
+    contraction is off so every operation rounds as the batched CuPy/NumPy
+    update's does (``--fmad=false``; HIP: ``-ffp-contract=off``)."""
+    if "sweep" not in _wavefront_kernels:
+        from .backend import is_rocm
+        opts = ("-ffp-contract=off",) if is_rocm(xp) else ("--fmad=false",)
+        mod = xp.RawModule(code=_WAVEFRONT_SRC, options=opts)
+        _wavefront_kernels["sweep"] = mod.get_function("cart_wavefront_sweep")
+        _wavefront_kernels["sum"] = mod.get_function("cart_ordinate_sum")
+    return _wavefront_kernels["sweep"], _wavefront_kernels["sum"]
+
+
+def _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b, fx,
+                          fy, xe, ye, psi, exf, eyf, want_faces, nz=1):
+    """``cart_wavefront_sweep`` on NumPy, operation for operation (each
+    (ordinate, plane) block's diagonal vectorized: its cells are
+    independent), the arguments as the kernel's, ``nz`` its grid's planes.
+    Lets the CPU test suite check the fused path's indexing and its host-side
+    preparation against the batched sweep on machines without a GPU; slow."""
+    N, M = nx * ny, a.size
+    q, st, qa = q.reshape(nz, nx, ny), st.reshape(nz, nx, ny), qa.reshape(-1)
+    xe, ye = xe.reshape(M, nz, ny), ye.reshape(M, nz, nx)          # views: written
+    psi = psi.reshape(M, nz, nx, ny)
+    if want_faces:
+        exf, eyf = exf.reshape(M, nz, nx + 1, ny), eyf.reshape(M, nz, nx, ny + 1)
+    for m in range(M):
+        am, bm, px, py = a[m], b[m], bool(fx[m]), bool(fy[m])
+        for k in range(nz):
+            xem, yem, psim, qk, stk = xe[m, k], ye[m, k], psi[m, k], q[k], st[k]
+            if want_faces:
+                exm, eym = exf[m, k], eyf[m, k]
+                exm[0 if px else nx, :] = xem
+                eym[:, 0 if py else ny] = yem
+            if has_qa:
+                off = m * qa_mstride + k * qa_kstride
+                qam = qa[off:off + N].reshape(nx, ny)
+            for d in range(nx + ny - 1):
+                isw = np.arange(max(0, d - ny + 1), min(d, nx - 1) + 1)
+                jsw = d - isw
+                i = isw if px else nx - 1 - isw
+                j = jsw if py else ny - 1 - jsw
+                s = qk[i, j]
+                if has_qa:
+                    s = s + qam[i, j]
+                xin, yin = xem[j], yem[i]
+                p = ((s + am * xin) + bm * yin) / ((stk[i, j] + am) + bm)
+                exn = 2.0 * p - xin
+                eyn = 2.0 * p - yin
+                xem[j] = exn
+                yem[i] = eyn
+                psim[i, j] = p
+                if want_faces:
+                    exm[i + 1 if px else i, j] = exn
+                    eym[i, j + 1 if py else j] = eyn
+
+
+def _wavefront_launch(xp, nx, ny, nz, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b,
+                      fx, fy, xe, ye, psi, exf, eyf, want_faces):
+    """One fused sweep of ``nz`` stacked (nx, ny) planes x ``a.size``
+    ordinates: ``cart_wavefront_sweep`` on CuPy (grid (M, nz), one launch),
+    its transcription on NumPy. The one launch site of the kernel, for
+    garnet.sn and garnet.cart_2d1d alike. Arrays as the kernel takes them
+    (C-contiguous float64, int32 fx/fy): q, st (nz, nx, ny); qa read at
+    m * qa_mstride + k * qa_kstride; xe (M, nz, ny), ye (M, nz, nx) in/out;
+    psi (M, nz, nx, ny), exf (M, nz, nx+1, ny), eyf (M, nz, nx, ny+1) out
+    (exf, eyf untouched unless want_faces)."""
+    if xp is np:
+        _wavefront_sweep_host(nx, ny, q, st, qa, qa_mstride, qa_kstride, has_qa, a, b, fx,
+                              fy, xe, ye, psi, exf, eyf, want_faces, nz)
+        return
+    sweep, _ = _wavefront_functions(xp)
+    threads = min(256, 32 * -(-min(nx, ny) // 32))
+    sweep((a.size, nz), (threads,),
+          (np.int32(nx), np.int32(ny), q, st, qa, np.int64(qa_mstride),
+           np.int64(qa_kstride), np.int32(has_qa), a, b, fx, fy, xe, ye, psi, exf, eyf,
+           np.int32(int(want_faces))))
+
+
+def _wavefront_ordinate_sum(xp, w, v):
+    """sum_m w[m] v[m] over the leading (ordinate) axis of the C-contiguous
+    ``v``, in ordinate order: ``cart_ordinate_sum`` on CuPy (one launch, one
+    thread per entry), its transcription on NumPy."""
+    if xp is np:
+        return _ordinate_sum_host(w, v)
+    _, ordinate_sum = _wavefront_functions(xp)
+    n = v[0].size
+    out = xp.empty(v.shape[1:])
+    ordinate_sum((-(-n // 256),), (256,), (np.int64(n), np.int32(w.size), w, v, out))
+    return out
+
+
+def _ordinate_sum_host(w, v):
+    """``cart_ordinate_sum`` on NumPy: sum_m w[m] v[m] in ordinate order."""
+    s = np.zeros(v.shape[1:])
+    for m in range(w.size):
+        s = s + w[m] * v[m]
+    return s
+
+
 @dataclass
 class SNResult:
     k_eff: float
@@ -468,10 +670,39 @@ class SNTransportSolver:
                     diffusion solve. Ignored on CPU, which uses an exact sparse
                     LU. DSA accelerates the fixed point rather than defining
                     it, so a loose solve costs outer iterations, not accuracy.
+    cmfd_coarsening : b (default 1): the CMFD on blocks of b x b cells (partial
+                    at the lattice edge) instead of one CMFD cell per transport
+                    cell, as the triangular engine's option of the same name:
+                    :class:`garnet._coarse_cmfd.CoarseMeshCMFD` (flux-weighted
+                    restriction, area-averaged face currents, drift-corrected
+                    coarse operator, flux-ratio prolongation), its own
+                    Wielandt-shifted eigensolve; in a transient also the step
+                    CMFD (:meth:`t_cmfd_coarse`). Same fixed point as b = 1:
+                    the coarsening changes the convergence rate only. The
+                    coarse blocks also average out the negative diamond-
+                    difference fluxes that leave the per-cell drift undefined
+                    (every per-cell CMFD step then rejected). Needs
+                    ``outer_acceleration="cmfd"``.
+    cmfd_coarse_backend : "auto" (host up to
+                    :data:`garnet._coarse_cmfd.HOST_MAX_CELLS` coarse cells,
+                    else the device), "host" or "device" (steady CMFD; the
+                    transient coarse step always solves on the host).
+    cmfd_shift, cmfd_precond ("auto", "amg", "lu"), cmfd_options : the coarse
+                    Wielandt eigensolve's relative shift, device group
+                    preconditioner and :class:`garnet._cmfd_2d1d.StackedCMFD`
+                    options, as on the triangular engine.
     """
 
     ACCELERATIONS = ("dsa", "dsa-gmres", "gmres", "si")
     OUTER_ACCELERATIONS = ("cmfd", "power")
+    # (set per instance in __init__; class defaults for copies made without it)
+    cmfd_undefined_drift = 0
+    cmfd_switched_off = None
+    cmfd_coarsening = 1
+    _ccmfd = _t_ccmfd = None
+    #: accelerated outers in a row with no new smallest flux change after
+    #: which solve() switches a stalled CMFD off
+    CMFD_STALL = 5
 
     def __init__(self, grid: Grid, materials, material_map=None,
                  n_polar: int = 3, n_azi: int = 12, bc: str = BC_VACUUM,
@@ -480,7 +711,10 @@ class SNTransportSolver:
                  outer_acceleration: str | None = None,
                  sweep: str = "wavefront", device: str = "cpu",
                  max_inner: int = 800, dsa_on_device: bool = True,
-                 dsa_rtol: float = 1e-4, dsa_maxiter: int = 100):
+                 dsa_rtol: float = 1e-4, dsa_maxiter: int = 100,
+                 cmfd_coarsening: int = 1, cmfd_coarse_backend: str = "auto",
+                 cmfd_shift: float = 0.03, cmfd_precond: str = "auto",
+                 cmfd_options: dict | None = None):
         if grid.shape[2] != 1:
             raise ValueError("SNTransportSolver is 2D: grid must have nz == 1")
         # normalize_bc speaks the 6-face (3-axis) language of the 3D stencils;
@@ -506,8 +740,31 @@ class SNTransportSolver:
         if sweep == "rows" and outer_acceleration == "cmfd":
             raise ValueError("outer_acceleration='cmfd' needs the wavefront "
                              "sweep (face-current accumulation)")
+        b = int(cmfd_coarsening)
+        if b < 1:
+            raise ValueError("cmfd_coarsening must be >= 1")
+        if b > 1 and outer_acceleration != "cmfd":
+            raise ValueError("cmfd_coarsening needs outer_acceleration='cmfd'")
+        if cmfd_coarse_backend not in ("auto", "host", "device"):
+            raise ValueError("cmfd_coarse_backend must be 'auto', 'host' or 'device'")
+        if not np.isfinite(cmfd_shift) or cmfd_shift <= 0.0:
+            raise ValueError("cmfd_shift must be positive")
+        if cmfd_precond == "auto":
+            try:
+                import pyamg  # noqa: F401
+                cmfd_precond = "amg"
+            except ImportError:
+                cmfd_precond = "lu"
+        if cmfd_precond not in ("amg", "lu"):
+            raise ValueError("cmfd_precond must be 'auto', 'amg' or 'lu'")
+        self.cmfd_coarsening, self.cmfd_coarse_backend = b, cmfd_coarse_backend
+        self.cmfd_shift, self.cmfd_precond = float(cmfd_shift), cmfd_precond
+        self.cmfd_options = dict(cmfd_options or {})
+        self.cmfd_retries = self.cmfd_iterations = 0
+        self._ccmfd = self._t_ccmfd = None
         self.grid = grid
         self.nx, self.ny = grid.shape[0], grid.shape[1]
+        self.N = self.nx * self.ny          # cells (flat index i ny + j)
         self.hx, self.hy = grid.spacing[0], grid.spacing[1]
         self.bc = bc_faces
         # Per-face reflection flags in _FACES order, and the cheap "any face
@@ -547,7 +804,14 @@ class SNTransportSolver:
 
         self.st = per_group(lambda m: np.asarray(m.sigma_t, float))
         removal = per_group(lambda m: np.asarray(m.removal, float))
-        self.ss_self = np.maximum(self.st - removal, 0.0)        # within-group scatter
+        # Within-group scatter = total - removal. With an explicit total the
+        # data define the balance, and transport-corrected data can put it
+        # below zero: it is kept, since clipping creates neutrons (as in
+        # garnet.tri_sn and cart_2d1d). Total = 1/(3D) is only an estimate, and
+        # a negative value there is clipped at 0.
+        explicit = np.array([m.total is not None for m in mats])[mmap]
+        self.ss_self = np.where(explicit[None], self.st - removal,
+                                np.maximum(self.st - removal, 0.0))
         self.nsf = per_group(lambda m: np.asarray(m.nu_sigma_f, float))
         self.chi = per_group(lambda m: np.asarray(m.chi, float))
         # Group transfer Sigma_s[g' -> g] (off-diagonal only), per cell.
@@ -585,6 +849,11 @@ class SNTransportSolver:
         # Lazily built DSA diffusion factorization per group.
         self._dsa_fac = [None] * G
         self._sweep_count = 0
+        # CMFD steps rejected for want of an operator (_cmfd_factor), and the
+        # outer at which a stalled CMFD was switched off (solve), as the 2D/1D
+        # solver's cmfd_undefined_drift
+        self.cmfd_undefined_drift = 0
+        self.cmfd_switched_off = None
 
     def _setup_wavefront(self):
         """Precompute the wavefront sweep's index tables: the ordinate split into
@@ -610,6 +879,30 @@ class SNTransportSolver:
                             for fx, fy in _QUADS])
             self._diags.append((xp.asarray(isw), xp.asarray(jsw),
                                 xp.asarray(isw * ny + jsw), xp.asarray(fph)))
+        # The fused sweep's per-ordinate constants (physical ordinate order),
+        # on the backend once per solver: the sweep then moves only the
+        # incoming edges to the device and the outgoing ones back.
+        self._f_a, self._f_b = xp.asarray(self._a), xp.asarray(self._b)
+        self._f_fx = xp.asarray(self._fx.astype(np.int32))
+        self._f_fy = xp.asarray(self._fy.astype(np.int32))
+        self._f_w = xp.asarray(self.w)
+        self._f_wmu, self._f_weta = xp.asarray(wmu), xp.asarray(weta)
+
+    #: Wavefront engine: "auto" (the fused one-launch sweep on CuPy when
+    #: garnet.kernels fusion is on -- ``GARNET_FUSED`` -- else the batched
+    #: per-diagonal sweep), "batched" or "fused" (on NumPy the fused kernel's
+    #: Python transcription; slow, for tests). The NumPy default is the
+    #: batched sweep, unchanged.
+    WAVEFRONT_ENGINE = "auto"
+
+    def _fused_wavefront(self):
+        engine = self.WAVEFRONT_ENGINE
+        if engine == "auto":
+            from .kernels import use_fused
+            return use_fused(self.xp)
+        if engine not in ("batched", "fused"):
+            raise ValueError("WAVEFRONT_ENGINE must be 'auto', 'batched' or 'fused'")
+        return engine == "fused"
 
     # ---- one full transport sweep -----------------------------------------
     def _sweep(self, q, st_g, inc, currents=False):
@@ -647,7 +940,77 @@ class SNTransportSolver:
         coordinates once, so the diagonal loop indexes them with the same swept
         index as everything else and stays a fixed sequence of batched kernels
         (numpy or cupy). Extra return values are appended in the order
-        (currents, psi)."""
+        (currents, psi).
+
+        On CuPy (``WAVEFRONT_ENGINE``) the same update runs as one fused
+        kernel per sweep instead (:meth:`_sweep_wavefront_fused`)."""
+        if self._fused_wavefront():
+            done = self._sweep_wavefront_fused(q, st_g, inc, currents, q_ang, want_psi)
+            if done is not None:
+                return done
+        return self._sweep_wavefront_batched(q, st_g, inc, currents, q_ang, want_psi)
+
+    def _sweep_wavefront_fused(self, q, st_g, inc, currents, q_ang, want_psi):
+        """:meth:`_sweep_wavefront` as two or four kernel launches: the sweep
+        (``cart_wavefront_sweep``, one block per ordinate) and the ordinate
+        sums of phi (and of the face currents). Host traffic per sweep: the
+        incoming edges in one copy, the outgoing ones back in one. Returns
+        None for a ``q_ang`` it cannot index (neither (M, nx, ny) nor one
+        cell field), which the batched sweep then handles as before."""
+        xp, nx, ny, M = self.xp, self.nx, self.ny, self.M
+        N = nx * ny
+        f64 = np.float64
+
+        def cells(a):
+            a = xp.asarray(a, dtype=f64)
+            if a.size != N:
+                a = xp.broadcast_to(a, (nx, ny))
+            return xp.ascontiguousarray(a).reshape(nx, ny)
+
+        src, total = cells(q), cells(st_g)
+        if q_ang is None:
+            qa, qa_mstride, has_qa = src, 0, 0
+        else:
+            qa = xp.asarray(q_ang, dtype=f64)
+            if qa.size == M * N:
+                qa_mstride = N
+            elif qa.size == N:
+                qa_mstride = 0
+            else:
+                return None
+            qa, has_qa = xp.ascontiguousarray(qa).reshape(-1, nx, ny), 1
+        fx, fy = self._fx, self._fy
+        xin = np.where(fx[:, None], asnumpy(inc["x0"]), asnumpy(inc["x1"]))
+        yin = np.where(fy[:, None], asnumpy(inc["y0"]), asnumpy(inc["y1"]))
+        edges = xp.asarray(np.concatenate([xin.ravel(), yin.ravel()]).astype(f64))
+        xe = edges[:M * ny].reshape(M, ny)
+        ye = edges[M * ny:].reshape(M, nx)
+        psi = xp.empty((M, nx, ny))
+        if currents:
+            exf, eyf = xp.empty((M, nx + 1, ny)), xp.empty((M, nx, ny + 1))
+        else:
+            exf = eyf = psi                       # not written (want_faces 0)
+        _wavefront_launch(xp, nx, ny, 1, src, total, qa, qa_mstride, 0, has_qa,
+                          self._f_a, self._f_b, self._f_fx, self._f_fy,
+                          xe, ye, psi, exf, eyf, int(currents))
+        phi = _wavefront_ordinate_sum(xp, self._f_w, psi)
+        extras = []
+        if currents:
+            extras.append((_wavefront_ordinate_sum(xp, self._f_wmu, exf),
+                           _wavefront_ordinate_sum(xp, self._f_weta, eyf)))
+        if want_psi:
+            extras.append(psi)
+        eh = asnumpy(edges)                         # the one sync of the sweep
+        xo, yo = eh[:M * ny].reshape(M, ny), eh[M * ny:].reshape(M, nx)
+        out = {"x0": np.zeros((M, ny)), "x1": np.zeros((M, ny)),
+               "y0": np.zeros((M, nx)), "y1": np.zeros((M, nx))}
+        out["x1"][fx], out["x0"][~fx] = xo[fx], xo[~fx]
+        out["y1"][fy], out["y0"][~fy] = yo[fy], yo[~fy]
+        return (phi, out, *extras)
+
+    def _sweep_wavefront_batched(self, q, st_g, inc, currents=False, q_ang=None,
+                                 want_psi=False):
+        """The per-anti-diagonal batched sweep (NumPy; CuPy with fusion off)."""
         xp, nx, ny = self.xp, self.nx, self.ny
         directions_per_quadrant = self.M // 4
         source_flat = xp.asarray(q).ravel()
@@ -801,7 +1164,11 @@ class SNTransportSolver:
         from .linalg import pcg
         Ad = csp.csr_matrix(A_host.tocsr())
         inv_diag = 1.0 / Ad.diagonal()
-        rtol, maxit = self.dsa_rtol, self.dsa_maxiter
+        # CG on n unknowns converges in n steps (exact arithmetic), so a tiny
+        # grid (Model 1-D: 6 cells) stops at n with one convergence test
+        # instead of running 25 iterations of ~8 launches to its first test;
+        # unchanged once n >= dsa_maxiter (100 cells by default; cs-1).
+        rtol, maxit = self.dsa_rtol, min(self.dsa_maxiter, max(1, Ad.shape[0]))
         chk = max(1, min(maxit, 25))
 
         def _solve(b):
@@ -846,8 +1213,31 @@ class SNTransportSolver:
         return self._apply_diff_solver(self._dsa_factor(g), r)
 
     # ---- CMFD outer acceleration ------------------------------------------
+    @staticmethod
+    def _cmfd_drift_defined(p):
+        """True when every interior face's two cell fluxes sum to > 0 and
+        every boundary cell's flux is > 0 (``StackedCMFD.drift_defined``):
+        only then does a drift reproduce each face current."""
+        p = np.asarray(p)
+        return not (np.any(p[:-1, :] + p[1:, :] <= 0.0) or np.any(p[:, :-1] + p[:, 1:] <= 0.0)
+                    or np.any(p[0, :] <= 0.0) or np.any(p[-1, :] <= 0.0)
+                    or np.any(p[:, 0] <= 0.0) or np.any(p[:, -1] <= 0.0))
+
     def _cmfd_factor(self, g, reference_flux, Jx, Jy, shift=0.0):
-        """LU of the group-g drift-corrected diffusion operator built from the
+        """LU back-solve of :meth:`_cmfd_matrix` (None when there is no
+        operator, or its LU fails, e.g. "Factor is exactly singular")."""
+        A = self._cmfd_matrix(g, reference_flux, Jx, Jy, shift)
+        return None if A is None else self._cmfd_lu(A)
+
+    @staticmethod
+    def _cmfd_lu(A):
+        try:
+            return factorized(A.tocsc())
+        except RuntimeError:                   # "Factor is exactly singular"
+            return None
+
+    def _cmfd_matrix(self, g, reference_flux, Jx, Jy, shift=0.0):
+        """The group-g drift-corrected diffusion operator (host CSR) built from the
         transport flux p and face net currents (Jx, Jy): interior face current
         model J = -beta (phi_R - phi_L) + gamma (phi_R + phi_L) with beta the
         harmonic-D coupling and gamma fitted so the model reproduces the
@@ -865,8 +1255,19 @@ class SNTransportSolver:
         ``shift`` adds a positive constant to the total cross section (the
         transient's backward-Euler 1/(v dt)), so D = 1/(3(Sigma_t + shift)) and
         the removal picks up the shift -- the coarse operator then matches the
-        *time-shifted* transport balance."""
+        *time-shifted* transport balance.
+
+        Returns None when there is no such operator (the guard of the 2D/1D
+        CMFD, ``StackedCMFD.drift_defined``): a face whose two fluxes sum to
+        <= 0, or a boundary face whose cell flux is <= 0, has no drift that
+        reproduces its current (diamond difference gives such fluxes in
+        optically thick cells), and the matrix built anyway had entries of
+        1e30 -- an LU "Factor is exactly singular", or a CMFD flux that threw
+        the outer off (:meth:`_cmfd_factor` also refuses an LU that fails for
+        another reason)."""
         nx, ny, hx, hy = self.nx, self.ny, self.hx, self.hy
+        if not self._cmfd_drift_defined(reference_flux):
+            return None
         st = asnumpy(self.st[g]) + shift
         D = 1.0 / (3.0 * np.maximum(st, 1e-12))
         rem = st - asnumpy(self.ss_self[g])
@@ -924,7 +1325,35 @@ class SNTransportSolver:
         A = sp.csr_matrix((np.concatenate(vals),
                            (np.concatenate(rows), np.concatenate(cols))),
                           shape=(nx * ny, nx * ny))
-        return factorized(A.tocsc())
+        if not np.all(np.isfinite(A.data)):
+            return None
+        return A
+
+    def _coarse_fmap(self):
+        """Coarse cell of every cell: b x b blocks (partial at the edge)."""
+        b = self.cmfd_coarsening
+        i, j = np.indices((self.nx, self.ny))
+        return ((i // b) * -(-self.ny // b) + j // b).ravel()
+
+    def _coarse_cmfd(self):
+        """The coarse-mesh CMFD of ``cmfd_coarsening`` > 1 (steady; built on
+        first use): :class:`garnet._coarse_cmfd.CoarseMeshCMFD` on b x b cell
+        blocks over the Cartesian face families (+x, -x, +y, -y)."""
+        if self._ccmfd is None:
+            from ._cmfd_2d1d import cartesian_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            self._ccmfd = CoarseMeshCMFD(
+                self, self, self._coarse_fmap(),
+                cartesian_families(self.nx, self.ny, 1, self.hx, self.hy),
+                backend=self.cmfd_coarse_backend)
+        return self._ccmfd
+
+    @staticmethod
+    def _family_currents(Jx, Jy):
+        """Face net currents (Jx (nx+1, ny), Jy (nx, ny+1)) as the outward
+        current of every cell per face family (+x, -x, +y, -y), on the
+        arrays' backend."""
+        return [Jx[1:, :], -Jx[:-1, :], Jy[:, 1:], -Jy[:, :-1]]
 
     def _cmfd_eigen(self, facs, phi0, k0):
         """CMFD eigensolve on the (nx, ny) grid: flattens into the shared
@@ -940,14 +1369,18 @@ class SNTransportSolver:
             return phi0, k0, False
         return [p.reshape(nx, ny) for p in phi], k, True
 
-    def _cmfd_update(self, phi_new, inc, fs, st, ss_self, chi, scatter, k):
+    def _cmfd_update(self, phi_new, inc, fs, st, ss_self, chi, scatter, k,
+                     prev_rel=1.0):
         """One CMFD step after a transport outer: for each group, one
         current-accumulating sweep of the converged within-group source yields
         a consistent (flux, face-current) pair; the drift-corrected diffusion
         eigenproblem built from them is solved and its (flux, k) returned as
-        the new outer iterate (transport iterate on fallback)."""
+        the new outer iterate (transport iterate on fallback). With
+        ``cmfd_coarsening`` > 1 the coarse-mesh CMFD solves it instead
+        (Wielandt, tolerance tied to the outer residual ``prev_rel``)."""
         xp, G = self.xp, self.G
         phi_h, facs = [None] * G, [None] * G
+        coarse = self.cmfd_coarsening > 1
         for g in range(G):
             q = chi[g] * fs
             for gf in range(G):
@@ -956,8 +1389,25 @@ class SNTransportSolver:
                     q = q + s * phi_new[gf]
             p, _, (Jx, Jy) = self._sweep(ss_self[g] * phi_new[g] + q, st[g],
                                          inc[g], currents=True)
+            if coarse:
+                # the coarse CMFD restricts on the fluxes' backend; its own
+                # drift check (coarse flux sums) replaces the per-cell one
+                phi_h[g], facs[g] = p, self._family_currents(Jx, Jy)
+                continue
             phi_h[g] = asnumpy(p)
             facs[g] = self._cmfd_factor(g, phi_h[g], asnumpy(Jx), asnumpy(Jy))
+            if facs[g] is None:
+                # no CMFD operator of this iterate (_cmfd_factor): reject the
+                # step, the outer goes on unaccelerated (as StackedCMFD)
+                self.cmfd_undefined_drift += 1
+                return phi_new, k, False
+        if coarse:
+            tol_c = min(1e-4, max(1e-10, 0.01 * prev_rel))
+            phi_c, k_c, ok = self._coarse_cmfd().update(phi_h, facs, k, tol_c,
+                                                        self.cmfd_shift)
+            if not ok:
+                return phi_new, k, False
+            return [xp.asarray(p).reshape(self.nx, self.ny) for p in phi_c], k_c, True
         phi_c, k_c, ok = self._cmfd_eigen(facs, phi_h, k)
         if not ok:
             return phi_new, k, False
@@ -1057,6 +1507,8 @@ class SNTransportSolver:
         scattering rate (near 1 in thermal media), so it is Anderson-accelerated
         over the flattened face fluxes. Vacuum has no incoming flux -- one solve.
         """
+        if self._reflective and self.T_REFLECTIVE_SOLVE == "krylov":
+            return self._krylov_group_steady(qext, ss_g, st_g, phi0, inc, tol, g)
         phi = self._scatter_solve(qext, ss_g, st_g, phi0, inc, tol, g)
         if not self._reflective:
             return phi, inc
@@ -1067,6 +1519,54 @@ class SNTransportSolver:
             return self._flat_inc(self._reflect(out)), ph, float(self.xp.max(ph))
 
         return self._boundary_fixed_point(inc, tol, gstep, phi)
+
+    def _krylov_group_steady(self, qext, ss_g, st_g, phi0, inc, tol, g):
+        """The steady counterpart of :meth:`_krylov_group_transient`: GMRES on
+        (scalar flux, incoming boundary fluxes) of x = T x + b, T = one sweep
+        of the scattering source with the outgoing fluxes reflected back in.
+        Replaces the scattering solve nested in the reflective-boundary fixed
+        point (same reason: on thick, strongly scattering cells the DSA source
+        iteration falls back to plain iteration, and the boundary iteration
+        multiplies it). DSA, with ``acceleration`` "dsa" or "dsa-gmres", is
+        the right preconditioner on the flux block. Tolerance capped at 1e-4
+        as the other steady within-group solves. Returns (phi, incoming)."""
+        xp = self.xp
+        nx, ny = self.nx, self.ny
+        n_phi = nx * ny
+        q0 = xp.asarray(qext)
+        tol = min(tol, 1e-4)
+
+        def split(v):
+            return v[:n_phi].reshape(nx, ny), self._unflat_inc(asnumpy(v[n_phi:]))
+
+        def join(phi, inc_d):
+            return xp.concatenate([xp.asarray(phi).reshape(-1),
+                                   xp.asarray(self._flat_inc(inc_d))])
+
+        p_b, out_b = self._sweep(q0, st_g, self._zero_inc())
+        b = join(p_b, self._reflect(out_b))
+
+        def op(v):
+            phi, inc_d = split(v)
+            p, out = self._sweep(ss_g * phi, st_g, inc_d)
+            return v - join(p, self._reflect(out))
+
+        if self.acceleration in ("dsa", "dsa-gmres"):
+            def precond(r):
+                corr = xp.asarray(self._dsa_apply(
+                    g, ss_g * r[:n_phi].reshape(nx, ny))).reshape(-1)
+                out = r.copy()
+                out[:n_phi] = out[:n_phi] + corr
+                return out
+        else:
+            def precond(r):
+                return r
+        x0 = join(xp.asarray(asnumpy(phi0)), inc)
+        # Inexact is fine: the outer iteration revisits the group (as the
+        # frozen-boundary GMRES solve, _gmres_solve).
+        x, _ = gmres_dev(op, b, x0, None, xp, rtol=tol, atol=0.0, maxiter=2000,
+                         restart=40, precond=precond, raise_on_fail=False)
+        return split(x)
 
     # ---- reflective boundary fixed point (shared steady/transient) ---------
     def _flat_inc(self, d):
@@ -1224,13 +1724,88 @@ class SNTransportSolver:
         _, out, psi = self._sweep_transient(ss_g * phi + q0, st_shift, inc, q_ang)
         return phi, out, psi
 
+    #: Within-group solve under reflection, steady and transient: "krylov"
+    #: (default, :meth:`_krylov_group_steady` / :meth:`_krylov_group_transient`)
+    #: or "nested" (the scattering solve inside the boundary fixed point; kept
+    #: as the reference it is checked against).
+    T_REFLECTIVE_SOLVE = "krylov"
+
+    def _krylov_group_transient(self, qext, ss_g, st_shift, inc, q_ang, dsa_fac,
+                                tol, phi0=None):
+        """GMRES on the joint unknown (scalar flux, incoming boundary fluxes)
+        of x = T x + b, T = one sweep of the scattering source with the
+        outgoing fluxes reflected back in, b = the sweep of the external and
+        time sources from a vacuum boundary. One Krylov solve replaces the
+        scattering fixed point nested in the boundary fixed point.
+
+        Why (2026-12-10, results/time-unify/experiment_sn_*.py): on optically
+        thick, strongly scattering cells (10 cm, scattering ratio 0.88-0.98)
+        the DSA of the source iteration is unstable -- it switched itself off
+        in 96 % of the solves, and kept on it diverged -- so every solve fell
+        back to plain source iteration (~150 sweeps), ~19 times per group solve
+        in the boundary fixed point: 70,311 sweeps for one step. This solve
+        took 881-922 for the same step (3 steps: 1.4 s against 168 s), the
+        power within 4e-9 at tol_step 1e-8. DSA, when configured, is the right
+        preconditioner on the flux block: GMRES needs it linear, not
+        convergent. The boundary fluxes live on the host (as in the
+        engine's sweeps); the Krylov vector on the backend."""
+        xp = self.xp
+        nx, ny = self.nx, self.ny
+        n_phi = nx * ny
+        q0 = xp.asarray(qext)
+        zero_src = xp.zeros((nx, ny))
+
+        def split(v):
+            return v[:n_phi].reshape(nx, ny), self._unflat_inc(asnumpy(v[n_phi:]))
+
+        def join(phi, inc_d):
+            return xp.concatenate([xp.asarray(phi).reshape(-1),
+                                   xp.asarray(self._flat_inc(inc_d))])
+
+        def sweep(phi, inc_d, src, qa):
+            p, out, psi = self._sweep_transient(ss_g * phi + src, st_shift, inc_d, qa)
+            return xp.asarray(p), out, psi
+
+        p_b, out_b, _ = sweep(zero_src, self._zero_inc(), q0, q_ang)
+        b = join(p_b, self._reflect(out_b))
+
+        def op(v):
+            phi, inc_d = split(v)
+            p, out, _ = sweep(phi, inc_d, zero_src, None)
+            return v - join(p, self._reflect(out))
+
+        if dsa_fac is not None:
+            def precond(r):
+                corr = xp.asarray(self._apply_diff_solver(
+                    dsa_fac, ss_g * r[:n_phi].reshape(nx, ny))).reshape(-1)
+                out = r.copy()
+                out[:n_phi] = out[:n_phi] + corr
+                return out
+        else:
+            def precond(r):
+                return r
+        x0 = join(xp.zeros((nx, ny)) if phi0 is None else xp.asarray(phi0), inc)
+        # Inexact is fine (as the steady GMRES solve): the step's outer
+        # iteration revisits the group, so a capped solve costs outer rate.
+        x, _ = gmres_dev(op, b, x0, None, xp, rtol=tol, atol=0.0, maxiter=2000,
+                         restart=40, precond=precond, raise_on_fail=False)
+        phi, inc_new = split(x)
+        # psi (the next step's psi_old) consistent with the solution
+        _, _, psi = sweep(phi, inc_new, q0, q_ang)
+        return phi, psi, inc_new
+
     def _solve_group_transient(self, qext, ss_g, st_shift, inc, q_ang, dsa_fac,
                                tol, g, phi0=None):
-        """Within-group solve for one backward-Euler step: the scattering solve
-        above nested in the reflective-boundary fixed point (one solve for
-        vacuum). Returns the scalar flux, the angular flux ``psi`` (the next
+        """Within-group solve for one backward-Euler step: one scattering solve
+        for vacuum; under reflection the joint Krylov solve
+        (:meth:`_krylov_group_transient`), or with ``T_REFLECTIVE_SOLVE =
+        "nested"`` the scattering solve nested in the reflective-boundary fixed
+        point. Returns the scalar flux, the angular flux ``psi`` (the next
         step's psi_old) and the converged incoming edge fluxes, which the caller
         warm-starts the next sweep/step from."""
+        if self._reflective and self.T_REFLECTIVE_SOLVE == "krylov":
+            return self._krylov_group_transient(qext, ss_g, st_shift, inc, q_ang,
+                                                dsa_fac, tol, phi0)
         phi, out, psi = self._scatter_solve_transient(
             qext, ss_g, st_shift, inc, q_ang, dsa_fac, tol, phi0)
         if not self._reflective:
@@ -1267,6 +1842,7 @@ class SNTransportSolver:
         self._t_dsa = [self._dsa_factor_transient(g, self._t_theta[g])
                        if self.acceleration in ("dsa", "dsa-gmres") else None
                        for g in range(self.G)]
+        self._t_ccmfd = None             # the coarse step CMFD reads the shift
 
     def t_state0(self):
         """Per-group boundary state carried across sweeps and steps."""
@@ -1290,6 +1866,11 @@ class SNTransportSolver:
         _, _, psi = self._sweep_transient(src, st_g, state, None)
         return psi, state
 
+    def t_cell_to_psi(self, field):
+        """A cell field broadcast to the angular-flux layout (M, nx, ny): the
+        per-ordinate value of an isotropic cell quantity."""
+        return self.xp.asarray(field).reshape(self.nx, self.ny)[None]
+
     def t_solve_group(self, g, qext, psi_old, tol, phi0, state):
         """One within-group backward-Euler solve: forms the per-ordinate time
         source theta*psi_old and returns (flux, angular flux, boundary state)."""
@@ -1299,12 +1880,80 @@ class SNTransportSolver:
 
     def t_cmfd_factor(self, g, src, psi_old, state):
         """One current-accumulating transient sweep, folded into the group's
-        theta-shifted drift-corrected coarse operator (a callable back-solve)."""
+        theta-shifted drift-corrected coarse operator: a
+        :class:`~garnet._coarse_cmfd.CoarseGroupFactor` (its LU back-solve and
+        its matrix), as the triangular engine's, so that
+        TransientSNSolver._cmfd_step solves the coupled multigroup step by
+        GMRES (``_cmfd_krylov``) and takes the coarse flux as the iterate.
+
+        Until 2026-12-27 this returned the bare back-solve: the step then took
+        the fixed point on the fission source, which stalls near criticality
+        on a core with upscatter, and returned a NaN back-solve for an
+        undefined drift. None now says "no operator of this iterate" (an
+        undefined drift, see :meth:`_cmfd_matrix`, or a failed LU): the step
+        records an "undefined" event and goes on with Anderson."""
         p, _, (Jx, Jy) = self._sweep_transient(
             src, self._t_st[g], state, self._t_theta[g] * psi_old,
             want_psi=False, currents=True)
-        return self._cmfd_factor(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
-                                 shift=self._t_theta[g])
+        A = self._cmfd_matrix(g, asnumpy(p), asnumpy(Jx), asnumpy(Jy),
+                              shift=self._t_theta[g])
+        solve = None if A is None else self._cmfd_lu(A)
+        if solve is None:
+            self.cmfd_undefined_drift += 1
+            return None
+        return CoarseGroupFactor(solve, A)
+
+    def _t_coarse_cmfd(self):
+        """The coarse-mesh CMFD of the transient step (``cmfd_coarsening`` >
+        1; built on first use after each :meth:`t_setup`): the steady one's
+        b x b blocks and face families on a view of the cell data with the
+        step's collision shift Sigma_t + theta, so the coarse D and removal
+        are those of the backward-Euler step (the triangular engine is built
+        shifted). Always on the host: the step is one direct LU."""
+        if self._t_ccmfd is None:
+            import types
+
+            from ._cmfd_2d1d import cartesian_families
+            from ._coarse_cmfd import CoarseMeshCMFD
+            theta = np.asarray(self._t_theta, float)[:, None, None]
+            view = types.SimpleNamespace(
+                xp=self.xp, G=self.G, N=self.N, st=np.asarray(self.st) + theta,
+                ss_self=self.ss_self, nsf=self.nsf, chi=self.chi, scatter=self.scatter)
+            self._t_ccmfd = CoarseMeshCMFD(
+                self, view, self._coarse_fmap(),
+                cartesian_families(self.nx, self.ny, 1, self.hx, self.hy), backend="host")
+        return self._t_ccmfd
+
+    def t_cmfd_coarse(self, S, phi, ctx):
+        """One step CMFD on b x b cell blocks (``cmfd_coarsening`` = b > 1),
+        the Cartesian side of the triangular engine's ``t_cmfd_coarse``: one
+        current-accumulating transient sweep per group with the current
+        scattering and fission sources and the time source, then the shared
+        coarse step :meth:`garnet._coarse_cmfd.CoarseMeshCMFD.transient_step`
+        (flux-weighted restriction, area-averaged face currents with a fitted
+        drift and the thick-cell damping, one coupled multigroup LU,
+        multiplicative prolongation). Returns (fission source, fine scalar
+        flux (G, N)) or None (skip)."""
+        xp, G = self.xp, self.G
+        P, J = [], []
+        for g in range(G):
+            q = ctx["w_fis"][g] * S + ctx["dsrc"][g]
+            for gf in range(G):
+                sc = ctx["scatter"][gf][g]
+                if gf != g and sc is not None:
+                    q = q + sc * phi[gf]
+            p, _, (Jx, Jy) = self._sweep_transient(
+                ctx["ss"][g] * phi[g] + q, self._t_st[g], ctx["state"][g],
+                self._t_theta[g] * ctx["psi_old"][g], want_psi=False, currents=True)
+            P.append(asnumpy(p))
+            J.append([asnumpy(j) for j in self._family_currents(Jx, Jy)])
+        coarse = self._t_coarse_cmfd()
+        out = coarse.transient_step(P, J, ctx)
+        self.t_cmfd_reject = coarse.reject
+        if out is None:
+            return None
+        S_new, X = out
+        return xp.asarray(S_new.reshape(asnumpy(S).shape)), X
 
     def solve(self, tol_k: float = 1e-7, tol_source: float = 1e-7,
               max_outer: int = 500, verbose: bool = False) -> SNResult:
@@ -1314,6 +1963,12 @@ class SNTransportSolver:
         xp = self.xp
         G, nx, ny = self.G, self.nx, self.ny
         sweeps0 = self._sweep_count
+        # Moving fuel (garnet.precursor_drift): F -> per-group extra emission,
+        # set by the transient that owns the flow (as the diffusion solvers)
+        drift = getattr(self, "delayed_drift", None)
+        if drift is not None and self.outer_acceleration == "cmfd":
+            raise Unsupported("precursor drift in the S_N eigenproblem: plain "
+                              "power iteration only (no CMFD outer acceleration)")
         st = [xp.asarray(self.st[g]) for g in range(G)]
         ss_self = [xp.asarray(self.ss_self[g]) for g in range(G)]
         nsf = [xp.asarray(self.nsf[g]) for g in range(G)]
@@ -1328,6 +1983,16 @@ class SNTransportSolver:
         converged = False
         outer = 0
         prev_rel = 1.0
+        # CMFD on optically thick diamond-difference cells can stall in a
+        # period-2 cycle (10 x 10 cells of tau = 10, c = 0.9: k swinging by
+        # 4e-4 for 300 outers, 2026-12-16), where the triangular engine
+        # converges in 7. It is switched off once CMFD_STALL accelerated
+        # outers in a row bring no new smallest change; the outers then run
+        # unaccelerated with Anderson mixing of the fission source, as the
+        # triangular engine's outers whose CMFD is rejected.
+        cmfd = self.outer_acceleration == "cmfd"
+        best_rel, stalled = np.inf, 0
+        hist, prev_err = [], np.inf          # Anderson pairs (source in, source out)
         for outer in range(1, max_outer + 1):
             fs = fiss / k
             # Inner tolerance tracks the outer convergence: loose early, tight
@@ -1335,8 +2000,11 @@ class SNTransportSolver:
             # converged well below the target k accuracy or it leaks).
             rtol = min(1e-3, max(0.05 * prev_rel, 0.01 * tol_k, 1e-11))
             phi_new = [None] * G
+            extra = None if drift is None else drift(fs)
             for g in range(G):
                 qext = chi[g] * fs
+                if extra is not None and np.ndim(extra[g]):
+                    qext = qext + extra[g]
                 for gf in range(G):
                     s = scatter[gf][g]
                     if gf != g and s is not None:
@@ -1345,9 +2013,9 @@ class SNTransportSolver:
                 phi_new[g], inc[g] = self._solve_group(
                     qext, ss_self[g], st[g], phi[g], inc[g], rtol, g)
             cmfd_ok = False
-            if self.outer_acceleration == "cmfd":
+            if cmfd:
                 phi_new, k_cmfd, cmfd_ok = self._cmfd_update(
-                    phi_new, inc, fs, st, ss_self, chi, scatter, k)
+                    phi_new, inc, fs, st, ss_self, chi, scatter, k, prev_rel)
             fiss_new = sum(nsf[g] * phi_new[g] for g in range(G))
             k_new = (k_cmfd if cmfd_ok
                      else k * float(fiss_new.sum()) / float(fiss.sum()))
@@ -1355,6 +2023,27 @@ class SNTransportSolver:
             denom = max(max(float(xp.max(p)) for p in phi_new), 1e-30)
             rel = max(float(xp.max(xp.abs(phi_new[g] - phi[g])))
                       for g in range(G)) / denom
+            if cmfd_ok:
+                hist = []                     # stale pairs: CMFD moved the iterate
+                if rel < 0.95 * best_rel:
+                    best_rel, stalled = rel, 0
+                else:
+                    stalled += 1
+                    if stalled >= self.CMFD_STALL:
+                        cmfd = False
+                        self.cmfd_switched_off = outer
+            elif self.outer_acceleration == "cmfd":
+                # CMFD rejected or switched off: Anderson on the fission
+                # source (plain "power" outers stay as they were)
+                if rel > 1.1 * prev_err:
+                    hist = []
+                total_new = float(fiss_new.sum())
+                hist.append((fiss / float(fiss.sum()), fiss_new / total_new))
+                hist = hist[-6:]
+                if len(hist) >= 2:
+                    mixed = _anderson(hist, xp)
+                    fiss_new = mixed * (total_new / float(mixed.sum()))
+                prev_err = rel
             phi, fiss, k = phi_new, fiss_new, k_new
             prev_rel = max(rel, dk)
             k_hist.append(k)

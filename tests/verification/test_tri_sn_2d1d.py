@@ -293,7 +293,10 @@ def test_rejects_unsupported_configurations():
 @pytest.mark.parametrize("order", [0, 2])
 @pytest.mark.parametrize("axial", ["diffusion", "sp3"])
 def test_gpu_levels_engine_matches_cpu(order, axial, disc):
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         cp.cuda.runtime.getDeviceCount()
     except Exception:
@@ -445,7 +448,10 @@ def test_wielandt_and_power_cmfd_give_the_same_2d1d_solution():
 def test_gpu_backend_cmfd_and_amg_match_host():
     """GPU: the device assembly equals the host one, and the AMG group solves
     (pyamg hierarchy on the device) give the LU eigenpair."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     pytest.importorskip("pyamg")
     try:
         cp.cuda.runtime.getDeviceCount()
@@ -697,7 +703,7 @@ def test_axial_sp3_column_matches_the_cartesian_sp3_solver(axial_bc):
     (1, 1, nz) grid with reflective sides, and setting phi2 to zero
     reproduces the diffusion eigensolver. Negative control: Marshak cross
     terms dropped -> k off by 1.3e-4 / 9.5e-5 (tolerance 2e-9)."""
-    from garnet import DiffusionEigenSolver, Grid, SP3EigenSolver
+    from garnet import DiffusionEigenSolver, Grid, SP3UEigenSolver
     from garnet.axial_diffusion import AxialDiffusionOperator
     from garnet.axial_sp3 import AxialSP3Operator
 
@@ -715,7 +721,7 @@ def test_axial_sp3_column_matches_the_cartesian_sp3_solver(axial_bc):
     ops = {"sp3": AxialSP3Operator(1 / (3 * st), st, st, H / nz, axial_bc),
            "diffusion": AxialDiffusionOperator(1 / (3 * st), 0 * st, H / nz, axial_bc)}
     grid = Grid((1, 1, nz), (1.0, 1.0, H))
-    for name, cls in (("sp3", SP3EigenSolver), ("diffusion", DiffusionEigenSolver)):
+    for name, cls in (("sp3", SP3UEigenSolver), ("diffusion", DiffusionEigenSolver)):
         ref = cls(grid, mats, mm.reshape(1, 1, nz), bc=("reflective", "reflective", axial_bc),
                   device="cpu").solve(tol_k=1e-12, tol_source=1e-11).k_eff
         L = np.zeros((G * nz, G * nz))

@@ -22,7 +22,9 @@ class DelayedEmission:
             for group in range(self.groups):
                 source = 0.0
                 for family, family_source in enumerate(family_sources):
-                    weight = self.spectra[family, group]
+                    # a host float, as the shared branch below: a NumPy scalar
+                    # would promote FP32 fields to FP64 (NumPy 2 scalar rules)
+                    weight = float(self.spectra[family, group])
                     if weight != 0.0:
                         source = source + weight * family_source
                 sources.append(source)

@@ -1,0 +1,188 @@
+\documentclass[a4paper,10pt]{article}
+\usepackage{../../../common/garnetvv}
+\vvheader{GARNET verification}{CNRS MSFR cavity: precursor drift (steady state)}
+\input{tables/numbers}
+
+\title{\textbf{CNRS Molten Salt Fast Reactor Cavity Benchmark}\\
+\large Steady state with circulating fuel: precursor drift and $\beta_\mathrm{eff}$}
+\author{\garnet{} V\&V report}
+\date{11 December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\thispagestyle{garnetvv}
+
+\section*{Summary}
+
+\begin{itemize}
+\item \textbf{Scope}: the steady states of Tiberga et al.\ (2020): static fuel
+  (step 0.2) and circulating fuel (step 1.1), with diffusion, SP$_3$ and
+  \SN{}. The transient phase (step 2.1) is not studied here.
+\item \textbf{The velocity field is a copy, not a fluid solution.} \garnet{} has
+  no fluid solver. A stream-function copy of the lid-driven flow (divergence-free
+  and impermeable by construction) was calibrated on every published observable
+  of the flow alone: the step 0.1 velocity centerlines and the step 0.3
+  temperature centerlines. Step 1.1 was not used, so its numbers below are
+  predictions.
+\item \textbf{Drift reactivity}, step 1.1, 200$\times$200: diffusion
+  \drhoDiff, SP$_3$ \drhoSPt, \SN{} \drhoSN~pcm. The benchmark's codes give
+  \refDrhoMin{} to \refDrhoMax~pcm. The mesh ladder still moves toward that
+  band.
+\item \textbf{Delayed neutron source}, step 1.1: \dnpAADiff\pct{} (AA$'$) and
+  \dnpBBDiff\pct{} (BB$'$) from the codes' mean. The codes agree among
+  themselves to \dnpSpreadMin--\dnpSpreadMax\pct.
+\item \textbf{$\beta_\mathrm{eff}$ with circulation} (adjoint-weighted,
+  diffusion): \betaStatic~pcm static and \betaCirc~pcm circulating, a loss of
+  \betaLoss~pcm (\betaLossPct\pct). Every precursor still decays inside the
+  closed cavity ($\sum\lambda C = \sum\beta\,\nu\Sigma_f\phi$ exactly, \betaSum~pcm);
+  the loss is entirely importance, the precursors carried from the centre to the
+  walls. The first-order identity with the static adjoint reproduces the
+  eigenvalue $\Delta\rho$ to \identityGap~pcm.
+\item \textbf{What sets the drift}: copies that match the velocity centerlines
+  to within the codes' spread give $\Delta\rho$ from \drhoCopyMin{} to
+  \drhoCopyMax~pcm. The centerlines do not constrain the flow under the lid;
+  the step 0.3 temperature, a passive scalar carried by the same flow, does.
+\end{itemize}
+
+\section{Problem}
+
+\begin{center}\small
+\begin{tabular}{|l|p{0.66\textwidth}|}
+\hline
+Reference & M. Tiberga et al., Ann.\ Nucl.\ Energy 142 (2020) 107428. Raw
+  results: Zenodo, doi:10.5281/zenodo.3588365 (CC BY 4.0), 201-point centerlines
+  of every code \\
+Geometry & 2~m $\times$ 2~m cavity, LiF--BeF$_2$--UF$_4$ at 900~K; vacuum (Marshak)
+  on every wall; 1~GW per metre of depth \\
+Physics & 6 groups, 8 precursor families (Appendix A); precursor diffusion
+  neglected (Schmidt number $2\times10^{8}$) \\
+Flow & lid at $y = 2$~m moving at 0.5~m/s, $\nu = 0.025$~m$^2$/s ($Re = 40$) \\
+Codes & CNRS (SP$_1$, SP$_3$), PoliMi (diffusion), PSI (diffusion), TUD (\SN{}:
+  S$_2$, S$_6$); Moltres (diffusion, Park \& Huff 2022) \\
+\garnet{} & \code{garnet.benchmarks.msfr\_cavity}: cell-centred FV diffusion,
+  SP$_3$ (SDP$_1$), Cartesian \SN{} ($3\times8$ product quadrature); upwind
+  finite-volume precursor drift (\code{garnet.precursor\_drift}) \\
+Data note & Moltres' SP0 file has $\Sigma_{s,4\to4} = 2.17472\times10^{-2}$, Table A.17
+  $2.17472\times10^{-1}$. Moltres takes the removal from its own file, so it is
+  harmless there; built as total minus scattering, absorption goes negative
+  ($k = 0.34$). Table A.17 is used. \\
+\hline
+\end{tabular}
+\end{center}
+
+\section{The velocity copy}
+
+The stream function
+\[
+\psi = U L\Big[w(\xi)\,h(\eta) + \sum_{k,l<10} a_{kl} B_k(\xi) B_l(\eta)\Big],\qquad
+h = \eta^{p}(\eta-1),\quad B_k = \xi^2(1-\xi)^2 P_k(2\xi-1),
+\]
+is a lid layer ($u = U$ on the lid, no slip on the other walls, $w$ flat
+except within the corners) plus a series that vanishes with its slope on every
+wall. On the grid, face velocities are differences of $\psi$ at the cell
+corners: the discrete divergence is zero to round-off.
+
+The 100 coefficients come from nonlinear least squares on (i) the participants'
+mean velocity centerlines of step 0.1, (ii) the mean temperature centerlines of
+step 0.3 and (iii) a smoothness penalty on the high modes. Step 0.3 has no
+conduction (Prandtl $3\times10^{5}$), so $\rho c_p\,\mathbf u\cdot\nabla T =
+Q - \gamma(T - 900\,\mathrm K)$ is a precursor family for \garnet's drift
+operator (decay $\gamma/\rho c_p$, source $Q/\rho c_p$, $Q$ the step 0.2 power).
+The centerline-only copies are the linear fit to (i) alone, with lid-layer
+powers $p = 6$ to 24.
+
+Discrepancy (\%, relative $L_2$ against the codes' mean; temperature: $T - 900$~K)
+and the resulting drift reactivity on 100$\times$100 cells (diffusion):
+
+\tablefile{flows.tex}
+
+\fig{flow.pdf}{0.9}{Step 0.1 velocity and step 0.3 temperature centerlines.
+Grey: the benchmark's codes. Every copy matches the velocity centerlines; only
+the calibrated one also matches the temperature, which depends on the flow
+off the centerlines.}{fig:flow}
+
+\fig{maps.pdf}{0.8}{The calibrated copy (200$\times$200): speed and step 0.3
+temperature, on the scales of the paper's Figs.~B.12 and B.13 (panel V). The
+vortex centre (about $x = 1.1$, $y = 1.5$~m), the fast lid layer and the hot
+region on the upstream (left) side are reproduced. The ripples in the speed
+are not physical: a 100-term series fitted to four lines and two scalar
+profiles leaves them, and they do not appear in the codes' fields.}{fig:maps}
+
+\clearpage
+\section{Steps 0.2 and 1.1}
+
+The benchmark's codes (Tables 7 and 10 of the paper), and the discrepancy of
+each code's profile from the codes' mean (\%):
+
+\tablefile{codes.tex}
+
+\garnet{}, the calibrated copy (discrepancy from the codes' mean, \%):
+
+\tablefile{garnet.tex}
+
+\begin{itemize}
+\item \textbf{Static reactivity}: diffusion \rhoDiff~pcm with Marshak vacuum,
+  as Moltres (465.6~pcm, same boundary condition). The paper's diffusion codes
+  give 411--421~pcm; the transport codes spread over 354--578~pcm. The static
+  value converges at second order (469.2, 466.7, 466.1).
+\item \textbf{Drift reactivity}: the upwind drift is first order; the ladder
+  ($-67.3$, $-65.0$, $-63.3$ for diffusion) is not yet asymptotic (ratio of
+  successive changes 1.4), so no extrapolation is quoted. It moves toward the
+  codes' band from below, and diffusion, SP$_3$ and \SN{} change alike: the
+  transport method moves $\Delta\rho$ by less than 0.4~pcm.
+\item \textbf{Delayed source}: about 1\pct{} from every code alike (below),
+  the codes 0.14--0.67\pct{} among themselves. The neutronics agrees at the
+  codes' level (fission density: \SN{} 0.06\pct{} from TUD-S$_6$); the common
+  1\pct{} is the velocity copy's share.
+\end{itemize}
+
+\fig{profiles.pdf}{1.0}{Static fission rate density (step 0.2) and the delayed
+neutron source $\sum_i\lambda_i C_i$ with circulating fuel (step 1.1),
+200$\times$200. Dashed: the same source with static fuel. The flow carries the
+precursors downstream along the lid and down the right wall.}{fig:profiles}
+
+Delayed source along AA$'$ against each code (\%, 200$\times$200):
+
+\tablefile{percode.tex}
+
+\fig{drho.pdf}{0.95}{Left: drift reactivity against cell size (grey band: the
+benchmark's codes). Right: the copies that match the velocity centerlines
+spread $\Delta\rho$ over 24~pcm as their lid layer changes; matching the step
+0.3 temperature too (star) fixes it.}{fig:drho}
+
+\clearpage
+\section{Effective delayed neutron fraction with circulation}
+
+With the static adjoint $\phi^*$,
+\[
+\beta_\mathrm{eff} = \frac{\langle\phi^*, \chi_d \sum_i \lambda_i C_i\rangle}
+{\langle\phi^*, \chi\,\nu\Sigma_f\phi/k\rangle},
+\qquad
+\rho_c - \rho_s = \frac{\langle\phi^*, \chi_d \sum_i(\lambda_i C_{i,c} -
+\beta_i\,\nu\Sigma_f\phi_c/k_c)\rangle}{\langle\phi^*, \chi\,\nu\Sigma_f\phi_c\rangle}
+\]
+(the second, exact for the static adjoint, is the ``identity'' column).
+Last column: the unweighted fraction $\sum\lambda C/\nu\Sigma_f\phi$ with
+circulation, equal to $\sum\beta_i$ since no precursor leaves the cavity:
+
+\tablefile{beta.tex}
+
+\section{Tests and reproduction}
+
+\begin{itemize}
+\item \code{tests/benchmarks/test\_msfr\_cavity.py} (100$\times$100, about
+  10~s): Appendix A data, the copy against steps 0.1 and 0.3, step 0.2, step
+  1.1 ($\Delta\rho$, delayed source), $\beta_\mathrm{eff}$ and the identity, and
+  that a centerline-only copy misses the drift; SP$_3$ and \SN{} as \code{slow}.
+  Broken on purpose: Moltres' $\Sigma_{s,4\to4}$ (4 tests fail), the flow
+  reversed (2), the centerline-only copy in place of the calibrated one (3).
+\item \code{make data}: \code{run\_cases.py}, \runSeconds~s on 4 CPU threads
+  (run \runDate, uncommitted \code{feature/precursor-drift} working tree);
+  \code{calibrate\_flow.py} rewrites the copy's coefficients
+  (\code{garnet/benchmarks/data/msfr\_cavity\_flow.json}).
+\item Not done: step 2.1 and the coupled steps (1.2--1.4), which need the
+  temperature feedback and the buoyant flow.
+\end{itemize}
+
+\end{document}

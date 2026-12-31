@@ -105,7 +105,10 @@ def test_coarse_cmfd_rejects_the_adjoint():
 def test_coarse_cmfd_on_the_device_matches_the_host_reference(reference):
     """GPU: restriction, cross-section weighting and prolongation stay on the
     device (CoarseMeshCMFD._dev); same eigenpair as the CPU reference."""
-    cp = pytest.importorskip("cupy")
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy or its GPU runtime is unavailable")
     try:
         if cp.cuda.runtime.getDeviceCount() < 1:
             pytest.skip("no GPU")

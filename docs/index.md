@@ -18,10 +18,15 @@ testing/index
 :maxdepth: 1
 :caption: Detailed guides and development evidence
 
+quickstart
 user_guide
 model_api
+_generated/capabilities
 transient_api
+time_integration
 coupling
+precursor_drift
+mesh_solvers
 serpent_xs
 regional_xs
 amd_rocm

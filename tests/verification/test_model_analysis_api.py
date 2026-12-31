@@ -194,7 +194,12 @@ def test_sph_is_the_raw_correction_and_improves_the_coarse_model():
     region = _rz((15, 3)).material_map.reshape(coarse_grid.shape)
     bc = (("reflective", "vacuum"), "reflective", "reflective")
     coarse = Model.from_grid(coarse_grid, hom.materials, region, bc=bc)
-    out = coarse.sph(reference, fine.material_map, tol=1e-9, **TOL)
+    # normalization="flux-volume" (2026-12-16): the model-level default became
+    # "none" with k_ref = the reference k on this R-Z model (SPH-DF on a leaking
+    # 2-D TriReactor); this test compares with the raw sph_correct, whose own
+    # default stays flux-volume, so it asks for that normalization explicitly.
+    out = coarse.sph(reference, fine.material_map, tol=1e-9,
+                     normalization="flux-volume", **TOL)
 
     def solve(materials):                      # the hand-written closure of test_sph
         r = DiffusionEigenSolver(coarse_grid, materials, material_map=region, bc=bc,

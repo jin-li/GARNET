@@ -1,10 +1,10 @@
-"""Coupled Marshak vacuum boundary: dedicated SP3 block and active masks.
+"""Coupled Marshak vacuum boundary: the SP3 block and active masks.
 
-* The dedicated symmetric SP3 block (SP3EigenSolver) applies the coupled
-  Brantley-Larsen Marshak condition on vacuum faces by default, so it must
-  reproduce the U-form SP3 (SPNEigenSolver order 1, marshak_vacuum=True) --
-  the two are the same discretization up to the congruence diag(1, 3). The
-  old per-moment alpha=1/2 Robin term missed it by 120-250 pcm.
+* The U-form SP3 (SP3UEigenSolver, SP_N order 1) applies the coupled
+  Brantley-Larsen Marshak condition on vacuum faces by default and its block
+  stays symmetric positive definite with it (the CG path). The old
+  per-moment alpha=1/2 Robin term missed it by 120-250 pcm. (The dedicated
+  two-moment block and its equivalence test were removed 2026-12-16.)
 * With an active mask, the coupled term must also sit on the core/void faces
   (mask_bc="vacuum") and never on excised cells: a box embedded in excised
   cells must give the same eigenvalue as the bare box.
@@ -13,8 +13,8 @@
 import numpy as np
 import pytest
 
-from garnet import Grid, Material, SP3EigenSolver
-from garnet.solver import SDP2EigenSolver, SP5EigenSolver, SPNEigenSolver
+from garnet import Grid, Material
+from garnet.solver import SDP2EigenSolver, SP3UEigenSolver, SP5EigenSolver
 
 FUEL = Material(name="f", diffusion=[1.4730, 0.3294], sigma_a=[0.0096, 0.0764],
                 nu_sigma_f=[0.0067, 0.1241], sigma_s=[[0.0, 0.0161], [0, 0]],
@@ -23,10 +23,6 @@ WATER = Material(name="w", diffusion=[1.7639, 0.2278], sigma_a=[0.0003, 0.0097],
                  nu_sigma_f=[0.0, 0.0], sigma_s=[[0.0, 0.0380], [0, 0]],
                  chi=[1.0, 0.0])
 TIGHT = dict(tol_k=1e-10, tol_source=1e-9)
-
-
-class _SP3U(SPNEigenSolver):
-    _order = 1
 
 
 def _slab(L=20.0, refl=5.0, h=0.25):
@@ -38,42 +34,17 @@ def _slab(L=20.0, refl=5.0, h=0.25):
     return grid, mm, bc
 
 
-def test_dedicated_sp3_vacuum_is_coupled_marshak():
-    grid, mm, bc = _slab()
-    mats = [WATER, FUEL]
-    k_ded = SP3EigenSolver(grid, mats, material_map=mm, bc=bc,
-                           device="cpu").solve(**TIGHT).k_eff
-    k_u = _SP3U(grid, mats, material_map=mm, bc=bc, device="cpu",
-                marshak_vacuum=True).solve(**TIGHT).k_eff
-    assert k_ded == pytest.approx(k_u, abs=1e-6)
-    # The per-moment Robin form stays available (marshak_vacuum=False); it is
-    # a distinctly different, cruder boundary (~100+ pcm here).
-    k_pm = SP3EigenSolver(grid, mats, material_map=mm, bc=bc, device="cpu",
-                          marshak_vacuum=False).solve(**TIGHT).k_eff
-    assert abs(k_pm - k_ded) > 5e-4
-
-
-def test_dedicated_sp3_marshak_block_stays_symmetric():
+def test_sp3_marshak_block_stays_symmetric():
     grid, mm, bc = _slab(L=4.0, refl=1.0, h=0.5)
-    s = SP3EigenSolver(grid, [WATER, FUEL], material_map=mm, bc=bc, device="cpu")
+    s = SP3UEigenSolver(grid, [WATER, FUEL], material_map=mm, bc=bc, device="cpu")
     op = s.ops[1]
-    assert op.marshak_vacuum
+    assert s.marshak_vacuum and op.marshak is not None
     n = op.inv_diag.size
     A = np.column_stack([op.apply(e.reshape(op.inv_diag.shape)).ravel()
                          for e in np.eye(n)])
     assert np.allclose(A, A.T, atol=1e-13)
     assert np.all(np.linalg.eigvalsh(A) > 0)
     assert np.allclose(1.0 / np.diag(A), op.inv_diag.ravel())
-
-
-def test_marshak_unavailable_for_sdp1_or_hybrid_falls_back():
-    grid, mm, bc = _slab(L=4.0, refl=1.0, h=0.5)
-    from garnet import SDP1EigenSolver
-    s = SDP1EigenSolver(grid, [WATER, FUEL], material_map=mm, bc=bc, device="cpu")
-    assert not s.ops[0].marshak_vacuum
-    with pytest.raises(ValueError):
-        SDP1EigenSolver(grid, [WATER, FUEL], material_map=mm, bc=bc,
-                        device="cpu", marshak_vacuum=True)
 
 
 def _embedded(n=10, border=3, h=2.0, outer_bc="reflective"):
@@ -95,7 +66,7 @@ def _embedded(n=10, border=3, h=2.0, outer_bc="reflective"):
 @pytest.mark.parametrize("cls, kw", [
     (SP5EigenSolver, {"marshak_vacuum": True}),
     (SDP2EigenSolver, {"marshak_vacuum": True}),
-    (SP3EigenSolver, {}),
+    (SP3UEigenSolver, {}),
 ], ids=["sp5", "sdp2", "sp3"])
 def test_marshak_on_mask_faces_matches_bare_box(cls, kw, outer_bc):
     # The excised border is decoupled; its outer box face (vacuum in one case)

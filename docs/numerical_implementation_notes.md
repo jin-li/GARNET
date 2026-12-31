@@ -65,6 +65,21 @@ groups. Both were defects, and both are fixed on branch `SPH-dev`:
 | Restriction to the fuel | none | `sph_regions` mask; other regions keep `mu = 1` |
 | Transients | `1/v` | `sph_kinetics`: per-material `v/mu` |
 
+`sph_correct` keeps `normalization="flux-volume"` as its own default. The
+model-level `sph()`, given neither `normalization` nor `boundary_regions`,
+chooses by geometry. On a 2-D `TriReactor` whose edge leaks (vacuum or
+albedo) it runs SPH-DF, with the regions owning an exposed face as boundary
+regions; elsewhere it runs plain SPH with `normalization="none"` and `k_ref`
+the reference `k`. Measured against the reference `k`: on a two-ring hex
+lattice with a vacuum edge, no correction −103.0 pcm, flux-volume +237.3 pcm,
+SPH-DF 0.0000 pcm; on a 2-D Cartesian quarter core with a vacuum edge
+(10 × 10 nodes), no correction −136.5 pcm, flux-volume −74.3 pcm, `"none"`
+0.0000 pcm. On an all-reflective core flux-volume and `"none"` both
+reproduce `k`, `"none"` at 76–93 coarse solves against 10–13. The SPH
+correction is diffusion only: an SP_N odd-parity equation needs `Sigma_t /
+mu` (IGE-335 Eq. 3.46), and S_N has no `D` (`sph()` with another method
+raises `garnet.Unsupported`).
+
 `D / mu` breaks the per-group scaling symmetry of the corrected operator.
 On a reflective colorset, multiplying one group's converged factors by 1.3
 moves `k` by 830 to 980 pcm with `D / mu`, and by 0.00 pcm with `mu D`. A
@@ -96,8 +111,10 @@ unchanged. At a vacuum face it only moves the effective Marshak coefficient
 between `alpha/mu -> 0` (reflective) and infinity (zero flux). Interfaces see
 a flux discontinuity of ratio `mu_L/mu_R`. If the coarse model cannot produce
 the reference region fluxes and `k` with these levers, no solution exists, and
-`sph_correct` returns its least-squares floor with `converged=False`. Two
-measured cases:
+`sph_correct` returns its least-squares floor with `converged=False`. The
+result of the model-level `sph()` then raises a `RuntimeError` on `.model` (a
+warning is easily lost in a loop), and `.best_model` hands out the model of
+the floor's factors for diagnosis. Two measured cases:
 
 | Case | Fixed-`k` result |
 |---|---|
@@ -137,6 +154,36 @@ was allocation-free and supported graph capture, but moved roughly three
 times the data of a fused contraction. The fused kernels retain that storage
 contract. Their broadcast fallbacks remain available, and the selected path
 is fixed at setup so graph capture and replay use the same operations.
+
+## Cartesian S_N CMFD on optically thick cells
+
+The CMFD outer acceleration of the Cartesian S_N solver (`garnet.sn`) fits a
+drift to each face current, `J = -beta (phi_R - phi_L) + gamma (phi_R +
+phi_L)`, with the odCMFD damping `0.25 (1 - 1/tau)_+` added to `beta` on thick
+cells. A drift reproduces a face current only where the face's two cell
+fluxes sum to a positive value (a boundary cell's flux must be positive), and
+diamond difference can break that on optically thick cells: the matrix built
+anyway had entries of 1e30, and its LU failed as exactly singular or threw
+the outer off. `_cmfd_factor` therefore returns no operator on such a flux
+(`_cmfd_drift_defined`, the guard of the 2D/1D `StackedCMFD.drift_defined`),
+on a non-finite matrix or on a failed LU. The eigenvalue outer then goes on
+unaccelerated and the transient step on its Anderson iterate;
+`cmfd_undefined_drift` counts these rejections.
+
+The failure seen in full solves was a period-2 cycle of the CMFD outers on
+thick diamond-difference cells: 10 × 10 cells of τ = 10, c = 0.9 swung `k` by
+4e-4 for 300 outers, where the triangular engine converges in 7. `solve()`
+switches CMFD off after `CMFD_STALL = 5` accelerated outers in a row bring no
+new smallest flux change (`cmfd_switched_off` records the outer). The outers
+whose CMFD is rejected or switched off mix the fission source by Anderson, as
+the triangular engine's rejected outers do; `outer_acceleration="power"` is
+unchanged. Measured outers: 3 × 3 cells of τ = 20, c = 0.3, 39 (not converged
+without the switch); 10 × 10 cells of τ = 10, c = 0.9, 70 (not converged in
+300); 4 × 4 cells of τ = 50, c = 0.9, 131. 6 × 6 cells of τ = 100, c = 0.5
+still do not converge in 300 outers: the stronger remedy, a thick-cell
+damping fitted to diamond difference or a partial-current CMFD, belongs with
+one CMFD shared by every S_N engine. Solves whose CMFD steps were all accepted
+are unchanged bit for bit.
 
 ## Coupled-transient acceleration
 
@@ -276,11 +323,16 @@ offset term `w (t g_i + (1 − t) g_j) · d_tan` uses least-squares cell
 gradients, with the Robin law closing boundary cells. This term is lagged into
 the source of each inner solve, which keeps the CG operator symmetric and
 matrix-free. On orthogonal meshes the setup detects zero offsets and returns
-`None`, and the audit measured no change in results. Without the correction,
-diagonal-cut squares were −316 pcm off at n = 64 and did not converge. The
+`None`, and the audit measured no change in results. Without the tangential
+term the normal-distance two-point flux does not converge on diagonal-cut
+squares: −5754, −6112, −6204 and −6227 pcm at n = 8, 16, 32 and 64 (the
+pre-audit centroid-distance flux was −316 pcm off at n = 64, and did not
+converge either). With it the cut squares converge at second order: −179,
+−60, −17 and −4 pcm (`tests/verification/test_mesh_skewed.py`). The
 unstructured HP-MR drum worth moved from 2462 to 2653 pcm and now matches the
 structured-triangle result. Non-conforming faces are paired by overlap in
-`_match_nonconforming`.
+`_match_nonconforming`, within a relative tolerance of the smaller face size
+(`_PAIR_RTOL`), so coordinates rounded in a mesh file still pair.
 
 ### Damped Neumann preconditioning
 
@@ -297,30 +349,56 @@ the noise operator, are left undamped.
 
 ### Coupled SP3 Marshak vacuum
 
-`SP3GroupOperator(marshak=None)` (`garnet/sp3.py`) adds the Brantley–Larsen
-condition on vacuum faces. Its matrix `_SP3_MARSHAK_G` is the U-form SP3 matrix
-`_SPN_G[1]` carried through the congruence `T = diag(1, 3)` that maps the
-U-form block onto the `(Φ1, φ2)` block with its second row scaled by 5, so the
-block stays symmetric and CG is unaffected. The per-face matrices come from
-`spn._marshak_faces`, which now also covers active/inactive faces when
-`mask_bc` is vacuum. The moment operators see those faces as reflective. The
-coupled form needs a Cartesian `GroupOperator` grid without `hybrid_mask`;
-SDP1, triangular, cylindrical and hybrid blocks fall back to the per-moment
-`α = 1/2` term. The change moved Brantley–Larsen SP3 by +53 pcm (audit item
-O8 tracks the remaining gap to the paper) and BIBLIS SP3 by +0.3 pcm.
+The Brantley–Larsen condition on vacuum faces was first added to the
+two-moment SP3 block (`SP3GroupOperator`, since removed with the other
+dedicated SP3/SDP1 blocks). Its matrix was the U-form SP3 matrix `_SPN_G[1]`
+carried through the congruence `T = diag(1, 3)` that maps the U-form block
+onto the `(Φ1, φ2)` block with its second row scaled by 5, so that block
+stayed symmetric and CG was unaffected. The change moved Brantley–Larsen SP3
+by +53 pcm (audit item O8 tracks the remaining gap to the paper) and BIBLIS
+SP3 by +0.3 pcm.
 
-The general SPN/SDPN block applies the same coupled condition through
-`SDPNGroupOperator(boundary_g=...)`. Since 30 October 2026 it is the default
-of every SPN/SDPN eigen, transient and noise solver wherever
-`spn._marshak_applies` holds: a Cartesian, non-cylindrical `GroupOperator`
-grid with a vacuum face (or a vacuum active-mask boundary) and no hybrid mask.
-`marshak_vacuum=False` selects the per-moment Robin term, which is 52–73 pcm
-low on the leaky Brantley–Larsen core and depends on the moment variables it
-is applied to. The coupled term makes every SDPN block non-symmetric, so SDP2
-loses its diagonal-similarity CG path on such problems; the SPN family's `g`
-is symmetric and keeps CG. The dedicated SDP1 block has no coupled term and
-keeps Robin. The transient solver passes its choice to its steady-state
-solve, so an unperturbed core starts in equilibrium.
+The SPN/SDPN block, which serves every `"sp*"` and `"sdp*"` method, applies
+the coupled condition through `SDPNGroupOperator(boundary_g=...)`. It is the
+default of every SPN/SDPN eigen, transient and noise solver wherever
+`spn._marshak_applies` holds: a grid with a vacuum face (or a vacuum
+active-mask boundary) and no hybrid mask. On a Cartesian `GroupOperator` grid
+the per-face matrices come from `spn._marshak_faces`, which also covers
+active/inactive faces when `mask_bc` is vacuum; the moment operators see
+those faces as reflective. On r-z grids the coupled term acts on the outer
+radius and the z ends (a vacuum active mask keeps the per-moment term). On
+unstructured meshes `MeshGrid.boundary_blocks` supplies it (below). The
+triangular lattice has its own (`garnet.tri.tri_marshak_faces`, found by the
+blocks through `TriGroupOperator.marshak_faces`): on every vacuum face of the
+lattice -- outer rows and columns, active-mask faces in-plane and axial, the
+z ends and the exposed wrap faces of a periodic axis -- the per-volume leakage
+`K = (A/V) g (diag(a) + g)^-1 diag(a)` with `a_i = 2√3 D_i/h`, `A/V = 4/(√3 h)`
+in-plane and `a_i = 2 D_i/dz`, `A/V = 1/dz` axially. One moment with `g = 1/2`
+is `TriGroupOperator`'s own Robin term on both kinds of face, so SP1 with it is
+triangular diffusion (to 1e-15). A prism column with periodic sides equals the
+Cartesian 1-D column, and a lattice band periodic along one direction (a
+slab) converges at second order to the Cartesian slab
+(`tests/verification/test_sp3_u_form.py`).
+
+A model's `"sp3"` is the U-form `SP3UEigenSolver`/`TriSP3UEigenSolver` on
+every grid, and its `"sdp1"` the U-form `SDP1UEigenSolver`/`TriSDP1UEigenSolver`;
+the SP3 and SDP1 transients are `TransientSPNSolver(order=1)` and
+`TransientSDPNSolver(order=1)`. With the coupled term the former two-moment
+SP3 block and the U-form SP3 agreed to the solver tolerance on the triangular
+lattice and to 6e-11 on r-z grids. The former dedicated SDP1 block had no
+coupled term, since its Marshak matrix is not symmetric in the `(Φ1, φ2)`
+basis; the U-form SDP1 with Marshak runs GMRES. On a small leaky hex core the
+coupled term moves SP3 and SP5 by +173 and +176 pcm against the per-moment
+one. `marshak_vacuum=False` selects the per-moment Robin term, which is
+52–73 pcm low on the leaky Brantley–Larsen core and depends on the moment
+variables it is applied to. The coupled term makes every SDPN block
+non-symmetric, so SDP2 loses its diagonal-similarity CG path on such
+problems; the SPN family's `g` is symmetric and keeps CG. The symmetrized
+path cannot carry the coupled term: where it applies by default,
+`SDPNEigenSolver(symmetrize=True)` raises unless `marshak_vacuum=False` is
+given too (Robin there is −315 pcm on a 24 cm two-group SDP2 core). The
+transient solver passes its choice to its steady-state solve, so an
+unperturbed core starts in equilibrium.
 
 ### Adjoint transposes
 
@@ -332,7 +410,7 @@ within-group operator is not symmetric:
 | SDPN block | stencil with `A_ij → A_ji`, boundary `K → Kᵀ`; source and scalar-flux moment weights swapped | `SDPNGroupOperator.apply_transpose`, `SDPNEigenSolver._moment_weights` |
 | r-z divergence form `W⁻¹A_w` | `W (W⁻¹A_w) W⁻¹`, the same operator conjugated by its row scale | `solver._conjugated_by_row_scale` |
 | Triangular diffusion with discontinuity factors | stencil with the face weights `a` and `b` exchanged | `TriGroupOperator.apply_transpose` |
-| Hybrid SP3/SDPN mask | mask moved from the source to the read-out | `_rhs` / `_phi` of `SP3EigenSolver` and `SDPNEigenSolver` |
+| Hybrid SPN/SDPN mask | mask moved from the source to the read-out | `_rhs` / `_phi` of `SDPNEigenSolver` (every SPN/SDPN solver, the U-form SP3 included) |
 
 Neumann preconditioners for the SDPN adjoint sweep the transpose; the
 symmetric SPN companion preconditioner is reused unchanged. Before the fix,
@@ -347,30 +425,67 @@ so a step of size `δ` leaves an error of about `δ ρ/(1 − ρ)`. In
 successive three-outer sums of the source change. On the unaccelerated path,
 used for `anderson_depth <= 1` and always for the adjoint, both tolerances are
 multiplied by `1 − ρ̂`. They are floored at what the dtype and
-`inner_rtol_floor` can resolve. Anderson iterates are not geometric, so that
-test is unchanged. Two further guards apply. A step is accepted only after
+`inner_rtol_floor` can resolve. The estimate needs four outers; before that
+ρ̂ is taken at its cap, 0.999, so a warm start close to the solution does not
+stop on its first small steps (a one-group slab at ρ = 0.988 stopped after 2
+outers with an error of 23 `tol_source` when the first outers used ρ̂ = 0; it
+takes 255 outers and meets `tol_source` with the cap). Anderson iterates are
+not geometric, so that test is unchanged. Two further guards apply. A step is accepted only after
 inner solves at least as tight as `tol_source`, because a zero-iteration warm
 start otherwise gives `dk = src_err = 0` on the adjoint. Three Anderson
 restarts that fail to halve the source error drop the loop to plain power
 iteration. Cost: adjoint shape errors are about 100 times smaller, at 25–80%
 more outers.
 
+Below double precision the GMRES and FGMRES within-group solves have a floor
+of their own. They stop on the true residual, which cannot fall under the
+rounding of the stencil sums in `A x`: measured 0.41–0.58
+`eps ‖diag(A) x‖ / ‖b‖` in 17 float32 configurations (diffusion with and
+without ADFs, SDP1–SDP3, Cartesian, r-z, triangular and mesh grids, 0.5–4 cm
+cells). That is 2–5 eps on 3 cm cells but about 180 eps on 0.5 cm cells, so
+no fixed multiple of eps fits every mesh. Asked for less, they restarted to
+their iteration cap and raised (float32 SDP1/SDP2 with the default Marshak
+vacuum). Each such solve therefore asks for at least
+`eps ‖diag(A) x0‖ / ‖b‖` (`_ROUNDING_RTOL = 1`, `x0` its warm start), and the
+outer iteration stops at what the dtype resolves: float32 `k` within 3e-6 of
+float64 on 1–3 cm cells (0.1–0.3 pcm on 2-D 1 cm cells) and 5e-5 on 0.5 cm
+cells. CG and BiCGStab test a recursive residual and keep the tolerance
+asked, as does every float64 solve.
+
 ### Time-step restarts and startup estimates
 
 The event endpoint belongs to the old segment, so `TransientSolver` restarts
 history on the step leaving the event (`restart_steps` in
-`garnet/transient.py`). Crank–Nicolson has no multistep history, but its
-carried field holds the `(1 − w) Fⁿ` half of the trapezoid. At a restart,
-`ThetaMethod.start(u, increment=...)` re-seeds it from the post-event fields;
-`Ψ = u` alone measured order 0.94. Fixed-step BDF3–6 stay second order
-because of their full-width startup. For BDF3 and BDF4, `bdf_startup="graded"`
-replaces it with the steps of `graded_bdf_widths` (audit item O1; measured
-orders 2.97 and 4.19, and 3.14 for BDF3 across an interior restart). BDF5 and
-BDF6 diverge on those growing steps (errors up to 1e2 for BDF6 at growth
-ratios from 1.5 down to 1.1) and keep the cap. The adaptive controller's first step after t=0 or a restart uses
+`garnet/transient.py`). That step must end on the event exactly: a sum of
+widths misses it by the last bit (3 × 0.1 > 0.3), and the step then read
+`problem_at` past the event, so BDF2 fell to first order (error 1.1e-2
+against 4.5e-5). `garnet.time_march.fixed_schedule` therefore sets the step
+end matching a restart or alignment time to it, keeping the widths as
+scheduled, and `march` passes it as `advance(dt, to=t)`. Crank–Nicolson has
+no multistep history, but its carried field holds the `(1 − w) Fⁿ` half of
+the trapezoid. At a restart, `ThetaMethod.start(u, increment=...)` re-seeds it
+from the post-event fields; `Ψ = u` alone measured order 0.94. On a width
+change `ThetaMethod.prepare_step` rescales that half to the new width
+(order 2.01 on alternating 0.6h/1.4h widths). Fixed-step BDF3–6 stay second
+order because of their full-width startup. For BDF3 and BDF4,
+`bdf_startup="graded"` replaces it with the steps of `graded_bdf_widths`
+(audit item O1; measured orders 2.97 and 4.19, and 3.14 for BDF3 across an
+interior restart), grading again after each event. BDF5 and BDF6 diverge on
+those growing steps (errors up to 1e2 for BDF6 at growth ratios from 1.5 down
+to 1.1) and keep the cap, and BDF1 and BDF2 need no grading: all four refuse
+a graded start. The adaptive controller's first step after t=0 or a restart uses
 `startup_rates`, an explicit-Euler prediction evaluated with
 `problem_at(t + 1e-6·dt)` and the accepted feedback state. This costs one
 field and operator setup per startup.
+
+A trial step whose fixed point runs out of sweeps (`StepNotConverged`) is
+retried at half the width, since the time term `1/(v h)` damps the fixed point
+more as `h` shrinks. Without a cap the controller grew the next width back
+past the failed one after every accepted step and failed again: on a small
+SP3 test with `max_sweeps=5`, 3268 failed trials for 1406 steps. The width is
+therefore capped at the retried width, the cap growing by 2^(1/8) per
+accepted step (`_UNCONVERGED_CAP_GROWTH`): 268 failed trials for 2232 steps
+there, and 24 for 162 S_N steps.
 
 ### Predictor–corrector IQS
 
@@ -400,7 +515,12 @@ transport-corrected data of a hydrogenous moderator have it below zero, and
 clipping it at zero created neutrons wherever it applied (+1470 pcm on the
 refine-16 HP-MR core). With Σt = 1/(3D) a negative value is still clipped,
 since that total is only an estimate. A negative within-group term leaves the
-sweep, DSA (`Σt − Σs,gg` > Σt) and CMFD well posed.
+sweep, DSA (`Σt − Σs,gg` > Σt) and CMFD well posed. The Cartesian S_N engine
+(`garnet.sn`, its hybrid with diffusion included), the 2D/1D planes and the
+sphere S_N solver follow the same rule. The Cartesian engine used to clip the
+term at zero for every material, which put `k` at 1.8 against 1.5 analytic on
+transport-corrected data and made `"sn"` and `"sn-2d1d"` disagree on the same
+model.
 
 Verification (`tests/verification/test_tri_sn_anisotropic.py`): zero higher
 moments reproduce the isotropic solve to 1e-11 in `k` on both engines and both
@@ -538,6 +658,57 @@ The tabulated SPH-DF model is `garnet.equivalence.SphDfTable`:
 - **Transient driver.** `problem_at(angle_of_t)` feeds the transient. It returns the same tuple while the angle holds, so the operators are not rebuilt.
 - **Speeds.** `kinetics(base, angle)` gives the SPH speeds v/μ frozen at one angle, because the transient's kinetics are fixed in time.
 - **HP-MR check** (`local:4:1` tables): the state reproduces the table k at 90° (0.00 pcm against the reference), and the evaluation tool's interpolated k at 97.5° and 108.75° (+12.29 and −36.62 pcm).
+
+### Discontinuity factors and SPN/SDPN on unstructured meshes (2026-12)
+
+`MeshGrid` now serves the mesh SPN/SDPN solvers as well as diffusion, and its
+two-point flux accepts scalar trace (discontinuity) factors. The mesh
+SPN/SDPN solvers are low-level (`MeshSPNEigenSolver`, `MeshSDPNEigenSolver`
+and their orders); `MeshModel` runs diffusion only
+([capability table](_generated/capabilities.md#meshmodel)). User-facing
+shapes and limits are in [mesh_solvers.md](mesh_solvers.md).
+
+- **Boundary classes per face.** `MeshGrid(mesh, boundary_conditions)` takes
+  one class per boundary face (`"vacuum"`, `"reflective"`, `"zero-flux"` or a
+  Robin coefficient). A scalar is the former scalar-Robin form, so
+  `MeshGrid(mesh, alpha)` is unchanged. The Robin coefficient of a face is
+  `alpha * boundary_df * bcf[owner]`; the zero-flux limit is handled per face
+  in the TPFA terms and in the gradient closure of the non-orthogonal correction.
+- **Face factors.** Eliminating continuous corrected traces
+  `f_i phi_i,s = f_j phi_j,s` gives the resistance `f_i d_i/D_i + f_j d_j/D_j`
+  and the current `S (f_i phi_i - f_j phi_j)` over it. Row `i` couples to `j`
+  with `w f_j` and row `j` to `i` with `w f_i`, so one current leaves one cell
+  and enters the other: the matrix is conservative and, for `f_i != f_j`,
+  nonsymmetric. `MeshGroupTerms.w_ell_transpose` holds the transposed slot
+  weights, and `apply_transpose` stays exact; the adjoint eigenvalue equals the
+  forward one. Unit factors take the TPFA arithmetic unchanged.
+- **Correction refused with factors.** The least-squares gradients of the
+  non-orthogonal correction reconstruct a continuous flux, not a corrected
+  trace with jumps. Rather than apply an inconsistent correction, the operator
+  and `UnstructuredDiffusionSolver` refuse non-unit `face_df`/`boundary_df` on a
+  mesh whose correction is active; `nonorthogonal_correction=False` selects the
+  conservative TPFA approximation explicitly. `bcf` keeps working with the
+  correction, as before.
+- **Moments.** `SDPNGroupOperator` takes the per-face classes from the grid
+  (`moment_boundary_conditions`) and, with the coupled Marshak boundary,
+  `MeshGrid.boundary_blocks`: for each vacuum face
+  `K = S G solve(diag(D/d) + G, diag(D/d))`, the same normal distance for every
+  moment, summed on the host per owner cell so that the device update never
+  scatters to repeated indices. The symmetrizing congruence (SDP3 CG path) has
+  no volume-weighted form on a mesh and is refused; the mesh moment solvers also
+  refuse an active correction, because the moment equations have no verified
+  corrected gradient. A block with a nonsymmetric spatial moment operator has
+  no implemented transpose and refuses `apply_transpose`.
+- **Volume-weighted power iteration.** A grid that exposes
+  `integration_weights` (cell volumes on `MeshGrid`) has its fission source
+  integrated with them in the `k` update, the source change, the normalization
+  and the Anderson inner products. The eigenvalue is unchanged; the structured
+  grids, which expose no weights, run exactly as before. The mesh diffusion
+  adjoint uses the exact transpose, and the moment solvers refuse
+  `adjoint=True`.
+- **Import order.** `MeshDiffusionEigenSolver` moved to `garnet.solver` with
+  the moment solvers that share its setup; `garnet.mesh` re-exports it lazily
+  and no longer imports `garnet.solver`.
 
 ### Exact pin-resolved assembly fractions
 

@@ -48,11 +48,18 @@ class ThermalMaterial:
     sink_coeff       : h, W/(cm^3 K) -- the volumetric conductance to the heat
                        pipes, zero in a region they do not pass through.
     sink_temperature : T_sink, K -- the heat-pipe evaporator temperature.
-                       Irrelevant where sink_coeff is zero.
+                       Irrelevant where sink_coeff is zero. Give it wherever
+                       sink_coeff > 0: the 0.0 default would pull those cells
+                       toward 0 K, so a coupling context
+                       (:class:`garnet.coupling.CouplingContext`) refuses
+                       sink_coeff > 0 with sink_temperature <= 0.
     heat_capacity    : rho*cp, J/(cm^3 K). Only the TRANSIENT solver reads it;
                        it is what sets how fast the region can actually change
                        temperature, and therefore whether a power excursion
                        shows up as heat or is ridden out by the thermal mass.
+                       A coupled transient refuses the 0.0 default in any cell
+                       that makes power: with no capacity the cell would follow
+                       the steady conduction balance at every step.
     """
 
     conductivity: float
@@ -150,7 +157,14 @@ def _thermal_bc(spec):
 class ConductionSolver:
     """Steady conduction on the neutronics mesh.
 
-    grid              : ``Grid`` (Cartesian or cylindrical r-z) or ``TriGrid``.
+    grid              : ``Grid`` (Cartesian or cylindrical r-z) or ``TriGrid``;
+                        any other grid (a ``MeshGrid``, a ``HexGrid``) is
+                        refused, as is an ``op_cls`` that is not the grid's
+                        own operator (``GroupOperator`` / ``TriGroupOperator``
+                        or a subclass). A ``MeshGroupOperator`` already carries
+                        the cell volume as its ``rhs_weight``, so the
+                        ``cell_volume`` and energy balance here would count it
+                        twice; mesh conduction is not implemented yet.
     thermal_materials : list of :class:`ThermalMaterial`, indexed by
                         ``material_map`` -- the SAME map the neutronics uses.
     bc                : outer box faces. Thermal names ('adiabatic',
@@ -178,6 +192,28 @@ class ConductionSolver:
                  ambient_temperature=300.0, mix_material=None, mix_weight=None,
                  op_cls=None, device="auto", dtype=np.float64,
                  linear_solver="cg", time_step=None, precond_degree=0):
+        # The volume convention below (grid.cell_volume times the operator's
+        # rhs_weight, plus the r-z 2 pi / dy) holds for the structured
+        # stencils only. A MeshGrid's operator already weights rows by the
+        # cell volume, so it built here with a SQUARED cell volume (1e4 for
+        # 100 cm^2 cells) and wrong watts; a mismatched op_cls failed later on
+        # a missing attribute.
+        if isinstance(grid, TriGrid):
+            native_op = TriGroupOperator
+        elif isinstance(grid, Grid):
+            native_op = GroupOperator
+        else:
+            raise TypeError(
+                f"ConductionSolver supports a Grid (Cartesian or r-z) or a "
+                f"TriGrid, not a {type(grid).__name__}: conduction on that "
+                f"grid is not implemented")
+        if op_cls is None:
+            op_cls = native_op
+        elif not (isinstance(op_cls, type) and issubclass(op_cls, native_op)):
+            raise TypeError(
+                f"op_cls {getattr(op_cls, '__name__', op_cls)!r} does not fit "
+                f"a {type(grid).__name__}: conduction there needs "
+                f"{native_op.__name__} (or a subclass)")
         self.grid = grid
         self.xp = xp = get_backend(device)
         self.device = device_name(xp)
@@ -241,8 +277,6 @@ class ConductionSolver:
 
         bc = _thermal_bc(bc)
         mask_bc = _thermal_bc(mask_bc)
-        if op_cls is None:
-            op_cls = TriGroupOperator if isinstance(grid, TriGrid) else GroupOperator
         self.op = op_cls(xp, grid, k, removal, bc=bc, active=self.active,
                          mask_bc=mask_bc)
         self._precond = neumann_preconditioner(

@@ -3,14 +3,10 @@
 The repository has four active layers: focused feature modules directly in
 `tests/`, mathematical/API checks in `tests/verification/`, code-to-code and
 analytic benchmark comparisons in `tests/benchmarks/`, and Monte Carlo or
-experimental comparisons in `tests/validation/`. `tests/legacy/` is a separate opt-in comparison
-with earlier low-level entry points. Its retained cases include fixture
-adaptations made during integration: in
-`legacy/verification/test_transient_point_kinetics.py`, the monolithic-feedback
-case requests tighter eigenvalue/source convergence and asserts balance, and the
-schedule-validation case expects the current BDF/FTM error wording. The archive
-is not a byte-for-byte snapshot of every original module. Consult source history when reproducing an
-earlier revision.
+experimental comparisons in `tests/validation/`. The opt-in `tests/legacy/` copies of
+earlier low-level entry points were removed on 2026-12-16; each had a same-named
+module in the current suite. Consult source history when reproducing an earlier
+revision.
 
 ## Root feature modules
 
@@ -19,13 +15,13 @@ policy. Paths below are relative to `tests/`; related modules extend each topic.
 
 ### Serpent moments
 
-`test_serpent_moments.py`, `test_serpent_adf_reader.py`
+`test_serpent_moments.py`, `verification/test_serpent_adf_reader.py`
 
 Synthetic native records, signed pairs, explicit group/moment orientation, face-major ADF layout, uncertainty/geometry validation and malformed input rejection. Parsing a synthetic record does not qualify a native estimator or a full library.
 
 ### Mesh and interface factors
 
-`test_mesh_df.py`, `test_mesh_moment_df.py`, `test_adf_fixed_source_integration.py`, `test_reflector_interface_nem_integration.py`, `test_face_conventions.py`
+`verification/test_mesh_df.py`, `test_mesh_moment_df.py`, `test_adf_fixed_source_integration.py`, `test_reflector_interface_nem_integration.py`, `test_face_conventions.py`
 
 Directed interface factors, forward/transpose behavior, dense multigroup fixed-source pencil and reflector interface integration. Mesh, Cartesian and NEM factor contracts are distinct; do not transfer qualification between them.
 
@@ -105,9 +101,9 @@ Representative modules in `tests/verification/` include:
 - `test_adjoint.py`, `test_perturbation.py`, `test_linalg_krylov.py` and
   `test_multigroup_step.py`: forward/adjoint orientation, perturbation identities,
   nonsymmetric linear solves and multigroup convergence behavior.
-- `test_cartesian_adf.py`, `test_dallosso_adf_reference.py` and
-  `test_serpent_fa_2d.py`: scoped interface-factor and reference problems. Read
-  each fixture's convention and normalization before interpreting agreement.
+- `test_cartesian_adf.py` and `test_dallosso_adf_reference.py`: scoped
+  interface-factor and reference problems. Read each fixture's convention and
+  normalization before interpreting agreement.
 - `test_transient_point_kinetics.py`, `test_transient_model_api.py`,
   `test_exponential_damping.py`, `test_exponential_adaptive.py`,
   `test_exponential_output.py` and `test_exponential_twigl.py`: ODE/matrix

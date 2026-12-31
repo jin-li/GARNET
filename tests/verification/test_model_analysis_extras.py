@@ -25,8 +25,8 @@ from garnet import (Detector, FeedbackSpec, HexLattice, Kinetics, Material, Mode
                     PWR_TWO_GROUP, ThermalMaterial, TriReactor, sph_bcf_correct)
 from garnet.benchmarks.hpmr import build_hpmr2d, hpmr_assembly_zones
 from garnet.noise import NoiseSolver, NoiseSource
-from garnet.solver import SP3EigenSolver
-from garnet.tri import TriDiffusionEigenSolver, TriSP3EigenSolver, tri_boundary_leakage
+from garnet.solver import SP3UEigenSolver
+from garnet.tri import TriDiffusionEigenSolver, TriSP3UEigenSolver, tri_boundary_leakage
 from tools.sph_hpmr_nodes import split_boundary_layer
 
 TOL = dict(tol_k=1e-10, tol_source=1e-9)
@@ -132,13 +132,21 @@ def test_sphdf_reproduces_the_reference_k_and_plain_sph_does_not(sphdf_case):
     ratio = c["hom"].region_flux / (out.factors * corrected.region_flux(c["regions"]))
     assert np.all(np.ptp(ratio, axis=0) < 1e-5 * ratio.mean(axis=0))
     # plain flux-volume SPH with a vacuum boundary does not reproduce k
-    plain = c["coarse"].sph(c["reference"], c["regions"], device="cpu")
+    # (normalization="flux-volume" explicit since 2026-12-16: the default on
+    # this leaking 2-D TriReactor is now SPH-DF, which would compare SPH-DF
+    # with itself)
+    plain = c["coarse"].sph(c["reference"], c["regions"], device="cpu",
+                            normalization="flux-volume")
     k_plain = plain.model.steady(device="cpu", **TOL).k_eff
     assert _pcm(k_plain, c["reference"].k_eff) > 10 * _pcm(corrected.k_eff,
                                                            c["reference"].k_eff)
     # the corrected materials without their boundary factors miss as well
-    no_bcf = out.model.steady(device="cpu", **TOL).k_eff
+    # (since 2026-12-16 out.model carries its factors: {"bcf": None} drops them)
+    no_bcf = out.model.steady(device="cpu", solver_kwargs={"bcf": None}, **TOL).k_eff
     assert _pcm(no_bcf, c["reference"].k_eff) > 1.0
+    # and out.model alone solves with them, as with out.solver_kwargs
+    alone = out.model.steady(device="cpu", **TOL).k_eff
+    assert alone == pytest.approx(corrected.k_eff, abs=1e-12)
 
 
 def test_sphdf_equals_the_raw_call(sphdf_case):
@@ -249,9 +257,10 @@ def test_spn_transport_region_is_the_hybrid_mask():
     model = _spn_model()
     result = model.steady("sp3", device="cpu", transport_region=FUEL.name, **TOL)
     mask = (model._map == 1)
-    raw = SP3EigenSolver(model.grid, model.materials, material_map=model._map,
-                         bc=model.boundary_conditions, hybrid_mask=mask,
-                         device="cpu").solve(**TOL)
+    # a model's "sp3" is the U-form SP3 (2026-12-15)
+    raw = SP3UEigenSolver(model.grid, model.materials, material_map=model._map,
+                          bc=model.boundary_conditions, hybrid_mask=mask,
+                          device="cpu").solve(**TOL)
     assert result.k_eff == raw.k_eff
     np.testing.assert_array_equal(result.flux, np.asarray(raw.flux_numpy).reshape(result.flux.shape))
     by_mask = model.steady("sp3", device="cpu", transport_region=mask, **TOL)
@@ -268,10 +277,10 @@ def test_tri_spn_transport_region_is_the_hybrid_mask():
     names = [m.name for m in p.materials]
     region = "hpmr-drum_be (placeholder)"
     result = core.steady("sp3", device="cpu", transport_region=region, **TOL)
-    raw = TriSP3EigenSolver(p.grid, p.materials, p.material_map, active=p.active,
-                            mask_bc=p.mask_bc, mix_material=p.mix_material,
-                            mix_weight=p.mix_weight, device="cpu",
-                            hybrid_mask=p.material_map == names.index(region)).solve(**TOL)
+    raw = TriSP3UEigenSolver(p.grid, p.materials, p.material_map, active=p.active,
+                             mask_bc=p.mask_bc, mix_material=p.mix_material,
+                             mix_weight=p.mix_weight, device="cpu",
+                             hybrid_mask=p.material_map == names.index(region)).solve(**TOL)
     assert result.k_eff == raw.k_eff
     assert result.k_eff != core.steady("sp3", device="cpu", **TOL).k_eff
 

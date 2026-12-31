@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from .linalg import FGMRESWorkspace, fgmres
 from .multigroup import (AdjointCoarseCorrectionPreconditioner,
                          EnergyGroupGaussSeidelPreconditioner,
@@ -58,8 +60,14 @@ class MonolithicDiffusionStep:
     """
 
     def __init__(self, operators, fields, emission_weights, k0, *, rhs_weight,
-                 group_batch, options, precond_degree):
+                 group_batch, options, precond_degree, drift=None):
         self.options = options
+        # Moving precursors: drift(S) -> per-group D(S) - D(0), the delayed
+        # emission linear in the fission source S, eliminated into the
+        # operator (the step stays linear, now non-symmetric); the diffusion
+        # blocks remain the preconditioner.
+        self.drift = drift
+        self.rhs_weight = rhs_weight
         self.block = MultigroupStepOperator(
             operators, fields.sigma_s, fields.nu_sigma_f, emission_weights, k0,
             rhs_weight=rhs_weight, group_batch=group_batch)
@@ -88,7 +96,8 @@ class MonolithicDiffusionStep:
             preconditioner = AdjointCoarseCorrectionPreconditioner(
                 self.block, preconditioner, flux, coarse_adjoint)
         solved, iterations = fgmres(
-            self.block.apply, rhs, flux, self.block.inv_diag, self.block.xp,
+            self.block.apply if self.drift is None else self._apply_with_drift,
+            rhs, flux, self.block.inv_diag, self.block.xp,
             precond=preconditioner,
             rtol=float(options.get("rtol", max(0.1 * tolerance, 1e-12))),
             atol=float(options.get("atol", 0.0)),
@@ -97,3 +106,12 @@ class MonolithicDiffusionStep:
         return EndpointSolution(solved, iterations,
                                 self.preconditioner.stats.inner_iterations,
                                 workspace)
+
+    def _apply_with_drift(self, value, out=None):
+        """The block product minus the drift's emission linear in S(value)."""
+        out = self.block.apply(value, out=out)
+        source = self.block.fission_source(value).copy()      # may be a buffer
+        for g, extra in enumerate(self.drift(source)):
+            if np.ndim(extra):
+                out[g] -= extra if self.rhs_weight is None else self.rhs_weight * extra
+        return out

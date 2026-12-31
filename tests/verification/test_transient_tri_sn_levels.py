@@ -46,7 +46,7 @@ The CUDA-graph path of the same sweeps is checked in test_gpu_paths.py.
 import numpy as np
 import pytest
 
-from garnet import Kinetics, Material, TransientSNSolver
+from garnet import Kinetics, Material, TimeControl, TransientSNSolver
 from garnet.tri import TriGrid
 from garnet.tri_sn import TriSNTransportSolver
 
@@ -179,7 +179,7 @@ def _p2_against_point_kinetics(dt, accel="auto"):
     s = TransientSNSolver(GRID, lambda t: (BASE if t <= 0 else [up, REFL, ABS], MMAP), SLOW,
                           bc="vacuum", engine_cls=TriSNTransportSolver,
                           step_acceleration=accel, **kw)
-    r = s.solve(0.4, dt, tol_step=1e-11, time_scheme="bdf2", steady_kwargs=STEADY)
+    r = s.solve(0.4, dt, tol_step=1e-11, time=TimeControl(scheme="bdf2"), steady_kwargs=STEADY)
     n = r.power / (1 + EPS)
     out = []
     for angular in (True, False):

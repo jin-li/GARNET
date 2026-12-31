@@ -70,6 +70,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .backend import asnumpy, device_name, get_backend, synchronize
+from .capabilities import METHODS as _REGISTRY_METHODS, Unsupported, refuse
 from .grid import Grid
 from .linalg import cocg, fgmres_c, neumann_preconditioner
 from .materials import Kinetics
@@ -250,10 +251,15 @@ class NoiseSolver:
                  dtype=np.float64, active=None, mask_bc=BC_VACUUM,
                  mix_material=None, mix_weight=None, precond_degree: int = 0):
         if kinetics.per_material:
-            raise NotImplementedError(
+            raise Unsupported(
                 "NoiseSolver supports only global kinetics data; per-material "
                 "velocities/beta are not yet implemented (see module docstring)")
         if angular != "diffusion" and angular not in self._SPN_ORDER:
+            if isinstance(angular, str) and angular.lower() in _REGISTRY_METHODS:
+                # another method of the package: refused through the registry
+                refuse(grid, angular.lower(), "noise",
+                       otherwise=f"angular must be 'diffusion' or one of "
+                                 f"{sorted(self._SPN_ORDER)}, got {angular!r}")
             raise ValueError("angular must be 'diffusion' or one of "
                              f"{sorted(self._SPN_ORDER)}, got {angular!r}")
         self.angular = angular

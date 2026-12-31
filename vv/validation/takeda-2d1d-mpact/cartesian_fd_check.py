@@ -50,10 +50,10 @@ def solve(name, h, dz):
 
 def main():
     out = []
-    for name in ("DiffusionEigenSolver", "SP3EigenSolver"):
+    for name in ("DiffusionEigenSolver", "SP3UEigenSolver"):
         out += [solve(name, 1.25, dz) for dz in (5, 2.5, 1.25, 0.625, 0.3125)]
         out += [solve(name, h, 1.25) for h in (5, 2.5, 0.625)]
-    for name in ("SDP1EigenSolver", "SP5EigenSolver", "SDP2EigenSolver",
+    for name in ("SDP1UEigenSolver", "SP5EigenSolver", "SDP2EigenSolver",
                  "SP7EigenSolver", "SDP3EigenSolver"):
         out += [solve(name, 1.25, dz) for dz in (1.25, 0.625)]
     (ROOT / "data").mkdir(exist_ok=True)

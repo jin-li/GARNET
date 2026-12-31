@@ -161,8 +161,10 @@ def test_signed_reduced_absorption_retained_for_native_moments_and_base_reader(t
         np.testing.assert_array_equal(estimate.relative_error,[0.,.05])
         for values in record.balance_diagnostics().values():
             np.testing.assert_allclose(values['per_group_cm_inv'],0,atol=1e-15)
-        with pytest.raises(ValueError,match='INF_RABSXS.*unsupported signed reduced absorption'):
-            record.to_diffusion_material(diffusion='inf')
+        # the diffusion adapter takes the signed value while the removal stays positive (2026-12-11)
+        diffusion=record.to_diffusion_material(diffusion='inf')
+        np.testing.assert_array_equal(diffusion.sigma_a,[-.1,.8])
+        assert np.all(diffusion.removal>0)
     material=native.to_moment_material(orientation='from-major')
     np.testing.assert_array_equal(material.raw['INF_RABSXS'],[-.1,.8])
     np.testing.assert_array_equal(material.reported_errors['INF_RABSXS'],[0.,.05])
@@ -187,4 +189,14 @@ def test_signed_reduced_absorption_retained_for_native_moments_and_base_reader(t
 ])
 @pytest.mark.parametrize('reader',[read_serpent_xs,read_serpent_moment_xs])
 def test_signed_reduced_absorption_does_not_relax_other_guards(tmp_path,field,value,reader):
-    with pytest.raises(ValueError,match=field):reader(multiplying_scatter(tmp_path,{field:value}))
+    """Since 2026-12-11 the file reads and the values are refused when the record is used, for the fields that use
+    needs: the diffusion adapter checks its selected diffusion coefficient, the moment adapter uses none."""
+    record=reader(multiplying_scatter(tmp_path,{field:value}))
+    if reader is read_serpent_xs:
+        use=lambda:record.to_diffusion_material(diffusion='inf')
+    else:
+        use=lambda:record.to_moment_material(orientation='from-major')
+    if field=='INF_DIFFCOEF' and reader is read_serpent_moment_xs:
+        assert use().loss[0].shape==(2,2)
+        return
+    with pytest.raises(ValueError,match=field):use()

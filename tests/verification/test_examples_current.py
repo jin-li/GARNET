@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -43,7 +44,12 @@ def test_example_garnet_imports_resolve_against_current_api():
                             assert not alias.name.startswith("_"), (
                                 path, module_name, alias.name
                             )
-                            assert hasattr(module, alias.name), (
+                            # a name of the module, or one of its submodules
+                            # (``from garnet.benchmarks import twigl``), which a
+                            # package exposes only once something imported it
+                            assert (hasattr(module, alias.name)
+                                    or importlib.util.find_spec(
+                                        f"{module_name}.{alias.name}") is not None), (
                                 path, module_name, alias.name
                             )
 

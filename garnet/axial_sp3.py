@@ -34,7 +34,7 @@ J1 = -D1 dPhi/dn, J2 = -D2 dphi2/dn,
     J1 = 1/2 Phi_s - 3/8 phi2_s,    J2 = -3/40 Phi_s + 21/40 phi2_s,
 
 with the surface values eliminated through the half-cell gradients
-(the same law as ``garnet.sp3``'s coupled Marshak block). Reflective ends
+(the SP3 law of ``garnet.spn``'s coupled Marshak term). Reflective ends
 carry no current in either moment.
 
 Array functions accept NumPy or CuPy arrays; the coefficient copies for a

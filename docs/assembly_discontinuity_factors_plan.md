@@ -169,7 +169,9 @@ reference data and dedicated tests.
   ignores `df`. The tuple representation needs a clear per-group public
   contract and validation.
 - [`sph_df_correct`](../garnet/sph.py) is an explicitly shelved, coupled
-  SPH/DF/boundary-coefficient fitting experiment. Its comments report poor
+  SPH/DF/boundary-coefficient fitting experiment. [2026-12-16: removed; the
+  boundary-coefficient SPH-DF stays as `sph_bcf_correct` and the model-level
+  `sph(boundary_regions=...)`.] Its comments report poor
   HP-MR results for the tested strong-absorber case, and difficulty matching
   transport partial currents using diffusion's P1 reconstruction. These are
   case-specific observations, not a general ADF validation or a reason to

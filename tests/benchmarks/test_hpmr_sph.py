@@ -60,6 +60,12 @@ What is asserted, and why (V&V review 2026-12-04, items M9/M10):
       pcm drums in). The tolerance pins the value to this mesh and arc model:
       the centroid-raster arc moves it by +0.024 (in) / -0.015 (out) and one
       mesh step by 0.007 or more; the factor-solve residual is 1e-14.
+    The numbers in this docstring are those of the dedicated SP3 block with
+    the per-moment vacuum term. Since 2026-12-16 the reference is
+    TriSP3UEigenSolver with its default coupled Marshak vacuum: absorber
+    thermal factor 0.7413 / 0.7001 drums in, 0.7590 / 0.6795 out at refine
+    4 / 8; thermal ratio to fuel 0.801 / 0.752 in, 0.839 / 0.752 out (bound
+    0.85); diffusion gap -43.9 / -65.2 pcm in, +52.3 / +50.4 out.
 * Uncorrected Be reflector rates within 4 % of the reference (measured: fast
   0.2 %, thermal 1.0-1.2 % drums in, 2.1-2.7 % drums out, refine 4-12). They
   follow from the corrected interior; uncorrected diffusion is off by up to
@@ -87,8 +93,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from garnet import (TriDiffusionEigenSolver, TriSP3EigenSolver,
-                   flux_weighted_homogenize, region_average, sph_correct)
+from garnet import (TriDiffusionEigenSolver, TriSP3UEigenSolver, flux_weighted_homogenize,
+                    region_average, sph_correct)
 from garnet.benchmarks.hpmr import (BE_REFLECTOR, CENTRAL, DRUM_ABSORBER, DRUM_BE,
                                     FUEL, build_hpmr2d)
 
@@ -100,7 +106,7 @@ THERMAL = -1
 TIGHT = dict(tol_k=1e-9, tol_source=1e-8)
 
 
-def run_sph(p, reference_cls=TriSP3EigenSolver):
+def run_sph(p, reference_cls=TriSP3UEigenSolver):
     """Fixed-k SPH of coarse TriDiffusion against ``reference_cls`` on ``p``.
 
     One region per material type; the mixed arc fraction goes to the
@@ -173,8 +179,8 @@ def check_sph(run, absorber_thermal):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("refine, angle, absorber_thermal", [
-    (4, 0.0, 0.7354), (4, 180.0, 0.7325),
-    (8, 0.0, 0.6950), (8, 180.0, 0.6516),
+    (4, 0.0, 0.7413), (4, 180.0, 0.7590),
+    (8, 0.0, 0.7001), (8, 180.0, 0.6795),
 ], ids=["r4-in", "r4-out", "r8-in", "r8-out"])
 def test_sph_folds_sp3_self_shielding_into_hpmr_diffusion(refine, angle, absorber_thermal):
     # angle 0: drums inserted, the arc faces the core (maximal self-shielding);

@@ -1,4 +1,5 @@
-"""The README quickstart is examples/quickstart.py, and its quoted output is current.
+"""The quickstart walkthrough (docs/quickstart.md, formerly the README section)
+is examples/quickstart.py, and its quoted output is current.
 
 Breaks checked on 2026-12-05 (each fails): one changed line in the README
 code block (sync test); README output line "bank worth: 2094 pcm" (output
@@ -22,8 +23,10 @@ MARK = "# 1. Materials"
 
 
 def readme_quickstart():
-    text = (ROOT / "README.md").read_text()
-    section = text[text.index("## Quickstart"):]
+    # The walkthrough moved from the README to docs/quickstart.md in ddf4523
+    # (the README keeps a three-line teaser that links to it).
+    text = (ROOT / "docs" / "quickstart.md").read_text()
+    section = text[text.index("# Quickstart"):]
     code = section[section.index("```python") + len("```python\n"):]
     code = code[:code.index("```")]
     out = section[section.index("```text") + len("```text\n"):]

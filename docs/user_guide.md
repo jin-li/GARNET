@@ -12,9 +12,11 @@ builder reference and a validated TWIGL example, see
 [model_api.md](model_api.md). For coupling internals and external thermal-code
 integration, see [coupling.md](coupling.md).
 
-The [transient and r-z guide](transient_api.md) covers event schedules,
-adaptive BDF, progress callbacks, shared transient results, and full cylindrical
-models with physical annular volumes.
+The [transient and r-z guide](transient_api.md) covers the model workflow,
+progress callbacks, shared transient results, and full cylindrical models with
+physical annular volumes. [Time integration](time_integration.md) covers the
+schemes, events, adaptive control, steppers, checkpoints and quasi-static
+marching for every method.
 
 ## Main capabilities
 
@@ -23,20 +25,31 @@ models with physical annular volumes.
 | Hexagonal/prismatic full-core models | `HexLattice.build()` → `TriReactor` | 2-D triangular and extruded 3-D triangular-prism grids |
 | Cartesian models | `Model` | 1-D, 2-D, or 3-D structured grids |
 | Cylindrical r-z models | `CylindricalModel` | Full body of revolution with annular cell volumes |
-| General meshes | `MeshModel` | Gmsh or assembled 2-D/3-D finite-volume meshes |
-| Criticality | `steady()` | Diffusion; SP1/3/5/7 and SDP1/2/3 on every structured model (Cartesian, r-z, tri-grid); diffusion on unstructured meshes |
-| Importance | `steady(adjoint=True)` | Adjoint k-eigenvalue calculation |
-| Neutron kinetics | `transient()` | Multigroup diffusion with delayed-neutron families |
-| SPH hand-off | `with_materials()` | Cartesian, triangular and general-mesh models; full lists or partial name/index mappings |
+| General meshes | `MeshModel` | Gmsh or assembled 2-D/3-D finite-volume meshes; diffusion only |
+| Criticality | `steady(method=...)` | Diffusion; SP1/3/5/7 and SDP1/2/3 on every structured model (Cartesian, r-z, tri-grid); S_N (`"sn"`) on a `TriReactor` or a 2-D `Model`; 2D/1D transport (`"sn-2d1d"`) on an extruded `TriReactor` or a 3-D `Model`; hybrid S_N/diffusion (`"hybrid-sn"`) in 2-D; diffusion on unstructured meshes |
+| Importance | `steady(adjoint=True)` | Diffusion, SP_N/SDP_N, triangular S_N |
+| Neutron kinetics | `transient(method=...)` | Diffusion, SP_N/SDP_N, S_N and 2D/1D with delayed-neutron families; every scheme, width lists, events and adaptive BDF; FTM schemes for diffusion |
+| Quasi-static kinetics | `transient(time=TimeControl(quasistatic=QuasiStatic(...)))` | IQS or adiabatic shapes from diffusion, SP_N/SDP_N or S_N |
+| Coupling-host steppers | `stepper(method=...)` | Every transient method, checkpointable, for preCICE and MOOSE |
+| SPH | `sph()`, `with_materials()` | SPH and SPH-DF of a diffusion coarse model; full lists or partial name/index mappings |
+| Analysis | `model.reactivity_worth()`, `model.noise()`, `result.effective_kinetics()`, `result.pin_powers()` | Worth by diffusion; noise by diffusion or SP3/5/7; effective kinetics by diffusion or triangular S_N; see the [capability tables](_generated/capabilities.md) |
 | Thermal feedback | `configure_thermal()` | Material conductivity, heat capacity, sinks, Doppler and density feedback |
-| Coupled calculations | `coupled_steady()`, `coupled_transient()` (also `quasistatic=True`) | Cartesian, r-z and triangular diffusion/conduction coupling |
+| Coupled calculations | `coupled_steady()`, `coupled_transient()` (also quasi-static) | Cartesian, r-z and triangular diffusion/conduction coupling (`method="diffusion"`); transport methods couple through `stepper()` |
 | Moving controls | `state_at(t)` | Cached same-shaped reactor states, including rotating drum frames |
 | CPU/GPU portability | `device="auto"` | NumPy CPU fallback or CuPy/CUDA GPU execution |
 
-Frequency-domain noise, discrete-ordinates transport, SPH-factor generation,
-and custom coupling adapters are available through the
-[low-level solvers](#low-level-solvers). They are deliberately not hidden
-behind a single catch-all model method.
+Which method runs which feature on which model is recorded in one place, the
+capability registry (`garnet/capabilities.py`), whose tables are generated
+into [docs/_generated/capabilities.md](_generated/capabilities.md) and checked
+against the code cell by cell by `tests/verification/test_capability_matrix.py`.
+A combination the registry marks "no" raises `garnet.Unsupported` (a
+`NotImplementedError`, also a `ValueError` and a `TypeError`) whose message
+is the registry's reason; `garnet.capability(model, method, feature)` returns
+the cell without running anything (see
+[refusals](model_api.md#refusals-garnetunsupported) in the model reference).
+
+Most solvers have a model-level entry; the [low-level solvers](#low-level-solvers)
+remain for research options and custom drivers.
 
 ## Which model builder should I use?
 
@@ -49,13 +62,14 @@ intended for SPH-corrected coupled transients.
 | Hexagonal assembly lattice or microreactor | `HexLattice` | The design maps naturally to hex sites and triangular cells |
 | Rectangular benchmark or Cartesian core | `Model` | Regions can be painted as axis-aligned boxes |
 | Cylindrical reactor | `CylindricalModel` | Regions are specified by radius and axial height |
-| Existing CAD-derived/Gmsh mesh | `MeshModel` | An unstructured diffusion calculation is required |
+| Existing CAD-derived/Gmsh mesh | `MeshModel` | An unstructured diffusion calculation (steady, adjoint or neutron transient) is required |
 | Custom discretization or research method | Solver classes | You need direct access to operators, arrays, or an experimental method |
 
-GARNET is a homogenized diffusion-family solver, not a general CAD or
-pin-resolved transport system. A design should be represented by macroscopic
-cross sections over cells or assemblies. The tri-grid is especially suitable
-for hexagonal cores, control drums, and axially extruded prismatic regions.
+GARNET is mainly a homogenized diffusion-family solver, with S_N and 2D/1D
+transport on the same structured and triangular grids; it is not a general
+CAD system. A design should be represented by macroscopic cross sections over
+cells or assemblies. The tri-grid is especially suitable for hexagonal cores,
+control drums, and axially extruded prismatic regions.
 
 ## Installation and device selection
 
@@ -129,6 +143,22 @@ They are retained through SPH scaling. If every material omits them, power
 shaping falls back to `nu_sigma_f` and the requested `total_power` still fixes
 the absolute normalization. Give them to every fissile material or to none:
 the two cross sections have different units, so a mixture raises an error.
+
+Library data that carry the true total and Legendre scattering moments (P1
+and higher) are not diffusion data as stored. `garnet.griffin_xs.prepare_material`
+makes them so: net absorption first (total minus the P0 out-scatter sum,
+which keeps the Be (n,2n) gain the library absorption loses), then the
+out-scatter transport correction (transport-corrected total,
+D = 1/(3 Σtr), no moments). Since 2026-12-16 the HP-MR builders
+(`hpmr_materials_builtin`, `hpmr_endfb8_materials`, `hpmr_endfb8_builtin`) and
+`griffin_xs.volume_homogenize` hand out prepared data by default. The raw
+library data stay available on request: `transport_correction=None,
+absorption="library"` (for an anisotropic S_N solve, `transport_correction=None`
+with the default net absorption). On the refine-3 2-D HP-MR core (diffusion,
+polar absorber) the preparation moved k from 1.088620 to 1.066088 with the
+drums in and from 1.150950 to 1.145856 with them out, and the drum worth from
+4975 to 6530 pcm, against 8548 pcm from a pin-resolved anisotropic S_N
+reference.
 
 Give thermally coupled materials unique, non-empty names. Name-keyed thermal
 and feedback dictionaries avoid exposing the integer material ordering.
@@ -223,8 +253,7 @@ rest of the core, `lattice.build_mesh(levels=1)` refines only the band the arcs
 sweep. For assembly-level SPH of a drum core (zones, SPH with boundary
 discontinuity factors, tables in drum angle) see `garnet.equivalence` and the
 model API guide. The absorber area fraction of
-each triangle is computed exactly; `samples` is accepted for compatibility and
-ignored.
+each triangle is computed exactly.
 
 **Mesh for worth curves and drum transients: refine ≥ 12 in the drum cells.**
 The exact area fraction keeps the absorber area right, but each cell the arc
@@ -235,12 +264,17 @@ core (polar drums) the ripple, RMS / max, is 25 / 57 pcm at refine 4,
 18 / 50 at refine 6, 12 / 32 at refine 8 and 1.8 / 4.7 pcm at refine 12
 (2026-12-04). It grows with absorber strength. Flux-weighted mixing only
 halves it. For drum-worth curves, differential worths and drum transients,
-use refine ≥ 12, or refine only the drum band with
+use refine ≥ 12. Below that, a transient that rotates the drums sees the
+ripple as a spurious reactivity oscillation. For steady solves at given drum
+angles the drum band alone can be refined instead, with
 `lattice.build_mesh(levels=...)` so that `refine * 2**levels >= 12` (for
 example refine 6 with `levels=1`, or refine 4 with `levels=2`; this gives the
-same drum-cell size, but its ripple was not measured separately). Below that,
-a transient that rotates the drums sees the ripple as a spurious reactivity
-oscillation.
+same drum-cell size, but its ripple was not measured separately). The drum-band mesh is a 2-D, vacuum-bounded `MeshModel`
+(`build_mesh(...).to_model()`) with the drums fixed at their current angles,
+so it serves steady solves and fixed-drum transients at one angle each:
+`drum_worth`, `critical_angle`, drum-rotation transients (`state_at`), 3-D
+lattices and the SP_N/S_N methods run on the raster, where only a higher
+`refine` reduces the ripple.
 
 ## 3. Run steady and adjoint calculations
 
@@ -258,13 +292,19 @@ sp3 = core.steady(method="sp3", device="gpu")
 ```
 
 On a `TriReactor`, `method` can be `diffusion`, `sp1`, `sp3`, `sp5`, `sp7`,
-`sdp1`, `sdp2`, or `sdp3`. The solve is `steady()` on every model class (`run()` was removed).
+`sdp1`, `sdp2`, `sdp3`, `sn` (discrete ordinates, settings in
+`transport=garnet.SN(...)`), `sn-2d1d` (extruded reactors) or `hybrid-sn`
+(S_N in a `transport_region`, 2-D). The solve is `steady()` on every model
+class (`run()` was removed). A method a model does not support raises
+`garnet.Unsupported` naming the reason; the
+[capability tables](_generated/capabilities.md) list them.
 
 The adjoint uses plain power iteration, and its tolerances are scaled by
 `1 − ρ̂` (the estimated dominance ratio) so that they bound the error rather
 than the last step. It therefore takes more outer iterations than the
-Anderson-accelerated forward solve. On Cartesian `Model` grids, `sp3` applies
-the coupled Marshak vacuum condition by default. See the
+Anderson-accelerated forward solve. Every SP_N/SDP_N solve applies the coupled
+Marshak vacuum condition by default, on Cartesian, r-z and triangular grids
+(`"sp3"` and `"sdp1"` are the unified U-form solvers since 2026-12-15). See the
 [model reference](model_api.md#running) for solver defaults and the
 pre-2026-10-29 options.
 
@@ -286,8 +326,44 @@ drum absorber are accounted for in those diagnostics.
 ## 4. Apply SPH-corrected cross sections
 
 SPH-factor generation is an explicit reference/coarse calculation because the
-reference solution and region collapse are problem-specific. The coarse mesh
-may be a node mesh with its own region map and cell volumes:
+reference solution and region collapse are problem-specific. Through the
+model API the coarse model holds one homogenized material per region, and
+`coarse.sph(reference, reference_regions)` corrects it against a converged
+forward reference result:
+
+```python
+out = coarse.sph(reference, reference_regions)   # reference: a ReactorResult
+corrected = out.model            # the coarse model with corrected materials
+k = corrected.steady().k_eff     # reproduces the reference k
+```
+
+With neither `boundary_regions` nor `normalization` given, `sph()` chooses
+the correction (2026-12-16):
+
+- on a 2-D `TriReactor` whose edge leaks (vacuum or albedo), SPH-DF (SPH
+  with boundary discontinuity factors, Laboure et al. 2019) on the regions
+  that own an exposed face. It reproduces `k`, the region rates and the
+  boundary leakages. The reference must be a diffusion result or an S_N one
+  solved with `keep_solver=True`;
+- everywhere else, plain SPH with `normalization="none"` and `k_ref` the
+  reference `k`.
+
+On a 2-ring hex lattice with a vacuum edge, no correction missed `k` by
+-103 pcm, the former flux-volume default by +237 pcm, and SPH-DF by
+0.0000 pcm. `normalization="flux-volume"` or `"none"` asks for plain SPH,
+`boundary_regions=[...]` for SPH-DF on those regions. After SPH-DF,
+`out.model` carries the boundary factors (`out.bcf_field`): its steady
+solves, transients, steppers, quasi-static and coupled runs apply them
+unless given their own `bcf` (`out.solver_kwargs` says what was applied). The
+corrections are those of the diffusion equation, so `sph()` solves the coarse
+model by diffusion only, and `out.model` refuses any other method (and its
+`noise()` after SPH-DF) with `garnet.Unsupported`. Factors that miss the
+tolerance give a `RuntimeWarning`, and `out.model` then raises;
+`out.best_model` holds the best factors for diagnosis. A coarse model that
+blends a second material into its cells (drum arcs) is refused.
+
+The low-level functions do the same steps by hand. The coarse mesh may be a
+node mesh with its own region map and cell volumes:
 
 ```python
 from garnet import (flux_weighted_homogenize, region_average, sph_correct,
@@ -316,7 +392,9 @@ transient_kinetics = sph_kinetics(kinetics, sph_result.factors)   # v / mu
 
 Every cross section and the diffusion coefficient are multiplied by the
 factor. Use the fixed-`k` formulation when the reference has a vacuum boundary
-and the flux-volume normalization when it is fully reflected. A fixed-`k`
+and the flux-volume normalization when it is fully reflected (`sph_correct`
+keeps `normalization="flux-volume"` as its own default; only the model-level
+`sph()` chooses for you). A fixed-`k`
 problem need not have a solution: `converged` is then false and `residual`
 holds the least-squares floor. The coarse mesh has to resolve the reflector's
 thermal diffusion length. Transients with the corrected materials need the
@@ -376,6 +454,21 @@ The solver first obtains the initial eigenstate and uses `k0` to make it
 critical. Consequently an unperturbed transient remains at `P/P0 = 1`, even if
 the physical model's initial `k_eff` is not exactly one.
 
+`transient(method=...)` selects the kinetics: `"diffusion"` (default), an
+SP_N/SDP_N name (`"sp3"`, `"sdp2"`, ...; Cartesian, r-z and triangular
+models, drum volume mixes included), `"sn"` (`transport=SN(...)`; a
+`TriReactor` or a 2-D `Model`) or `"sn-2d1d"` (an extruded `TriReactor` or a
+3-D `Model`). Each starts from the same method's steady state (`k0` is that
+method's eigenvalue). Every method takes the schemes and step controls of
+`time=TimeControl(...)` (backward Euler, BDF2-BDF6, Crank-Nicolson and the
+θ-method, explicit width lists, a graded BDF3/BDF4 start, `event_times`,
+adaptive BDF). The FTM schemes, adaptive FTM and per-material kinetics are
+diffusion only, and `"hybrid-sn"` is steady only. The
+[capability tables](_generated/capabilities.md) give the full matrix, and the
+[time integration guide](time_integration.md) the schemes.
+`on_step(t, flux, power)` runs after each accepted step, never at t = 0, and
+receives private copies that it may keep or modify.
+
 `materials_at(t)` must preserve material count and ordering. Return cached
 material objects while the state is unchanged so operator data can be reused.
 For moving geometry, use `state_at(t)` and return a cached `TriReactor` with the
@@ -420,7 +513,18 @@ core.configure_thermal(
 `ThermalMaterial` describes cell conductivity, volumetric heat capacity, and
 an optional linear heat sink. `FeedbackSpec.doppler` may be a scalar or one
 coefficient per group; `expansion` is the optional frozen-geometry density
-coefficient. Missing feedback entries mean zero feedback.
+coefficient. Missing feedback entries mean zero feedback. `feedback` may also
+be a feedback object, such as a `garnet.feedback.TabulatedFeedback` that
+interpolates a library's temperature branches and extrapolates past them with
+a warning ([coupling guide](coupling.md#3-temperature-feedback)).
+
+Two `ThermalMaterial` defaults are refused where they would change the
+physics silently: a material with `sink_coeff > 0` needs a positive
+`sink_temperature` (the 0.0 default would pull it toward 0 K), and in a
+coupled transient every power-producing material needs a positive
+`heat_capacity` (with 0.0 the cell would follow the steady balance, with no
+thermal inertia). Thermal physics needs a `Model`, `CylindricalModel` or
+`TriReactor`: `MeshModel.configure_thermal` raises `garnet.Unsupported`.
 
 `total_power` is the power represented by the modeled domain. For a full 3-D
 core, use the core power. For a 2-D model, use the power assigned to its modeled
@@ -448,7 +552,7 @@ coupled = core.coupled_transient(
 # Slow control motion / long thermal follow-through: advance amplitude at dt,
 # but correct the full spatial shape every 2 s and the adjoint every 5 shapes.
 qs = core.coupled_transient(
-    t_end=60.0, dt=0.2, dt_thermal=1.0, quasistatic=True, shape_dt=2.0,
+    t_end=60.0, dt=0.2, dt_thermal=1.0, time=TimeControl(quasistatic=QuasiStatic(shape_dt=2.0)),
     adjoint_every=5, device="gpu", state_at=control_state, profile=True,
     residual_tol=2e-3, fallback_residual=1e-2,
 )
@@ -459,6 +563,16 @@ temperature on the selected device. `dt_thermal` can be larger than the
 neutron step because conduction evolves more slowly; power is accumulated
 between thermal advances. This avoids forcing a GPU neutronics calculation
 through a CPU-speed exchange on every small kinetics step.
+
+`coupled_steady` and `coupled_transient` (full or quasi-static) solve the
+neutronics by diffusion: they take `method="diffusion"`, the default, and
+any other method raises `garnet.Unsupported`. An SP_N/SDP_N, S_N or 2D/1D
+transient is coupled to conduction through `core.stepper(method=...,
+with_inputs=True)`, whose `materials_at(t, inputs)` reads the temperature
+input, with a conduction stepper under preCICE, MOOSE or a rollback loop; see
+[time rollback for external coupling](coupling.md#8-time-rollback-for-external-coupling-precice-moose).
+The power edits of the coupled runs scale κΣf by the feedback's change of
+νΣf, so heat deposition follows the temperature and the controlled state.
 
 The result exposes both physics and performance information:
 
@@ -475,14 +589,18 @@ coupled.counters                 # steps, iterations, rebuilds, transfers
 ```
 
 The same quasi-static method runs without thermal physics as a standalone
-neutron transient: `transient(t_end, dt, materials_at=..., quasistatic=True,
-shape_dt=...)` (no `configure_thermal()` needed; diffusion shapes;
-`shape_method="iqs"` or `"adiabatic"`). See the
-[Model reference](model_api.md#transient-methods-and-mesh-kinetics).
+neutron transient: `transient(t_end, dt, materials_at=...,
+time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))` (no
+`configure_thermal()` needed; diffusion, SP_N/SDP_N or S_N shapes, not
+`"sn-2d1d"` or `MeshModel`; `QuasiStatic(method="iqs")` or `"adiabatic"`;
+one fixed `dt`, no `event_times`). The result and its `steady` carry the
+method solved, and every quasi-static result records `time_scheme`,
+`time_orders`, `step_iterations` and `step_widths`. See
+[quasi-static marching](time_integration.md#quasi-static-marching).
 
-`coupled_transient(..., quasistatic=True)` defaults to time-dependent IQS
-treatment (`shape_method="iqs"`; the former `quasistatic_transient()` was
-removed). It carries
+Quasi-static `coupled_transient(...)` defaults to time-dependent IQS
+treatment (`QuasiStatic(method="iqs")`; the former `quasistatic_transient()`
+was removed). It carries
 the accepted fine-step spatial precursor history through each macro shape
 solve, removes the corrector's independent amplitude component, maintains
 the adjoint-weighted neutron-population coordinate, and corrects physical
@@ -496,7 +614,7 @@ replayed with the end-shape correction until its end power settles to
 `iqs_iteration_tol`. `iqs_predictor_tol` rejects and retries the current
 interval with half the width when the corrector's end power disagrees with
 the accepted power, and the width is restored after the event settles. Use
-`shape_method="adiabatic"` to select instantaneous eigen shapes.
+`QuasiStatic(method="adiabatic")` to select instantaneous eigen shapes.
 For production HP-MR drum transients, guarded adaptive IQS is preferred over
 fixed-cadence IQS. The r4, 11-group GH200 calibration uses
 `residual_tol=2e-3`, `fallback_residual=1e-2`,
@@ -600,19 +718,24 @@ because the BDF1, BDF2, ... startup steps run at full width; on the smooth
 kinetics ramp of `tests/verification/test_kinetics_reference.py` the
 observed orders tend to 2.0 for BDF3, BDF4, BDF5 and BDF6 alike, with the
 same error at 640 steps (7.6–7.9e-8 relative). `TimeControl(startup="graded")` (with a
-scalar `dt`) starts each smooth segment with short, growing steps and
-restores the full order for BDF3 and BDF4 (observed 2.97 and 4.19), at the
-cost of 8–17 extra steps. It is **refused for BDF5 and BDF6**
-(`ValueError`): their variable-step formulas diverge on growing steps. So
-fixed-step BDF5/6 are second-order methods in practice; for higher order
-use graded BDF3/4, or the adaptive controller below, which grades by its
-error control. See the
-[transient guide](transient_api.md#time-steps-events-and-adaptive-bdf).
+scalar `dt`) starts each smooth segment with short, growing steps, again
+after each event or restart time, and restores the full order for BDF3 and
+BDF4 (observed 2.97 and 4.19), at the cost of 8–17 extra steps. It is
+**refused for BDF5 and BDF6** (`ValueError`): their variable-step formulas
+diverge on growing steps. It is also refused for BDF1 and BDF2, which have
+nothing to grade, under adaptive control (`garnet.Unsupported`: the
+controller chooses the widths) and in a `stepper()`, whose host chooses the
+widths. So fixed-step BDF5/6 are second-order methods in practice; for
+higher order use graded BDF3/4, or the adaptive controller below, which
+grades by its error control. Every scheme, Crank-Nicolson and the θ-method
+included, takes explicit width lists, and every event or restart time is an
+exact step end. Width lists and graded schedules end exactly on `t_end`. See
+the [time integration guide](time_integration.md#schemes).
 BDF3--6 are A(alpha)-stable, not A-stable, so they require a stability and
 time-step convergence comparison for the intended transient. Explicit step
 schedules remain the deterministic production path. An experimental adaptive
-width/order controller is available on monolithic BDF1--BDF6 diffusion
-transients:
+width/order controller is available for every transient method (diffusion
+selects monolithic BDF1--BDF6 steps under it unless overridden):
 
 ```python
 adaptive = core.transient(
@@ -628,7 +751,10 @@ print(adaptive.step_widths, adaptive.local_errors,
 ```
 
 Rejected attempts roll back flux, precursor, and BDF history and do not invoke
-the accepted `on_step` hook. The controller measures flux and precursor
+the accepted `on_step` hook. A trial step whose fixed point does not
+converge (`garnet.transient.StepNotConverged`) is treated as a rejection
+with infinite error and retried at half the width; the run raises only at
+`min_dt` or after the maximum number of rejections. The controller measures flux and precursor
 defects; coupled drivers may append temperature or other external accepted
 state through `adaptive_error_state`. Each field must pass the tolerance
 against its own scale (`error_norm="blockwise"`, the default);
@@ -827,9 +953,11 @@ cells and material count. The base reactor owns the thermal configuration; a
 state supplies the time-dependent material and volume-mix arrays.
 
 For timed controls, `event_times=[...]` on neutron `transient` splits fixed
-BDF schedules or aligns adaptive BDF and restarts history at the listed times.
-The callback's value at an event time is the pre-event state, so switch with
-`t > event`.
+schedules (every scheme and method) or aligns adaptive BDF, and restarts
+history at the listed times. Each event is an exact step end, not a float sum
+of widths that may land just past it. The callback's value at an event time
+is the pre-event state, so switch with `t > event`. Quasi-static runs take no
+`event_times`.
 All model grids return `TransientModelResult`, including `power_at(times)`,
 accepted `step_widths`, `precursors_numpy`, and the initial public `steady`
 report. Solver telemetry is forwarded from `raw`; final device fields are
@@ -853,7 +981,7 @@ print((q * result.cell_volumes).sum())
 ```
 
 `Model` supports the same `configure_thermal`, `coupled_steady`,
-`coupled_transient` (and its `quasistatic=True` form) calls described above. Neutron
+`coupled_transient` (and its quasi-static form) calls described above. Neutron
 transients accept `materials_at(t)` returning either an ordered list or a
 partial mapping such as `{"fuel": hot_fuel}`; `{}` selects the base materials.
 For moving assignments, `state_at(t)` may return a cached Cartesian `Model`.
@@ -861,8 +989,9 @@ Only one perturbation callback may be supplied.
 
 Both `Model` and `TriReactor` accept a `Kinetics` object in `set_kinetics` and a
 compatible public steady result in `transient(initial_steady=result)`.
-For diffusion kinetics, `set_kinetics(..., chi_delayed=...)` accepts either
-one delayed spectrum or one per precursor family. These may differ from
+For diffusion and SP_N/SDP_N kinetics, `set_kinetics(..., chi_delayed=...)`
+accepts either one delayed spectrum or one per precursor family (S_N and
+2D/1D take one shared spectrum). These may differ from
 `Material.chi`, the total equilibrium fission spectrum; the solver accounts
 for prompt production and delayed precursor emission separately. See the
 [kinetics API](model_api.md) for the spectrum convention and an example.
@@ -880,13 +1009,14 @@ direction, so use the power of that modeled slice.
 See [diffusion_workflow.py](../examples/diffusion_workflow.py) for a complete
 Cartesian calculation with named perturbations and thermal feedback.
 
-For an existing Gmsh model, assign material by physical tag or centroid:
+For an existing Gmsh model, assign material by physical group (its number or
+its `$PhysicalNames` name) or centroid:
 
 ```python
 mesh_model = (
-    garnet.MeshModel("core.msh")
+    garnet.MeshModel("core.msh")            # lengths in cm; a mm mesh: scale=0.1
     .fill(reflector)
-    .assign(fuel, tag=1)
+    .assign(fuel, tag=1)                     # or tag="fuel" with $PhysicalNames
     .assign(absorber, where=lambda centre: centre[2] > 180.0)
     .set_boundary("vacuum")
 )
@@ -894,11 +1024,23 @@ mesh_solution = mesh_model.steady(device="auto")
 ```
 
 `MeshModel` reads Gmsh MSH 2.x ASCII files; export MSH 4 or binary meshes with
-`gmsh -format msh22`. A non-orthogonal correction is applied on skewed or
+`gmsh -format msh22`. `MeshModel(path, scale=...)` multiplies every node
+coordinate on reading. A non-orthogonal correction is applied on skewed or
 locally refined meshes. Both are described in the
 [model reference](model_api.md#meshmodel--unstructured).
-`MeshModel` currently provides steady diffusion. Use `Model` or `TriReactor` for the
-complete SPN/SDPN, transient, and coupled workflow.
+
+`MeshModel` runs diffusion only: `steady()` (forward and adjoint) and
+`transient()` with every time control of the structured models (schemes,
+width lists, graded start, `event_times`, adaptive BDF and FTM) through
+`materials_at(t)` or the raw `at(t)`. It takes one boundary law for every
+boundary face. Not available on meshes, each raising `garnet.Unsupported`
+with its reason: other methods, `state_at`, `initial_steady`, quasi-static
+marching, moving precursors, `stepper()`, thermal coupling
+(`configure_thermal`, `coupled_*`), `reactivity_worth`, `sph` and `noise`.
+The steady options `bcf`, `face_df` and `boundary_df` are refused in its
+transient's `solver_kwargs` (unit discontinuity factors pass); boundary
+coefficients for a transient go in a 5th element of `at(t)`. Use `Model`, `CylindricalModel` or `TriReactor` for the SP_N/SDP_N,
+S_N, stepper, quasi-static, coupled and analysis workflows.
 
 ## Low-level solvers
 
@@ -919,8 +1061,9 @@ with `problem.to_model()` ([Model reference](model_api.md#from-a-benchmark-probl
 | `SNTransportSolver`, `TriSNTransportSolver` | Discrete-ordinates (S_N) transport on Cartesian, triangular and prism grids; model entry `steady(method="sn", transport=SN(...))` | [sn_dsa_benchmark.py](../examples/sn_dsa_benchmark.py), [hpmr_tri_sn.py](../examples/hpmr_tri_sn.py), [hpmr_3d_sn.py](../examples/hpmr_3d_sn.py) |
 | `garnet.sphere_sn.SphereSNSolver` | 1-D spherical S_N | [Godiva study](godiva_sn_replication_plan.md) |
 | `HybridSNDiffusionSolver`, `HybridTriSNDiffusionSolver` | Hybrid S_N/diffusion: S_N in a sub-region, diffusion elsewhere; model entry `steady(method="hybrid-sn", transport_region=...)` | [hybrid_sn_hpmr.py](../examples/hybrid_sn_hpmr.py), [hybrid_tri_sn_hpmr.py](../examples/hybrid_tri_sn_hpmr.py) ([design](hybrid_tri_sn_design.md)) |
-| `TransientSNSolver` | S_N transients | [transient_sn_pk_benchmark.py](../examples/transient_sn_pk_benchmark.py) |
-| `TransientSPNSolver`, `TransientSDPNSolver` | SPN and SDPN transients | [sdpn_brantley_larsen_transient.py](../examples/sdpn_brantley_larsen_transient.py) |
+| `TransientSNSolver`, `garnet.sn2d1d_stepper.TransientSN2D1DSolver` | S_N and 2D/1D transients; model entries `transient(method="sn")` and `transient(method="sn-2d1d")` | [transient_sn_pk_benchmark.py](../examples/transient_sn_pk_benchmark.py) |
+| `TransientSPNSolver`, `TransientSDPNSolver` | SPN and SDPN transients (order 1 is SP3 and SDP1); model entry `transient(method="sp3")` etc. | [sdpn_brantley_larsen_transient.py](../examples/sdpn_brantley_larsen_transient.py) |
+| `SNTransientStepper`, `SDPNTransientStepper`, `DiffusionTransientStepper`, `EigenStepper`, `ConductionStepper`, `ConductionTransientStepper` | Checkpointable steppers for coupling hosts; model entry `stepper(method=...)` | [coupling guide](coupling.md#8-time-rollback-for-external-coupling-precice-moose) |
 | `HexDiffusionEigenSolver` | Diffusion on a hexagonal-cell grid (`HexGrid`) | No example; see [the hex lattice tests](../tests/verification/test_hex_lattice.py) |
 | `garnet.griffin_xs.read_velocity`, `read_kinetics` | Group speeds and delayed-neutron data from a Griffin ISOXML library | No example; see [griffin_xs.py](../garnet/griffin_xs.py) |
 | `garnet.pin_power.reconstruct_pin_powers` | Pin-power reconstruction on hex-lattice cores; model entry `result.pin_powers(...)` | [Model reference](model_api.md#hexlattice--trireactor) |
@@ -979,6 +1122,7 @@ HexLattice(pitch, refine)
   .build(name=...) -> TriReactor
   .steady(...) -> ReactorResult          # shorthand for build().steady(...)
   .drum_specs() -> list[dict]
+  .drum_worth(angles, ...) / .critical_angle(bracket, ..., coupled=...)
   .build_mesh(levels=..., band_margin=..., absorber=...) -> TriMeshProblem   # 2-D only
 
 hex_ring(radius) / hex_disk(radius) -> list[(R, C)]
@@ -986,37 +1130,54 @@ hex_ring(radius) / hex_disk(radius) -> list[(R, C)]
 TriReactor
   .shape / .is_3d / .raster
   .set_boundary(spec, z=...) -> TriReactor
-  .steady(method=..., device=..., adjoint=...) -> ReactorResult
-  .transient(t_end, dt, materials_at=... | state_at=...)
+  .steady(method=..., device=..., adjoint=..., transport=SN(...)) -> ReactorResult
+  .transient(t_end, dt, method=..., materials_at=... | state_at=..., time=TimeControl(...))
+  .stepper(t_end, dt, method=..., materials_at=..., with_inputs=...)
   .with_materials(corrected_materials) -> TriReactor
+  .sph(reference, reference_regions, ...) -> SphResult       # .model, .best_model
+  .reactivity_worth(perturbed, ...) / .noise(omega, source, ...)
   .configure_thermal(thermal_materials, total_power=..., feedback=...)
-  .coupled_steady(...)
+  .coupled_steady(..., method="diffusion")
   .coupled_transient(t_end, dt, dt_thermal=..., state_at=..., profile=...)
-  .coupled_transient(t_end, dt, quasistatic=True, shape_dt=..., adjoint_every=...)
+  .coupled_transient(t_end, dt, time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)),
+                     adjoint_every=...)
+  .precice_participant(participant, stepper, mesh=...) / .moose_app(stepper, ...)
 
 Model(size, cells)
   .fill(...) / .add_box(...) / .set_boundary(...) / .set_kinetics(...)
   .boundary_conditions
-  .steady(...) / .transient(...)
+  .steady(...) / .transient(...) / .stepper(...)
   .with_materials(list_or_mapping) -> Model
-  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(..., quasistatic=)
+  .sph(...) / .reactivity_worth(...) / .noise(...)
+  .configure_thermal(...) / .coupled_steady(...)
+  .coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))
 
 CylindricalModel(radius, height, cells=(nr, nz))
-  .fill(...) / .add_region(material, r=..., z=...) / .set_boundary(r=..., z=...)
-  .steady(...) / .transient(...) / .with_materials(...)
-  .configure_thermal(...) / .coupled_steady(...) / .coupled_transient(..., quasistatic=)
+  .fill(...) / .add_box(material, r=..., z=...) / .set_boundary(r=..., z=...)
+  .steady(...) / .transient(...) / .stepper(...) / .with_materials(...)
+  .configure_thermal(...) / .coupled_steady(...)
+  .coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(...)))
 
 Model.from_grid(grid, materials, material_map, bc=..., kinetics=...)
 
-MeshModel(mesh)
-  .fill(...) / .assign(...) / .add_box(...) / .set_boundary(...)
-  .steady(...) / .with_materials(list_or_mapping)
+MeshModel(mesh, scale=1.0)
+  .fill(...) / .assign(material, tag=... | where=...) / .add_box(...)
+  .set_boundary(spec) / .set_kinetics(...)
+  .steady(...) / .transient(t_end, dt, materials_at=... | at=..., time=TimeControl(...))
+  .with_materials(list_or_mapping)
+  # .stepper / .configure_thermal / .coupled_* / .reactivity_worth / .sph / .noise
+  # raise garnet.Unsupported
 
 ReactorResult
   .model / .power_density(total_power=...) / .cell_volumes / .material_summary / .raw
+  .solver_kwargs / .effective_kinetics(adjoint) / .pin_powers(...) / .power_at(points)
+  .homogenize(regions, transport_correction=...) / .region_flux(regions)
 
 TransientModelResult
   .model / .steady / .times / .power / .power_at(times) / .step_widths / .raw
+
+garnet.Unsupported                       # a refused combination; message = registry reason
+garnet.capability(model, method, feature) -> Capability
 ```
 
 When the public objects do not expose a research-specific option,

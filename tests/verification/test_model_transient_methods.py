@@ -15,8 +15,7 @@ import pytest
 
 from garnet import SN, HexLattice, Kinetics, Material, Model
 from garnet.sn import SNTransportSolver
-from garnet.transient import (TransientSDP1Solver, TransientSDPNSolver, TransientSNSolver,
-                              TransientSPNSolver)
+from garnet.transient import TransientSDPNSolver, TransientSNSolver, TransientSPNSolver
 from garnet.tri_sn import TriSNTransportSolver
 
 FUEL = Material(name="fuel", diffusion=[1.4, 0.4], sigma_a=[0.010, 0.080],
@@ -29,13 +28,14 @@ KIN = Kinetics(velocities=[1.0e7, 3.0e5], beta=[0.0065], decay=[0.08])
 STEP = dict(t_end=0.03, dt=0.01, tol_step=1e-10)
 #: the S_N cases run on GARNET_TEST_DEVICE ("gpu" in a GH200 job)
 DEVICE = os.environ.get("GARNET_TEST_DEVICE", "cpu")
-def _close(a, b):
-    """Bit for bit on the CPU; to 1e-9 on a GPU (atomic-add round-off)."""
+def _close(a, b, rtol=1e-9):
+    """Bit for bit on the CPU; to ``rtol`` on a GPU (atomic-add round-off can
+    move a stopping test by one sweep, a change of order tol_step)."""
     a, b = np.asarray(a), np.asarray(b)
     if DEVICE == "cpu":
         np.testing.assert_array_equal(a, b)
     else:
-        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12 * np.abs(b).max())
+        np.testing.assert_allclose(a, b, rtol=rtol, atol=1e-12 * np.abs(b).max())
 
 
 
@@ -49,7 +49,7 @@ def _hot(t):
     return {"fuel": HOT} if t > 0 else {}
 
 
-SPN = {"sp3": (TransientSPNSolver, dict(order=1)), "sdp1": (TransientSDP1Solver, {}),
+SPN = {"sp3": (TransientSPNSolver, dict(order=1)), "sdp1": (TransientSDPNSolver, dict(order=1)),
        "sdp3": (TransientSDPNSolver, dict(order=3))}
 
 
@@ -73,6 +73,37 @@ def test_spn_transient_is_the_hand_built_solver(method):
     assert result.k0 == pytest.approx(k, abs=1e-9)      # same steady state as steady()
 
 
+@pytest.mark.parametrize("method", ["sdp1", "sp3"])
+def test_spn_schemes_widths_and_on_step(method):
+    """Since 2026-12-09 sdp1 marches on the shared SDP_N stepper and the
+    SP_N/SDP_N transients take on_step: BDF2 on a width list
+    through the model equals the hand-built solver, and on_step sees every
+    accepted step with the result's power (not t = 0: no call there since
+    2026-12-16, as the diffusion loop and docs/transient_api.md)."""
+    from garnet import TimeControl
+    model = _model()
+    seen = []
+    widths = [0.005, 0.005, 0.01, 0.01]
+    result = model.transient(0.03, widths, method=method, materials_at=_hot,
+                             device="cpu", time=TimeControl(scheme="bdf2"),
+                             steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11),
+                             on_step=lambda t, flux, p: seen.append((t, p, len(flux))))
+    assert result.times[-1] == pytest.approx(0.03)
+    cls, kw = SPN[method]
+    hot = model.with_materials({"fuel": HOT})
+
+    def problem(t):
+        return ((hot if t > 0 else model).materials, model._map)
+
+    raw = cls(model.grid, problem, KIN, bc=model.boundary_conditions, device="cpu",
+              **kw).solve(0.03, widths, time=TimeControl(scheme="bdf2"),
+                          steady_kwargs=dict(tol_k=1e-12, tol_source=1e-11))
+    np.testing.assert_array_equal(result.power, raw.power)
+    np.testing.assert_array_equal([p for _, p, _ in seen], result.power[1:])
+    np.testing.assert_allclose([t for t, _, _ in seen], result.times[1:])
+    assert all(n == 2 for _, _, n in seen)
+
+
 def test_the_method_mapping_matters():
     # Broken on purpose: the SP3 transient run where SDP3 was asked for.
     model = _model()
@@ -90,10 +121,49 @@ def lattice_core():
     return lat.build()
 
 
-def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
+#: the S_N cases' step tolerance: above the driver's own amplitude noise
+#: estimate (checked by _noise_margins), not STEP's 1e-10
+SN_STEP = dict(STEP, tol_step=1e-8)
+
+
+def _noise_margins(monkeypatch):
+    """Record target / noise of every S_N step: the driver's amplitude target
+    (garnet.transient._amplitude_tolerance) over its noise estimate
+    (_amplitude_noise, 1e-11 W / Fx). The target is capped at tol_step, so a
+    margin below 1 asks for less than the estimate can resolve; more sweeps
+    cannot help where round-off sits higher than on the machine that passed
+    (le-1, 2026-12-27; the Anderson-restart flip of ft-7)."""
+    import garnet.transient as tr
+    margins = []
+    tolerance, noise = tr._amplitude_tolerance, tr._amplitude_noise
+
+    def recorded(tol_step, fixed_total, delayed_total, emission_total=0.0, dtype=np.float64):
+        target = tolerance(tol_step, fixed_total, delayed_total, emission_total, dtype)
+        margins.append(target / noise(fixed_total, emission_total, dtype))
+        return target
+
+    monkeypatch.setattr(tr, "_amplitude_tolerance", recorded)
+    return margins
+
+
+def test_tri_sn_transient_is_the_hand_built_solver(lattice_core, monkeypatch):
+    """The model route ("sn", HexLattice) equals TransientSNSolver on
+    TriSNTransportSolver built by hand: power bit for bit on the CPU, to 10
+    tol_step on a GPU; k0 is the model's steady S_N eigenvalue.
+
+    tol_step 1e-8, not STEP's 1e-10: W / Fx = 99-154 puts the driver's
+    amplitude noise at 0.99e-9 to 1.54e-9, so at 1e-10 every step asked for
+    0.07-0.10 of it (it passed, 16, 15, 15 sweeps). At 1e-8 the targets are
+    4.5e-9 to 6.5e-9, 2.9-6.5x the noise (checked on all 6 steps), 15, 14, 14
+    sweeps; the power is 5.5e-10 from the 1e-10 march (le-1b, 2026-12-27).
+
+    Broken (the model route on another quadrature, _tri_sn_kw with n_azi 8):
+    power off by 9.3e-4, 9e3 x the GPU tolerance; the CPU check is bit for
+    bit. Broken guard (tol_step 1e-10 again): margins 0.07-0.10, fails."""
+    margins = _noise_margins(monkeypatch)
     core = lattice_core
     quad = SN(n_polar=2, n_azi=4)
-    result = core.transient(**STEP, method="sn", transport=quad, materials_at=_hot,
+    result = core.transient(**SN_STEP, method="sn", transport=quad, materials_at=_hot,
                             device=DEVICE)
     hot = core.with_materials({"fuel": HOT})
 
@@ -102,18 +172,38 @@ def test_tri_sn_transient_is_the_hand_built_solver(lattice_core):
 
     raw = TransientSNSolver(core.grid, problem, KIN, engine_cls=TriSNTransportSolver,
                             bc="vacuum", active=core.active, n_polar=2, n_azi=4,
-                            device=DEVICE).solve(**STEP)
-    _close(result.power, raw.power)
+                            device=DEVICE).solve(**SN_STEP)
+    _close(result.power, raw.power, rtol=10 * SN_STEP["tol_step"])
+    assert result.power[-1] > 2.0                       # the step acts (2.55)
+    # every step of both runs asked for at least twice the noise (2.9-6.5x)
+    assert len(margins) == 6 and min(margins) >= 2.0, margins
     assert result.steady.method == "sn" and result.steady.sweeps > 0
     k = core.steady("sn", device=DEVICE, transport=quad, tol_k=1e-10, tol_source=1e-9).k_eff
     assert result.k0 == pytest.approx(k, abs=1e-6)
 
 
-def test_cartesian_sn_transient_is_the_hand_built_solver():
+def test_cartesian_sn_transient_is_the_hand_built_solver(monkeypatch):
+    """The model route ("sn", Cartesian) equals TransientSNSolver built by hand:
+    power bit for bit on the CPU, to 10 tol_step on a GPU.
+
+    tol_step 1e-8, not STEP's 1e-10: this core's whole-core emission is
+    W / Fx = 92-145 times the step's fixed source, so the driver's amplitude
+    noise estimate is 0.92e-9 to 1.45e-9 (_noise_margins). At 1e-10 every
+    step asked for less than that noise; it passed (17, 14, 14 sweeps, final
+    amplitudes 5.7e-11 to 7.8e-11) on the workstation. At 1e-8 the targets
+    are 3.8e-9 to 6.0e-9, 2.6-6.5x the noise (checked on all 6 steps, model
+    route and hand-built), 10, 11, 11 sweeps; the power is 1.0e-8 from the
+    1e-10 march (le-1, 2026-12-27).
+
+    Broken (the model route on another quadrature, _cartesian_sn_kw with
+    n_azi 8): power off by 4.3e-4, 4e3 x the GPU tolerance; the CPU check is
+    bit for bit. Broken guard (tol_step 1e-10 again): margins 0.07-0.11,
+    fails."""
+    margins = _noise_margins(monkeypatch)
     # all-vacuum faces: reflective S_N faces iterate on the incoming face
     # fluxes and made this case 230 s on a workstation CPU
     model = _model().set_boundary("vacuum")
-    result = model.transient(**STEP, method="sn", transport=SN(n_polar=2, n_azi=4),
+    result = model.transient(**SN_STEP, method="sn", transport=SN(n_polar=2, n_azi=4),
                              materials_at=_hot, device=DEVICE)
     hot = model.with_materials({"fuel": HOT})
 
@@ -122,17 +212,18 @@ def test_cartesian_sn_transient_is_the_hand_built_solver():
 
     raw = TransientSNSolver(model.grid, problem, KIN, engine_cls=SNTransportSolver,
                             bc=model.boundary_conditions, n_polar=2, n_azi=4,
-                            device=DEVICE).solve(**STEP)
-    _close(result.power, raw.power)
+                            device=DEVICE).solve(**SN_STEP)
+    _close(result.power, raw.power, rtol=10 * SN_STEP["tol_step"])
+    assert result.power[-1] > 2.0                       # the step acts (2.97)
+    # every step of both runs asked for at least twice the noise (2.6-6.5x)
+    assert len(margins) == 6 and min(margins) >= 2.0, margins
 
 
 @pytest.mark.parametrize("make,kw,error,match", [
-    (lambda: _model(), dict(method="sp3", event_times=[0.015]), ValueError, "diffusion settings"),
-    (lambda: _model(), dict(method="sp3", on_step=lambda *a: None), ValueError, "on_step"),
-    (lambda: _model(), dict(method="sp3", dt=[0.01, 0.02]), ValueError, "fixed step"),
+    (lambda: _model(), dict(method="sp3", precond_degree=1), ValueError, "diffusion settings"),
     (lambda: _model(), dict(method="sp3", transport=SN()), TypeError, "transport"),
     (lambda: _model(), dict(transport=SN()), TypeError, "transport"),
-    (lambda: _model(), dict(method="sn", initial_steady=object()), NotImplementedError,
+    (lambda: _model(), dict(method="sn", initial_steady=object()), TypeError,
      "initial_steady"),
     (lambda: _model(), dict(method="sp3", tol_stpe=1e-6), TypeError, "tol_stpe"),
     (lambda: _model(), dict(method="sp4"), ValueError, "transient method"),
@@ -144,9 +235,70 @@ def test_unsupported_transient_requests_raise(make, kw, error, match):
         make().transient(**kw)
 
 
-def test_methods_without_a_triangular_operator_raise(lattice_core):
-    with pytest.raises(NotImplementedError, match="triangular SP_N transient"):
-        lattice_core.transient(0.02, 0.01, method="sp3", device="cpu")
+def test_a_tri_sn_transient_needs_a_vacuum_core_edge(lattice_core):
+    # (the triangular SP_N/SDP_N transients, refused here until 2026-12-14:
+    # test_tri_spn_transient.py)
     edged = lattice_core.with_materials({}).set_boundary("reflective")
     with pytest.raises(ValueError, match="vacuum core edge"):
         edged.transient(0.02, 0.01, method="sn", device="cpu")
+
+
+TIGHT = dict(tol_k=1e-12, tol_source=1e-11)
+SN_TIGHT = dict(tol_k=1e-10, tol_source=1e-9)    # the Cartesian S_N stalls below
+
+
+@pytest.mark.parametrize("method,kw", [("sp3", {}), ("sdp1", {}),
+                                       ("sn", dict(transport=SN(n_polar=2, n_azi=4)))])
+def test_transport_initial_steady(method, kw):
+    """initial_steady for the transport methods (2026-12-09): the march
+    starts from the given steady solve -- no eigen solve of its own -- and
+    equals the transient that solves the same steady state itself. The
+    steady "sp3" is the dedicated SP3 block, mapped into the transient's
+    U-form (k0 agrees to 2e-11: two equal discretizations, each converged);
+    since 2026-12-15 the steady "sp3" and "sdp1" are the U-form themselves."""
+    model = _model()
+    device = DEVICE if method == "sn" else "cpu"
+    tight = SN_TIGHT if method == "sn" else TIGHT
+    steady = model.steady(method, device=device, keep_solver=True, **kw, **tight)
+    run = dict(**STEP, method=method, materials_at=_hot, device=device, **kw)
+    own = model.transient(**run, steady_kwargs=tight)
+    given = model.transient(**run, initial_steady=steady)
+    assert given.k0 == pytest.approx(own.k0, rel=1e-10)
+    np.testing.assert_allclose(given.power, own.power, rtol=1e-8)
+    assert given.power[-1] > 1.0
+
+
+def test_transport_initial_steady_must_be_the_same_discretization():
+    """A steady result of another discretization is refused, not used: the
+    SP3 eigenpair for an SDP3 transient (the operators differ at t = 0), an
+    S_N solve with another quadrature, another method or problem (model
+    check)."""
+    from garnet.transient import TransientSDPNSolver
+    model = _model()
+    sp3 = model.steady("sp3", device="cpu", keep_solver=True, **TIGHT)
+
+    def problem(t):
+        return model.materials, model._map
+
+    with pytest.raises(ValueError, match="operator differs"):
+        TransientSDPNSolver(model.grid, problem, KIN, order=3, bc=model.boundary_conditions,
+                            device="cpu").solve(**STEP, initial_steady=sp3)
+    coarse = model.steady("sn", transport=SN(n_polar=2, n_azi=4), device=DEVICE,
+                          keep_solver=True, **SN_TIGHT)
+    with pytest.raises(ValueError, match="quadrature, scheme or cross sections"):
+        model.transient(**STEP, method="sn", transport=SN(n_polar=2, n_azi=8),
+                        materials_at=_hot, device=DEVICE, initial_steady=coarse)
+    with pytest.raises(ValueError, match="converged forward sdp3"):
+        model.transient(**STEP, method="sdp3", materials_at=_hot, device="cpu",
+                        initial_steady=sp3)
+    hot = model.with_materials({"fuel": HOT}).steady("sp3", device="cpu", keep_solver=True,
+                                                     **TIGHT)
+    with pytest.raises(ValueError, match="operator differs"):     # the SP3 mapping path
+        TransientSPNSolver(model.grid, problem, KIN, order=1, bc=model.boundary_conditions,
+                           device="cpu").solve(**STEP, initial_steady=hot)
+    with pytest.raises(ValueError, match="keep_solver=True"):
+        model.transient(**STEP, method="sp3", materials_at=_hot, device="cpu",
+                        initial_steady=model.steady("sp3", device="cpu", **TIGHT))
+    with pytest.raises(ValueError, match="time-zero materials"):
+        model.transient(**STEP, method="sp3", materials_at=_hot, device="cpu",
+                        initial_steady=hot)

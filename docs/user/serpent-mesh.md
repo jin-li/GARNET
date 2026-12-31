@@ -86,8 +86,8 @@ The following example needs no external data:
 import numpy as np
 from garnet import Material, MeshModel
 from garnet.nodal_mesh import build_rectilinear_mesh_3d
-active = np.ones((1, 2, 2), dtype=bool)  # nz, ny, nx
-active[0, 1, 1] = False
+active = np.ones((2, 2, 1), dtype=bool)  # nx, ny, nz
+active[1, 1, 0] = False
 mesh, topology = build_rectilinear_mesh_3d(
     [0.0, 10.0, 25.0], [0.0, 12.0, 20.0], [0.0, 5.0],
     active_mask=active, tags=np.zeros(active.shape, dtype=int))

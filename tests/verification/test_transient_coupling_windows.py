@@ -68,7 +68,10 @@ from test_steady_coupling_rollback import DEVICE, METHODS, problem  # noqa: F401
 PROBLEM, FMAP = problem("sn")
 T_END = 0.2
 WINDOWS = (0.04, 0.02, 0.01)
-TOL = 1e-11                         # implicit: relative change of the temperature
+# implicit: relative change of the temperature that ends a window's
+# iterations. 1e-9 since 2026-12-11 (was 1e-11: the iteration counts quoted
+# above were measured there; at 1e-9 a window takes about two fewer).
+TOL = 1e-9
 _T0 = {}
 
 
@@ -87,7 +90,15 @@ def steady_temperature(method="sn"):
 VARIANTS = {"diffusion-adaptive": ("diffusion", dict(
     t_end=T_END, time_scheme="ftm2", step_solver="monolithic",
     adaptive_ftm=dict(rtol=1e-5, min_dt=1e-11)))}
-TRANSIENT_METHODS = tuple(METHODS) + tuple(VARIANTS)
+# The adaptive diffusion variant runs on the CPU only, and only with the slow
+# tests (2026-12-11): its six coupled runs take ~30,000 adaptive FTM2 steps of
+# a toy-sized problem, ~25 min on x86 and over an hour on the GH200, where
+# each tiny solve is launch overhead. The GPU adds no coverage here: the
+# other methods keep their GPU runs.
+TRANSIENT_METHODS = tuple(METHODS) + tuple(
+    pytest.param(name, marks=[pytest.mark.slow, pytest.mark.skipif(
+        DEVICE == "gpu", reason="toy-sized adaptive FTM2 coupling: CPU only")])
+    for name in VARIANTS)
 
 
 def coupled_transient(t_start, scheme, window, *, t_end=T_END, tol=TOL, omega=None,

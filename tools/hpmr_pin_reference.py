@@ -48,7 +48,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from garnet import TriDiffusionEigenSolver, TriSP3EigenSolver  # noqa: E402
+from garnet import TriDiffusionEigenSolver, TriSP3UEigenSolver  # noqa: E402
 from garnet.backend import asnumpy  # noqa: E402
 from garnet.benchmarks.hpmr_core_pins import build_hpmr2d_pins  # noqa: E402
 from garnet.tri_sn import TriSNTransportSolver  # noqa: E402
@@ -103,7 +103,7 @@ def solve(problem, method: str, device: str):
     kind, tc, order, quad = parse(method)
     t0 = time.perf_counter()
     if kind in ("diffusion", "sp3"):
-        cls = TriDiffusionEigenSolver if kind == "diffusion" else TriSP3EigenSolver
+        cls = TriDiffusionEigenSolver if kind == "diffusion" else TriSP3UEigenSolver
         r = cls(p.grid, p.materials, p.material_map, active=p.active,
                 mask_bc=p.mask_bc, mix_material=p.mix_material,
                 mix_weight=p.mix_weight, device=device).solve(**TOL)
