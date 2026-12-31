@@ -588,6 +588,14 @@ the limit of a vanishing window, by about 14 % in C1 on r = 4, and the growth th
 (`neacrp-fine-mesh.md`, section 5.3) is the smaller of the two errors. The criteria of TP3 and
 TP4 keep their windows and their results.
 
+**Note of 2026-12-31, after the six runs.** The six rows of TP5 with an allowed value are met, and
+each of the five maxima with a forecast range lies inside it. The maxima are 475.38, 513.30 and
+532.70 % (T0 to T2), 537.32 and 547.70 % (T3, T4) and 453.80 % (T5). The two limits of TP5-4 are
+552.10 and 551.16 %. The maximum with KOMODO's windows and the end rule therefore lies 13.7 to
+13.9 % below the limit of a vanishing window, and with the mean rule 2.5 to 2.7 %. The forecast
+of the power at 0.5 s (27.1 to 26.3 %) was missed: it is 22.6 to 23.4 %. Record:
+`vv/verification/th-coupling/neacrp-time-step.md`.
+
 ### TP6, the six cases with the mean power, internal and Rattle adapters
 
 **Written 2026-12-31, before the runs** (and before the last four runs of TP5 had ended: their

@@ -613,6 +613,14 @@ published one. The closeness on r = 4 was in part a coincidence: an excess 9 pcm
 together with a pulse that is lower than the reference's at equal excess (`neacrp-fine-mesh.md`,
 section 5.3).
 
+Note of 2026-12-31, after the time-step runs of C1 on r = 4 (TP5): the maximum of 474.6 % has
+an error of the time scheme in it. With smaller windows it rises; the limit of a vanishing
+window is 551 to 552 % at 0.253 s, 15.5 to 15.7 % above the published maximum
+(`neacrp-time-step.md`). The "pulse that is lower than the reference's at equal excess" of the
+note above may therefore be, in part or in whole, the work of the time scheme. This is an
+inference: no comparison at equal excess was computed, and on r = 8 the time step was not
+varied. The time error of A1 and B1 was not measured.
+
 ## 9. Provenance, and its one known flaw
 
 Each record holds a SHA-256 of the source files (`versions.sources`). It was taken when the run

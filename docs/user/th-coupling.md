@@ -409,3 +409,9 @@ definitions are the specification's own choices (section 8).
   allowed value each. The power peaks carry no criterion; on r = 8 they are
   9.4 % below (A1), 6.3 % above (B1) and 10.2 % below (C1) the published ones
   (`vv/verification/th-coupling/neacrp-fine-mesh.md`).
+- The time step acts on the power peak of a zero-power case. In case C1 on
+  r = 4 the default windows with `--power-rule end` give a maximum about 14 %
+  below the limit of a vanishing window, and `--power-rule mean` one 2.5 to
+  2.7 % below it, in no more passes (criteria TP5, six runs that ended on
+  2026-12-31; `vv/verification/th-coupling/neacrp-time-step.md`). The other
+  cases and the mesh r = 8 were not run with smaller windows.

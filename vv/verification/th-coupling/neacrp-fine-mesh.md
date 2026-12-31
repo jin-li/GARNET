@@ -272,7 +272,11 @@ on 2026-12-30): its four rows with an allowed value are met.
   84.4 per second where the exact solution has 80.7: 4.6 % too fast (A1 0.5 %, B1 0.8 %). Scaled
   with the exact rate the maximum would come at about 0.262 s. What a smaller step does to its
   height was not tested; the time-step check in `neacrp-neutronics.md` was made for A1 with
-  frozen feedback.
+  frozen feedback. Note of 2026-12-31: it has since been tested on r = 4 (TP5,
+  `neacrp-time-step.md`). There the maximum with these windows lies about 14 % below the limit
+  of a vanishing window, and it comes 7 ms early. The larger error is not that of the
+  neutronics step but that of the thermal step, which receives the power at the window's end.
+  On r = 8 the time step was not varied.
 
 ### 5.4 Inferred from the three cases, not measured
 
@@ -283,6 +287,12 @@ on 2026-12-30): its four rows with an allowed value are met.
   The differences that remain have no common sign, so an error of the rod worth alone does not
   explain them. This is an extrapolation from two meshes; the time step was not varied, and how
   the reference defines its rod worth was not determined (`neacrp-coupled.md`, section 10).
+- Note of 2026-12-31: the time step has since been varied for C1 on r = 4 (TP5,
+  `neacrp-time-step.md`). The three maxima above hold the time error of their runs, which in C1
+  on r = 4 lowers the maximum by about 14 %. An error of that size on r = 8 would turn C1's
+  "8 % lower" into "higher", so the statement that the differences have no common sign does
+  not stand as it was written. Whether they have a common sign is not determined: the time
+  error on r = 8 and that of A1 and B1 were not measured.
 
 ## 6. Not done, not determined
 
@@ -297,4 +307,6 @@ on 2026-12-30): its four rows with an allowed value are met.
   temperatures agree with the run recorded here in every digit that the log prints (maximum
   428.616 % at 0.255 s in both).
 - No run of a zero-power case with feedback was made with a smaller time step (section 5.3).
+  Note of 2026-12-31: six such runs of C1 on r = 4 have since been made (`neacrp-time-step.md`);
+  none on r = 8.
 - No run with 2 x 2 thermal channels per assembly was made on r = 8.

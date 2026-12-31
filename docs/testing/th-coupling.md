@@ -194,6 +194,7 @@ The records are Markdown files in `vv/verification/th-coupling/`:
 | `neacrp-neutronics.md` | The NEACRP model without feedback, data provenance, coupling hooks |
 | `neacrp-coupled.md` | TP2 and TP3: the NEACRP cases with feedback |
 | `neacrp-fine-mesh.md` | TP4: the NEACRP cases on the mesh r = 8 |
+| `neacrp-time-step.md` | TP5: the time step of NEACRP case C1 |
 
 The specification fixed the criteria TP1 to TP3 before the runs they judge; a
 criterion that failed stays failed. The NEACRP record counts 40 rows met, 3 not
@@ -207,6 +208,11 @@ its six rows; the range expected for its centre temperature was missed by
 0.05 K. Cases A1, B1 and C1 meet their four rows with an allowed value each;
 B1's maximum came 0.015 s before the earliest time forecast
 (`neacrp-fine-mesh.md`).
+The criteria TP5 were written on 2026-12-30 before their six runs of case C1
+on r = 4 with smaller windows and with the mean power. Its six rows with an
+allowed value are met. With KOMODO's windows and the power at the window's
+end, the maximum of C1 lies about 14 % below the limit of a vanishing window;
+with the mean power, 2.5 to 2.7 % (`neacrp-time-step.md`).
 
 Raw results (JSON records of every run, logs, diagnosis files) are not in the
 repository. `vv/verification/th-coupling/result-records.sha256` holds the SHA-256
