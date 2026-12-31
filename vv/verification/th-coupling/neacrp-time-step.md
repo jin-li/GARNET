@@ -179,6 +179,11 @@ Note of 2026-12-31: since the commit of 2026-12-31 the default of `--power-rule`
 `neacrp_coupled` is `mean`; the last sentence above describes the state before it. Runs T0, T1,
 T2 and T5 of section 1 used `end`; add `--power-rule end` to repeat them.
 
+Note of 2026-12-31, after the runs of TP6: the six cases have been run with the mean power
+(`neacrp-mean-power.md`). At KOMODO's windows the end power lowers the maximum of A1 and B1 on
+r = 4 by 3.0 % and 5.3 % of the value with the mean power (C1: 11.5 %). No run with smaller
+windows was made for A1 and B1, so their limits of a vanishing window are not measured.
+
 ## 6. Not done, not determined
 
 - Only case C1, only the mesh r = 4, only the internal solver, only up to 0.5 s. Each run was

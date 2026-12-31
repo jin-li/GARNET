@@ -198,6 +198,7 @@ The records are Markdown files in `vv/verification/th-coupling/`:
 | `neacrp-coupled.md` | TP2 and TP3: the NEACRP cases with feedback |
 | `neacrp-fine-mesh.md` | TP4: the NEACRP cases on the mesh r = 8 |
 | `neacrp-time-step.md` | TP5: the time step of NEACRP case C1 |
+| `neacrp-mean-power.md` | TP6: the six NEACRP cases with the mean power, internal and Rattle adapters |
 
 The specification fixed the criteria TP1 to TP3 before the runs they judge; a
 criterion that failed stays failed. The NEACRP record counts 40 rows met, 3 not
@@ -216,14 +217,21 @@ on r = 4 with smaller windows and with the mean power. Its six rows with an
 allowed value are met. With KOMODO's windows and the power at the window's
 end, the maximum of C1 lies about 14 % below the limit of a vanishing window;
 with the mean power, 2.5 to 2.7 % (`neacrp-time-step.md`).
+The criteria TP6 were written on 2026-12-31 before their twelve runs: the six
+cases on r = 4 with the mean power, each with the internal solver and with the
+Rattle adapter. Seven of its eight rows with an allowed value are met; TP6-6
+is not met through the centre temperature of A2 and B2, as TP3-8. The two
+adapters agree in the power at every window end within 4.2e-5
+(`neacrp-mean-power.md`).
 
 Raw results (JSON records of every run, logs, diagnosis files) are not in the
 repository. `vv/verification/th-coupling/result-records.sha256` holds the SHA-256
 of the 103 result files the records rest on, with paths relative to the work
 folder of the runs; `sha256sum -c result-records.sha256` run in that folder
 verifies them (all 103 matched when the record was written, on 2026-12-26, and
-again on 2026-12-28). `result-records-tp4.sha256` does the same for the result
-files of TP4. Each JSON record also carries a
+again on 2026-12-28). `result-records-tp4.sha256`, `result-records-tp5.sha256`
+and `result-records-tp6.sha256` do the same for the result files of TP4, TP5
+and TP6. Each JSON record also carries a
 SHA-256 of the source files it ran from; `neacrp-coupled.md`, section 9 explains
 what that checksum covers and its one known flaw.
 

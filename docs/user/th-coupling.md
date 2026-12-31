@@ -427,3 +427,10 @@ definitions are the specification's own choices (section 8).
   cases and the mesh r = 8 were not run with smaller windows. Note of
   2026-12-31: the default is now `mean`. It was `end` until this date, and the
   recorded runs of TP3 and TP4 were made with `end`.
+- With `mean` the six cases were run on r = 4 with the internal solver and
+  with the Rattle adapter (criteria TP6, twelve runs that ended on
+  2026-12-31). The two adapters agree in the power at every window end within
+  4.2e-5. The power peaks are 75.95, 319.23 and 537.32 % (A1, B1, C1): 35.6 %
+  below, 30.8 % above and 12.6 % above the published ones, where the static
+  rod worth of the mesh is 3.1 % below, 0.8 % above and 1.0 % above
+  (`vv/verification/th-coupling/neacrp-mean-power.md`).

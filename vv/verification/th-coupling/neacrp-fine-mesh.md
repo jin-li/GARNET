@@ -296,6 +296,10 @@ on 2026-12-30): its four rows with an allowed value are met.
   "8 % lower" into "higher", so the statement that the differences have no common sign does
   not stand as it was written. Whether they have a common sign is not determined: the time
   error on r = 8 and that of A1 and B1 were not measured.
+- Note of 2026-12-31, after the runs of TP6: on r = 4 the end power lowers the maximum of A1 and
+  B1 at these windows by 3.0 % and 5.3 % of the value with the mean power
+  (`neacrp-mean-power.md`). The limits of a vanishing window of A1 and B1, and any run on r = 8
+  with the mean power, are still missing.
 
 ## 6. Not done, not determined
 

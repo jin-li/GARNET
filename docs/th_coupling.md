@@ -683,6 +683,19 @@ If the forecast holds, the maxima of A1, B1 and C1 on r = 4 with the mean power 
 set beside the published values, with the rod worth of the mesh; the results of TP3 and TP4
 keep their place as the record of the end power.
 
+**Note of 2026-12-31, after the twelve runs.** Seven of the eight rows of TP6 with an allowed
+value are met. TP6-6 is not met through the centre temperature of A2 and B2, which lies 26.55 and
+27.81 K below the published value with both adapters, as TP3-8 had recorded. The two adapters
+agree in the power at every window end within 4.2e-5 (C1), 2.6e-5 (A1), 1.4e-5 (B1) and 2e-7
+(the full-power cases). The maxima are 75.95 % at 0.684 s (A1), 319.23 % at 0.463 s (B1) and
+537.32 % at 0.246 s (C1), each inside its forecast. Four items of the forecast were missed: the
+difference of the adapters in A1 and C1 (below 2e-5 was expected), the Doppler temperature of A1
+at 5 s (0.006 K lower than in the stored run, not higher), the centre temperature of C2 at 5 s
+(0.12 K higher than in the stored run, where 0.05 K was expected) and the cost (a pass of the
+neutronics cost 1.8 to 2.2 times that of the stored runs in eleven of the twelve runs; C1 took
+15.6 h). Record:
+`vv/verification/th-coupling/neacrp-mean-power.md`.
+
 Results are recorded in `vv/verification/th-coupling/`.
 
 ### TP7, fuel density of case B1
