@@ -208,7 +208,10 @@ def _inject_growth(monkeypatch, step=2, call=10, size=5e-2):
     seen, record = {}, {}
 
     def sweep(self, S, dsrc, rtol):
-        order = seen.setdefault(id(self), [len(seen) + 1, 0])
+        # The entry keeps the adapter: each step's adapter is freed before
+        # the next one is made, so a bare id() can come back for a later
+        # step, and all the steps then count as the first one.
+        order = seen.setdefault(id(self), [len(seen) + 1, 0, self])
         order[1] += 1
         if order[0] == step and order[1] == call + 1:
             record["after"] = self.stepper.anderson_restarts
