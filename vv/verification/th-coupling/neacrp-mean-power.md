@@ -235,8 +235,10 @@ temperature changes by less than 0.0005 K in the full-power cases and by −0.00
 | C2 | internal | 11.76 | 124.2 | 0.0032 | 0.98 |
 | C2 | Rattle | 11.83 | 125.1 | 0.0171 | 5.19 |
 
-- A thermal solve of the Rattle adapter costs 3.7 to 5.3 times that of the internal solver. In
-  every run the thermal solves take less than 8 s of 1.7 to 15.6 hours.
+- A thermal solve of the Rattle adapter costs 4.4 to 5.3 times that of the internal solver in
+  the five pairs whose two runs had the same load (4.42, 4.79, 4.42, 5.13 and 5.29 for A1, A2,
+  B1, C1 and C2), and 3.66 times in B2, whose two runs had not (below). In every run the
+  thermal solves take less than 8 s of 1.7 to 15.6 hours.
 - The hours and the neutronics cost are not a clean measure, since the number of runs side by
   side changed (section 1). The two runs of A1, A2, B1, C1 and C2 ran under the same load (those
   of B1 2.4 hours apart, both with eight runs side by side) and agree within 2 % in the cost of
