@@ -588,4 +588,86 @@ the limit of a vanishing window, by about 14 % in C1 on r = 4, and the growth th
 (`neacrp-fine-mesh.md`, section 5.3) is the smaller of the two errors. The criteria of TP3 and
 TP4 keep their windows and their results.
 
+### TP6, the six cases with the mean power, internal and Rattle adapters
+
+**Written 2026-12-31, before the runs** (and before the last four runs of TP5 had ended: their
+maxima were known, their verdicts were not). TP5 shows that the power rule of TP3 and TP4
+(`power = "end"`) lowers the maximum of case C1 on r = 4 by about 14 % at KOMODO's windows, and
+that the mean of the powers at the start and the end of a window (`power = "mean"`) leaves
+2.6 % at the same windows and the same cost. The six cases are therefore run again with the mean
+power, each with the internal solver and with the Rattle adapter:
+
+```bash
+python -m garnet.benchmarks.neacrp_coupled transient CASE --adapter ADAPTER --refine 4 --nz 57 \
+    --scheme implicit --power-rule mean --out ...
+```
+
+CASE is A1, A2, B1, B2, C1, C2 and ADAPTER is `internal` or `rattle`: twelve runs, 0 to 5 s,
+KOMODO's windows (TP3), one channel per assembly, each on one thread of an Intel Core Ultra 7
+265KF, from the sources of the commit that adds this section. The Rattle adapter uses one fixed
+copy of its engine for all six runs; the commit of the engine and the SHA-256 of its executable
+are recorded beside each result. Maximum, growth and definitions as in TP3 and TP5.
+
+| Id | Statement | Allowed |
+|---|---|---|
+| TP6-1 | Each case, internal and Rattle adapters: total power at every window end | 1e-4 relative |
+| TP6-2 | Each case, internal and Rattle adapters at 5 s: each TH field | 0.05 K, 0.05 kg/m³ |
+| TP6-3 | Case C1, internal: total power at every window end up to 0.5 s against run T3 of TP5 (the same scheme, started with `--window 0.005 --t-end 0.5`) | 1e-4 relative |
+| TP6-4 | Each internal run against the stored run of TP3 with the end power: critical boron of the steady state; rod worth computed in the run (zero-power cases) | 0.001 ppm; 0.01 pcm |
+| TP6-5 | Zero-power cases: the maximum with the mean power lies above that of the stored run with the end power (73.64, 302.33, 475.38 % for A1, B1, C1) | the direction |
+| TP6-6 | Full-power cases against the published reference: maximum power, its time, power at 5 s, core-average Doppler temperature, highest fuel centre temperature and core outlet temperature at 5 s | as TP3-4 to TP3-9 |
+| TP6-7 | Zero-power cases against the published reference: power and core-average Doppler temperature at 5 s | as TP3-10, TP3-11 |
+| TP6-8 | Every window of the twelve runs converges | all windows converged |
+| TP6-9 | Zero-power cases: maximum and its time next to the forecast below and to the reference; every case: the cost of a run and of a thermal call with each adapter | no criterion |
+
+Forecast, with its basis.
+
+- **The two adapters (TP6-1, TP6-2).** The stored pair of case A2 with the end power agrees
+  within 1.8e-7 in the power of every window and, at 5 s, within 8.4e-4 K (fuel), 5.3e-5 K
+  (coolant) and 3.0e-4 kg/m³. A trial with the mean power (case A2, r = 2, 0.2 s, both adapters,
+  2026-12-31) gives 1.5e-7. Expected: below 1e-5 in the full-power cases. The zero-power cases
+  are the harder ones, since the pulse multiplies a difference in the feedback; expected below
+  2e-5, not known.
+- **C1 against T3 (TP6-3).** The same windows and the same rule up to 0.5 s: expected equal
+  within 1e-9, as run T0 of TP5 repeated the stored run within 1.1e-11.
+- **Maxima of the zero-power cases (TP6-5, TP6-9).** C1 is known from run T3. For A1 and B1 the
+  point-kinetics model of TP5 was fitted to the stored runs on r = 4 (generation time 2.606e-5
+  and 2.472e-5 s; it follows the stored pulse within 0.12 and 0.03 in the logarithm of the
+  power). For C1 the same model had forecast the change from the end power to the mean power as
+  +13.5 % where +13.0 % was measured; the central values below are lowered by that proportion,
+  and the ranges are a judgement.
+
+  | Case | Stored, end power (vertex) | Mean power: forecast, range | Its time |
+  |---|---|---|---|
+  | A1 | 73.64 % at 0.6845 s | 75.8 %, 75.4 to 76.2 % (+2.9 %) | 0.684 s, 0.681 to 0.687 s |
+  | B1 | 302.33 % at 0.4628 s | 318.7 %, 317.0 to 320.8 % (+5.4 %) | 0.463 s, 0.461 to 0.464 s |
+  | C1 | 475.38 % at 0.2462 s | 537.32 % (run T3) | 0.2462 s (run T3) |
+
+  In the model the limit of a vanishing window is 75.9 % for A1 and 320.5 % for B1, so that the
+  mean power at 5 ms leaves 0.1 % and 0.4 % (C1: 2.6 %, measured).
+- **Zero-power cases at 5 s (TP6-7).** Not from the model, which has no heat leaving the fuel
+  and is poor after the pulse. From runs T0 and T3 at 0.5 s: with the mean power C1 has 0.36 %
+  of rated power less and a Doppler temperature 1.10 K higher. Expected at 5 s, against the
+  stored 19.75, 33.68 and 15.37 % and 324.01, 354.16 and 317.65 °C: the power lower by 0 to
+  0.15, 0 to 0.4 and 0 to 0.4 % of rated power, the Doppler temperature higher by 0 to 0.4, 0 to
+  1.3 and 0 to 1.1 K (A1, B1, C1). A rough estimate; the verdicts of TP3-10 and TP3-11 should
+  not change.
+- **Full-power cases (TP6-6).** The power rule hardly acts: the power rises by 8 % in ten
+  windows. The trial on r = 2 has a maximum 0.022 % of rated power higher with the mean power
+  (107.353 against 107.331 %), and at 0.2 s the power 0.024 % higher and the Doppler temperature
+  0.022 K lower. Expected on r = 4, against the stored runs (maxima 107.800, 106.586, 107.619 %
+  at 0.09, 0.10, 0.10 s): maxima higher by 0 to 0.05 % of rated power at the same window ends;
+  at 5 s the power within 0.03 % of rated power and the temperatures within 0.05 K of the stored
+  values. The verdicts of TP3-4 to TP3-9 should not change; TP3-8 stays failed as recorded.
+- **Cost.** A pass of the neutronics costs about 1.5 times that of the stored runs when eight
+  runs share the processor's eight fast cores (TP5: 130 s against 84 s in the first 0.5 s of
+  C1). Expected: 13 h for C1, 11 h for C2, 5 to 6 h for A1 and B1, 2 to 2.5 h for A2 and B2; the
+  mean power needs fewer passes than the end power (198 against 215 in TP5). A thermal call of
+  the Rattle adapter costs several times that of the internal solver (it starts its executable
+  at every call) and stays far below a pass of the neutronics.
+
+If the forecast holds, the maxima of A1, B1 and C1 on r = 4 with the mean power are the ones to
+set beside the published values, with the rod worth of the mesh; the results of TP3 and TP4
+keep their place as the record of the end power.
+
 Results are recorded in `vv/verification/th-coupling/`.
