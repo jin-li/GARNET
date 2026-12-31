@@ -246,8 +246,10 @@ the rod worth on r = 4 differs from the reference there.
 - The list "from KOMODO only" of section 1.4: the cross sections and derivatives, the
   composition maps, the ejection time of 0.1 s, the delayed-neutron data, the velocities and
   their unit (cm/s; section 5, item 11), the zero-power level (2775 W, which is 1e-4 %), the
-  mass flow (12893 kg/s), the pressure (155 bar; section 5, item 6) and the zero-flux boundary
-  on the outer reflector surface are as the specification has them.
+  mass flow (12893 kg/s), the pressure (155 bar; section 5, item 6), the gap conductance, the
+  material laws and the zero-flux boundary on the outer reflector surface are as the
+  specification has them. The flow-area definition, the heat-transfer correlation and the
+  water table of that list are not in the specification at all ("Thermal part" below).
 - A2 and C2 have 5 control assemblies at 100 steps and 44 at 200 steps (Figures 3.2 and 3.6),
   as KOMODO and the data file have it, not 17 and 32 (section 1.4; section 5, item 8).
 - A withdrawn rod stands in the upper reflector, and the control-assembly increments hold
@@ -263,19 +265,47 @@ the rod worth on r = 4 differs from the reference there.
   at the inlet state (+0.37 ppm for one such choice, section 1.4). Which of them was not
   examined.
 
-**Not compared, and one open point.**
+**Thermal part.** Read on 2026-12-31 by eye on images of pages 1, 2, 9 to 16 and 38 of the
+scan, not by the character script. The reader read the pages before opening the data file and
+knew of it only the fuel density. Read a second time by eye: the four relations, the gap
+conductance, the Doppler temperature, the heat split with the flow distribution, and the
+passage on channels and the power profile.
 
-- Not compared: the relations for the properties of fuel and cladding, the gap conductance,
-  the heat-transfer correlation, the definition of the flow area (section 5, item 7; the
-  specification gives guide-tube diameters, which the data file does not have), any statement
-  on water properties, and the BWR part of the report. The fission spectrum (1, 0) of the data
-  file was not found in the specification.
+- Agree with the data file and with `thermal_problem` in `garnet/benchmarks/neacrp.py`, every
+  coefficient: the conductivity of the fuel 1.05 + 2150/(T - 73.15) and of the cladding
+  7.51 + 2.09e-2 T - 1.45e-5 T^2 + 7.67e-9 T^3 in W/(m K); the heat capacity of the fuel
+  162.3 + 0.3038 T - 2.391e-4 T^2 + 6.404e-8 T^3 and of the cladding 252.54 + 0.11474 T in
+  J/(kg K), T in kelvin; the cladding density 6.6 g/cm^3; the gap conductance, constant at
+  1e4 W/(m^2 K); the weight 0.7 in the Doppler temperature; 98.1 % of the power released in
+  the fuel and 1.9 % in the coolant; the mass flow distributed uniformly among the channels
+  (12893 kg/s over 157 assemblies is the 82.12102 kg/s of the data file); a homogeneous
+  pressure of 155 bar; the pellet, cladding and pitch dimensions, 264 fuel pins and 25 guide
+  tubes. The gap width of the data file, 0.068 mm, follows from the three diameters.
+- Prescribed, and the internal solver does it (`garnet/th/channel.py`): a flat radial profile
+  of the power density in the fuel; no expansion of fuel and cladding (the rod's dimensions
+  are fixed). Recommended, and the model's default: one channel region for each fuel assembly.
+- Wording to note. The Doppler temperature is formed "from the fuel temperature at the fuel
+  rod center" and "on the fuel rod surface"; the model takes the pellet surface, as KOMODO
+  does. The specification also says that no delayed energy release is considered; this was
+  not compared with the model here.
+- Not prescribed on the pages read: a correlation for the heat transfer between cladding and
+  coolant (the section "Heat Exchange Correlations" holds the gap conductance only), the
+  properties of water, and a flow area or the cells that carry the flow. The Dittus-Boelter
+  correlation, the water table and the flow area per fuel pin without the guide-tube cells
+  are therefore KOMODO's choices and not the benchmark's (section 5, items 5 and 7). The
+  specification gives the guide-tube diameters (12.259 mm outside, 11.448 mm inside), which
+  the data file does not have: counting the water around the 25 guide tubes would add 4.5 %
+  to the flow area, counting also the water inside them 15.4 %. The other pages of the report
+  were not read for this, so a statement elsewhere is not excluded.
 - Fuel density, open. Section 2.7 of the specification: "The UO2 density without dishing is
   10.412 g/cm3 (95 % of the theoretical density) at a temperature of 20 °C. The pellet dishing
   amounts to 1.248 %." The data file has 10412 kg/m^3 (KOMODO's `th_trans`), the value without
   dishing. With the dishing taken off, the density is 10282 kg/m^3 and the heat capacity of the
   fuel 1.25 % smaller. Which of the two the reference solution used is not known. Nothing was
   changed, and the effect on a transient was not computed.
+
+**Not compared.** The BWR part of the report, and the pages not named above. The fission
+spectrum (1, 0) of the data file was not found in the specification.
 
 ## 2. Core model
 
@@ -766,7 +796,8 @@ nz = 14 and nearly smooth on nz = 28.
 
 Note of 2026-12-31: the specification confirms the choices of items 6, 8, 11 and 13 and of
 item 2 for a withdrawn rod; above a fully inserted rod it has a driver section that the model
-does not have (section 1.5). Item 7 is still open.
+does not have (section 1.5). For items 5 and 7 the specification prescribes nothing: neither
+water properties nor a flow area.
 
 1. Map rows against y sizes. KOMODO lists y sizes south to north and prints maps north row
    first; the model follows the map rows (mirrored in y). No effect on results.
@@ -805,7 +836,8 @@ does not have (section 1.5). Item 7 is still open.
 
 - The benchmark report was not obtained; everything rests on KOMODO's transcription and the
   public statements of section 1.4. Note of 2026-12-31: obtained and compared, section 1.5.
-  Not compared there: the thermal relations and correlations, and the flow-area definition.
+  The thermal relations agree; a heat-transfer correlation, water properties and a flow area
+  are not prescribed on the pages read.
 - No published power map, axial shape or feedback coefficient was found. The refined reference
   solution of 1997 was not read.
 - The coupled runs of section 9 are smoke runs of the hooks with the internal thermal solver,
