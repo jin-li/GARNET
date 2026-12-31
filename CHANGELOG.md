@@ -1000,6 +1000,16 @@ The work plan and its rationale are in
 
 Changes of this fork that are not part of upstream GARNET, oldest integration last.
 
+### Unreleased: generic content only (29 December 2026)
+
+- This fork keeps generic methods, solvers and tests; application cases and
+  their results live in the study's own repository. Removed: the reflective
+  assembly example under `examples/serpent-xs/`, its test and report, and the
+  report of the point-reactor check. The point-reactor runner stays and takes
+  any zero-leakage `*_res.m` file.
+- `tests/test_native_block_storage.py` finds its local frozen snapshot through
+  `GARNET_FROZEN_SNAPSHOTS` instead of a fixed folder.
+
 ### Unreleased: upstream integration (28 October 2026)
 
 - Merge upstream through `44dc990`: shared diffusion transient API and
@@ -1010,7 +1020,7 @@ Changes of this fork that are not part of upstream GARNET, oldest integration la
 - Verify the combined three-group forward/adjoint solver against an independent
   dense pencil; retain the legacy transient tests as an opt-in suite.
 - Extend the user and methodology manuals with the new APIs and their limits.
-  Upstream Cartesian ADF tests do not qualify PRATIC whole-face NEM factors.
+  Upstream Cartesian ADF tests do not qualify whole-face NEM factors.
 
 ### Unreleased: static branch cross sections
 

@@ -1,9 +1,8 @@
-# Serpent assembly point-reactor check
+# Serpent point-reactor check
 
-Place the fixed-state `*_res.m` files here. The supplied local files cover
-2, 4, 7, 14 and 23 energy groups, universe `0`, Serpent 2.2.0, and zero leakage.
-Raw Serpent files are kept local and unchanged; selected validation reports
-are tracked separately.
+Place your own fixed-state `*_res.m` files here: one universe per file, any
+group structure, zero leakage. Raw Serpent files stay local and unchanged; none
+is part of this repository.
 
 From the repository root, use the existing Nix and project-local uv environment:
 
@@ -25,8 +24,7 @@ directory or report location, set `--input-dir` and `--output-dir`.
 Reports default to ignored `results/serpent-point-reactor/`: a batch
 `summary.json`, one JSON per input, and one CSV per input with normalized
 group spectra. Reports retain input SHA256 hashes and basenames, avoiding host
-paths. The reviewed halo evidence is in
-[benchmark-results/serpent-point-reactor-halo](../../../benchmark-results/serpent-point-reactor-halo).
+paths.
 
 Run the self-contained parser/physics tests and local dataset checks with:
 

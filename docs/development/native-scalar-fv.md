@@ -153,5 +153,5 @@ snapshot and run physical comparisons without competing timed calculations.
 The prototype has manufactured tests against independent dense operators and
 eigenpairs, including full nonseparable fission, unequal volumes, shuffled
 regional maps, conservation and failure cases. It has not yet been qualified
-against the PRATIC Serpent references. A scalar diffusion closure remains a
-different approximation from angular transport or coupled multigroup P1.
+against Monte Carlo references of an application. A scalar diffusion closure
+remains a different approximation from angular transport or coupled multigroup P1.

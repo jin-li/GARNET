@@ -101,9 +101,9 @@ Representative modules in `tests/verification/` include:
 - `test_adjoint.py`, `test_perturbation.py`, `test_linalg_krylov.py` and
   `test_multigroup_step.py`: forward/adjoint orientation, perturbation identities,
   nonsymmetric linear solves and multigroup convergence behavior.
-- `test_cartesian_adf.py`, `test_dallosso_adf_reference.py` and
-  `test_serpent_fa_2d.py`: scoped interface-factor and reference problems. Read
-  each fixture's convention and normalization before interpreting agreement.
+- `test_cartesian_adf.py` and `test_dallosso_adf_reference.py`: scoped
+  interface-factor and reference problems. Read each fixture's convention and
+  normalization before interpreting agreement.
 - `test_transient_point_kinetics.py`, `test_transient_model_api.py`,
   `test_exponential_damping.py`, `test_exponential_adaptive.py`,
   `test_exponential_output.py` and `test_exponential_twigl.py`: ODE/matrix

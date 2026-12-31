@@ -228,7 +228,7 @@ branch matrix and expected validation quantities are prerequisites for a
 firmer estimate. No converters were implemented during those assessments.
 The subsequent [fixed-state Serpent interface](serpent_xs.md) now implements
 literal results-file import and validates zero-leakage point-reactor eigenpairs
-for the supplied 2, 4, 7, 14 and 23 group datasets on CPU and AMD. Branch
+on CPU and AMD. Branch
 interpolation and the broader interfaces discussed here remain future work.
 
 ## Thermal hydraulics capability and coupling schemes

@@ -45,7 +45,7 @@ in either direction. Bounded PCHIP preserves that shape without extrapolating.
 A caller-defined `path_id` identifies the tabulation and must match source
 metadata for thermal-star construction. Optional positive `pressure_bar` is
 provenance, not an equation-of-state parameter. The historical
-`BenchmarkModeratorPath` wrapper retains the original three PRATIC knots and
+`BenchmarkModeratorPath` wrapper retains its original three knots and
 155-bar restriction; generic thermal construction has no such pressure or
 energy-group-count requirement.
 
@@ -295,7 +295,7 @@ unchanged; interpolated metadata is explicitly labelled `role="prediction"`. The
 serialization: archive its implementation and geometry provenance separately
 with the source library and prediction snapshot. Existing development cases
 must remain identified as such; introducing this evaluator does not turn a
-retrospective comparison into blind validation. No PRATIC, full-rod or
+retrospective comparison into blind validation. No application, full-rod or
 differential-worth qualification is implied by this software interface.
 
 

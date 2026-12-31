@@ -112,7 +112,7 @@ Coarse two-group reconstructions can have negative homogeneous traces and must
 refuse positive-factor construction. The
 [provisional Bernal study](../bernal_adf_benchmark.md) uses an unverified map;
 the [Dall'Osso comparison](../dallosso_1d_reference.md) retains an unresolved
-heterogeneous-reference discrepancy. These records do not qualify PRATIC,
+heterogeneous-reference discrepancy. These records do not qualify
 transport-generated factors, or the fork's mesh/NEM prescriptions. The
 [implementation audit](../qa/adf_audit_2026-10-27.md) separates CPU algebraic
 checks from the remaining real-GPU evidence.
