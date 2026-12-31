@@ -684,3 +684,65 @@ set beside the published values, with the rod worth of the mesh; the results of 
 keep their place as the record of the end power.
 
 Results are recorded in `vv/verification/th-coupling/`.
+
+### TP7, fuel density of case B1
+
+**Written 2026-12-31, before the run on r = 4.** The specification gives the UO2 density without
+dishing, 10412 kg/m³, and a pellet dishing of 1.248 %. The data file has 10412 kg/m³, as KOMODO
+has; with the dishing taken off the density is 10282 kg/m³
+(`vv/verification/th-coupling/neacrp-neutronics.md`, section 1.5). The density enters the model
+only through the heat capacity of the fuel per volume. Which value the reference solution used
+is not known. This test measures what the choice changes. It does not decide the choice, and
+the data file stays as it is.
+
+One run, case B1 as in TP6 with the internal solver:
+
+```bash
+python -m garnet.benchmarks.neacrp_coupled transient B1 --adapter internal --refine 4 --nz 57 \
+    --scheme implicit --power-rule mean --out ...
+```
+
+It is made from the sources of the TP6 runs with one number changed:
+`thermal.komodo_source.constants.fuel_density.value` of
+`garnet/benchmarks/data/neacrp_pwr.json` is 10282.0 instead of 10412.0. It is compared with the
+TP6 run of B1 with the internal solver (the same commit, the same options, 10412 kg/m³). A
+record lists a digest of each source file, the data file among them, so the two records show
+the one file that differs.
+
+| Id | Statement | Allowed |
+|---|---|---|
+| TP7-1 | Steady state against the TP6 run: critical boron; static rod worth computed in the run. A heat capacity does not enter a steady state | 0.001 ppm; 0.01 pcm |
+| TP7-2 | Every window converges | all windows converged |
+| TP7-3 | The maximum power lies below that of the TP6 run (319.23 %) | the direction |
+| TP7-4 | Maximum and its time, energy released by 5 s, power and temperatures at 5 s: the changes next to the forecast below | no criterion |
+
+Forecast, with its basis.
+
+- **Theory, written down before any run.** For a prompt excursion the maximum is proportional to
+  the heat capacity of the fuel (Nordheim-Fuchs), so a density 1.25 % lower gives a maximum
+  1.25 % lower. B1 has 1.10 $ and its rod leaves in 0.1 s, so the range was set at 0.9 to
+  1.5 %; the time of the maximum earlier by 0 to 2 ms; the power at 5 s lower by 0 to 1.25 % of
+  its value; the Doppler temperature at 5 s within 0.3 K.
+- **A pair on r = 2** (B1, nz = 57, the same options, once with each density, 2026-12-31). The
+  critical boron, the multiplication factors and the rod worth are equal in every digit
+  (1285.491431 ppm, 846.995873 pcm). Both runs have 280 windows and 543 passes, all converged.
+  With 10282 kg/m³ the maximum is 376.44 % against 380.25 % (-1.00 %) and comes 0.24 ms
+  earlier. The power is lower by more than 1e-4 of its value from 0.295 s on, most at 0.475 s
+  (-1.40 %), and at 5 s by 0.25 % of its value (33.814 against 33.897 %). The energy released
+  by 5 s is 0.65 % less. At 5 s the Doppler temperature is 0.14 K lower, the highest centre
+  temperature 0.52 K lower and the outlet temperature 0.03 K lower. All of this lies inside the
+  ranges from theory.
+- **Expected on r = 4**, against the TP6 run (319.23 % at 0.4629 s; at 5 s 33.660 %, 354.23,
+  575.44 and 298.50 °C; rod worth 837.33 pcm, 9.7 pcm less than on r = 2): the maximum lower by
+  1.0 % of its value, range 0.85 to 1.10 % (316.0 %, 315.7 to 316.5 %); its time earlier by 0.1
+  to 0.5 ms; the energy released by 5 s lower by 0.5 to 0.8 %; at 5 s the power lower by 0.15
+  to 0.35 % of its value (0.05 to 0.12 % of rated power), the Doppler temperature lower by 0.08
+  to 0.20 K, the centre temperature lower by 0.3 to 0.7 K and the outlet temperature lower by
+  0.015 to 0.04 K. Critical boron and rod worth: no difference, as on r = 2.
+- **Cost.** The run starts when the last runs of TP6 have ended and has the processor to itself:
+  expected 15 to 20 s per pass of the neutronics, 2.4 to 3.2 h in all.
+
+If the forecast holds, the choice of the density moves the maximum of B1 by 1 % and its state
+at 5 s by 0.25 % of the power and 0.14 K of the Doppler temperature.
+
+Results are recorded in `vv/verification/th-coupling/`.
