@@ -296,6 +296,10 @@ temperature changes by less than 0.0005 K in the full-power cases and by −0.00
 - **The agreement of the two adapters holds through a pulse.** TP3 had compared their
   transients in case A2 only (TP3-1: 1.76e-7). In the zero-power cases the difference is up to
   230 times larger and stays a factor 2.4 inside the allowed value.
+- **Note of 2027-01-01, the fuel density.** All runs of this record use 10412 kg/m³, the
+  specification's value without the pellet dishing. With the dishing taken off (10282 kg/m³)
+  the maximum of B1 is 316.04 % where this record has 319.23 %, 1.00 % of its value lower
+  (criteria TP7, `neacrp-fuel-density.md`).
 
 ## 6. Not done, not determined
 

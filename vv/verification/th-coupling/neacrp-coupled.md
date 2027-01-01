@@ -736,6 +736,10 @@ checksum.
   rod worth (821.8, 89.5, 831.0, 99.1, 958.0, 78.1 pcm) and of Table 3.2 for the time of the
   maximum of B1 and C1 (0.517 and 0.268 s). The differences quoted in this record were written
   with the rounded values; no verdict changes.
+  Second note of 2027-01-01: what the choice of the fuel density changes was measured for case
+  B1 on r = 4 with the mean power (criteria TP7, `neacrp-fuel-density.md`): with the dishing
+  taken off, the maximum is 1.00 % of its value lower. The runs of this record use the density
+  without dishing.
 - The reference code's mesh (and so which rod its centre temperature is of) was not determined.
   Note of 2026-12-31: the results report gives the mesh of the reference solution: PANTHER
   with 4 radial nodes per assembly and 16 axial layers (Tables 3.1 and 3.2). Of the centre

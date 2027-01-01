@@ -763,4 +763,12 @@ Forecast, with its basis.
 If the forecast holds, the choice of the density moves the maximum of B1 by 1 % and its state
 at 5 s by 0.25 % of the power and 0.14 K of the Doppler temperature.
 
+**Note of 2027-01-01, after the run.** TP7-1, TP7-2 and TP7-3 are met, and every size of TP7-4
+lies inside its forecast range. With 10282 kg/m³ the maximum is 316.04 % against 319.23 %
+(1.00 % of its value lower) and comes 0.28 ms earlier. At 5 s the power is 0.26 % of its value
+lower, the Doppler temperature 0.13 K, the centre temperature 0.51 K and the outlet temperature
+0.03 K lower. Critical boron and rod worth agree in every digit. The forecast of the cost was
+missed: a pass of the neutronics cost 10.2 s and the run took 1.58 h. Record:
+`vv/verification/th-coupling/neacrp-fuel-density.md`.
+
 Results are recorded in `vv/verification/th-coupling/`.

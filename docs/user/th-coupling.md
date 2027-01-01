@@ -434,3 +434,10 @@ definitions are the specification's own choices (section 8).
   below, 30.8 % above and 12.6 % above the published ones, where the static
   rod worth of the mesh is 3.1 % below, 0.8 % above and 1.0 % above
   (`vv/verification/th-coupling/neacrp-mean-power.md`).
+- The fuel density of the data file is the specification's value without the
+  pellet dishing, 10412 kg/m³. With the dishing of 1.248 % taken off
+  (10282 kg/m³) the power peak of B1 on r = 4 is 1.00 % of its value lower
+  and the power at 5 s 0.26 % of its value lower (criteria TP7, one run that
+  ended on 2027-01-01; `vv/verification/th-coupling/neacrp-fuel-density.md`).
+  Which value the published solution used is not known; the data file is
+  unchanged.

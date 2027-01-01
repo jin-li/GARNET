@@ -199,6 +199,7 @@ The records are Markdown files in `vv/verification/th-coupling/`:
 | `neacrp-fine-mesh.md` | TP4: the NEACRP cases on the mesh r = 8 |
 | `neacrp-time-step.md` | TP5: the time step of NEACRP case C1 |
 | `neacrp-mean-power.md` | TP6: the six NEACRP cases with the mean power, internal and Rattle adapters |
+| `neacrp-fuel-density.md` | TP7: the fuel density of NEACRP case B1 |
 
 The specification fixed the criteria TP1 to TP3 before the runs they judge; a
 criterion that failed stays failed. The NEACRP record counts 40 rows met, 3 not
@@ -223,15 +224,20 @@ Rattle adapter. Seven of its eight rows with an allowed value are met; TP6-6
 is not met through the centre temperature of A2 and B2, as TP3-8. The two
 adapters agree in the power at every window end within 4.2e-5
 (`neacrp-mean-power.md`).
+The criteria TP7 were written on 2026-12-31 before their run: case B1 on
+r = 4 with a fuel density of 10282 kg/m³ (the pellet dishing taken off) in
+place of the 10412 kg/m³ of the data file. Its three rows with an allowed
+value are met. The maximum is 1.00 % of its value lower and the power at 5 s
+0.26 % (`neacrp-fuel-density.md`).
 
 Raw results (JSON records of every run, logs, diagnosis files) are not in the
 repository. `vv/verification/th-coupling/result-records.sha256` holds the SHA-256
 of the 103 result files the records rest on, with paths relative to the work
 folder of the runs; `sha256sum -c result-records.sha256` run in that folder
 verifies them (all 103 matched when the record was written, on 2026-12-26, and
-again on 2026-12-28). `result-records-tp4.sha256`, `result-records-tp5.sha256`
-and `result-records-tp6.sha256` do the same for the result files of TP4, TP5
-and TP6. Each JSON record also carries a
+again on 2026-12-28). `result-records-tp4.sha256`, `result-records-tp5.sha256`,
+`result-records-tp6.sha256` and `result-records-tp7.sha256` do the same for
+the result files of TP4, TP5, TP6 and TP7. Each JSON record also carries a
 SHA-256 of the source files it ran from; `neacrp-coupled.md`, section 9 explains
 what that checksum covers and its one known flaw.
 

@@ -303,6 +303,10 @@ passage on channels and the power profile.
   dishing. With the dishing taken off, the density is 10282 kg/m^3 and the heat capacity of the
   fuel 1.25 % smaller. Which of the two the reference solution used is not known. Nothing was
   changed, and the effect on a transient was not computed.
+  Note of 2027-01-01: the effect has since been computed for case B1 on r = 4 (criteria TP7,
+  `neacrp-fuel-density.md`). With 10282 kg/m^3 the maximum is 1.00 % of its value lower and
+  the power at 5 s 0.26 % of its value lower. Which value the reference solution used is
+  still not known, and the data file is unchanged.
 
 **Not compared.** The BWR part of the report, and the pages not named above. The fission
 spectrum (1, 0) of the data file was not found in the specification.
