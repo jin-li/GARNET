@@ -578,8 +578,9 @@ def test_cartesian_2d1d_is_the_hand_built_solver():
 @pytest.mark.parametrize("make,kw,error,match", [
     (lambda: _cartesian3d(), dict(transport=SN(n_polar=2, n_azi=4)), TypeError, "SN2D1D"),
     (lambda: _cartesian3d(), dict(adjoint=True), NotImplementedError, "adjoint"),
-    (lambda: _cartesian3d().set_boundary(x="reflective", y="vacuum", z="vacuum"), {},
-     ValueError, "vacuum radial"),
+    # Fork: two facing reflective faces run (test_cart_2d1d_facing_mirrors.py)
+    (lambda: _cartesian3d().set_boundary(x="zero-flux", y="vacuum", z="vacuum"), {},
+     ValueError, "vacuum and reflective radial"),
     (lambda: _cartesian3d(), dict(transport=SN2D1D(scattering_order=1)), NotImplementedError,
      "isotropic"),
     (lambda: _cartesian3d(), dict(transport=SN2D1D(scheme="scb")), ValueError, "diamond"),

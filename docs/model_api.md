@@ -1315,10 +1315,11 @@ r = core3d.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8, scheme="scb",
 `"nodal"`) and `axial_diffusion`; CMFD and inner-iteration settings go in
 `solver_kwargs`. The axial faces take the model's z law. On an extruded
 `TriReactor` the radial boundary (core edge) is vacuum. On a 3-D `Model` the
-x and y faces are vacuum or reflective, with at most one reflective face per
-axis -- a symmetry half or quarter -- mapped one to one onto
+x and y faces are vacuum or reflective, mapped one to one onto
 `CartSN2D1DSolver(radial_bc=((x_lo, x_hi), (y_lo, y_hi)), axial_bc=(z_lo,
-z_hi))`, steady and transient alike; the planes reflect exactly, so the
+z_hi))`: with at most one reflective face per axis -- a symmetry half or
+quarter -- steady and transient alike, with two facing ones steady only.
+The planes reflect exactly, so the
 quarter of a mirror-symmetric model gives the full model's k and flux to
 round-off (`tests/verification/test_model_cart2d1d_radial_bc.py`):
 
@@ -1330,13 +1331,13 @@ quarter = (Model(size=(25.0, 25.0, 25.0), cells=(10, 10, 5)).fill(refl)
 r = quarter.steady("sn-2d1d", transport=SN2D1D(n_polar=2, n_azi=8))
 ```
 
-Two reflective faces on one axis (two facing mirrors would need a
-boundary-flux iteration, which the staged sweep does not do), and a
-zero-flux or albedo x/y face, raise `Unsupported`; `radial_bc` is the
+Two facing reflective faces in the transient, and a zero-flux or albedo x/y
+face, raise `Unsupported`; `radial_bc` is the
 model's, not a `solver_kwargs` entry. So do an adjoint, a periodic lattice
 and, on a Cartesian model, a non-diamond scheme or anisotropic scattering.
 Anisotropic scattering (`scattering_order`) runs in the steady triangular
-2D/1D solve, not in its transient.
+2D/1D solve, not in its transient; for Cartesian planes only the raw
+`CartSN2D1DSolver` takes it.
 
 ## Analysis on results and models
 
@@ -1478,7 +1479,7 @@ and `except ValueError` or `pytest.raises(TypeError)` keep catching them.
 Refusals of boundary or option combinations outside the registry (a
 periodic lattice for `hybrid-sn`, a non-vacuum core edge for triangular
 S_N, a zero-flux or albedo face for Cartesian S_N, a zero-flux or albedo
-x/y face or two facing reflective x/y faces for Cartesian 2D/1D, a non-diffusion solve of an SPH-corrected model) raise
+x/y face for Cartesian 2D/1D, two facing reflective x/y faces in its transient, a non-diffusion solve of an SPH-corrected model) raise
 `Unsupported` too. Invalid input (an unknown method name, a malformed
 boundary spec, a wrong array shape) stays a plain `ValueError` or
 `TypeError`; `except ValueError` catches those and `Unsupported` alike.

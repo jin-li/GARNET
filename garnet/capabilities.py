@@ -374,9 +374,9 @@ RULES = [
     _partial("TriReactor-3d", "*", "per_face_boundaries",
              "in-plane: one core-edge law (mask_bc); the z faces take a law each"),
     _partial("Model-3d", "sn-2d1d", "per_face_boundaries",
-             "2D/1D radial faces are vacuum or reflective, at most one reflective face per "
-             "axis (a symmetry half or quarter; no zero-flux or albedo radial law); the axial "
-             "faces take a law each", _2D1D),
+             "2D/1D radial faces are vacuum or reflective, two facing reflective faces in the "
+             "steady solver only (no zero-flux or albedo radial law); the axial faces take a "
+             "law each", _2D1D),
     _no("Model-2d", "hybrid-sn", "per_face_boundaries",
         "the Cartesian hybrid takes one boundary law for every face", _SN),
     # ---- steady by method --------------------------------------------------------
@@ -395,7 +395,7 @@ RULES = [
     _no("Model-2d", ("sn", "hybrid-sn"), ("anisotropic_scattering", "anisotropic_transient"),
         "Cartesian S_N has isotropic scattering only", _SN),
     _no("Model-3d", "sn-2d1d", ("anisotropic_scattering", "anisotropic_transient"),
-        "Cartesian 2D/1D planes have isotropic scattering only", _2D1D),
+        "Cartesian 2D/1D planes have isotropic scattering only on the model API", _2D1D),
     _no("TriReactor-2d", "hybrid-sn", "anisotropic_scattering",
         "the hybrid solver's S_N region is isotropic", _SN),
     _no("TriReactor-3d", "sn-2d1d", "anisotropic_transient",
