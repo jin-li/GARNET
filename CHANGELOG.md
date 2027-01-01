@@ -8,6 +8,31 @@ The work plan and its rationale are in
 
 ### Added
 
+- **Coupling with thermal-hydraulic solvers (experimental):** `garnet.th`, one
+  interface between GARNET's neutronics and a thermal-hydraulic solver of a
+  water-cooled core ([docs/th_coupling.md](docs/th_coupling.md)). A
+  solver-neutral `ThermalProblem` (SI units), the `ThermalParticipant` contract,
+  the mesh map `ChannelMap` and the in-process host (`coupled_steady`,
+  `coupled_transient` with explicit or implicit windows, `apply_feedback`).
+  - Adapters through `garnet.th.adapters.make`: `internal` (GARNET's own
+    rod-and-channel solver with IAPWS-IF97 water, `garnet.th.channel`,
+    `garnet.th.water`), `rattle` (an external engine, `RATTLE_TH_KERNEL`),
+    `moose_thm` and `genfoam` (MOOSE's thermal-hydraulics module and GeN-Foam,
+    through input files and a runner; `tools/th_spool_worker.sh` runs their jobs
+    where the solver is installed).
+  - `garnet.th.conformance`: the tests every adapter passes.
+  - Nothing existing changes; CPU and NumPy only.
+- `garnet.benchmarks.neacrp`: the NEACRP 3-D PWR rod-ejection benchmark (cases
+  A1 to C2) with data transcribed from the MIT-licensed code KOMODO
+  (`tools/neacrp_from_komodo.py`), the critical boron stepper and the coupling
+  hooks; `garnet.benchmarks.neacrp_coupled` (command line `steady`,
+  `transient`, `report`) and `garnet.benchmarks.th_four_solvers` (one assembly
+  with each adapter). Of the benchmark criteria 40 are met and 3 are not
+  (TP3-8 for A2 and B2, TP2-3 for B2)
+  ([records](vv/verification/th-coupling/)).
+- `examples/th_coupled_assembly.py`: a coupled steady state and transient of one
+  NEACRP assembly with the internal adapter.
+
 - **`PrecursorFlow(symmetry=...)` / `coupled_flow(symmetry=...)`:** domain
   faces (`"x_lo"` ... `"z_hi"`) that are mirror planes of the field. A
   cell-centred velocity is mirrored there (zero normal flow, the full core's

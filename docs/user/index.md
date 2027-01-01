@@ -14,6 +14,7 @@ serpent-mesh
 branch-xs
 nem-kinetics
 transients
+th-coupling
 validation
 ```
 
@@ -30,6 +31,7 @@ validation
 | Cuboid NEM/ADF | `CuboidNodalGrid`, NEM solver classes | CPU NumPy/SciPy; local reference qualification is explicit |
 | Static physical kinetics | Matching forward/adjoint projection | Raw regional data required for delayed families; no transient NEM solver |
 | Spatial transients and feedback | `Model.transient`, `TriReactor` coupling methods | Critical-adjusted initial state and documented kinetics assumptions |
+| Thermal-hydraulic solver coupling | `garnet.th.coupled_steady`, `coupled_transient`, `garnet.th.adapters.make` | Experimental; single-phase water channels, CPU; four adapters, two of them external solvers |
 | Frequency response | `NoiseSolver` | Small-signal complex calculation with its own global kinetics contract |
 
 A reported GPU device confirms execution; `auto` by itself does not. A reported convergence flag confirms an iterative stop; residuals and refinement studies establish whether that stop is useful for your application.

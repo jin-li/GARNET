@@ -48,6 +48,15 @@ names at audit time; archival names may gain that namespace during integration.
 | `feature/reflector-vacuum-reference` | `5bf9aef` | Descends from reflector-inclusive; ancestor of incoming | Archived receiver-vacuum reference experiment |
 | `feature/reflector-incoming-reference` | `7965cc6` | Descends from reflector-vacuum | Archived incoming-current reference experiment |
 
+## Feature branches after the audit
+
+The audit above is fixed at its baseline. Later feature branches are listed here
+with the branch they start from; a listing is not an integration decision.
+
+| Feature branch | Based on | Content | Status |
+|---|---|---|---|
+| `feature/th-coupling` | `integrate/upstream-20261214` | Experimental coupling with thermal-hydraulic solvers (`garnet.th`, four adapters), the NEACRP benchmark modules, their tests, the [specification](../th_coupling.md) and the records in `vv/verification/th-coupling/` | Experimental, not integrated |
+
 ## Patch duplication and selective integration
 
 The audit enumerated all 29 local feature refs, used `git merge-base
