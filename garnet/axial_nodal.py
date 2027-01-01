@@ -54,9 +54,19 @@ quadratic over the node and its neighbours).
 
 Arrays are NumPy or CuPy (``xp``): shapes ``(G, ncol, nz)`` for cell data,
 faces ``(..., nz + 1)``; currents are positive in +z.
+
+Memory. The columns are independent, and :meth:`AxialNodalSolver.currents`
+solves them in blocks: the node responses of all groups (kept over the
+Gauss-Seidel sweeps) and the temporaries of the small dense solves take
+about 0.11 MB per column for 7 groups, 12 nodes and SP3, so 11 GB for
+100,000 columns. Blocks bound that to
+``block_bytes`` (:data:`BLOCK_BYTES`); the result does not depend on the
+blocking.
 """
 
 from __future__ import annotations
+
+import copy
 
 import numpy as np
 
@@ -72,6 +82,9 @@ CLOSURES = {
     "sdp1": (_SDPN_C[1], _SDPN_G[1], 1),
     "sdp2": (_SDPN_C[2], _SDPN_G[2], 2),
 }
+
+# default bound on the per-call working arrays of AxialNodalSolver.currents
+BLOCK_BYTES = 1 << 30
 
 
 def _array_module(a):
@@ -110,6 +123,38 @@ def transverse_leakage_weights(widths):
     W[-1, :, 1] += W[-1, :, 2]
     W[-1, :, 2] = 0.0
     return W
+
+
+def _on_hip(xp):
+    """True for CuPy on ROCm."""
+    if xp is np:
+        return False
+    try:
+        import cupy
+        return bool(cupy.cuda.runtime.is_hip)
+    except Exception:
+        return False
+
+
+def _small_solve(xp, A, B):
+    """Batched small dense solves ``A X = B``. On ROCm the batched LU behind
+    ``cupy.linalg.solve`` returns wrong, non-reproducible values for batches
+    above about a thousand 10 x 10 systems that need row exchanges, and a
+    memory access fault at 4e5 of them (the node systems have zero diagonal
+    entries): there the solve runs on the host."""
+    if _on_hip(xp):
+        return xp.asarray(np.linalg.solve(xp.asnumpy(A), xp.asnumpy(B)))
+    return xp.linalg.solve(A, B)
+
+
+def _small_inv(xp, A):
+    """Batched small dense inverses; on the host on ROCm (see _small_solve):
+    the same batched LU gave wrong 10 x 10 inverses at 4e4 matrices. The
+    2 x 2 blocks of the diffusion and SP3 closures were right up to 1.7e6
+    matrices, so for them this is a precaution."""
+    if _on_hip(xp):
+        return xp.asarray(np.linalg.inv(xp.asnumpy(A)))
+    return xp.linalg.inv(A)
 
 
 def node_response(D, A, h, u, v):
@@ -159,7 +204,7 @@ def node_response(D, A, h, u, v):
         for n in range(3):
             C[..., 2 * M + n, k + n] = v[i]
         C[..., 2 * M + 3 + i, k] = 1.0
-    return C @ xp.linalg.solve(Am, B)
+    return C @ _small_solve(xp, Am, B)
 
 
 class AxialNodalSolver:
@@ -181,10 +226,17 @@ class AxialNodalSolver:
     :attr:`average` holds the nodal phi0 averages, :attr:`moment_average`
     the U averages ``(G, M, ncol, nz)``, :attr:`surface` the last group's
     surface U values ``(ncol, nz + 1, M)``.
+
+    ``block_bytes``: :meth:`currents` solves blocks of columns whose working
+    arrays (:meth:`column_bytes` per column) stay within about this many
+    bytes; None: all columns at once. One block keeps the per-group cache
+    of the data-only factors (no transverse leakage, or ``split=False``)
+    between calls; several blocks rebuild them in every call.
     """
 
     def __init__(self, d1, sigma0, widths, bc="vacuum", *, nsf=None, chi=None,
-                 scatter=None, closure="diffusion", sigma_l=None, xp=np):
+                 scatter=None, closure="diffusion", sigma_l=None, xp=np,
+                 block_bytes=BLOCK_BYTES):
         d1 = np.asarray(d1, float)
         if d1.ndim != 3 or not d1.size:
             raise ValueError("d1 must have shape (G, ncol, nz)")
@@ -200,6 +252,9 @@ class AxialNodalSolver:
             raise ValueError("sigma0 must be finite")
         if closure not in CLOSURES:
             raise ValueError(f"closure must be one of {sorted(CLOSURES)}")
+        if block_bytes is not None and not block_bytes > 0:
+            raise ValueError("block_bytes must be positive or None")
+        self.block_bytes = block_bytes
         self.closure = closure
         tables, g_end, order = CLOSURES[closure]
         self.M = M = order + 1
@@ -267,6 +322,42 @@ class AxialNodalSolver:
         """Forget the lagged source moments."""
         self.moments[:] = 0.0
 
+    # ---- column blocks --------------------------------------------------------
+    def column_bytes(self):
+        """Approximate working bytes per column of :meth:`currents`: the node
+        responses and block factors of all groups, kept over the sweeps, and
+        the temporaries of one group's node responses (systems, right-hand
+        sides, solutions, products)."""
+        m, nz = self.M, self.nz
+        nu, ni, no = 5 * m, 2 * m + 3, 3 * m + 3
+        kept = self.G * (nz * no * ni + 3 * (nz + 1) * m * m)
+        temporary = nz * (2 * nu * nu + 3 * nu * ni + no * nu + 2 * no * ni)
+        return 8 * (kept + temporary)
+
+    def _blocks(self):
+        """Column ranges (c0, c1) of :meth:`currents`."""
+        if self.block_bytes is None:
+            return [(0, self.ncol)]
+        n = max(1, int(self.block_bytes // self.column_bytes()))
+        return [(c0, min(c0 + n, self.ncol)) for c0 in range(0, self.ncol, n)]
+
+    def _columns(self, c0, c1):
+        """This solver restricted to columns c0:c1: a shallow copy whose cell
+        arrays are views (its results land in this solver's arrays) and whose
+        per-group factor cache is its own."""
+        b = copy.copy(self)
+        sl = slice(c0, c1)
+        b.ncol = c1 - c0
+        b.shape = (self.G, b.ncol, self.nz)
+        for name in ("d1", "sigma0", "nsf", "chi", "average", "_D", "_A"):
+            a = getattr(self, name)
+            setattr(b, name, None if a is None else a[:, sl])
+        b.moments = self.moments[:, :, sl]
+        b.moment_average = self.moment_average[:, :, sl]
+        b.scatter = [[None if s is None else s[sl] for s in row] for row in self.scatter]
+        b._groups = [None] * self.G
+        return b
+
     # ---- per-group setup ------------------------------------------------------
     def _group(self, g, absorption=None):
         """Node responses and the block-LU factors of the surface system of
@@ -303,9 +394,9 @@ class AxialNodalSolver:
         D[nz] = RRR[:, nz - 1] - self._ends[1]
         # block LU: D'_f = D_f - L_f D'^-1_{f-1} U_{f-1}
         Dinv = xp.empty_like(D)
-        Dinv[0] = xp.linalg.inv(D[0])
+        Dinv[0] = _small_inv(xp, D[0])
         for f in range(1, nz + 1):
-            Dinv[f] = xp.linalg.inv(D[f] - L[f] @ Dinv[f - 1] @ U[f - 1])
+            Dinv[f] = _small_inv(xp, D[f] - L[f] @ Dinv[f - 1] @ U[f - 1])
         out = dict(R=R, L=L, U=U, Dinv=Dinv, iL=iL, iR=iR)
         if absorption is None:
             self._groups[g] = out
@@ -449,15 +540,36 @@ class AxialNodalSolver:
             tl_mom = self.transverse_moments(tl)
             if split and tl_shape == "quadratic":
                 tl_mom = (full_mom, lam)      # corrected per sweep (lagged moments)
+        J = xp.empty((self.G, self.ncol, self.nz + 1))
+        blocks = self._blocks()
+        if len(blocks) == 1:
+            self._sweep(J, phi0, k, tl, tl_mom, absorption, sweeps)
+        else:
+            # independent columns, block by block (views: results land in J
+            # and in this solver's averages and moments)
+            surface = xp.empty((self.ncol, self.nz + 1, self.M))
+            for c0, c1 in blocks:
+                sl = slice(c0, c1)
+                if isinstance(tl_mom, tuple):
+                    mom = (tl_mom[0][:, :, sl], tl_mom[1][:, sl])
+                else:
+                    mom = None if tl_mom is None else tl_mom[:, :, sl]
+                b = self._columns(c0, c1)
+                b._sweep(J[:, sl], phi0[:, sl], k, None if tl is None else tl[:, sl], mom,
+                         [None if a is None else a[sl] for a in absorption], sweeps)
+                surface[sl] = b.surface
+            self.surface = surface
+        self.last_currents = J
+        return J
+
+    def _sweep(self, J, phi0, k, tl, tl_mom, absorption, sweeps):
+        """The Gauss-Seidel group sweeps of :meth:`currents` into ``J``."""
         factors = [self._group(g, absorption[g]) if absorption[g] is not None else None
                    for g in range(self.G)]
-        J = xp.empty((self.G, self.ncol, self.nz + 1))
         for _ in range(max(1, int(sweeps))):
             for g in range(self.G):
                 J[g] = self.solve_group(g, self._source(g, phi0, k, tl, tl_mom),
                                         factors[g])
-        self.last_currents = J
-        return J
 
     def leakage(self, J):
         """Axial leakage per unit volume from face currents ``(..., nz+1)``."""
@@ -465,15 +577,31 @@ class AxialNodalSolver:
         return (J[..., 1:] - J[..., :-1]) / (self._widths_dev if _array_module(J) is not np else self.widths)
 
 
-def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
-    """Axial drift (D-hat) bands with which a two-point operator whose face
-    currents are ``J_fd`` reproduces ``J_target`` for the flux ``phi``
+def drift_faces(phi, low=0.0, out=None):
+    """Faces of the columns ``phi`` ``(ncol, nz)`` that can carry a drift,
+    ``(ncol, nz+1)``: those whose cells (one at the ends) all have a flux
+    above ``low`` and are not in ``out`` (cells ``(ncol, nz)`` left out
+    whatever their flux)."""
+    f = np.asarray(phi, float)
+    ok = f > low
+    if out is not None:
+        ok &= ~np.asarray(out, bool)
+    live = np.empty((f.shape[0], f.shape[1] + 1), bool)
+    live[:, 0], live[:, -1] = ok[:, 0], ok[:, -1]
+    live[:, 1:-1] = ok[:, :-1] & ok[:, 1:]
+    return live
+
+
+def drift_coefficients(J_target, J_fd, phi, conductance=None, tiny=1e-300, low=0.0):
+    """Axial drift (D-hat) of the faces with which a two-point operator whose
+    face currents are ``J_fd`` reproduces ``J_target`` for the flux ``phi``
     ``(ncol, nz)`` (currents ``(ncol, nz+1)``, positive in +z):
 
         J_face = J_fd + Dhat (phi_below + phi_above),   J_end = J_fd + Dhat phi_cell.
 
-    Returns (diag, lower, upper) per-column arrays added to the leakage
-    operator's three bands (lower[:, i] couples row i+1 to column i).
+    Returns (a, b, first, last): the drift adds a phi_below - b phi_above to
+    the current of an interior face (``(ncol, nz-1)``; a = Dhat, b = -Dhat)
+    and first phi_first, last phi_last to the two end currents (``(ncol,)``).
 
     ``conductance``: the interior face conductances D~ of the two-point
     operator, ``(ncol, nz-1)`` (J_fd = D~ (phi_below - phi_above)). When
@@ -481,18 +609,20 @@ def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
     J = (D~ + Dhat) phi_below - (D~ - Dhat) phi_above has a positive
     off-diagonal -- are replaced by the one-sided form with the same current,
     J = (J / phi_below) phi_below for J > 0, J = -(-J / phi_above) phi_above
-    for J < 0, so the operator keeps nonpositive off-diagonals (M-matrix)."""
+    for J < 0, so the operator keeps nonpositive off-diagonals (M-matrix).
+
+    ``low``: faces with a cell flux at or below it (``drift_faces``) get no
+    drift, that is the plain two-point current: a drift is a current over a
+    flux, and where the flux is not positive (the far reflector of a large
+    core) the quotient is meaningless and, with the ``tiny`` floor, of order
+    1e290."""
     f = np.asarray(phi, float)
     dJ = np.asarray(J_target, float) - np.asarray(J_fd, float)
-    w = np.asarray(widths, float)
-    diag = np.zeros_like(f)
-    lower = np.zeros((f.shape[0], f.shape[1] - 1))
-    upper = np.zeros_like(lower)
+    faces = drift_faces(f, low)
+    a = b = np.zeros((f.shape[0], f.shape[1] - 1))
     if f.shape[1] > 1:
-        dh = dJ[:, 1:-1] / np.maximum(f[:, :-1] + f[:, 1:], tiny)
-        # face i+1/2 current leaves cell i (+) and enters cell i+1 (-):
-        # coefficients of phi_below (a) and phi_above (-b) in J, as changes
-        # to the two-point operator's
+        live = faces[:, 1:-1]
+        dh = np.where(live, dJ[:, 1:-1] / np.maximum(f[:, :-1] + f[:, 1:], tiny), 0.0)
         a, b = dh, -dh
         if conductance is not None:
             c = np.asarray(conductance, float)
@@ -503,10 +633,44 @@ def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300):
             a = np.where(up, J / np.maximum(f[:, :-1], tiny) - c,
                          np.where(down, -c, a))
             b = np.where(up, -c, np.where(down, -J / np.maximum(f[:, 1:], tiny) - c, b))
-        diag[:, :-1] += a / w[:-1]
-        upper -= b / w[:-1]
-        diag[:, 1:] += b / w[1:]
-        lower -= a / w[1:]
-    diag[:, 0] -= dJ[:, 0] / np.maximum(f[:, 0], tiny) / w[0]
-    diag[:, -1] += dJ[:, -1] / np.maximum(f[:, -1], tiny) / w[-1]
+    first = np.where(faces[:, 0], dJ[:, 0] / np.maximum(f[:, 0], tiny), 0.0)
+    last = np.where(faces[:, -1], dJ[:, -1] / np.maximum(f[:, -1], tiny), 0.0)
+    return a, b, first, last
+
+
+def drift_currents(coefficients, phi):
+    """What the drift ``coefficients`` (:func:`drift_coefficients`) add to
+    the face currents of the two-point operator for the flux ``phi``
+    ``(ncol, nz)``: ``(ncol, nz+1)``."""
+    a, b, first, last = coefficients
+    f = np.asarray(phi, float)
+    out = np.empty((f.shape[0], f.shape[1] + 1))
+    out[:, 0], out[:, -1] = first * f[:, 0], last * f[:, -1]
+    out[:, 1:-1] = a * f[:, :-1] - b * f[:, 1:]
+    return out
+
+
+def drift_operator(coefficients, widths):
+    """(diag, lower, upper) per-column arrays the drift ``coefficients``
+    (:func:`drift_coefficients`) add to the three bands of the leakage
+    operator (lower[:, i] couples row i+1 to column i): the divergence of
+    :func:`drift_currents`."""
+    a, b, first, last = coefficients
+    w = np.asarray(widths, float)
+    diag = np.zeros((a.shape[0], a.shape[1] + 1))
+    # face i+1/2 current leaves cell i (+) and enters cell i+1 (-)
+    diag[:, :-1] += a / w[:-1]
+    upper = -b / w[:-1]
+    diag[:, 1:] += b / w[1:]
+    lower = -a / w[1:]
+    diag[:, 0] -= first / w[0]
+    diag[:, -1] += last / w[-1]
     return diag, lower, upper
+
+
+def drift_bands(J_target, J_fd, phi, widths, conductance=None, tiny=1e-300, low=0.0):
+    """The bands (:func:`drift_operator`) of the drift with which a two-point
+    operator whose face currents are ``J_fd`` reproduces ``J_target`` for the
+    flux ``phi`` (:func:`drift_coefficients`)."""
+    return drift_operator(drift_coefficients(J_target, J_fd, phi, conductance, tiny, low),
+                          widths)

@@ -96,6 +96,117 @@ class CellFieldMap:
         return out.reshape(self.shape)
 
 
+class FaceFieldMap:
+    """Faces of a structured grid as a coupling vertex set: the face
+    counterpart of :class:`CellFieldMap` (same ``coords`` / ``n`` / ``dim``
+    / ``scatter`` / ``gather`` interface), for a velocity or face flux from a
+    flow code on the same mesh.
+
+    ``coords``: (n, dim) the GARNET face centroids of the host's faces, in
+    the host's order; ``flat_idx``: their indices in GARNET's flat face
+    vector of ``size`` entries (:class:`garnet.coupling.FaceGeometry`);
+    ``normals``: GARNET's unit normals of those faces; ``sign``: per face
+    +1 or -1, the host's orientation against GARNET's, or None when the host
+    orientation is unknown (then only vector values are taken). Built by
+    :func:`garnet.coupling.match_faces` or :meth:`identity`.
+    """
+
+    def __init__(self, coords, flat_idx, size, normals, sign=None):
+        self.coords = np.ascontiguousarray(coords, dtype=float)
+        self.flat_idx = np.asarray(flat_idx, dtype=np.int64)
+        self.size = int(size)
+        self.normals = np.ascontiguousarray(normals, dtype=float)
+        n = len(self.flat_idx)
+        if len(self.coords) != n or self.normals.shape != self.coords.shape:
+            raise ValueError("one coordinate and one normal per face")
+        if n and (self.flat_idx.min() < 0 or self.flat_idx.max() >= self.size
+                  or np.unique(self.flat_idx).size != n):
+            raise ValueError("flat_idx must name distinct faces of the face vector")
+        if sign is not None:
+            sign = np.asarray(sign, dtype=float)
+            if sign.shape != (n,) or not np.all(np.abs(sign) == 1.0):
+                raise ValueError("sign is +1 or -1 per face")
+        self.sign = sign
+
+    @classmethod
+    def identity(cls, geometry, faces=None, orientation=None):
+        """GARNET's own faces (all, or the flat indices ``faces``) in GARNET's
+        order. ``orientation="garnet"``: scalar values come in GARNET's
+        orientation (sign +1); None: vector values only."""
+        if orientation not in (None, "garnet"):
+            raise ValueError('orientation is None or "garnet"')
+        idx = (np.arange(geometry.size) if faces is None
+               else np.asarray(faces, dtype=np.int64).ravel())
+        sign = None if orientation is None else np.ones(idx.size)
+        return cls(geometry.centroids[idx], idx, geometry.size, geometry.normals[idx], sign)
+
+    @property
+    def n(self) -> int:
+        return len(self.flat_idx)
+
+    @property
+    def dim(self) -> int:
+        return self.coords.shape[1]
+
+    def scatter(self, values, *, signed: bool = True) -> np.ndarray:
+        """Host values -> GARNET's flat face vector (zero off the map).
+
+        (n,) scalars (normal components in the host's orientation): times
+        ``sign`` (refused without one); (n, dim) vectors (a face velocity, or
+        a flux times the host's unit normal): projected on GARNET's normals,
+        which needs no orientation. ``signed=False``: (n,) values of a face
+        property that has no direction (a face density), copied as they are."""
+        v = np.asarray(asnumpy(values), dtype=float)
+        if not np.all(np.isfinite(v)):
+            raise ValueError("face values must be finite")
+        out = np.zeros(self.size)
+        if not signed:
+            if v.shape != (self.n,):
+                raise ValueError(f"unsigned face values of shape {v.shape}: expected "
+                                 f"({self.n},)")
+            out[self.flat_idx] = v
+            return out
+        if v.shape == (self.n,):
+            if self.sign is None:
+                raise ValueError("scalar face values need the host's orientation: match "
+                                 "with host_normals or orientation='garnet', or send vectors")
+            out[self.flat_idx] = self.sign * v
+        elif v.shape == (self.n, self.dim):
+            out[self.flat_idx] = (v * self.normals).sum(axis=1)
+        else:
+            raise ValueError(f"face values of shape {v.shape}: expected ({self.n},) scalars "
+                             f"or ({self.n}, {self.dim}) vectors")
+        return out
+
+    def check_coincident(self, host_coords, tol=None) -> None:
+        """Refuse unless ``host_coords`` (a flow code's face centres, e.g. its
+        preCICE mesh received with api-access) coincide one to one with this
+        map's vertices within ``tol`` (default 1e-6 x the smallest distance
+        between two vertices): the gate that makes a nearest-neighbour
+        mapping between the two meshes an exact copy."""
+        from scipy.spatial import cKDTree
+        from .coupling import _match_points
+        if self.n < 2:
+            raise ValueError("a coincidence check needs at least two faces")
+        spacing = float(cKDTree(self.coords).query(self.coords, k=2)[0][:, 1].min())
+        host = np.asarray(host_coords, dtype=float)
+        if host.ndim != 2 or host.shape[1] != self.dim:
+            raise ValueError(f"host face coordinates of shape {host.shape}: expected "
+                             f"(n, {self.dim})")
+        _match_points(self.coords, host, tol, 2.0 * spacing, False, "face")
+
+    def gather(self, face_vector) -> np.ndarray:
+        """GARNET's flat face vector -> the host's faces: (n,) scalars in the
+        host's orientation, or (n, dim) vectors along GARNET's normals when
+        the map has no orientation."""
+        f = np.asarray(asnumpy(face_vector), dtype=float)
+        if f.shape != (self.size,):
+            raise ValueError(f"face vector shape {f.shape} != ({self.size},)")
+        if self.sign is None:
+            return f[self.flat_idx, None] * self.normals
+        return self.sign * f[self.flat_idx]
+
+
 def fission_rate_density(stepper):
     """Default output: the stepper's fission source per cell (P(0) = 1)."""
     return stepper.fission_rate_density()
@@ -117,6 +228,19 @@ class PreciceAdapter:
     writes : {preCICE data name: callable(stepper) -> cell field}, e.g.
         ``{"Power": fission_rate_density}``; scaled by ``write_scale``.
     max_step : the solver's own step limit (sub-cycling inside a window).
+    face_reads : {preCICE data name: solver input name} read on the face
+        mesh ``face_mesh`` that GARNET provides with the vertices of
+        ``face_map`` (a :class:`FaceFieldMap`, e.g. ``FaceFieldMap.identity(
+        model.face_geometry())``); the configuration maps the flow code's
+        face mesh onto it nearest-neighbour (a copy: coincident points).
+        Vector data are projected on GARNET's normals; scalar data need the
+        map's orientation; names in ``face_unsigned`` (a face density) are
+        copied unsigned. Each input is GARNET's flat face vector
+        (``coupled_flow(location="face")``).
+    host_face_mesh : the flow code's face mesh, ALSO received with
+        ``api-access="true"``: its coordinates are checked to coincide one to
+        one with ``face_map``'s after ``initialize`` (refused otherwise), so
+        a drifted mesh cannot turn the mapping into a smoother.
     """
 
     participant: object
@@ -128,6 +252,12 @@ class PreciceAdapter:
     write_scale: float = 1.0
     max_step: float | None = None
     on_window: Callable | None = None       # callback(record) per converged window
+    face_reads: dict = field(default_factory=dict)
+    face_mesh: str | None = None
+    face_map: FaceFieldMap | None = None
+    face_unsigned: tuple = ()
+    host_face_mesh: str | None = None
+    face_tol: float | None = None
 
     def __post_init__(self):
         self.controller = RollbackController(self.stepper, max_step=self.max_step)
@@ -143,6 +273,36 @@ class PreciceAdapter:
         for name, key in self.reads.items():
             values = self.participant.read_data(self.mesh, name, self.vertex_ids, dt)
             self.stepper.set_input(key, self.field_map.scatter(values))
+        for name, key in self.face_reads.items():
+            values = self.participant.read_data(self.face_mesh, name, self.face_ids, dt)
+            self.stepper.set_input(key, self.face_map.scatter(
+                values, signed=name not in self.face_unsigned))
+
+    def _setup_faces(self):
+        """Before initialize: the provided face mesh and the access region of
+        the flow code's face mesh."""
+        p = self.participant
+        if not self.face_reads:
+            return
+        if self.face_map is None or self.face_mesh is None:
+            raise ValueError("face_reads need face_mesh and face_map")
+        dims = p.get_mesh_dimensions(self.face_mesh)
+        if dims != self.face_map.dim:
+            raise ValueError(f"mesh {self.face_mesh!r} is {dims}-D in the preCICE "
+                             f"configuration, the face vertices {self.face_map.dim}-D")
+        self.face_ids = p.set_mesh_vertices(self.face_mesh, self.face_map.coords)
+        if self.host_face_mesh is not None:
+            lo, hi = self.face_map.coords.min(axis=0), self.face_map.coords.max(axis=0)
+            pad = 1e-3 * float(np.max(hi - lo)) + 1e-9
+            box = np.ravel(np.column_stack([lo - pad, hi + pad]))   # xmin, xmax, ymin, ...
+            p.set_mesh_access_region(self.host_face_mesh, box)
+
+    def _check_faces(self):
+        """After initialize: the flow code's face centres coincide with ours."""
+        if self.face_reads and self.host_face_mesh is not None:
+            _, coords = self.participant.get_mesh_vertex_ids_and_coordinates(
+                self.host_face_mesh)
+            self.face_map.check_coincident(coords, self.face_tol)
 
     def run(self):
         """The participant loop, to the end of the coupling. Returns the
@@ -153,9 +313,11 @@ class PreciceAdapter:
             raise ValueError(f"mesh {self.mesh!r} is {dims}-D in the preCICE "
                              f"configuration, the vertices {self.field_map.dim}-D")
         self.vertex_ids = p.set_mesh_vertices(self.mesh, self.field_map.coords)
+        self._setup_faces()
         if p.requires_initial_data():
             self._write()
         p.initialize()
+        self._check_faces()
         t_window = self.stepper.time
         while p.is_coupling_ongoing():
             if p.requires_writing_checkpoint():
@@ -211,13 +373,21 @@ class MooseExternalApp:
     ``fields_in``: {MOOSE variable name: solver input name};
     ``fields_out``: {MOOSE variable name: callable(stepper) -> cell field},
     both on ``field_map``'s active cells in its order. ``max_step``: the
-    solver's step limit inside one MOOSE step (sub-cycling)."""
+    solver's step limit inside one MOOSE step (sub-cycling). ``maps``:
+    {MOOSE variable name: CellFieldMap or FaceFieldMap} for a variable on
+    another vertex set (a cell field in MOOSE's element order from
+    :func:`garnet.coupling.match_cells`, a face field from
+    :func:`~garnet.coupling.match_faces`); ``unsigned``: MOOSE face
+    variables without direction (a face density)."""
 
     def __init__(self, stepper: Steppable, field_map: CellFieldMap, *,
                  fields_in: dict | None = None, fields_out: dict | None = None,
-                 out_scale: float = 1.0, max_step: float | None = None):
+                 out_scale: float = 1.0, max_step: float | None = None,
+                 maps: dict | None = None, unsigned=()):
         self.stepper = stepper
         self.field_map = field_map
+        self.maps = dict(maps or {})
+        self.unsigned = frozenset(unsigned)
         self.fields_in = dict(fields_in or {})
         self.fields_out = dict(fields_out or {"power_density": fission_rate_density})
         self.out_scale = float(out_scale)
@@ -233,7 +403,12 @@ class MooseExternalApp:
             self.stepper.initialize()
 
     def sync_to_app(self, name: str, values) -> None:
-        self.stepper.set_input(self.fields_in[name], self.field_map.scatter(values))
+        fmap = self.maps.get(name, self.field_map)
+        if isinstance(fmap, FaceFieldMap):
+            values = fmap.scatter(values, signed=name not in self.unsigned)
+        else:
+            values = fmap.scatter(values)
+        self.stepper.set_input(self.fields_in[name], values)
 
     def sync_from_app(self, name: str) -> np.ndarray:
         return self.out_scale * self.field_map.gather(self.fields_out[name](self.stepper))

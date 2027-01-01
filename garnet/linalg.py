@@ -886,12 +886,10 @@ def _fgmres_workspace_solve(apply_A, b, x0, xp, M, *, rtol, atol,
             if kernels.is_cupy(xp):
                 # Two-pass classical Gram--Schmidt (CGS2) retains MGS-level
                 # orthogonality, but both projection passes remain on device.
-                basis = V[:j + 1].reshape(j + 1, -1)
-                flat_w = w.reshape(-1)
-                first_projection = basis @ flat_w
+                first_projection = kernels.basis_project(xp, V, w, j + 1)
                 kernels.basis_accumulate(
                     xp, w, V, first_projection, j + 1, alpha=-1.0)
-                second_projection = basis @ flat_w
+                second_projection = kernels.basis_project(xp, V, w, j + 1)
                 kernels.basis_accumulate(
                     xp, w, V, second_projection, j + 1, alpha=-1.0)
                 projection_device = first_projection + second_projection
@@ -1458,3 +1456,29 @@ def get_linear_solver(name):
         raise ValueError(
             f"unknown linear solver {name!r}; use "
             f"{sorted(LINEAR_SOLVERS)} or a callable with pcg's signature")
+
+
+#: Seed of :func:`seeded_sa_solver`: every AMG hierarchy is built from it.
+AMG_SEED = 20261227
+
+
+def seeded_sa_solver(A, seed=AMG_SEED, **kwargs):
+    """``pyamg.smoothed_aggregation_solver(A, **kwargs)`` under a fixed seed.
+
+    pyamg draws from NumPy's global generator while it builds a hierarchy
+    (the random start vector of its spectral-radius estimate, which sets the
+    prolongation smoother's weight), so the levels, and every solve through
+    them, change in the last bits with whatever the caller's code drew
+    before. The hierarchy is built here with ``np.random`` seeded to
+    ``seed``, and the caller's generator state is restored afterwards, also
+    when the build raises: the result is reproducible and the global RNG is
+    left untouched. The save/restore is not thread-safe (it acts on the
+    process-wide generator). ImportError when pyamg is missing."""
+    import pyamg
+
+    state = np.random.get_state()
+    try:
+        np.random.seed(seed)
+        return pyamg.smoothed_aggregation_solver(A, **kwargs)
+    finally:
+        np.random.set_state(state)

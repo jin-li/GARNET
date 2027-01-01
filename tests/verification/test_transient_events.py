@@ -26,10 +26,17 @@ def _core():
 
 @pytest.mark.parametrize("offset", [1e-10, -1e-10, 0.0, 5e-6])
 def test_event_near_a_grid_endpoint_is_snapped_not_split(offset):
-    """An event at 0.1 + 1e-10 used to leave a 1e-10 s step beside 0.1."""
+    """An event at 0.1 + 1e-10 used to leave a 1e-10 s step beside 0.1. An
+    event on the k dt grid (offset 0) changes no step: the scalar dt is kept
+    (review wave 2 A, 2026-12-16), its restart time landing on a step end."""
     event = 0.1 + offset
     widths, options = transient_schedule(0.2, 0.01, [event],
                                          dict(time_scheme="bdf2"))
+    if offset == 0.0:
+        assert np.ndim(widths) == 0 and widths == 0.01
+        np.testing.assert_array_equal(options["bdf_restart_times"], [event])
+        assert event == 10 * widths                     # a grid point k dt
+        return
     ends = np.cumsum(widths)
     assert len(widths) == 20
     assert widths.min() > 0.99 * 0.01

@@ -23,49 +23,193 @@ methods' discretizations.
 
 ## Methods and capabilities
 
-`transient(method=...)` selects the method. Diffusion is the default.
+`transient(method=...)` selects the method: `"diffusion"` (the default),
+`"sp1"`–`"sp7"`, `"sdp1"`–`"sdp3"`, `"sn"` (a 2-D Cartesian `Model`, a
+`TriReactor` in 2-D or on prisms) or `"sn-2d1d"` (a 3-D `Model`, an extruded
+`TriReactor`); `"hybrid-sn"` is steady only. Which feature runs with which
+method on which model is recorded in the capability registry
+(`garnet/capabilities.py`), which generates the
+[capability tables](_generated/capabilities.md), one per model kind:
+[`Model` 2-D](_generated/capabilities.md#model-2d),
+[`Model` 3-D](_generated/capabilities.md#model-3d),
+[`CylindricalModel`](_generated/capabilities.md#cylindricalmodel),
+[`TriReactor` 2-D](_generated/capabilities.md#trireactor-2d),
+[`TriReactor` 3-D](_generated/capabilities.md#trireactor-3d) and
+[`MeshModel`](_generated/capabilities.md#meshmodel). In short, on the models
+each method runs on:
 
-| Capability | `diffusion` | `sp1`–`sp7`, `sdp1`–`sdp3` | `sn` (Cartesian, triangular) | `sn-2d1d` |
-|---|---|---|---|---|
-| Backward Euler, BDF1–BDF6 | yes | yes | yes | yes |
-| Theta, Crank–Nicolson | yes | yes | yes | yes |
-| Graded BDF3/BDF4 start | yes | yes | yes | yes |
-| Explicit list of step widths | yes | yes | yes | yes |
-| `event_times` (history restart) | yes | yes | yes | yes |
-| Adaptive BDF, automatic order | yes | yes | yes | yes |
-| FTM schemes, adaptive FTM | yes | no | no | no |
-| `stepper()`: fixed steps, adaptive BDF windows | yes | yes | yes | yes |
-| `stepper()`: adaptive FTM windows | yes | no | no | no |
-| Self-contained checkpoints | yes | yes | yes | yes |
-| Quasi-static marching (neutron only) | yes | yes, not `sdp1` | yes | no |
-| `coupled_transient` (thermal), full and quasi-static | yes | no | no | no |
-| Per-material kinetics, volume mixing | yes | no | no | no |
-| `MeshModel` | yes | no | no | no |
+- Every method takes backward Euler, BDF2–BDF6, Crank–Nicolson and the
+  theta-method, lists of step widths, `event_times`, the graded BDF3/BDF4
+  start (graded again after each event) and adaptive BDF with automatic
+  order. `stepper()` takes fixed steps, width changes from the host, adaptive
+  BDF windows, `restart()` and checkpoints.
+- The FTM schemes, adaptive FTM, per-material kinetics and thermal coupling
+  (`coupled_transient`, full or quasi-static) are diffusion only.
+- Quasi-static marching (neutron only) takes diffusion, SP_N/SDP_N (`sdp1`
+  included) and S_N shapes, not `sn-2d1d`.
+- Volume mixing (drum cores) runs in the transients of diffusion and
+  SP_N/SDP_N on every model, of S_N on triangular grids (Cartesian S_N has
+  none) and of 2D/1D on both of its grids.
+- Every transient method takes one shared `chi_delayed` or a spectrum per
+  precursor family (S_N and 2D/1D since 2026-12-16; they refused it before).
+- `MeshModel` runs `transient()` with diffusion and every time control, the
+  FTM family included. It has no `stepper()`, quasi-static march, thermal
+  coupling, `state_at`, `initial_steady` or precursor drift.
+- A graded start combines neither with adaptive control, which chooses the
+  widths itself, nor with `stepper()`, whose host chooses them (call
+  `stepper.restart()` at an event).
+- Prism (3-D triangular) S_N transients run on both engines: the CPU `lu`
+  engine (isotropic scattering) and the `levels` engine (the GPU default,
+  `SN(engine="levels")` on the CPU; step and SCB with three or six corners,
+  P_L scattering, the step CMFD and in-place material updates), which agree
+  to the step tolerance
+  (`tests/verification/test_tri_sn_prism_levels_transient.py`). The coarse
+  step CMFD (`cmfd_coarsening`, see below) runs on prisms too since
+  2026-12-27; the two-grid preconditioner `cmfd_two_level` is 2-D only and
+  refuses on prisms.
 
-A setting a method lacks raises; nothing is silently ignored. The models each
-method runs on are listed under
+A combination the registry marks "no" raises `garnet.Unsupported` (a
+`NotImplementedError`) with the registry's reason; nothing is silently
+ignored. The models each method runs on are listed under
 [transient methods](model_api.md#transient-methods-and-mesh-kinetics).
+
+The diffusion and SP_N/SDP_N steps share their fixed-point settings:
+`tol_step`, `max_sweeps`, `anderson_depth`, `scatter_subsweeps` (Gauss-Seidel
+passes over the groups per sweep; 6 by default when the library has
+upscatter, else 1) and `rebalance` (whole-core rebalance; diffusion by
+default only for the steps of a moving precursor field, SP_N/SDP_N on every
+step by default since 2026-12-26). On a strongly upscattering library
+(the 11-group HP-MR) take `rebalance=True, anderson_depth=1,
+max_sweeps=4000`: the plain Anderson step needs about 35 times the sweeps
+there, for diffusion and SP_N alike, and the diffusion rebalance does not
+combine with Anderson mixing (the SP_N/SDP_N default rebalances under
+Anderson depth 5: the HP-MR drum transients converge in 25-54 sweeps a step
+on the GPU, and the fallback below covers the steps where Anderson over the
+rebalance stalls).
+
+The S_N and 2D/1D steps take `tol_step`, `max_sweeps`, `anderson_depth` and
+`rebalance` as well. S_N defaults to Anderson depth 5 without the rebalance
+(the steps of a moving precursor field are rebalanced, even with
+`rebalance=False`); 2D/1D, which has no step CMFD, to plain Picard
+(`anderson_depth=1`) with the rebalance on.
+
+The S_N step CMFD (`step_acceleration="auto"` or `"cmfd"`, Cartesian
+wavefront sweep and triangular `levels` engine) solves the drift-corrected
+diffusion form of the step after every sweep and hands back the fission
+source and the coarse scalar flux. On both engines the coupled multigroup
+coarse step is one GMRES solve (fission and upscatter inside the Krylov
+solve, a downscatter LU preconditioner). Until 2026-12-27 the Cartesian
+engine took a fixed point on the fission source instead, which stalls near
+criticality: on a 7-group core with upscatter every coarse step stalled and
+the step ran as with `step_acceleration="none"` (C5G7 UO2 in water, 2 ms
+step: 6 sweeps now, 103 then, 352 without CMFD). Once the change test passes
+and the amplitude error stops falling, the step finishes on the transport
+flux (the coarse source alone): the coarse flux reproduces the transport
+balance only to the round-off of the drift fit, and as the iterate that bias
+reaches the amplitude test magnified by W / Fx; the coarse source is held to
+the coarse whole-core balance for the same reason.
+
+`cmfd_coarsening = b` (an engine option, `SN(...)` / the solver keywords)
+runs the CMFD on blocks of b x b cells (Cartesian) or b x b rhombi
+(triangles; on prisms also `cmfd_coarsening_z` layers), for the steady
+outers and for the step: flux-weighted restriction, area-averaged face
+currents with a fitted drift, one coupled multigroup LU per coarse step,
+flux-ratio prolongation (`garnet._coarse_cmfd.CoarseMeshCMFD.transient_step`,
+shared by both engines). The coarsening changes the convergence rate only,
+never the converged answer. The blocks also average out the negative
+diamond-difference fluxes that leave the per-cell drift undefined: on
+C5G7-TD at one cell per pin, S2x4, the fast-group fluxes of the reflector
+corner are negative, every per-cell step CMFD is rejected and the 50 ms step
+does not converge in 400 sweeps; with b = 4 it takes 11 sweeps (b = 2 is not
+enough there: some 2 x 2 blocks are negative on average). The triangular
+`cmfd_aggregate` is deprecated: it keeps its old meaning, the transient
+step's blocks alone, while `cmfd_coarsening` also coarsens the steady CMFD
+(HP-MR 2-D assembly: 10 steady outers per cell, 28 at b = 2).
+
+SP_N/SDP_N rebalance every step
+when `rebalance` is left at None, with or without a moving field, and never
+with `rebalance=False`. Until 2026-12-26 they rebalanced a moving field only,
+as diffusion: the 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3
+stepper then stopped at 200 sweeps a step (dt 10 ms, amplitude error 5e-5 and
+2e-4 against a target of about 3.8e-7), and converge in 25-54 sweeps a step
+rebalanced. On small 2- and 3-group absorption steps without drift the
+default takes 1.5-4.5 times fewer sweeps than the plain Anderson step, at a
+smaller error, and about as many on a 2-layer prism core at 1.25 ms
+(SP3 126 against 112 over 16 steps, SDP3 119 against 126).
+Sometimes the SP_N/SDP_N rebalance does not apply. That is the case after
+a sweep with `Fx - W(delta) <= 0` (the step's prompt map gains emission: a
+prompt-supercritical step), or after `FALLBACK_CLAMPS` (3) sweeps in a row
+with the factor at its clamp (0.5 or 2). What happens then depends on
+`anderson_depth`, whether the rebalance is on by default or by
+`rebalance=True`:
+
+- With `anderson_depth > 1` (the default 5), the step falls back. It turns
+  the rebalance off for the rest of that step and restarts Anderson, and
+  `rebalance_fallbacks` counts these steps. Without the fallback, Anderson
+  over the clamped iterates stalled on a +1.3 $ step at backward Euler
+  10 ms (amplitude error 0.16 after 400 sweeps); with it the step converges
+  to the plain step's answer.
+- With `anderson_depth=1` (plain Picard, the HP-MR settings), the rebalance
+  stays on, because it is what converges those steps. The step issues one
+  `RuntimeWarning`, which names the step time, the trigger and the remedy
+  (a smaller `dt`, or `anderson_depth > 1`).
+
+The S_N and 2D/1D steppers have no such fallback.
+
+The SP_N/SDP_N, S_N and 2D/1D steps share one within-step fixed point
+(`garnet._step_kernel.FixedPointDriver`, since 2026-12-16; diffusion keeps
+its own, with the same restart). Anderson's history restarts when a sweep's
+source change exceeds 1.5 times the previous one (mixing pairs that no
+longer describe the map diverged on C5G7's water). Under plain Picard the
+step also watches for two failure modes. A fission-source update that
+reverses the previous one, without contracting, three sweeps in a row is a
+Picard 2-cycle: the step switches to Anderson over two pairs. With the
+rebalance on, an amplitude error that flips sign every sweep while
+contracting means the rebalance overshoots: the step lowers the rebalance
+weight. Steps that show neither run plain Picard throughout. The constants
+and counters (`CYCLE_SWEEPS`, `REFLECT_RATIO`, `cycle_switches`,
+`rebalance_relaxations`, `anderson_restarts`, and the SP_N/SDP_N fallback's
+`FALLBACK_CLAMPS`, `rebalance_fallbacks`) are on every transport
+stepper. A step whose fixed point converges to a non-positive total fission
+source raises `StepNotConverged` (since 2026-12-26): the step equations have
+no positive solution at that width. A prompt-supercritical step with growth
+rate alpha amplifies by 1 / (1 - alpha dt) under backward Euler, which is
+negative once alpha dt > 1 (+2.55 $ on a small 2-group core at 10 ms gave
+P = -2.70, then 1.90, -3.79). The adaptive march retries such a step at a
+narrower width; a fixed-width march stops. The diffusion transient refuses
+such a step too, with its fixed point and with `step_solver="monolithic"`.
+The monolithic solve gives the same -2.71, so the negative power is the BE
+system's own solution, not an unconverged iterate. With the HP-MR settings above, SP3 on a small leaky prism core at
+backward Euler 1.25 ms takes 9-13 sweeps a step, where the SP_N step raised
+`StepNotConverged` before it had these safeguards; SP1 there at 2.5 ms
+takes 89 sweeps over eight steps instead of 322. The
+[2D/1D solver](sn_2d1d_solver.md#transients) has the tests, the constants
+and the measurements.
 
 ## Schemes
 
 `TimeControl(scheme=...)` is `"backward-euler"` (the default),
 `"bdf1"`–`"bdf6"`, `"crank-nicolson"`, `"theta"` (with `weight=`), or one of
-the diffusion-only FTM schemes `"ftm"`, `"ftm2"`, `"ftm-bdf2"`. With an
-adaptive controller and no scheme, adaptive BDF uses BDF1 and adaptive FTM
-uses `ftm-bdf2`.
+the diffusion-only FTM schemes `"ftm"`, `"ftm2"`, `"ftm-bdf2"`. `"theta"`
+needs its weight, `TimeControl(scheme="theta", weight=w)` with w in (0, 1]:
+w = 1/2 is Crank–Nicolson and w = 1 backward Euler. With an adaptive
+controller and no scheme, adaptive BDF uses BDF1 and adaptive FTM uses
+`ftm-bdf2`.
 
 **Formal order.** Fixed-step BDF3–BDF6 converge only at second order,
 although with a smaller error constant than BDF2. Their BDF1/BDF2 startup
 steps, at t = 0 and after each restart, run at the full width, and the
 startup error persists. Higher order needs startup widths that shrink faster
-than `dt`, and the adaptive controller selects such widths. With a fixed step,
-BDF3 and BDF4 accept `TimeControl(startup="graded")`. The march then starts at
-t = 0, and after each event, from `dt*(dt/t_end)**((q-1)/2)`, and grows the
-width by 1.5 up to `dt`. The measured orders are 2.97 and 4.19, against 2.09
-and 2.00, for 8–17 extra steps. BDF5 and BDF6 diverge on such growing steps
-and refuse it. The graded steps are ordinary steps in `result.times` and
-`on_step`. A driver with its own schedule, such as `run_lra2d_cpu`, passes
-`garnet.graded_bdf_widths(t_end, dt, order)` as `dt`.
+than `dt`, and the adaptive controller selects such widths. With a fixed
+scalar step, BDF3 and BDF4 accept `TimeControl(startup="graded")`. The march
+then starts at t = 0, and after each event, from `dt*(dt/t_end)**((q-1)/2)`,
+and grows the width by 1.5 up to `dt`. The measured orders are 2.97 and 4.19,
+against 2.09 and 2.00, for 8–17 extra steps. Every other scheme refuses it:
+BDF1 and BDF2 keep their order at a constant width, BDF5 and BDF6 diverge on
+such growing steps, and the other schemes have no BDF start-up. The graded
+steps are ordinary steps in `result.times` and `on_step`. A driver with its
+own schedule, such as `run_lra2d_cpu`, takes
+`garnet.graded_bdf_widths(t_end, dt, order)` as its `dt`.
 
 **Crank–Nicolson** is second order for data that are continuous at t = 0. It
 stays second order across restarts, which re-seed its explicit half from the
@@ -80,30 +224,40 @@ across the event.
 ## Step widths and events
 
 `dt` is a scalar fixed width, an explicit list of widths summing to `t_end`,
-or the first width of an adaptive march. Width lists, and event schedules
-that change the width, need backward Euler, BDF or FTM; theta and
-Crank–Nicolson keep one width (an event on a step end only re-seeds them).
+or the first width of an adaptive march. Every scheme takes any widths. BDF
+takes the variable-step formula across a width change, and the theta-method
+and Crank–Nicolson rescale the explicit half they carry to the new width
+(Crank–Nicolson measured order 2.01 on alternating 0.6h/1.4h widths). An
+explicit or graded schedule ends exactly on `t_end`: the last step end is set
+to it, and the widths stay as given.
 
-`event_times` must lie strictly inside `(0, t_end)`. With fixed steps the
-schedule is split at those times, with a final short interval if needed. A
-grid endpoint within `1e-3` of the local step width of an event is moved onto
-the event instead, so no sliver step is created (`t_end` itself is never
-moved). The adaptive march hits the same times exactly. This prevents a
-control jump from being silently crossed by a long step.
+`event_times` must lie strictly inside `(0, t_end)`. With fixed steps every
+event becomes a step end. Events on the grid `k*dt` of a scalar `dt` (with
+`t_end` a multiple of `dt`) keep the constant width. Otherwise the step
+containing an event is split there, and a grid endpoint within `1e-3` of the
+local step width of an event is moved onto the event instead, so no sliver
+step is created (`t_end` itself is never moved). With `startup="graded"` the
+graded schedule ends a step on each event and grades again after it.
+
+The step meant to end on an event ends on it exactly. A sum of widths misses
+an event by the last bit (3 × 0.1 > 0.3), so the schedule sets that step's end
+time to the event, and the stepper receives it as `advance(dt, to=t)`. A
+stepper without `to=` is checked after the step and raises if it missed. The
+adaptive march hits the same times exactly. A control jump is therefore never
+crossed by a long step, nor read by the step that ends on it.
 
 The event endpoint belongs to the old smooth segment. The callback's value at
 `t_e` must be the pre-event state, as its value at t = 0 is. Write
 `t > event` when the new state begins there. History is discarded before the
 step *leaving* the event, which restarts at order one. This holds for fixed
 and adaptive steps, for every method, and for the low-level
-`bdf_restart_times`. Before 29 October 2026, fixed schedules restarted the
-step ending at the event and recommended `t >= event`; the observed order
-then fell to about one.
+`bdf_restart_times`.
 
 The low-level diffusion `TransientSolver.solve(step_alignment_times=...)` adds
 stops that steps end on exactly without a restart. A coupled driver uses them
-for thermal exchange times. A fixed schedule must already end steps there,
-and they are checked.
+for thermal exchange times. A fixed schedule must already end steps there;
+they are checked, and those step ends are set to them exactly. They do not
+combine with a graded start.
 
 ## Adaptive BDF
 
@@ -122,14 +276,26 @@ run = core.transient(
 
 The controller is the same for every method. It takes the predictor–corrector
 defect of the scalar flux and precursors, with one RMS error per field
-(`error_norm="blockwise"`, the default since 2026-10-29;
+(`error_norm="blockwise"`, the default;
 `error_norm="concatenated"` keeps the original joined-state norm). A
 rejected step is undone by restoring the saved state, and with
-`automatic_order` it also selects the order. `on_step` sees each accepted
-step once and never a rejected trial. Supplying `AdaptiveBDF` selects
-monolithic stepping for diffusion unless `step_solver` was given. Controller
-tolerances govern a local defect estimate, so assess time convergence for the
-observable and transient of interest.
+`automatic_order` it also selects the order. Steps end exactly on the event
+times and on `t_end`. `on_step` sees each accepted step once and never a
+rejected trial. Supplying `AdaptiveBDF` selects monolithic stepping for
+diffusion unless `step_solver` was given. Controller tolerances govern a
+local defect estimate, so assess time convergence for the observable and
+transient of interest.
+
+A trial step whose within-step fixed point, or implicit feedback loop, runs
+out of iterations raises `garnet.transient.StepNotConverged` (a
+`RuntimeError`). The controller restores the saved state as for a rejection
+and retries at half the width, where the time term damps the fixed point
+more. The trial is listed with the rejected ones, with an infinite error in
+`rejected_errors`. Later widths are capped at the retried width, and the cap
+grows by 2^(1/8) per accepted step, so a wider step is tried again after a
+few steps. The run stops with a `RuntimeError` when the step fails at
+`min_dt`, or after `max_rejections` consecutive rejections. A fixed-step
+march raises the first `StepNotConverged`.
 
 With no history (t = 0, a restart) the defect is taken against an
 explicit-Euler predictor from the right-limit rates: the materials just after
@@ -146,13 +312,15 @@ order)` gives the candidate-order defects of the same state.
 `adaptive_order_callback(order)` is called after an accepted step selects the
 next order. A constant startup prediction there is still an O(h) defect.
 
-Since 2026-12-11 every adaptive BDF run is on this shared controller, the
-diffusion cases that used to keep the diffusion loop's own controller
-included: per-material kinetics, the coupled-driver hooks and
-`step_alignment_times`. The loop's controller and schedule are retired. The
-loop is kept frozen, bit for bit, as `garnet.reference.diffusion_loop`; it
-runs the FTM family and is the reference the shared controller is checked
-against (`tests/verification/test_reference_diffusion_loop.py`).
+Every adaptive BDF run is on this shared controller, diffusion with
+per-material kinetics, the coupled-driver hooks and `step_alignment_times`
+included. The diffusion loop that had its own controller and schedule is
+kept frozen, bit for bit, as `garnet.reference.diffusion_loop`; it runs the
+FTM family and is the reference the shared controller is checked against
+(`tests/verification/test_reference_diffusion_loop.py`).
+
+`startup="graded"` with an adaptive controller raises `garnet.Unsupported`:
+the controller chooses the start-up widths itself.
 
 ## The FTM family (diffusion only)
 
@@ -290,11 +458,17 @@ same per-step record:
 | `time_orders` | Order each accepted step used (1 at t = 0 and after a restart) |
 | `step_iterations` | Iterations of each accepted step |
 | `local_errors`, `next_time_orders`, `order_candidate_errors` | Adaptive: the accepted steps' defects and order selection |
-| `rejected_steps`, `rejected_times`, `rejected_step_widths`, `rejected_time_orders`, `rejected_errors` | Adaptive: each rejected trial |
+| `rejected_steps`, `rejected_times`, `rejected_step_widths`, `rejected_time_orders`, `rejected_step_iterations`, `rejected_errors` | Adaptive: each rejected trial (`inf` error for a trial that did not converge) |
 
-The model's `TransientModelResult` forwards these fields from `raw`. Before
-2026-12-11 a transport result named `"backward-euler"` for any scheme, and a
-transport stepper's result left the orders and widths empty.
+The model's `TransientModelResult` forwards these fields from `raw`. A
+quasi-static result carries `time_scheme`, `time_orders`, `step_iterations`
+and `step_widths` of its amplitude march, for every method.
+
+`on_step(t, flux, power)` is called after each accepted step, never at t = 0
+and never for a rejected trial. `flux` is a private copy of the scalar flux,
+one array per group with the grid's shape (also for 2-D Cartesian S_N and for
+2D/1D, whose marches run in their own layouts), so editing it does not touch
+the march.
 
 ## Steppers and checkpoints
 
@@ -304,6 +478,21 @@ solves the t = 0 state. `advance(width)` takes one step, or with adaptive BDF
 one coupling window in which the controller chooses the steps and lands on
 the window's end. The adaptive history restarts at each window start, since
 partner fields held per window make the cross sections jump there.
+`restart()` restarts the history before the next step, as an event does.
+
+The host may change the width between steps under every scheme (a
+cut-back, a rollback retry, a remainder sub-step). BDF takes the
+variable-step formula on the steps whose history holds another width, and the
+theta-method rescales its carried explicit half. The S_N and 2D/1D steppers
+keep the exact constant-width coefficient tables while the widths are equal
+and take the formula only after a change (`BDF.width_history`,
+`BDF.prepare_uniform`, `BDF.prepare_step(..., exact_uniform=True)`); the
+diffusion and SP_N/SDP_N steppers take the formula on every step, which
+equals the tables to round-off at equal widths. `variable_dt=True` makes the
+S_N steppers take the formula on every step too. An S_N
+checkpoint without a step-width history (an older format) continues only at
+its own width. A graded start is refused here: the host chooses the widths.
+
 `save_state()` / `restore_state()` roll back bit for bit, the controller's
 state included. `state_to_bytes()` / `state_from_bytes()` write and read a
 checkpoint with a format number and the problem's fingerprint (method, order,
@@ -334,8 +523,11 @@ the fine step `dt`. The flux shape is corrected every `shape_dt`, by default
 with a time-dependent shape march over the interval: improved quasi-static,
 predictor–corrector. `method="adiabatic"` uses instantaneous eigen shapes.
 With `shape_dt == dt` IQS reproduces the method's full transient. The shapes
-come from diffusion, `sp1`–`sp7`, `sdp2`, `sdp3` or `sn` (neutron only;
-`coupled_transient` is diffusion only).
+come from diffusion, `sp1`–`sp7`, `sdp1`–`sdp3` or `sn` (neutron only;
+`coupled_transient` is diffusion only, and `sn-2d1d` has no quasi-static
+march). The march takes one fixed `dt`: a list of widths and `event_times`
+are refused, and so is `initial_steady` for the transport shapes, which solve
+their own initial state.
 
 The same `TimeControl`'s `scheme` and `startup` set the IQS corrector's march
 and the amplitude/precursor march. Both take backward Euler or BDF, restarted
@@ -350,9 +542,8 @@ the end-shape correction to ρ, Λ and β interpolated in time, until the end
 power changes by at most `iqs_iteration_tol` (default `1e-4`). After
 `iqs_max_iterations` replays (default 4) the interval is rejected and retried
 at half width. It is also rejected when the corrector's own end power differs
-from the accepted power by more than `iqs_predictor_tol`. Before
-29 October 2026 that tolerance only shortened the *next* interval. The HP-MR
-guard profile was re-checked under the new behaviour and kept
+from the accepted power by more than `iqs_predictor_tol`. The HP-MR guard
+profile is checked under this rule
 ({download}`record <../vv/studies/hpmr-iqs-gh200/README.md>`). `result.counters` reports:
 - `iqs_corrector_iterations` (replays) and `iqs_max_iteration_change_ppm`;
 - `iqs_interval_rejections`, split into `iqs_predictor_interval_reductions`
@@ -368,14 +559,17 @@ for the algorithm and measured accuracy.
 
 ## Moving precursors (liquid fuel)
 
-With `precursor_flow` (diffusion, SP_N/SDP_N, Cartesian S_N), the precursors
+With `precursor_flow` (diffusion, SP_N/SDP_N, S_N and 2D/1D, on Cartesian,
+r-z and triangular grids), the precursors
 are advected by a velocity field and returned through an external loop
-([precursor_drift.md](precursor_drift.md)).
+([precursor_drift.md](precursor_drift.md)). Unstructured meshes have no
+drift: a `PrecursorFlow` on a `Mesh` or `MeshGrid` raises
+`garnet.Unsupported`.
 - **Time schemes:** backward Euler, BDF and the theta-method, with fixed,
   variable or adaptive BDF steps. The FTM family is refused.
 - **Fixed-point steps:** the precursor transport is solved inside the
   fission-source sweep, and the steps whose field moves are rebalanced by
-  default (`rebalance=None`).
+  default (`rebalance=None`; SP_N/SDP_N rebalance every step by default).
 - **Monolithic steps:** the drift's linear part is eliminated into the FGMRES
   operator.
 
@@ -383,8 +577,10 @@ are advected by a velocity field and returned through an external loop
 
 The model API takes the time settings only through `time=TimeControl(...)`.
 The low-level transport solvers' `solve()` (`TransientSPNSolver`,
-`TransientSDPNSolver`, `TransientSDP1Solver`, `TransientSNSolver`,
-`TransientSN2D1DSolver`) take `time=` as well. The diffusion
+`TransientSDPNSolver`, `TransientSNSolver`,
+`garnet.sn2d1d_stepper.TransientSN2D1DSolver`) take `time=` as well; the SP3
+and SDP1 transients are `TransientSPNSolver(order=1)` and
+`TransientSDPNSolver(order=1)`. The diffusion
 `TransientSolver.solve()` takes `time=` and keeps the loose keywords as its
 documented internal layer, with `bdf_restart_times`, `step_alignment_times`
 and the coupled-driver hooks.
@@ -394,7 +590,7 @@ and the coupled-driver hooks.
 | transport `solve(time_scheme=, time_weight=, bdf_startup=, adaptive_bdf=)` | `solve(time=TimeControl(scheme=, weight=, startup=, adaptive=AdaptiveBDF(...)))` |
 | `transient(quasistatic=True, shape_dt=, shape_method=)` | `transient(time=TimeControl(quasistatic=QuasiStatic(shape_dt=, method=)))` |
 | `coupled_transient(quasistatic=True, shape_dt=, shape_method=)` | `coupled_transient(time=TimeControl(quasistatic=QuasiStatic(...)))` |
+| `TriSNTransportSolver(cmfd_aggregate=b)` | `cmfd_coarsening=b` (also coarsens the steady CMFD; the deprecated name still coarsens the transient step alone) |
 
-The model's loose keywords (`transient(time_scheme=...)`) were removed on
-2026-12-08 and raise. The deprecated spellings above run the same march and
-will be removed in turn.
+The model's loose keywords (`transient(time_scheme=...)`) raise. The
+deprecated spellings above run the same march and will be removed in turn.

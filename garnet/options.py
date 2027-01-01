@@ -26,7 +26,9 @@ class SN:
                        (``None``: the engine default, step). Cartesian S_N is
                        diamond difference only (``None`` or ``"diamond"``).
     scattering_order : Legendre order of the scattering source (triangular
-                       2-D only; Cartesian S_N is isotropic).
+                       S_N, 2-D and prisms, and triangular 2D/1D, steady;
+                       transients on the 'levels' engine, 2-D and prisms;
+                       Cartesian S_N is isotropic).
     acceleration     : within-group iteration, ``"dsa"``, ``"dsa-gmres"``,
                        ``"gmres"`` or ``"si"`` (``None``: engine default).
     outer            : fission-source iteration, ``"cmfd"`` or ``"power"``

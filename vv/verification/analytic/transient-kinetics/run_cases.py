@@ -15,6 +15,7 @@ test_timescheme.py, with longer ladders than the unit tests.
 from __future__ import annotations
 
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,7 @@ import test_transient_point_kinetics as tp  # noqa: E402
 import test_quasistatic_accuracy as tq  # noqa: E402
 import test_transient_spn_equilibrium as te  # noqa: E402
 
-from garnet import (Kinetics, Material, Model, TimeControl, TransientSDP1Solver,  # noqa: E402
+from garnet import (Kinetics, Material, Model, TimeControl, TransientSDPNSolver,  # noqa: E402
                     TransientSDP3Solver, TransientSolver,
                     quasistatic_coupled_transient)
 from garnet.coupling import coupled_transient  # noqa: E402
@@ -341,7 +342,7 @@ def sec_pk():
                 ref=ref[::5].tolist(), err=err[::5].tolist())
     models.append(dict(model="diffusion", dt=1e-4, err_max=float(err.max()), err_end=float(err[-1]),
                        p_end=float(res.power[-1]), k0=float(res.k0), seconds=s))
-    for name, cls in (("SDP1", TransientSDP1Solver), ("SDP3", TransientSDP3Solver)):
+    for name, cls in (("SDP1", partial(TransientSDPNSolver, order=1)), ("SDP3", TransientSDP3Solver)):
         k0 = cls(tp.GRID, lambda t: ([tp.BASE], None), tp.KIN, device="cpu").solve(
             t_end=1e-3, dt=1e-3).k0
         prob = tp.absorption_step_problem(rho * tp.BETA * tp.NU_SIGMA_F / k0)

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.linalg import eig
 
-from garnet import DiffusionEigenSolver, Grid, Kinetics, Material, SP3EigenSolver
+from garnet import DiffusionEigenSolver, Grid, Kinetics, Material, SP3UEigenSolver
 from garnet.diffusion_kinetics import project_diffusion_kinetics
 import garnet.diffusion_kinetics as diffusion_kinetics
 from garnet.quasistatic import project_effective_kinetics
@@ -113,7 +113,7 @@ def test_reject_unqualified_pairs_and_models():
         project_diffusion_kinetics(solver,bad,a,kin,k_eff=f.k_eff)
     with pytest.raises(ValueError,match="eigenvalue must be supplied"):
         project_diffusion_kinetics(solver,f.flux,a,kin)
-    sp3 = SP3EigenSolver(solver.grid, Material(name="a", diffusion=[1.],
+    sp3 = SP3UEigenSolver(solver.grid, Material(name="a", diffusion=[1.],
                            sigma_a=[.03],nu_sigma_f=[.04]),device="cpu")
     with pytest.raises(TypeError,match="standard symmetric FV"):
         project_diffusion_kinetics(sp3,f,a,kin)

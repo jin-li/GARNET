@@ -28,7 +28,9 @@ LAM = float(HPMR_KINETICS.decay[0])
 
 def _problem(angle):
     p = build_hpmr2d(refine=REFINE, drum_angle_deg=float(angle), absorber="polar")
-    return TriReactor(p.grid, p.materials, p.material_map, bc=p.bc, active=p.active,
+    # p.bc is the z law only; in-plane, every exposed face takes mask_bc
+    return TriReactor(p.grid, p.materials, p.material_map,
+                      bc=(p.mask_bc, p.mask_bc, p.bc), active=p.active,
                       mask_bc=p.mask_bc, mix_material=p.mix_material,
                       mix_weight=p.mix_weight, kinetics=HPMR_KINETICS)
 

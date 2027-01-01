@@ -114,7 +114,10 @@ def test_axial_leakage_follows_the_flux(monkeypatch):
     try:
         broken = _run("vacuum", insert, tol_step=1e-7, max_sweeps=40).power[-1]
     except RuntimeError as error:
-        assert "did not converge" in str(error)
+        # Fork: with pyamg installed the CMFD is preconditioned by AMG, and the
+        # broken step can also diverge into the driver's non-physical check
+        # (total -6e155 after 14 sweeps, CI on Python 3.13): the same failure
+        assert "did not converge" in str(error) or "non-physical" in str(error)
     except np.linalg.LinAlgError:
         # the frozen coupling makes the group operator affine, and FGMRES
         # can break down on it (seen on the GPU): the same failure
@@ -277,7 +280,8 @@ def test_model_api_sn_2d1d_transient(axial):
         N * DT, DT, **_typed(tol_step=1e-9, steady_kwargs=STEADY))
     assert result.power[-1] > 1.02
     np.testing.assert_allclose(result.power, direct.power, rtol=1e-12)
-    np.testing.assert_allclose(seen, result.power, rtol=1e-12)
+    # no on_step call at t = 0 (since 2026-12-16, as every other method)
+    np.testing.assert_allclose(seen, result.power[1:], rtol=1e-12)
     # grid layout (nx, ny, nz): the top layers carry the perturbed fuel
     from garnet.backend import asnumpy
     flux = np.asarray(asnumpy(direct.flux))

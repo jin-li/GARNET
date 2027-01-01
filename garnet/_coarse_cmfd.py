@@ -8,8 +8,11 @@ face the set of fine faces between two aggregates.
 
 * :class:`CoarseMeshCMFD`: the generic coarse CMFD -- a fine-to-coarse cell
   map, the solver's face families (every face of the mesh, radial and, on
-  prisms, axial), no separate axial operator. Used by the standalone
-  :class:`garnet.tri_sn.TriSNTransportSolver` (2D triangles, 3D prisms).
+  prisms, axial), no separate axial operator. Used by the standalone S_N
+  engines (:class:`garnet.tri_sn.TriSNTransportSolver`, 2D triangles and 3D
+  prisms; :class:`garnet.sn.SNTransportSolver`, 2D Cartesian) and the
+  diffusion solver; its :meth:`~CoarseMeshCMFD.transient_step` is the
+  coarse step CMFD of both S_N engines' transients.
 * :class:`AggregatedCMFD`: the 2D/1D version for
   :class:`garnet.sn_2d1d.TriSN2D1DSolver` and
   :class:`garnet.cart_2d1d.CartSN2D1DSolver`: the same radial aggregation in
@@ -66,6 +69,22 @@ from .backend import asnumpy
 HOST_MAX_CELLS = 5_000
 
 
+class CoarseGroupFactor:
+    """A group's coarse (CMFD) operator for a transient step: callable as its
+    LU back-solve, with the assembled ``matrix`` for Krylov coarse solves
+    (:meth:`garnet.transient.TransientSNSolver._cmfd_krylov`). Returned by
+    the ``t_cmfd_factor`` of the Cartesian and the triangular S_N engines
+    (until 2026-12-27 the Cartesian one returned the bare back-solve, so its
+    step took the fission-source fixed point, which stalls near
+    criticality)."""
+
+    def __init__(self, solve, matrix):
+        self.solve, self.matrix = solve, matrix
+
+    def __call__(self, b):
+        return self.solve(b)
+
+
 class CoarseMeshCMFD:
     """Coarse-mesh CMFD of solver ``s`` (counters ``cmfd_retries``,
     ``cmfd_iterations``; settings ``cmfd_precond``, ``cmfd_options``,
@@ -102,6 +121,8 @@ class CoarseMeshCMFD:
         self.host = host
         self.fmap = fmap
         self._devdata = None                     # device restriction data (_dev)
+        self._excluded = None                    # per group: cells out of the last operator
+        self._kept_out = None                    # per group: cells excluded earlier in this solve
         count = np.bincount(fmap[act], minlength=Nc).astype(float)
         Vc = count                                       # in fine-cell volumes
         # volume-averaging restriction (Nc x N)
@@ -232,7 +253,9 @@ class CoarseMeshCMFD:
     def _restrict_state(self, phi_h):
         """Fine fluxes (host, or device when given there), their coarse
         averages, the safe divisors and the flux-weighted removal; sets the
-        coarse nu Sigma_f, chi and transfers (coarse data: host)."""
+        coarse nu Sigma_f, chi and transfers (coarse data: host), and with
+        ``negative_flux="exclude"`` the excluded cells of every group
+        (``_excluded``)."""
         p, G = self.p, self.G
         dev = self.fxp is not np and not isinstance(phi_h[0], np.ndarray)
         self._on_device = dev
@@ -260,16 +283,51 @@ class CoarseMeshCMFD:
         safe = [np.where(pc > 0.0, pc, 1.0) for pc in phic]
         rem = [R(remf[g]) / safe[g] for g in range(G)]
         c = self.cmfd
-        c.nsf = [self.xp.asarray(R(nsf[g] * phi[g]) / safe[g]) for g in range(G)]
+        nsfc = [R(nsf[g] * phi[g]) / safe[g] for g in range(G)]
         fis = sum(nsf[g] * phi[g] for g in range(G))
         fisc = R(fis)
         pos = fisc > 0.0
-        c.chi = [self.xp.asarray(np.where(pos, R(chi[g] * fis) / np.where(pos, fisc, 1.0),
-                                          self.restrict(p.chi[g].reshape(-1))))
-                 for g in range(G)]
-        c.scat = [[None if scatf[gf][gt] is None
-                   else self.xp.asarray(R(scatf[gf][gt]) / safe[gf])
-                   for gt in range(G)] for gf in range(G)]
+        chic = [np.where(pos, R(chi[g] * fis) / np.where(pos, fisc, 1.0),
+                         self.restrict(p.chi[g].reshape(-1))) for g in range(G)]
+        rate = [[None if scatf[gf][gt] is None else R(scatf[gf][gt])
+                 for gt in range(G)] for gf in range(G)]
+        scatc = [[None if rate[gf][gt] is None else rate[gf][gt] / safe[gf]
+                  for gt in range(G)] for gf in range(G)]
+        # negative_flux="exclude": the (cell, group) pairs whose coarse flux is
+        # not positive, or below exclude_below of the group's largest, leave
+        # the operator (StackedCMFD.matrix). They get no source, so their
+        # CMFD flux is zero; what they scatter into the other groups of
+        # their cell cannot ride on that flux and is carried by the
+        # receiving flux instead, on its removal diagonal, so that row still
+        # balances for the transport flux. (Their fission production is
+        # dropped: there is none outside fuel, and fuel below that level
+        # does not matter to the eigenvalue.)
+        # Once out, a cell stays out for the rest of the solve: a coarse flux
+        # that hovers around the level (thermal flux deep in a reflector,
+        # below the accuracy of the within-group solves) otherwise enters
+        # and leaves the operator from outer to outer, and the iteration
+        # cycles at 1e-5 instead of converging (small cores, 2026-12-12).
+        dead = None
+        if c.negative_flux == "exclude":
+            dead = [pc <= c.exclude_below * max(float(pc.max()), 0.0) for pc in phic]
+            if self._kept_out is not None:
+                dead = [d | kept for d, kept in zip(dead, self._kept_out)]
+            if not any(d.any() for d in dead):
+                dead = None
+        self._excluded = dead
+        if dead is not None:
+            for gt in range(G):
+                for gf in range(G):
+                    if gf != gt and rate[gf][gt] is not None and dead[gf].any():
+                        rem[gt] = rem[gt] - np.where(dead[gf] & ~dead[gt],
+                                                     rate[gf][gt] / safe[gt], 0.0)
+                    if scatc[gf][gt] is not None:
+                        scatc[gf][gt] = np.where(dead[gt] | dead[gf], 0.0, scatc[gf][gt])
+                chic[gt] = np.where(dead[gt], 0.0, chic[gt])
+                nsfc[gt] = np.where(dead[gt], 0.0, nsfc[gt])
+        c.nsf = [self.xp.asarray(x) for x in nsfc]
+        c.chi = [self.xp.asarray(x) for x in chic]
+        c.scat = [[None if x is None else self.xp.asarray(x) for x in row] for row in scatc]
         return phi, phic, safe, rem
 
     def _solve_and_prolong(self, mats, phi, phic, safe, phi_h, k, tol, shift):
@@ -279,6 +337,18 @@ class CoarseMeshCMFD:
             # out by the aggregate): no consistent coarse operator, no retry
             s.cmfd_undefined_drift = getattr(s, "cmfd_undefined_drift", 0) + 1
             return phi_h, k, False
+        dead = self._excluded
+        s.cmfd_excluded_cells = 0 if dead is None else int(sum(d.sum() for d in dead))
+        if dead is not None:
+            share = max(float(np.abs(pc[d]).sum()) / max(float(np.abs(pc).sum()), 1e-300)
+                        for d, pc in zip(dead, phic))
+            s.cmfd_excluded_share = share
+            if share > c.exclude_limit:
+                # too much of a group's flux outside for a CMFD of the rest
+                s.cmfd_undefined_drift = getattr(s, "cmfd_undefined_drift", 0) + 1
+                return phi_h, k, False
+            self._kept_out = dead
+            phic = [np.where(d, 0.0, pc) for d, pc in zip(dead, phic)]
         before = c.iterations["shifted"]
         phic_new, k_new, ok, _ = c.eigensolve(mats, phic, k, tol, shift)
         if not ok:
@@ -287,16 +357,28 @@ class CoarseMeshCMFD:
         s.cmfd_iterations = getattr(s, "cmfd_iterations", 0) + c.iterations["shifted"] - before
         if not ok:
             return phi_h, k, False
+
+        def factor(g):
+            # new / old coarse flux; 1 in an excluded cell, whose fine fluxes
+            # stay the transport ones
+            ratio = np.asarray(asnumpy(phic_new[g]), float) / safe[g]
+            if dead is None:
+                return ratio
+            # a cell whose CMFD flux is not positive joins them
+            lost = ~dead[g] & (ratio <= 0.0)
+            if lost.any():
+                self._kept_out[g] = dead[g] | lost
+            return np.where(dead[g] | lost, 1.0, ratio)
         out = []
         if getattr(self, "_on_device", False):
             D, fxp = self._dev(), self.fxp
             for g in range(self.G):
-                ratio = fxp.asarray(np.asarray(asnumpy(phic_new[g]), float) / safe[g])
+                ratio = fxp.asarray(factor(g))
                 out.append(fxp.where(D["mask"], phi[g] * ratio[D["fmap"]], phi[g]))
             return out, float(k_new), True
         m = self.fmap >= 0
         for g in range(self.G):
-            ratio = np.asarray(asnumpy(phic_new[g]), float) / safe[g]
+            ratio = factor(g)
             f = phi[g].copy()
             f[m] *= ratio[self.fmap[m]]
             out.append(f)
@@ -307,15 +389,94 @@ class CoarseMeshCMFD:
         current sweeps ``currents[g]`` (one array per fine face family);
         returns (fine fluxes, k, ok)."""
         phi, phic, safe, rem = self._restrict_state(phi_h)
-        mats = [self.cmfd.matrix(g, phic[g], self.restrict_currents(currents[g]), diag=rem[g])
+        dead = self._excluded
+        mats = [self.cmfd.matrix(g, phic[g], self.restrict_currents(currents[g]), diag=rem[g],
+                                 excluded=None if dead is None else dead[g])
                 for g in range(self.G)]
         return self._solve_and_prolong(mats, phi, phic, safe, phi_h, k, tol, shift)
+
+    # ---- the transient step ----------------------------------------------------------
+    def transient_step(self, phi_h, currents, ctx):
+        """One coarse step of the transient S_N fixed point
+        (:meth:`garnet.transient.TransientSNSolver._cmfd_step` with
+        ``cmfd_coarsening`` > 1), shared by the Cartesian and the triangular
+        engines. ``phi_h``: the fine scalar fluxes of one transient sweep per
+        group (time source, current scattering and fission sources);
+        ``currents[g]``: that sweep's fine face currents, one array per face
+        family; ``ctx``: the step context of the stepper (``theta``,
+        ``w_fis_h``, ``nsf_h``, ``dsrc_h``, ``phi_old_h``, ``k0``).
+
+        The cell data of ``p`` must carry the step's collision shift (Sigma_t
+        + theta; the Cartesian engine passes a shifted view, the triangular
+        engine is built shifted). The coarse removal, transfers and
+        production are flux-weighted, the emission share fission-source-
+        weighted (the step's prompt weights ``w_fis``), the face currents
+        area-averaged with a fitted drift and the thick-cell damping
+        (:meth:`StackedCMFD.matrix`); the coupled multigroup step
+
+            A_g x_g - sum_g' s(g' -> g) x_g' - w_g sum_g' nuSf_g' x_g' / k0
+                = <delayed_g + theta_g phi_old,g>
+
+        is solved by one sparse LU on the host, and each fine flux is scaled
+        by its aggregate's coarse-to-restricted ratio. At the transport fixed
+        point the ratio is 1, so the coarsening changes the convergence rate
+        only. Returns (fission source (N,), fine flux (G, N)), host arrays,
+        or None when the coarse step is undefined (a coarse flux sum <= 0),
+        its LU fails or its solution is not positive (the step then goes on
+        without it); :attr:`reject` says which ("undefined", "singular",
+        "negative"; None after an accepted step)."""
+        from scipy.sparse.linalg import splu
+        G, Nc, c = self.G, self.Nc, self.cmfd
+        phi, phic, safe, rem = self._restrict_state([asnumpy(x) for x in phi_h])
+        mats = [c.matrix(g, phic[g], self.restrict_currents(currents[g]), diag=rem[g])
+                for g in range(G)]
+        self.reject = "undefined"
+        if not c.drift_defined():
+            return None
+        k0 = float(ctx["k0"])
+        nsf = [np.asarray(ctx["nsf_h"][g], float).reshape(-1) for g in range(G)]
+        fis = sum(nsf[g] * phi[g] for g in range(G))
+        fisc = self.restrict(fis)
+        pos = fisc > 0.0
+        blocks = [[None] * G for _ in range(G)]
+        rhs = np.empty(G * Nc)
+        for g in range(G):
+            A = mats[g].tocsr() if sp.issparse(mats[g]) else sp.csr_matrix(mats[g])
+            w = np.asarray(ctx["w_fis_h"][g], float)
+            wc = np.where(pos, self.restrict(w * fis) / np.where(pos, fisc, 1.0), 0.0)
+            for gf in range(G):
+                d = np.zeros(Nc)
+                if gf != g and c.scat[gf][g] is not None:
+                    d -= np.asarray(asnumpy(c.scat[gf][g]), float)
+                if np.any(wc):
+                    d -= wc * np.asarray(asnumpy(c.nsf[gf]), float) / k0
+                if np.any(d):
+                    blocks[g][gf] = sp.diags(d)
+            blocks[g][g] = A if blocks[g][g] is None else A + blocks[g][g]
+            rhs[g * Nc:(g + 1) * Nc] = self.restrict(
+                np.asarray(ctx["dsrc_h"][g], float)
+                + float(ctx["theta"][g]) * np.asarray(ctx["phi_old_h"][g], float))
+        try:
+            x = splu(sp.bmat(blocks, format="csc")).solve(rhs).reshape(G, Nc)
+        except RuntimeError:                       # "Factor is exactly singular"
+            self.reject = "singular"
+            return None
+        if not np.all(np.isfinite(x)) or np.any(x <= 0.0):
+            self.reject = "negative"
+            return None
+        self.reject = None
+        m = self.fmap >= 0
+        X = np.zeros((G, self.p.N))
+        for g in range(G):
+            X[g, m] = phi[g][m] * (x[g] / safe[g])[self.fmap[m]]
+        return sum(nsf[g] * X[g] for g in range(G)) / k0, X
 
     def start(self):
         """No-drift coarse diffusion eigenpair (Marshak boundaries), prolonged
         flat over each aggregate."""
         c, G, s = self.cmfd, self.G, self.s
         self._drift_prev = [None] * G               # a new solve: no drift history
+        self._kept_out = None
         ones = np.ones(self.Nc)
         mats = [c.matrix(g, ones, c.marshak_currents(g)) for g in range(G)]
         phi, k, ok, _ = c.eigensolve(mats, [ones] * G, 1.0, 1e-4, s.cmfd_shift)
@@ -376,15 +537,40 @@ class AggregatedCMFD(CoarseMeshCMFD):
         out = (self.Pcol @ flat).reshape((self.ncol_c,) + lead + (n,))
         return np.moveaxis(out, 0, -2)
 
-    def axial_matrix(self, g, drift=None):
+    def axial_matrix(self, g, drift=None, excluded=None, J=None, phi=None):
+        """Axial part of the group-g coarse operator with the drift bands
+        ``drift``. ``excluded`` (ncol_c, nz) bool: cells taken out of the
+        operator (StackedCMFD.matrix); their rows and columns are zero, and
+        the face of a cell next to one carries the transport current ``J``
+        (ncol_c, nz + 1) through that cell's own flux ``phi`` (ncol_c, nz).
+        The drift must be zero on those faces (:meth:`update`)."""
         ax, cols = self.axial, self.cols
         dd = (0.0, 0.0, 0.0) if drift is None else drift
+        diag = ax.diagonal[g] - ax.removal[g] + dd[0]
+        lower = upper = None
+        if self.nz > 1:
+            lower, upper = ax.lower[g] + dd[1], ax.upper[g] + dd[2]
+        if excluded is not None:
+            dead, w = excluded, ax.widths
+            diag = np.array(diag, float)
+            if self.nz > 1:
+                below, above = dead[:, :-1], dead[:, 1:]
+                Jf = J[:, 1:-1]
+                # the face's two-point part (-upper, -lower on the diagonal)
+                # leaves the row; its current rides on the row's own flux
+                diag[:, :-1] += np.where(~below & above,
+                                         ax.upper[g] + Jf / (w[:-1] * phi[:, :-1]), 0.0)
+                diag[:, 1:] += np.where(below & ~above,
+                                        ax.lower[g] - Jf / (w[1:] * phi[:, 1:]), 0.0)
+                cut = below | above
+                lower, upper = np.where(cut, 0.0, lower), np.where(cut, 0.0, upper)
+            diag = np.where(dead, 0.0, diag)
         rows, cidx = [cols.ravel()], [cols.ravel()]
-        vals = [(ax.diagonal[g] - ax.removal[g] + dd[0]).ravel()]
+        vals = [diag.ravel()]
         if self.nz > 1:
             rows += [cols[:, 1:].ravel(), cols[:, :-1].ravel()]
             cidx += [cols[:, :-1].ravel(), cols[:, 1:].ravel()]
-            vals += [(ax.lower[g] + dd[1]).ravel(), (ax.upper[g] + dd[2]).ravel()]
+            vals += [lower.ravel(), upper.ravel()]
         return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cidx))),
                              shape=(self.Nc, self.Nc))
 
@@ -415,15 +601,31 @@ class AggregatedCMFD(CoarseMeshCMFD):
         # None: an extra CMFD-nodal pass in the same outer, unrelaxed and not
         # stored (as the fine path's nodal_updates passes).
         w = getattr(s, "_coarse_drift_w", 1.0)
+        dead = self._excluded
         mats = []
         for g in range(G):
-            drift = drift_bands(Jc[g], Jfd[g], avgc[g], self.axial.widths,
+            Jt, cut = Jc[g], None
+            if dead is not None and dead[g].any():
+                # no drift on the faces of an excluded cell: axial_matrix
+                # gives them the one-sided form. (With a relaxed drift, w < 1,
+                # a face that was not cut in the last outer keeps (1 - w) of
+                # its old drift on the diagonal for a few outers.)
+                cut = dead[g][self.cols]
+                touch = np.zeros(Jt.shape, bool)
+                touch[:, :-1] |= cut
+                touch[:, 1:] |= cut
+                Jt = np.where(touch, Jfd[g], Jt)
+            drift = drift_bands(Jt, Jfd[g], avgc[g], self.axial.widths,
                                 None if cond is None else cond[g])
             if w is not None:
                 prev = self._drift_prev[g]
                 if prev is not None and w < 1.0:
                     drift = tuple(a + w * (b - a) for a, b in zip(prev, drift))
                 self._drift_prev[g] = drift
+            axial = (self.axial_matrix(g, drift) if cut is None else
+                     self.axial_matrix(g, drift, excluded=cut, J=Jc[g],
+                                       phi=safe[g][self.cols]))
             mats.append(c.matrix(g, phic[g], self.restrict_currents(cmfd_inputs[g][1]),
-                                 axial=self.axial_matrix(g, drift).data, diag=rem[g]))
+                                 axial=axial.data, diag=rem[g],
+                                 excluded=None if dead is None else dead[g]))
         return self._solve_and_prolong(mats, phi, phic, safe, phi_h, k, tol, shift)

@@ -457,6 +457,52 @@ def basis_accumulate(xp, out, basis, coefficients, n_vectors, alpha=1.0):
     return out
 
 
+#: Entries of each basis vector that one thread of the chunked projection
+#: kernel sums (see :func:`basis_project`).
+PROJECT_CHUNK = 256
+
+
+def _basis_project_chunked(xp, basis, w, n_vectors):
+    """``basis[:n_vectors] @ w`` without the dense product: one thread per
+    chunk of :data:`PROJECT_CHUNK` entries sums that chunk of every product,
+    one basis vector after the other, and the chunk sums are added."""
+    flat = w.reshape(-1)
+    n_chunks = -(-flat.size // PROJECT_CHUNK)
+    partial = xp.empty((n_chunks, n_vectors), dtype=flat.dtype)
+    _block_kernel(
+        "garnet_basis_project",
+        "raw T basis, raw T w, int64 N, int64 C, int64 K", "raw T out",
+        "const long long lo = i * C; const long long hi = lo + C < N ? lo + C : N;"
+        " for (long long k = 0; k < K; ++k) {"
+        " T s = 0; for (long long t = lo; t < hi; ++t) s += basis[k * N + t] * w[t];"
+        " out[i * K + k] = s; }")(
+            basis, flat, np.int64(flat.size), np.int64(PROJECT_CHUNK),
+            np.int64(n_vectors), partial, size=n_chunks)
+    return partial.sum(axis=0)
+
+
+def basis_project(xp, basis, w, n_vectors):
+    """Unconjugated inner products of ``w`` with the first ``n_vectors``
+    contiguous basis vectors, as a device vector: the projection half of
+    Arnoldi orthogonalization.
+
+    On CUDA this is the dense product ``basis[:n_vectors] @ w``. On ROCm that
+    product is slow when the basis has more than one vector: 75 ms for 2 to 60
+    vectors of about 7e5 entries on a Radeon 8060S (ROCm 7.2.3, 2026-12), against
+    0.5 ms for one vector. It was the whole cost of the Wielandt CMFD
+    eigensolve there (two projections per FGMRES iteration). The chunked
+    kernel takes 1.1 ms for 20 vectors and 3.1 ms for 60. Its threads read
+    one basis vector at a time on purpose: kernels whose threads were spread
+    over all the vectors took between 0.1 and 90 ms, depending on the chunk
+    and on the number of vectors.
+    """
+    n_vectors = int(n_vectors)
+    if (use_fused(xp, "krylov") and xp.cuda.runtime.is_hip
+            and basis.dtype == w.dtype and basis.flags.c_contiguous):
+        return _basis_project_chunked(xp, basis, w, n_vectors)
+    return basis[:n_vectors].reshape(n_vectors, -1) @ w.reshape(-1)
+
+
 def neumann_step(xp, z, r, az, inv_diag):
     """One damped-Jacobi sweep  z <- z + inv_diag*(r - A z), in place.
 
@@ -669,34 +715,6 @@ def product_accumulate(xp, out, x, y, alpha=1.0):
             "out += alpha * x * y;")(x, y, alpha, out)
     else:
         out += alpha * x * y
-    return out
-
-
-# --------------------------------------------------------------------------
-# SP3 / SDP1 two-moment coupling
-# --------------------------------------------------------------------------
-
-
-def sp3_couple(xp, out, u, coupling):
-    """Finish the SP3 block apply in place, given the two moment leakages.
-
-    On entry ``out`` holds (A1 Phi1, A2 phi2); on exit it holds the coupled
-    block  (A1 Phi1 - c phi2,  5 A2 phi2 - c Phi1). Written as one kernel
-    because the two rows share both inputs, so the coupling costs one pass
-    rather than four.
-    """
-    if use_fused(xp, "block"):
-        if "sp3_couple" not in _kernels:
-            import cupy
-
-            _kernels["sp3_couple"] = cupy.ElementwiseKernel(
-                "T u0, T u1, T c", "T o0, T o1",
-                "o0 -= c * u1; o1 = 5 * o1 - c * u0;", "garnet_sp3_couple")
-        _kernels["sp3_couple"](u[0], u[1], coupling, out[0], out[1])
-    else:
-        out[0] -= coupling * u[1]
-        out[1] *= 5.0
-        out[1] -= coupling * u[0]
     return out
 
 

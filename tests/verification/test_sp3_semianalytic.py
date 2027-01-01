@@ -11,10 +11,10 @@ Two layers:
   critical sizes to 1e-6 cm, the bucklings and the Appendix A amplitudes), and
   misses them when its Marshak coefficients, its moment coupling or its P2/P3
   anisotropy are broken;
-* GARNET's SP3 (Cartesian slab; r-z cylinder with the coupled Marshak
-  boundary, ``marshak_vacuum=True``) and SP5/SP7 slabs with
-  ``anisotropic_scattering=True`` converge to it at second order in k and in
-  the phi0 and phi2 cell averages.
+* GARNET's SP3 (SP3UEigenSolver, the U-form since 2026-12-16; Cartesian
+  slab and r-z cylinder with the coupled Marshak boundary) and SP5/SP7 slabs
+  with ``anisotropic_scattering=True`` converge to it at second order in k
+  and in the phi0 and phi2 cell averages.
 
 The configurations of the convergence checks are the paper's critical slab
 (43.003868 cm) and critical cylinder (R = 33.791853 cm): leaky enough that
@@ -36,10 +36,10 @@ the r-z Marshak face without its metric weight R about 3.6e5x.
 import numpy as np
 import pytest
 
-from garnet import Grid, Material, SP3EigenSolver
+from garnet import Grid, Material
 from garnet.benchmarks import sp3_semianalytic as sa
-from garnet.solver import Fields, SDP2EigenSolver, SDP3EigenSolver, SP5EigenSolver, \
-    SP7EigenSolver
+from garnet.solver import Fields, SDP2EigenSolver, SDP3EigenSolver, SP3UEigenSolver, \
+    SP5EigenSolver, SP7EigenSolver
 
 TIGHT = dict(tol_k=1e-12, tol_source=1e-11)
 M = sa.medium(sa.TABLE1)
@@ -62,21 +62,30 @@ def _grid_bc(geometry, size, n):
             (("reflective", "vacuum"), "reflective", "reflective"))
 
 
-def _solve(geometry, size, n, cls=SP3EigenSolver, material=None, **kw):
+def _solve(geometry, size, n, cls=SP3UEigenSolver, material=None, **kw):
     grid, bc = _grid_bc(geometry, size, n)
     if geometry == "cylinder":
         kw.setdefault("marshak_vacuum", True)
     s = cls(grid, material or _material(), bc=bc, device="cpu",
             anisotropic_scattering=True, **kw)
-    r = s.solve(**TIGHT)
+    # Fork: the settled-source eigen iteration asks the fixed-source residual
+    # for 1e-11 by default; 800 cells of the critical cylinder leave a floor
+    # of 2.2e-11. Reachable gates are stated (k unchanged to 1e-13 where the
+    # default is reached).
+    r = s.solve(**TIGHT, tol_fixed_source=1e-9, tol_balance=1e-8)
+    assert r.converged, r
     return r.k_eff, s
 
 
 def _moment_errors(geometry, size, n, s, ref):
     """Max |phi0| and |phi2| cell-average errors relative to each moment's
-    maximum, after matching the phi0 normalization (least squares)."""
+    maximum, after matching the phi0 normalization (least squares). The
+    U-form SP3 state is (Phi1, U1) with phi0 = w . U and phi2 = -w1 U1 / 2
+    (w the operator's phi0 weights: phi0 = Phi1 - 2 phi2)."""
     u = np.asarray(s.state[0])
-    phi0, phi2 = (u[0] - 2.0 * u[1]).ravel(), u[1].ravel()
+    w = s.ops[0].phi0_weights
+    phi0 = (w[0] * u[0] + w[1] * u[1]).ravel()
+    phi2 = (-0.5 * w[1] * u[1]).ravel()
     h = size / n
     lo = np.arange(n) * h - (0.5 * size if geometry == "slab" else 0.0)
     r0 = ref.cell_average(ref.phi0, lo, lo + h)
@@ -200,7 +209,6 @@ def test_rz_marshak_face_weight_break_fails(monkeypatch):
     """The coupled Marshak term on the r-z outer face carries the face's metric
     weight R (as the stencil's Robin faces do). Weight 1 instead of R misses
     the critical cylinder by about 17,900 pcm."""
-    import garnet.sp3 as sp3_module
     from garnet import spn
     orig = spn._marshak_faces
 
@@ -209,7 +217,8 @@ def test_rz_marshak_face_weight_break_fails(monkeypatch):
         n, R = grid.shape[0], grid.size[0]
         return [(i, K / R if int(i[0][0]) == n - 1 else K) for i, K in out]
 
-    monkeypatch.setattr(sp3_module, "_marshak_faces", unweighted)
+    # (the blocks reach it through spn._vacuum_blocks since 2026-12-15)
+    monkeypatch.setattr(spn, "_marshak_faces", unweighted)
     size, k_bound, _, _ = CASES["cylinder"]
     k, _ = _solve("cylinder", size, 800)
     assert abs(k - sa.eigenvalue(M, "cylinder", size)) * 1e5 > 3 * k_bound
@@ -230,8 +239,8 @@ def test_sp3_capilla_isotropic():
     # Fork: 0.0025 cm cells leave a fixed-source residual floor near 2e-10,
     # above the settled-source default of 1e-11, so state reachable gates.
     grid, bc = _grid_bc("slab", 2.0, 800)
-    result = SP3EigenSolver(grid, _material(sa.CAPILLA), bc=bc, device="cpu",
-                            anisotropic_scattering=True).solve(
+    result = SP3UEigenSolver(grid, _material(sa.CAPILLA), bc=bc, device="cpu",
+                             anisotropic_scattering=True).solve(
         **TIGHT, tol_fixed_source=1e-9, tol_balance=1e-8)
     assert result.converged
     k = result.k_eff
@@ -292,4 +301,4 @@ def test_anisotropic_scattering_needs_the_true_total():
     m = Material(diffusion=[1.0], sigma_a=[0.01], nu_sigma_f=[0.02],
                  sigma_s_moments=np.array([0.4, 0.1]).reshape(-1, 1, 1))
     with pytest.raises(ValueError, match="total"):
-        SP3EigenSolver(grid, m, bc="vacuum", device="cpu", anisotropic_scattering=True)
+        SP3UEigenSolver(grid, m, bc="vacuum", device="cpu", anisotropic_scattering=True)

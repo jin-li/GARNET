@@ -21,12 +21,16 @@ testing/index
 quickstart
 user_guide
 model_api
+_generated/capabilities
 transient_api
 time_integration
 coupling
 th_coupling
 precursor_drift
 mesh_solvers
+sn_2d1d_solver
+fused_sweep
+sn_2d1d_benchmarks
 serpent_xs
 regional_xs
 amd_rocm
@@ -98,6 +102,14 @@ qualify a reactor model or promote an experimental method to production use.
 Development plans remain excluded from the manual sources and are linked as
 downloads where needed for provenance.
 
+A page may link to a folder of the repository, or to a Markdown page that the
+manuals do not hold: a README under `tests/` or `vv/`, a development plan. The
+build turns such a link into a link to the repository (`docs/conf.py`), so the
+same page reads correctly on GitHub and in the manuals. Any other file is copied
+as a download, as before. A link to a path that does not exist stops the build.
+So does a page that no table of contents lists: add a new page to one of the
+lists on this page, or to `exclude_patterns` in `docs/conf.py`.
+
 ```{toctree}
 :maxdepth: 1
 :caption: Research and verification records
@@ -112,4 +124,7 @@ qa/code_audit_2026-10-28
 exponential_literature_review_2026-10-26
 exponential_proposal_review
 moc_2d1d_feasibility_2026-10-26
+sn_2d1d_prototype
+sn_2d1d_moc_assessment
+qa/check_log_2026-10
 ```

@@ -9,21 +9,28 @@ start -- is the same for every method and lives here:
 
 * the schedule: a constant width (``t_end`` an integer multiple), an
   explicit list of widths summing to ``t_end``, or the graded BDF3/BDF4
-  start (:func:`~garnet.timescheme.graded_bdf_widths`);
+  start (:func:`~garnet.timescheme.graded_bdf_widths`; refused for every
+  other scheme);
 * restarts: each ``restart_times`` entry must be a step end; the history is
   discarded before the step *leaving* it (``problem_at(t_e)`` is the
-  pre-event state), the convention of the diffusion transient.
+  pre-event state), the convention of the diffusion transient. The step
+  ends on the event *exactly* (the schedule's end is snapped onto it, and
+  the stepper is given it as ``to=``), so ``problem_at`` may test
+  ``t > t_e`` strictly.
 
 The rules are those of :meth:`garnet.transient.TransientSolver.solve`, whose
 helpers are used directly, so a schedule means the same thing for every
-method. The diffusion transient keeps its own loop for now (plan, "one set of
-time-integration schemes for every method"); it is the reference this march
-is checked against.
+method. The diffusion transient marches here too, over its loop's step body
+(:class:`garnet.diffusion_stepper.DiffusionDriverStepper`); only the FTM
+family still runs on the frozen loop, :mod:`garnet.reference.diffusion_loop`,
+the reference this march was checked against.
 """
 
 from __future__ import annotations
 
 import numpy as np
+
+from .capabilities import Unsupported
 
 
 def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="uniform",
@@ -32,12 +39,24 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
     ``with_targets``, the step end times of the schedule).
 
     Returns ``(widths, restart_before)``: ``widths`` a float array summing to
-    ``t_end``; ``restart_before`` the set of zero-based step indices whose
+    ``t_end`` (within a relative 1e-12; the last target is ``t_end`` exactly,
+    :func:`garnet.transient._step_schedule`, for explicit and graded
+    schedules alike); ``restart_before`` the set of zero-based step indices whose
     step leaves a restart time (call ``stepper.restart()`` before them).
     ``startup="graded"`` grades the start of each segment for BDF3/BDF4 (a
-    scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion.
+    scalar ``dt`` only), as ``bdf_startup="graded"`` does for diffusion; any
+    other scheme refuses it (BDF1/BDF2 need no grading, BDF5/BDF6 diverge on
+    it, the other schemes have no BDF start-up).
     ``align_times`` (``step_alignment_times``) must be step ends; a fixed
     schedule already ends steps there, so they are only checked.
+
+    The step end matching a restart or alignment time (within a relative
+    1e-12) is moved onto it exactly in the returned targets; the widths are
+    left as scheduled (the scheme's coefficients). Sums of widths miss an
+    event by the last bit (3 x 0.1 > 0.3), and the step meant to end on it
+    then read ``problem_at`` past the event: BDF2 fell to first order, its
+    error 1.1e-2 against 4.5e-5 (review 2026-12-15, 2.1). :func:`march`
+    gives the targets to the stepper (``advance(h, to=)``).
     """
     from .timescheme import BDF, graded_bdf_widths
     from .transient import _step_schedule
@@ -54,13 +73,27 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
             raise ValueError("a graded start-up needs a BDF time scheme")
         if scheme.max_order > 4:
             raise ValueError("a graded start-up is unstable for BDF5 and BDF6")
+        if scheme.max_order <= 2:
+            # refused, not ignored: a setting the scheme has no use for raises
+            raise ValueError("a graded start-up is for BDF3 and BDF4 only: BDF1 and BDF2 "
+                             "keep their order at a constant width (startup='uniform')")
         if np.ndim(dt) != 0:
             raise ValueError("a graded start-up needs a scalar dt; an explicit "
                              "schedule is used as given")
-        if scheme.max_order > 2:
-            schedule = graded_bdf_widths(t_end, float(dt), scheme.max_order,
-                                         restart_times=tuple(restarts))
+        schedule = graded_bdf_widths(t_end, float(dt), scheme.max_order,
+                                     restart_times=tuple(restarts))
     targets, widths = _step_schedule(t_end, schedule)
+    targets = np.array(targets, dtype=float)     # (a copy: snapped below)
+
+    def snap(event, what):
+        """The index of the step end matching ``event``, moved onto it."""
+        matches = np.flatnonzero(np.isclose(targets, event, rtol=1e-12,
+                                            atol=1e-14 * max(1.0, abs(event))))
+        if matches.size != 1:
+            raise ValueError(f"{what} {event:g} must coincide with a step end")
+        targets[matches[0]] = event
+        return int(matches[0])
+
     if align_times is not None:
         aligns = np.asarray(align_times, dtype=float)
         if aligns.ndim != 1 or not np.all(np.isfinite(aligns)):
@@ -68,49 +101,68 @@ def fixed_schedule(t_end, dt, *, scheme=None, restart_times=None, startup="unifo
         if np.any(aligns <= 0.0) or np.any(aligns >= t_end):
             raise ValueError("step_alignment_times must lie inside (0, t_end)")
         if startup == "graded":
-            raise NotImplementedError("bdf_startup='graded' does not combine with "
-                                      "step_alignment_times")
+            raise Unsupported("bdf_startup='graded' does not combine with "
+                              "step_alignment_times")
         for event in np.unique(aligns):
-            if not np.any(np.isclose(targets, event, rtol=1e-12,
-                                     atol=1e-14 * max(1.0, abs(event)))):
-                raise ValueError(f"step alignment time {event:g} must coincide "
-                                 "with a step end")
+            snap(float(event), "step alignment time")
     restart_before = set()
     for event in restarts:
-        matches = np.flatnonzero(np.isclose(targets, event, rtol=1e-12,
-                                            atol=1e-14 * max(1.0, abs(event))))
-        if matches.size != 1:
-            raise ValueError(f"restart time {event:g} must coincide with a step end")
-        if matches[0] + 1 < widths.size:
-            restart_before.add(int(matches[0]) + 1)
+        index = snap(float(event), "restart time")
+        if index + 1 < widths.size:
+            restart_before.add(index + 1)
+    if np.any(np.diff(np.r_[0.0, targets]) <= 0.0):
+        raise ValueError("the step ends snapped onto the restart/alignment times "
+                         "are not increasing: a step is narrower than their spacing")
     if with_targets:
-        return np.asarray(widths, dtype=float), restart_before, np.asarray(targets, float)
+        return np.asarray(widths, dtype=float), restart_before, targets
     return np.asarray(widths, dtype=float), restart_before
+
+
+def _takes_targets(stepper) -> bool:
+    """Whether ``stepper.advance`` takes the exact step end (``to=``): the
+    steppers that say so (``exact_targets``), and any whose ``advance`` has
+    the keyword (every :class:`~garnet.kinetics_stepper.KineticsStepper`)."""
+    if getattr(stepper, "exact_targets", False):
+        return True
+    import inspect
+    try:
+        return "to" in inspect.signature(stepper.advance).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def march(stepper, t_end, dt, *, restart_times=None, startup="uniform", align_times=None):
     """Initialize ``stepper`` and march it over the fixed schedule of
     :func:`fixed_schedule`; returns ``stepper.result()``."""
-    widths, restart_before = fixed_schedule(
+    widths, restart_before, targets = fixed_schedule(
         t_end, dt, scheme=stepper.scheme, restart_times=restart_times, startup=startup,
-        align_times=align_times)
+        align_times=align_times, with_targets=True)
     if hasattr(stepper, "variable_dt") and np.unique(widths).size > 1:
         # S_N keeps the exact constant-width coefficient tables unless told
         # the widths vary (a uniform march stays bit for bit as it was)
         stepper.variable_dt = True
     stepper.initialize(float(widths[0]) if widths.size else float(np.ravel(dt)[0]))
-    # a stepper that asks for them gets the schedule's exact step ends (the
-    # diffusion loop's own targets, not sums of widths)
-    targets = (fixed_schedule(t_end, dt, scheme=stepper.scheme, restart_times=restart_times,
-                              startup=startup, with_targets=True)[2]
-               if getattr(stepper, "exact_targets", False) else None)
+    # The schedule's exact step ends (the diffusion loop's own targets, the
+    # restart and alignment times exactly), not the stepper's sums of widths:
+    # a step meant to end on an event otherwise ends past it by the last bit
+    # and reads the post-event problem (review 2026-12-15, 2.1)
+    exact = _takes_targets(stepper)
+    stops = {i - 1 for i in restart_before}      # steps ending on an event
+    if align_times is not None:
+        stops |= {int(np.argmin(np.abs(targets - a))) for a in np.ravel(align_times)}
     for i, width in enumerate(widths):
         if i in restart_before:
             stepper.restart()
-        if targets is None:
-            stepper.advance(float(width))
-        else:
+        if exact:
             stepper.advance(float(width), to=float(targets[i]))
+            continue
+        stepper.advance(float(width))
+        if i in stops and float(stepper.time) != float(targets[i]):
+            # a silent miss is the wrong answer the snapping exists to avoid
+            raise RuntimeError(
+                f"the step meant to end on t = {targets[i]!r} ended at "
+                f"{float(stepper.time)!r}: this stepper needs advance(dt, to=) to "
+                "land on restart and alignment times")
     result = stepper.result()
     # the per-step record of the diffusion loop's fixed march: the widths and
     # the order each step used (the adaptive march fills its own). The
@@ -133,6 +185,11 @@ def _external_pair(extra, name):
     return corrected, predicted
 
 
+#: growth per accepted step of the width cap set by a step that did not
+#: converge (AdaptiveMarch._retry_unconverged): back to the failed width
+#: after 8 accepted steps
+_UNCONVERGED_CAP_GROWTH = 2.0 ** (1.0 / 8.0)
+
 _ADAPTIVE_BDF_CONTROLS = {
     "rtol", "atol", "min_dt", "max_dt", "safety", "floor", "min_factor", "max_factor",
     "max_rejections", "automatic_order", "order_hysteresis", "rejection_strategy",
@@ -149,7 +206,9 @@ def adaptive_march(stepper, t_end, dt, adaptive, *, restart_times=None, align_ti
     accepted history -- or, with no history (t = 0, a restart), with the
     explicit-Euler prediction from the right-limit rates
     (:meth:`startup_rates`). An error above one restores the saved state and
-    retries narrower; an accepted step proposes the next width (and, with
+    retries narrower; so does a trial whose step does not converge
+    (:class:`~garnet.transient.StepNotConverged`: half the width, an error
+    once ``min_dt`` fails too); an accepted step proposes the next width (and, with
     ``automatic_order``, the next order). Steps end exactly on the restart
     times and on ``t_end``. The algorithm, the defaults and the diagnostics
     are those of :meth:`garnet.transient.TransientSolver.solve`, so SP1 on
@@ -181,13 +240,15 @@ class AdaptiveMarch:
     with the stepper's (:meth:`save_state`). :func:`adaptive_march` runs it
     to ``t_end`` in one call: the same decisions as before, step for step.
 
-    ``initialize`` is called on ``stepper`` here, at the first width.
+    ``initialize`` is called on ``stepper`` here, at the first width, and
+    then, with ``automatic_order``, ``enable_order_selection`` (after it: the
+    S_N steppers build their schemes' per-field copies in ``initialize``).
     """
 
     # min_dt / max_dt: their defaults follow the initial width, so a restore
     # onto a march initialized at another width keeps the saved ones
     _STATE = ("flux_hist", "prec_hist", "diag", "restarted", "streak", "startup",
-              "next_width", "min_dt", "max_dt")
+              "next_width", "min_dt", "max_dt", "width_cap")
 
     def __init__(self, stepper, t_end, dt, adaptive, *, restart_times=None, align_times=None):
         from .timescheme import BDF, BDFStepController
@@ -259,10 +320,15 @@ class AdaptiveMarch:
 
         if hasattr(stepper, "variable_dt"):
             stepper.variable_dt = True
-        if self.automatic:
-            stepper.enable_order_selection()
         width = min(initial_dt, self.max_dt, t_end if t_end > 0.0 else initial_dt)
         stepper.initialize(width)
+        if self.automatic:
+            # after initialize: the S_N steppers (S_N, 2D/1D) create their
+            # per-field schemes there, and asked before they raised
+            # AttributeError. The history holds the t = 0 state alone, so the
+            # first step is BDF1 either way (enable_order_selection selects
+            # order one and drops the prepared step; the steps re-prepare it)
+            stepper.enable_order_selection()
 
         self._own_startup = getattr(stepper, "startup_prediction", None)
         if self._own_startup is None:
@@ -280,6 +346,9 @@ class AdaptiveMarch:
                          rejected_times=[], rejected_step_widths=[], rejected_time_orders=[],
                          rejected_step_iterations=[], rejected_feedback_iterations=[])
         self.restarted, self.streak, self.startup = set(), 0, None
+        # after a step that did not converge: the widest width proposed next
+        # (None: no cap); see _retry_unconverged
+        self.width_cap = None
         self.next_width = width
 
     @staticmethod
@@ -329,6 +398,7 @@ class AdaptiveMarch:
         """One trial: accepted (the history and the next width advance) or
         rejected (the stepper restored, a narrower width proposed)."""
         from .timescheme import BDF
+        from .transient import StepNotConverged
 
         stepper, controller, diag = self.stepper, self.controller, self.diag
         rtol, atol, norm = self.rtol, self.atol, self.norm
@@ -387,7 +457,11 @@ class AdaptiveMarch:
             constants_q = (scheme.error_constants(h, q)
                            if any(c > q for c in candidates) else None)
         snapshot = stepper.save_state()
-        info = stepper.advance(h, to=t)
+        try:
+            info = stepper.advance(h, to=t)
+        except StepNotConverged as failure:
+            self._retry_unconverged(failure, snapshot, held, t_start, t, h, q)
+            return
         neutron = stepper.error_state()            # the history keeps these alone
         corrected, predicted = list(neutron), list(predicted)
         if self._ext_error is not None:
@@ -455,6 +529,9 @@ class AdaptiveMarch:
         diag["step_widths"].append(h)
         diag["time_orders"].append(q)
         self.next_width = min(max_dt, max(min_dt, proposed))
+        if self.width_cap is not None:             # a step did not converge
+            self.next_width = max(min_dt, min(self.next_width, self.width_cap))
+            self.width_cap *= _UNCONVERGED_CAP_GROWTH
         self.streak = 0
         for call in held:                 # the accepted step's on_step
             observer(*call)
@@ -465,6 +542,44 @@ class AdaptiveMarch:
         flux_hist.insert(0, state[:G])
         prec_hist.insert(0, state[G:])
         del flux_hist[self._keep:], prec_hist[self._keep:]
+
+    def _retry_unconverged(self, failure, snapshot, held, t_start, t, h, q):
+        """A trial whose step did not converge (its within-step fixed point
+        or implicit feedback ran out of iterations): restored like a rejected
+        trial and retried at half the width, down to ``min_dt``. It used to
+        abort the whole run (review 2026-12-15, section 3), where a narrower
+        step converges: the time shift 1/(v h) grows as h shrinks. Recorded as
+        a rejection with an infinite error (no error estimate exists)."""
+        diag = self.diag
+        diag["rejected_errors"].append(float("inf"))
+        diag["rejected_times"].append(t)
+        diag["rejected_step_widths"].append(h)
+        diag["rejected_time_orders"].append(q)
+        diag["rejected_step_iterations"].append(
+            int(failure.sweeps) if failure.sweeps is not None else 0)
+        if failure.feedback_iterations is not None:
+            diag.setdefault("rejected_feedback_iterations", []).append(
+                int(failure.feedback_iterations))
+        self.streak += 1
+        if self.streak > self.max_rejections:
+            raise RuntimeError(f"adaptive BDF exceeded {self.max_rejections} consecutive "
+                               f"rejections at t={t_start:g} s; the last trial did not "
+                               f"converge: {failure}") from failure
+        if h <= self.min_dt * (1.0 + 1e-12):
+            raise RuntimeError(f"adaptive BDF: the step from t={t_start:g} s did not converge "
+                               f"even at min_dt={self.min_dt:g} s ({failure}); lower "
+                               "AdaptiveBDF(min_dt=) or loosen the step tolerances") from failure
+        self.stepper.restore_state(snapshot)
+        held.clear()                      # the failed trial never reaches on_step
+        self.next_width = max(self.min_dt, 0.5 * h)
+        # Without a cap the controller grew the next width back past the
+        # failed one after every accepted step, and failed again (SP3 with
+        # max_sweeps=5 on the review-time toy, 2026-12-16: 3268 failed
+        # trials for 1406 steps; 268 for 2232 with the cap; S_N 299 for 147,
+        # 24 for 162). The cap starts at the retried width and
+        # grows by _UNCONVERGED_CAP_GROWTH per accepted step, so a wider step
+        # is tried again after a few steps (the dynamics may have slowed).
+        self.width_cap = self.next_width
 
     def result(self):
         """The stepper's transient result with the controller's diagnostics."""
@@ -510,7 +625,14 @@ class AdaptiveWindowStepper:
     diagnostics) and the window clock. Everything else -- ``set_input``,
     ``inputs``, ``flux``, ``fission_rate_density``, ``solver`` -- is the
     stepper's.
+
+    ``advance(dt)`` takes no exact step end (``to=``), so the window says
+    ``exact_targets = False`` itself: forwarded, the inner stepper's True
+    made :func:`_takes_targets` answer True and :func:`march` call
+    ``advance(dt, to=...)`` on it, a TypeError (2026-12-16).
     """
+
+    exact_targets = False
 
     def __init__(self, stepper, *, t_end, adaptive, restart_windows=True, restart_times=None,
                  align_times=None):

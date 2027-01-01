@@ -81,7 +81,7 @@ The four entries in each matrix row (`a / b / c / d`) are for **Model / Cylindri
 |---|---|---|---|
 | Diffusion transient | `TransientSolver` transient.py:395 | full / full / none / full | The mesh path works through `MeshGrid` (test_mesh_transient.py:69-80) |
 | BDF / θ / FTM / adaptive | `solve(time_scheme, adaptive_bdf, adaptive_ftm, ftm_kwargs, …)` transient.py:628-648 | partial (all) | Untyped `**solve_kwargs`, missing from the `transient()` signature (model.py:505) |
-| SPN/SDPN transient | `TransientSDP1Solver` transient.py:2321; `TransientSDPNSolver`/`TransientSPNSolver` :2531/:2847 | none (all) | model.py:554 hard-codes `TransientSolver`; `_initial_steady` rejects non-diffusion (model.py:480) |
+| SPN/SDPN transient | `TransientSDP1Solver` transient.py:2321 [2026-12-16: removed; use `TransientSDPNSolver(order=1)`]; `TransientSDPNSolver`/`TransientSPNSolver` :2531/:2847 | none (all) | model.py:554 hard-codes `TransientSolver`; `_initial_steady` rejects non-diffusion (model.py:480) |
 | S_N transient | `TransientSNSolver` transient.py:2859 | none / n/a / n/a / none | Global kinetics only |
 | Neutron-only IQS / point kinetics | `project_effective_kinetics` quasistatic.py:241; `integrate_point_kinetics` :533 | none (all) | `quasistatic_transient` requires `configure_thermal` (model.py:680) |
 | Coupled steady / transient / IQS | `CouplingContext` coupling.py:126; `coupled_transient` :474; quasistatic.py:1677 | full / full / none / full | `ConductionSolver` has no `MeshGrid` support (thermal.py:153) |
@@ -454,7 +454,8 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
 1. **`transient(method=…)`.**
    - **Dispatch:**
      - `"diffusion"` → `TransientSolver` (the default; unchanged);
-     - `"sdp1"` → `TransientSDP1Solver`;
+     - `"sdp1"` → `TransientSDP1Solver` [2026-12-16: removed; `"sdp1"` runs
+       `TransientSDPNSolver(order=1)`];
      - `"sp3"`/`"spN"` → `TransientSPNSolver`;
      - `"sdp2"`/`"sdp3"` → `TransientSDPNSolver(order=…)`;
      - `"sn"` → `TransientSNSolver`.
@@ -464,6 +465,10 @@ r = core.steady(method="2d1d", transport=garnet.SN2D1D(axial="sp3"))
      diffusion-only (transient.py `_require_global_kinetics`).
    - **Tri grids.** Confirm SPN-transient support on `TriGrid`
      (transient.py:2620-2640 builds `SDPNGroupOperator` directly), or raise.
+     Raised until 2026-12-14; since then supported (the triangular moment
+     stencil; `TransientSP3Solver` for "sp3", tests in
+     test_tri_spn_transient.py). [2026-12-16: `TransientSP3Solver` removed;
+     "sp3" runs `TransientSPNSolver(order=1)`.]
 2. **`time=TimeControl(...)`.** A typed container for `time_scheme`,
    `time_weight`, `adaptive_bdf`, `adaptive_ftm`, `ftm_kwargs`,
    `bdf_startup` and `step_solver`. The old keywords still work; supplying
@@ -655,7 +660,8 @@ can copy a pattern and see that it gives the published or verified number.
      for bit.
    - `twigl_ramp.py` (twigl-langenbuch): within 2.2e-6 of the record.
    - `anl7416_8a1.py` (anl7416-8a1): within 4.3e-5 of the record.
-   Still open: SDP3 pin-resolved (414 s, too heavy for a test) and Takeda
+   SDP3 pin-resolved (414 s on one core) runs as a GPU-only test since
+   2026-12-14 (67 s on a GH200, skipped without a GPU). Still open: Takeda
    through `sn-2d1d` (`Takeda1Problem` has no `to_model()`).
 
 #### Future: one set of time-integration schemes for every method (added 2026-12-07)
@@ -667,7 +673,7 @@ schemes depend on the method's transient solver:
 | Method | Schemes | Adaptive steps | Events / restarts | Fixed-step arrays |
 |---|---|---|---|---|
 | diffusion (`TransientSolver`) | BE, BDF1-6 (graded start), theta/CN, FTM family | BDF and FTM controllers | yes | yes |
-| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver`) | backward Euler only (T1: BDF1-6, theta/CN, graded start; SDP1 stays BE) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
+| SP_N/SDP_N (`TransientSDPNSolver`, `TransientSPNSolver`, `TransientSDP1Solver` [2026-12-16: removed; use `TransientSDPNSolver(order=1)`]) | backward Euler only (T1: BDF1-6, theta/CN, graded start; SDP1 stays BE) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
 | S_N (`TransientSNSolver`) | BE and BDF; FTM refused ("diffusion only"); theta/CN refused with delayed neutrons (out of date: ThetaMethod has its own precursor form; T1: verified second order) | no (T3: adaptive BDF) | no (T2: yes) | no (scalar dt) (T2: yes) |
 
 Starting point: the time-rollback refactor already split the marching into
@@ -890,11 +896,19 @@ in this round.
     both nodes, test_precice_sn_transient in 4.0 / 5.4 min. Both nodes are
     shared and loaded (load average 170-240 on 128 cores, > 3,400 processes
     of other users), which explains the earlier slowdowns; timings of our
-    jobs on the daily partition vary that much. Still open: on cn020
+    jobs on the daily partition vary that much. On cn020
     test_transient_coupling_windows[diffusion-adaptive] (a legitimately
     long test, > 10 min on both nodes) ended in a segmentation fault in
-    stencil._apply; that copy held the uncommitted edits of the day; rerun
-    on the current tree in results/time-unify-check22.
+    stencil._apply. Closed (2026-12-14): not GARNET's. The fault is
+    CPython's faulthandler dumping the running thread's stack from its
+    watchdog (pytest's faulthandler_timeout=600 of coupling_check.sh fired
+    in the 17 min test; the log stops inside the second frame of the dump).
+    Reproduced on Python 3.12 with repeated dumps: a GARNET transient
+    crashes 3 of 3 and runs clean without them; without GARNET, a NumPy
+    solve loop and a thread start/join loop crash under the dumps too,
+    while plain Python recursion survives. check22 passed the
+    module 16/16; the test is slow-marked and CPU-only since 2026-12-11 and
+    the GPU regression scripts set no faulthandler_timeout.
   - Full GH200 regression of 325b854, pinned with git archive (array
     786995, results/time-unify-gpu23): 149 of 151 modules pass, none fails
     (the first attempt, array 758713, copied the working tree during edits
@@ -1168,9 +1182,11 @@ User page: [precursor_drift.md](precursor_drift.md).
 - **Next, in order:**
   1. ~~Monolithic steps with drift~~ (done).
   2. ~~The theta-method form~~ (done).
-  3. ~~The SP_N/SDP_N and S_N steppers~~ (done; 2D/1D and triangular S_N
-     remain).
-  4. Face flows on triangular, hex and unstructured meshes; 2D/1D.
+  3. ~~The SP_N/SDP_N and S_N steppers~~ (done; 2D/1D and triangular S_N:
+     the third increment below).
+  4. Face flows on triangular and hex-lattice grids, and 2D/1D (done, third
+     increment); unstructured meshes (`MeshModel`) remain, worth it for
+     curved fuel volumes (the MSFR torus) or a CFD field on the same mesh.
   5. The adjoint (flow reversed), beta_eff and IQS with drift; CMFD (S_N
      eigen and step) with the drift in its coarse problem.
   6. A device-resident level sweep (today the solve runs on the host).
@@ -1179,6 +1195,47 @@ User page: [precursor_drift.md](precursor_drift.md).
 
   FTM stays refused, since its analytic precursor integration assumes the
   local ODE.
+- **Third increment (2026-12-14, branch `feature/drift-tri-2d1d`):**
+  triangular lattices and 2D/1D (maintainer, 2026-12-14: item 6 not needed
+  for now; item 7's MSRE case parked -- the published comparisons use a
+  fixed flow shape scaled by the measured pump flow rate, which
+  `PrecursorFlow` supports on r-z, but the MSRE cross sections are a
+  modelling project).
+  - `TriPrecursorFlow` (`PrecursorFlow(tri_grid, ...)`): the upwind operator
+    on the lattice's three in-plane face families and the axial faces, from
+    cell or face velocities in the rasterizer's frame. The Cartesian
+    assembly now goes through the same face list, bit for bit (15 random
+    fields, walls and r-z).
+  - Triangular diffusion (the generic transient with `TriGroupOperator`) and
+    the triangular S_N engine (2-D and prisms; t = 0 by power iteration, as
+    the Cartesian engine).
+  - 2D/1D: the t = 0 eigenproblem keeps its CMFD; the drift rides in a
+    per-cell fission spectrum chi_eff = chi + D(F)/F refreshed every outer
+    (sweeps, CMFD, nodal closure), and the nodal refit takes the t = 0
+    chi_eff. `DriftCoupling.set_layout` maps the stacked planes to the grid.
+  - `Model.stepper(precursor_flow=)` for `sn-2d1d` and on `TriReactor`.
+  - Verification: test_precursor_drift_tri_2d1d.py (docs/precursor_drift.md,
+    "Verification"), five breaks each caught.
+  - SP_N/SDP_N transients on triangular lattices (maintainer, 2026-12-14),
+    drift included: `TransientSPNSolver`/`TransientSDPNSolver`/
+    `TransientSDP1Solver` take the triangular moment stencil
+    (TriGroupOperator, as the steady TriSP*/TriSDP* solvers), and so does
+    the march's t = 0 eigen solver and the quasi-static shapes'. A
+    TriReactor's `transient()`/`stepper()` of every SP_N/SDP_N method is
+    the hand-built solver bit for bit and starts from `steady(method)`
+    exactly. "sp3" on triangles is the new `TransientSP3Solver` (the
+    two-moment block of the steady TriSP3EigenSolver): the U-form of order
+    1 carries another per-moment vacuum term there (2.1e-5 in k on the
+    test core), while where no vacuum term enters, or both carry Marshak
+    (Cartesian), block and U-form agree as SDP1's do (4e-11 in k, 1.4e-8
+    in power, at any tolerance). IQS on triangles: sdp2/sdp3/sp1/sp5/sp7
+    (the shape_dt == dt identity 2.1e-8 and 1.7e-9), not "sp3" (the
+    block, as sdp1). Tests: test_tri_spn_transient.py; four breaks each
+    caught. [2026-12-16: `TransientSDP1Solver`, `TransientSP3Solver` and the
+    `TriSP3EigenSolver`/`TriSDP1EigenSolver` blocks are removed: "sp3" and
+    "sdp1" run `TransientSPNSolver(order=1)` / `TransientSDPNSolver(order=1)`
+    with the coupled Marshak vacuum on triangles, and their quasi-static
+    shapes run there too.]
 
 ### Backwards compatibility
 
@@ -1313,7 +1370,8 @@ P3 landed on 2026-12-07 (`tests/verification/test_model_analysis_api.py`):
 P4, first part, landed on 2026-12-07 (`test_model_transient_methods.py`,
 `test_model_mesh_kinetics.py`):
 - `transient(method=...)`: SP_N/SDP_N on Cartesian and r-z models (backward
-  Euler, fixed dt; the SDPN transient has no triangular operator) and S_N on
+  Euler, fixed dt; the SDPN transient has no triangular operator -- added
+  2026-12-14, below) and S_N on
   TriReactor and 2-D Model (`transport=SN(...)`, BE or BDF). Bit-identical
   to the hand-built solvers; k0 equals `steady(method)`; settings a solver
   lacks raise.

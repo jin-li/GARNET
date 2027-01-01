@@ -67,9 +67,25 @@ class StackedCMFD:
 
     def __init__(self, planar, axial, nsf, chi, scat, *, precond="lu",
                  inner_rtol=0.1, inner_maxiter=50, restart=20, maxiter=200,
-                 group_solve="vcycle", sweeps=1, families=None, restart_max=60):
+                 group_solve="vcycle", sweeps=1, families=None, restart_max=60,
+                 negative_flux="reject", exclude_below=1e-3, exclude_limit=5e-3):
         p = planar
         self.p = p
+        if negative_flux not in ("reject", "exclude"):
+            raise ValueError("negative_flux must be 'reject' or 'exclude'")
+        # what a cell without a positive flux does to the CMFD step (see
+        # drift_defined). With "exclude": exclude_below, the cells whose flux
+        # is below this fraction of the group's largest leave the operator
+        # too; exclude_limit, the largest share of a group's flux in excluded
+        # cells that still gives a step. What an excluded group scatters into
+        # a group that stays is carried by the receiving flux (_coarse_cmfd),
+        # which is exact at the fixed point only: with a large excluded share
+        # the outer iteration can settle away from the solution. Hence the
+        # low default limit; a rejected step costs time, not accuracy.
+        self.negative_flux, self.exclude_limit = negative_flux, float(exclude_limit)
+        self.exclude_below = float(exclude_below)
+        if not 0.0 <= self.exclude_below < 1.0:
+            raise ValueError("exclude_below must be in [0, 1)")
         self.xp = xp = p.xp
         self.G, self.N = p.G, p.N
         self.precond = precond
@@ -170,11 +186,20 @@ class StackedCMFD:
         CMFD of the transport iterate. Diamond differencing gives such
         fluxes in vacuum corners (C5G7 full core at one cell per pin,
         2026-12-02): the matrix overflowed to NaN and FGMRES raised
-        LinAlgError. Callers reject the CMFD step instead."""
+        LinAlgError. Callers reject the CMFD step instead.
+
+        ``negative_flux="exclude"`` (coarse-mesh CMFD,
+        :mod:`garnet._coarse_cmfd`): the cells of a group whose flux is not
+        positive, or below ``exclude_below`` of the group's largest, are
+        taken out of that group's operator instead
+        (``matrix(excluded=...)``), and the step is kept while they hold at
+        most ``exclude_limit`` of the group's flux. A core whose reflector
+        ends in a vacuum corner otherwise loses every CMFD step to a few
+        cells where the flux is 1e-7 of its peak."""
         return not any(self._undefined.values())
 
     # ---- assembly -------------------------------------------------------------
-    def matrix(self, g, p_flux, J6, axial=None, diag=None):
+    def matrix(self, g, p_flux, J6, axial=None, diag=None, excluded=None):
         """Group-g CMFD matrix (backend CSR) for the transport flux ``p_flux``
         (N,) and the face currents ``J6``, one array per face family (2-D:
         ``(6, nr, nc)``, equal to ``planar._cmfd_matrix(g, p_flux, J6) +
@@ -182,21 +207,44 @@ class StackedCMFD:
         ``_cmfd_matrix_3d``). ``axial``: replacement values of the axial
         matrix in its CSR data order (same pattern), e.g. drift-corrected.
         ``diag``: replacement removal diagonal (Sigma_t - Sigma_s,gg) per
-        cell, e.g. flux-weighted on a coarse mesh."""
+        cell, e.g. flux-weighted on a coarse mesh.
+
+        ``excluded``: bool (N,), cells taken out of the operator. Their rows
+        keep the no-drift removal diagonal and nothing else (the caller gives
+        them no source, so their flux is zero), and a neighbour's face to
+        such a cell carries its transport current through the neighbour's own
+        flux, J / phi_s, as a boundary face does. The rows of the other cells
+        still balance for the transport flux, so the fixed point of the
+        transport-CMFD iteration is unchanged. The caller zeroes the axial
+        values of the excluded rows and columns (``axial``)."""
         xp = self.xp
         tiny = 1e-30
         p = xp.asarray(p_flux).ravel()
-        vals = [self._diag0[g] if diag is None else xp.asarray(diag)]
+        d0 = self._diag0[g] if diag is None else xp.asarray(diag)
+        dead = None
+        if excluded is not None:
+            dead = xp.asarray(excluded, dtype=bool).ravel()
+            d0 = xp.where(dead, self._diag0[g], d0)
+        vals = [d0]
         bad = []
         for k, ((jb, s_, n_), (jd, sb)) in enumerate(zip(self._dev, self._dev_bnd)):
             J = xp.asarray(J6[k]).ravel()
             Lb, Ld = self._Lv[k]
             beta = self._beta[g][k]
             den = p[s_] + p[n_]
-            bad += [xp.any(den <= 0.0), xp.any(p[sb] <= 0.0)]
             gh = (J[jb] + beta * (p[n_] - p[s_])) / xp.maximum(den, tiny)
             gb = J[jd] / xp.maximum(p[sb], tiny)
-            vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
+            if dead is None:
+                bad += [xp.any(den <= 0.0), xp.any(p[sb] <= 0.0)]
+                vals += [Lb * (beta + gh), Lb * (-beta + gh), Ld * gb]
+                continue
+            ds, dn, db = dead[s_], dead[n_], dead[sb]
+            cut = ds | dn
+            bad += [xp.any((den <= 0.0) & ~cut), xp.any((p[sb] <= 0.0) & ~db)]
+            one_sided = J[jb] / xp.maximum(p[s_], tiny)
+            vals += [Lb * xp.where(ds, 0.0, xp.where(dn, one_sided, beta + gh)),
+                     Lb * xp.where(cut, 0.0, -beta + gh),
+                     Ld * xp.where(db, 0.0, gb)]
         # a face whose flux sum (or boundary flux) is not positive has no
         # drift that reproduces its current: the matrix is meaningless there
         self._undefined[g] = bool(xp.any(xp.stack(bad))) if bad else False   # one sync
@@ -232,13 +280,14 @@ class StackedCMFD:
         operator, built once on the host and moved to the backend; coarsest
         level inverted densely on the backend."""
         if self._amg[g] is None:
-            import pyamg
+            from .linalg import seeded_sa_solver
             xp = self.xp
             ones = np.where(self.p._act_flat, 1.0, 0.0)
             A = asnumpy(self.matrix(g, ones, self.marshak_currents(g)).data)
             A = sp.csr_matrix((A, asnumpy(self._indices), asnumpy(self._indptr)),
                               shape=(self.N, self.N))
-            ml = pyamg.smoothed_aggregation_solver(A, max_coarse=500)
+            # seeded, global RNG untouched: bit-reproducible levels
+            ml = seeded_sa_solver(A, max_coarse=500)
             if _debug():
                 print(f"    amg g={g}: levels={len(ml.levels)} "
                       f"operator complexity={ml.operator_complexity():.2f} "
@@ -247,11 +296,19 @@ class StackedCMFD:
                 spm = sp
             else:
                 import cupyx.scipy.sparse as spm
+
+            def canonical(M):
+                # sorted, duplicate-free rows from the host: cupyx otherwise
+                # sorts on the device at the first product (thrust lexsort),
+                # which crashes on ROCm
+                M = sp.csr_matrix(M)
+                M.sum_duplicates()
+                return M
             levels = []
             for L in ml.levels[:-1]:
-                La = L.A.tocsr()
+                La = canonical(L.A)
                 levels.append((spm.csr_matrix(La), xp.asarray(1.0 / La.diagonal()),
-                               spm.csr_matrix(L.P.tocsr()), spm.csr_matrix(L.R.tocsr())))
+                               spm.csr_matrix(canonical(L.P)), spm.csr_matrix(canonical(L.R))))
             coarse = xp.asarray(np.linalg.inv(ml.levels[-1].A.toarray()))
             self._amg[g] = (levels, coarse)
         return self._amg[g]
@@ -537,3 +594,28 @@ def prism_families(p):
         axial = n[2] != 0.0
         dist = 0.5 * p.dz if axial else p.h / (2.0 * np.sqrt(3.0))
         yield (src, src_act, nbr, nbr_act, Lv, beta_fn, hd, dist)
+
+
+def cartesian_families(nx, ny, nz, hx, hy, reflective=None):
+    """StackedCMFD radial face families (+x, -x, +y, -y; outward current per
+    cell) of an (nx, ny) lattice of nz planes, flat index k nx ny + i ny + j.
+    ``reflective``: optional {"x0", "x1", "y0", "y1": bool}; the faces of a
+    reflective lattice side are left out of their family (``src_act``
+    False), so they carry no current: no CMFD term, no Marshak start term
+    and no radial leakage (the transport net current there is zero)."""
+    refl = dict(reflective or {})
+    idx = np.arange(nx * ny * nz).reshape(nz, nx, ny)
+    ii = np.broadcast_to(np.arange(nx)[None, :, None], idx.shape)
+    jj = np.broadcast_to(np.arange(ny)[None, None, :], idx.shape)
+    out = []
+    for axis, step, h, side in ((1, 1, hx, "x1"), (1, -1, hx, "x0"), (2, 1, hy, "y1"),
+                                (2, -1, hy, "y0")):
+        n_axis = nx if axis == 1 else ny
+        pos = ii if axis == 1 else jj
+        nbr_act = (pos + step >= 0) & (pos + step < n_axis)
+        nbr = np.roll(idx, -step, axis=axis)
+        src_act = nbr_act | (not refl.get(side, False))
+        src_act = np.broadcast_to(src_act, idx.shape).copy()
+        out.append((idx, src_act, nbr, nbr_act, 1.0 / h,
+                    (lambda Ds, Dn, h=h: harmonic_mean(Ds, Dn) / h), h, 0.5 * h))
+    return out

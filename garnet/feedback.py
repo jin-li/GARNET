@@ -52,7 +52,8 @@ temperature contributes no change whatever its partner's reference is.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -350,6 +351,29 @@ class ThermalFeedback:
         # not a cross section, and scaling it would lose fission neutrons.
 
 
+#: How :class:`TabulatedFeedback` continues each table past its end nodes,
+#: from the end interval (decided 2026-12-16, review 2.12):
+#:
+#: * "sqrt(T)": linear in sqrt(T), the Doppler law of a broadened resonance
+#:   integral, for the reaction cross sections the fuel resonances dominate;
+#: * "sqrt(T) of 1/x": the reciprocal is linear in sqrt(T): D, whose
+#:   reciprocal 3 Sigma_tr is a cross section of the same kind as sigma_t;
+#: * "T": linear in T, for the group transfer, set by the moderator's
+#:   scattering kernel rather than by resonance broadening.
+#:
+#: Checked 2026-12-16 on the HP-MR branches (600-1200 K, refine-2 2-D core)
+#: by dropping an end node and predicting k there from the others: this
+#: choice misses by +29 pcm at 1200 K and -3 pcm at 600 K; sqrt(T) for the
+#: transfer too, +51 / +9; linear in T for every field, -12 / -19; the clamp,
+#: +659 / -395. The branches vary along Tfuel = Tmod, so their thermal groups
+#: carry the moderator's spectrum shift as well as Doppler, and no law wins
+#: beyond ~30 pcm; with the Doppler fields in sqrt(T) (decision), the
+#: transfer is better linear in T. sigma_t does not enter a diffusion k (it
+#: is read by SP_N), and the law of 1/D moves k by under 1 pcm there.
+EXTRAPOLATION = {"sigma_a": "sqrt(T)", "nu_sigma_f": "sqrt(T)", "sigma_t": "sqrt(T)",
+                 "diffusion": "sqrt(T) of 1/x", "sigma_s": "T"}
+
+
 @dataclass
 class TabulatedFeedback:
     """Temperature feedback by interpolating a library's own branches.
@@ -357,25 +381,61 @@ class TabulatedFeedback:
     The honest version of :class:`ThermalFeedback`. Rather than scaling one
     tabulation node by an analytic sqrt(T) law with a fitted coefficient, this
     reads the cross sections the evaluation actually produced at each
-    temperature node and interpolates between them. Everything moves the way
-    the data says: absorption, production, the full scattering matrix, the
-    diffusion coefficient and the emission spectrum, in every group at once.
+    temperature node and interpolates between them. The cross sections move
+    the way the data says: absorption, production, the total, the
+    group-to-group scattering (and with it the removal) and the diffusion
+    coefficient, in every group at once. The emission spectrum chi does not
+    move: a ratio would not keep its sum at 1, and its temperature dependence
+    is negligible (the HP-MR branches move it by at most 1.4e-4 in any group,
+    as scatter rather than a trend).
 
     material : index into the solver's materials list whose data varies.
     temperatures : (N,) the tabulation nodes, ascending, K.
     tables : mapping of Fields attribute -> array, ``(N, G)`` for the per-group
-        quantities and ``(N, G, G)`` for ``sigma_s``.
+        quantities and ``(N, G, G)`` for ``sigma_s``. The hook reads
+        ``sigma_a``, ``nu_sigma_f``, ``sigma_t``, ``diffusion`` and the
+        off-diagonal ``sigma_s``; any other key, a ``chi`` table included, is
+        accepted and never read.
+    reference : index of the node the solver's own material data was
+        tabulated at; the hook applies each table as a ratio to that node. The
+        default, 2, is the HP-MR library's 800 K node, so any other table must
+        pass its own. A value that is not a node index is refused at
+        construction.
 
-    Linear in T between nodes and clamped outside them -- extrapolating a
-    resonance-broadening curve past the evaluated range is not something the
-    data supports, and a coupling iterate can transiently overshoot.
+    Linear in T between nodes. Outside them each table is extrapolated from
+    its end interval (the last two nodes above the table, the first two
+    below), with the law of the field (:data:`EXTRAPOLATION`):
+
+    * ``sigma_a``, ``nu_sigma_f``, ``sigma_t`` and the transport cross section
+      ``1/diffusion``: linear in sqrt(T), the Doppler law of a broadened
+      resonance integral (as :class:`ThermalFeedback`). D itself is not
+      extrapolated linearly: 1/D is, so D and sigma_t keep one law;
+    * ``sigma_s`` (group transfer): linear in T. The transfer is set by the
+      scattering kernel of the moderator, not by resonance broadening, and
+      no table here carries a sqrt(T) trend for it.
+
+    Clamping instead (the behaviour until 2026-12-16) froze the feedback past
+    the end nodes: on the HP-MR, Doppler stopped growing above 1200 K, which
+    is non-conservative for a hot excursion. An extrapolated cross section
+    that changes sign (a diffusion coefficient, a total, an absorption)
+    raises: that is far beyond what the table supports; a group transfer
+    whose line crosses zero is set to zero, its physical floor (small
+    transfers are noisy between nodes).
+    The first time a cell of ``material`` falls outside the nodes, a
+    ``RuntimeWarning`` gives the range and the extreme temperature seen,
+    once per feedback object.
     """
 
     material: int
     temperatures: np.ndarray
     tables: dict
-    #: Index of the node the solver's OWN material data was tabulated at.
+    #: Index of the node the solver's OWN material data was tabulated at
+    #: (default: the HP-MR's 800 K node; checked against the node count).
     reference: int = 2
+    # Not a dataclass field (no annotation): set on the instance by the first
+    # out-of-range warning, so it fires once per feedback object rather than
+    # once per coupling iteration.
+    _warned_out_of_range = False
 
     def __post_init__(self):
         self.temperatures = np.asarray(self.temperatures, dtype=float)
@@ -390,6 +450,19 @@ class TabulatedFeedback:
             if v.shape[0] != n:
                 raise ValueError(f"table {k!r} has {v.shape[0]} nodes, "
                                  f"expected {n}")
+        # Unchecked, a table shorter than the HP-MR's default failed only at
+        # hook time, with an IndexError from the ratio to the reference node.
+        try:
+            valid = (int(self.reference) == self.reference
+                     and 0 <= int(self.reference) < n)
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"reference={self.reference!r} is not a node index of this "
+                f"{n}-node table (0 to {n - 1}): pass the index of the node the "
+                f"solver's own material data was tabulated at (the default, 2, "
+                f"is the HP-MR library's 800 K node)")
 
     @property
     def t_ref(self):
@@ -420,11 +493,19 @@ class TabulatedFeedback:
 
         nodes = xp.asarray(self.temperatures, dtype=blend.dtype)
         n = len(self.temperatures)
-        # Bracketing interval and linear weight, per cell.
+        # Bracketing interval and weight, per cell. Outside the nodes idx is
+        # the end interval and the weight leaves [0, 1]: the end interval's
+        # line, continued (linear in T, or in sqrt(T) for the Doppler fields).
         idx = xp.clip(xp.searchsorted(nodes, T) - 1, 0, n - 2)
         lo = nodes[idx]
         hi = nodes[idx + 1]
-        w = xp.clip((T - lo) / (hi - lo), 0.0, 1.0)
+        weight = {"T": (T - lo) / (hi - lo)}
+        inside = (T >= nodes[0]) & (T <= nodes[-1])
+        # sqrt of a negative temperature is no physics question, and a
+        # coupling iterate can transiently undershoot (as ThermalFeedback).
+        root = xp.sqrt(xp.maximum(T, 0.0))
+        weight["sqrt(T)"] = xp.where(
+            inside, weight["T"], (root - xp.sqrt(lo)) / (xp.sqrt(hi) - xp.sqrt(lo)))
 
         # Only this material's cells take the branch data. In the HP-MR the
         # fuel is never volume-mixed (mixing is a drum-arc device), so a plain
@@ -447,6 +528,32 @@ class TabulatedFeedback:
                         "cells; interpolating there would ignore the blend "
                         "partner")
 
+        # Past the end nodes the tables are extrapolated (EXTRAPOLATION): say
+        # so, once per feedback object, since the data no longer backs the
+        # numbers there. Only this material's cells count: the others never
+        # read the table.
+        outside = here & ~inside
+        if not self._warned_out_of_range:
+            t_lo, t_hi = float(self.temperatures[0]), float(self.temperatures[-1])
+            if bool(xp.any(outside)):
+                self._warned_out_of_range = True
+                coldest = float(xp.min(xp.where(here, T, xp.inf)))
+                hottest = float(xp.max(xp.where(here, T, -xp.inf)))
+                extremes = []
+                if coldest < t_lo:
+                    extremes.append(f"down to {coldest:.6g} K")
+                if hottest > t_hi:
+                    extremes.append(f"up to {hottest:.6g} K")
+                warnings.warn(
+                    f"TabulatedFeedback: material {self.material} has cells "
+                    f"outside the tabulated {t_lo:g}-{t_hi:g} K "
+                    f"({', '.join(extremes)}); their cross sections are "
+                    f"extrapolated from the end interval (sqrt(T) for "
+                    f"sigma_a, nu_sigma_f, sigma_t and 1/D, linear in T for "
+                    f"sigma_s), beyond the evaluated data (warned once per "
+                    f"feedback object)",
+                    RuntimeWarning, stacklevel=3)
+
         # Applied as a RATIO to the reference node, not as an absolute value.
         # Setting the cross sections outright would silently erase any other
         # perturbation to the same material -- a uniform absorption insertion
@@ -455,10 +562,43 @@ class TabulatedFeedback:
         # ratio the feedback expresses what it actually knows ("this is how much
         # the data moves with temperature") and composes with everything else.
         ref = int(self.reference)
+        above = T > nodes[-1]
 
-        def interp(table_2d):
-            col = xp.asarray(table_2d, dtype=blend.dtype)
-            v = (1.0 - w) * col[idx] + w * col[idx + 1]
+        def interp(table_1d, attr, where):
+            col = xp.asarray(table_1d, dtype=blend.dtype)
+            a, b = col[idx], col[idx + 1]
+            law = EXTRAPOLATION[attr]
+            w = weight["sqrt(T)" if law.startswith("sqrt") else "T"]
+            v = (1.0 - w) * a + w * b                 # linear in T between nodes
+            if law == "sqrt(T) of 1/x":
+                # the transport cross section 1/D, not D, follows the Doppler law
+                inverse = (1.0 - w) / a + w / b
+                bad = outside & (inverse <= 0.0)
+                v = xp.where(inside, v, 1.0 / xp.where(inverse > 0.0, inverse, 1.0))
+            else:
+                end = xp.where(above, b, a)           # the node it continues from
+                # a sign change from a nonzero end node, or a value driven
+                # below a zero end node (HP-MR sigma_s[8->6] is exactly 0 at
+                # 600 K and went to -9e-9 /cm at 400 K before 2026-12-16)
+                bad = outside & (((end != 0.0) & (v * end <= 0.0))
+                                 | ((end == 0.0) & (v < 0.0)))
+                if attr == "sigma_s":
+                    # Small transfers are noisy from node to node (the HP-MR
+                    # fast-to-thermal ones move by up to 100x over the table)
+                    # and their end-interval line crosses zero within a few
+                    # hundred K (sigma_s[0->6] at 400 K, measured 2026-12-16).
+                    # Zero is their physical floor and carries no weight.
+                    v = xp.where(bad, 0.0, v)
+                    bad = xp.zeros_like(bad)
+            if bool(xp.any(bad)):
+                t_bad = (float(xp.min(xp.where(bad, T, xp.inf))),
+                         float(xp.max(xp.where(bad, T, -xp.inf))))
+                raise ValueError(
+                    f"TabulatedFeedback: extrapolating {where} of material "
+                    f"{self.material} beyond the tabulated "
+                    f"{float(self.temperatures[0]):g}-{float(self.temperatures[-1]):g} K "
+                    f"to {t_bad[0]:.6g}-{t_bad[1]:.6g} K makes it change sign: "
+                    f"far outside what the table supports")
             base = col[ref]
             return v / base if float(abs(base)) > 0.0 else v * 0.0 + 1.0
 
@@ -468,9 +608,11 @@ class TabulatedFeedback:
                 continue
             for g in range(G):
                 fl = getattr(fields, attr)
-                fl[g] = xp.where(here, fl[g] * interp(tab[:, g]), fl[g])
+                fl[g] = xp.where(here, fl[g] * interp(tab[:, g], attr,
+                                                      f"{attr}[{g}]"), fl[g])
         # chi is a normalized spectrum, so a ratio would not preserve its sum;
-        # its temperature dependence is negligible and it is left alone.
+        # its temperature dependence is negligible and it is left alone. A
+        # "chi" table, if one is passed, is never read.
 
         s_tab = self.tables.get("sigma_s")
         if s_tab is not None:
@@ -485,7 +627,7 @@ class TabulatedFeedback:
                     if cur is None:
                         continue
                     fields.sigma_s[gf][gt] = xp.where(
-                        here, cur * interp(col), cur)
+                        here, cur * interp(col, "sigma_s", f"sigma_s[{gf}->{gt}]"), cur)
 
         # removal is a derived quantity: sigma_a plus everything that scatters
         # OUT of the group. Recompute it wherever the data moved, or the
@@ -535,12 +677,18 @@ def scale_to(feedback: ThermalFeedback, factor: float) -> ThermalFeedback:
     To first order reactivity is linear in the coefficient amplitude
     (perturbation theory), so one measurement fixes the scale needed to hit a
     target pcm/K -- which is how :func:`calibrate` works.
+
+    Every other field is kept as it is (``dataclasses.replace``). Rebuilding
+    the law field by field used to drop ``sph_factors``, so a calibrated
+    SPH-corrected law lost the 1/mu^2 transform of its Doppler D update.
     """
-    return ThermalFeedback(
+    return replace(
+        feedback,
         t_ref=feedback.t_ref.copy(),
         doppler=feedback.doppler * factor,
         expansion=None if feedback.expansion is None else feedback.expansion * factor,
-        doppler_updates_diffusion=feedback.doppler_updates_diffusion)
+        sph_factors=(None if feedback.sph_factors is None
+                     else feedback.sph_factors.copy()))
 
 
 def calibrate(solver_factory, shape, feedback, target_pcm_per_K,
@@ -548,8 +696,9 @@ def calibrate(solver_factory, shape, feedback, target_pcm_per_K,
     """Scale a feedback's coefficients to reproduce a requested pcm/K.
 
     The shape of the response (which materials and groups respond, and in what
-    ratio) is the caller's physics; only its amplitude is fitted. Returns
-    (calibrated_feedback, measured_alpha).
+    ratio) is the caller's physics; only its amplitude is fitted. Everything
+    else, ``sph_factors`` included, carries over unchanged (:func:`scale_to`).
+    Returns (calibrated_feedback, measured_alpha).
     """
     if target_pcm_per_K >= 0.0:
         raise ValueError(

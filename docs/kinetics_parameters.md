@@ -257,7 +257,7 @@ mapping, energy/XS compatibility, zero-production reflectors and rejection of
 effective-input substitutes. The global reader has separate malformed-input,
 repetition, metadata and missing-data tests.
 
-Small-problem verification is not PRATIC validation. State tables require
+Small-problem verification is not validation for an application. State tables require
 qualified regional data, compatible family definitions, convergence evidence
 and exact input/software provenance. A missing-data inventory remains useful
 but cannot be presented as an GARNET calculation of beta.

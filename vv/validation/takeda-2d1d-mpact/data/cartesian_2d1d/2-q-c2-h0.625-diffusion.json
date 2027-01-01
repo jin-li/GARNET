@@ -1,0 +1,362 @@
+{
+ "label": "q-c2-h0.625-diffusion",
+ "case": 2,
+ "cells_per_5cm": 8,
+ "h_cm": 0.625,
+ "dz": 5.0,
+ "axial": "diffusion",
+ "quarter": true,
+ "tol_k": 1e-07,
+ "tol_source": 1e-06,
+ "max_outer": 300,
+ "solver_kwargs": {
+  "n_polar": 4,
+  "n_azi": 64,
+  "device": "gpu",
+  "cmfd_solver": "mg",
+  "axial_solver": "diffusion",
+  "axial_discretization": "nodal",
+  "cmfd_shift": 0.03,
+  "cmfd_options": {}
+ },
+ "env": {
+  "GARNET_FUSED": "1",
+  "GARNET_SOURCE_COMMIT": "cce7debd8e867d37224b710ccff0b5dc49a9b9f4",
+  "GARNET_SOURCE_TREE": "base+working-tree-garnet",
+  "OMP_NUM_THREADS": "1",
+  "SLURM_JOB_ID": "1397687",
+  "SLURM_ARRAY_JOB_ID": "1397684",
+  "SLURM_ARRAY_TASK_ID": "2",
+  "SLURM_JOB_PARTITION": "gh-hourly",
+  "CUDA_VISIBLE_DEVICES": "0"
+ },
+ "versions": {
+  "python": "3.13.7",
+  "machine": "aarch64",
+  "host": "gpu003",
+  "numpy": "2.3.2",
+  "scipy": "1.16.3",
+  "cupy": "13.6.0",
+  "pyamg": "5.4.1",
+  "gpu": "NVIDIA GH200 120GB",
+  "cuda_runtime": 12090
+ },
+ "nvidia_smi_before": {
+  "table": "Sun Dec 27 19:07:04 2026       \n+-----------------------------------------------------------------------------------------+\n| NVIDIA-SMI 595.91.07              Driver Version: 595.91.07      CUDA Version: 13.2     |\n+-----------------------------------------+------------------------+----------------------+\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n|                                         |                        |               MIG M. |\n|=========================================+========================+======================|\n|   0  NVIDIA GH200 120GB             On  |   00000029:01:00.0 Off |                    0 |\n| N/A   18C    P0             84W /  900W |       2MiB /  97871MiB |      0%      Default |\n|                                         |                        |             Disabled |\n+-----------------------------------------+------------------------+----------------------+\n\n+-----------------------------------------------------------------------------------------+\n| Processes:                                                                              |\n|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |\n|        ID   ID                                                               Usage      |\n|=========================================================================================|\n|  No running processes found                                                             |\n+-----------------------------------------------------------------------------------------+\n",
+  "query": "name, driver_version, memory.total [MiB], memory.used [MiB], utilization.gpu [%], clocks.current.sm [MHz], power.draw [W]\nNVIDIA GH200 120GB, 595.91.07, 97871 MiB, 2 MiB, 0 %, 345 MHz, 84.19 W\n"
+ },
+ "started": "2026-12-27T19:07:08",
+ "argv": [
+  "/data/user/poncet_m/GARNET/results/code-review-2026-12-15/takeda/cartesian/takeda_cart.py",
+  "--label",
+  "q-c2-h0.625-diffusion",
+  "--case",
+  "2",
+  "--cells",
+  "8",
+  "--quarter",
+  "--axial",
+  "diffusion",
+  "--out",
+  "/data/user/poncet_m/GARNET/results/code-review-2026-12-15/takeda/cartesian/runs/takeda-cart1/json/2-q-c2-h0.625-diffusion.json"
+ ],
+ "runs": [
+  {
+   "k": 0.9500573487954107,
+   "dk_pcm": -1234.2651204589329,
+   "converged": true,
+   "outers": 10,
+   "sweeps": 117,
+   "setup_s": 1.0527340155094862,
+   "solve_s": 8.275971502065659,
+   "solver_solve_s": 8.27593556791544,
+   "timings": {
+    "planes": 0.5161941116675735,
+    "current_sweeps": 0.01328405924141407,
+    "cmfd_assembly": 0.040925792418420315,
+    "cmfd_power": 6.164394956082106,
+    "axial_leakage": 0.00029746443033218384,
+    "nodal": 0.22604874800890684,
+    "diffusion_start": 1.3047376293689013
+   },
+   "inner_iterations": 37,
+   "cmfd_iterations": 55,
+   "cmfd_detail": {
+    "shifted": 55,
+    "fgmres": 3478,
+    "group_solves": 6956
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "drift_relaxation_switches": 0,
+   "sweep_engine": "fused",
+   "directions": 256,
+   "region_flux": {
+    "core": [
+     0.0048365511977997875,
+     0.0008695086111521874
+    ],
+    "channel": [
+     0.0012250556462415703,
+     0.0002496776869007473
+    ],
+    "reflector": [
+     0.0006195106710395831,
+     0.0009215631121298305
+    ]
+   },
+   "pool": {
+    "total_bytes": 96496128,
+    "used_bytes": 26125312
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -1.546031596950892,
+     0.0343543162397264
+    ],
+    "reflector": [
+     4.808179979289662,
+     4.845798164878268
+    ],
+    "channel": [
+     0.029039457954627146,
+     1.4784941069530433
+    ]
+   },
+   "warm": true
+  },
+  {
+   "k": 0.9500573487954099,
+   "dk_pcm": -1234.2651204590104,
+   "converged": true,
+   "outers": 10,
+   "sweeps": 117,
+   "setup_s": 0.010951658710837364,
+   "solve_s": 7.519106512889266,
+   "solver_solve_s": 7.5190750900655985,
+   "timings": {
+    "planes": 0.4795677000656724,
+    "current_sweeps": 0.011674516834318638,
+    "cmfd_assembly": 0.04107241425663233,
+    "cmfd_power": 6.2365762880072,
+    "axial_leakage": 0.0002450793981552124,
+    "nodal": 0.20051219686865807,
+    "diffusion_start": 0.5394576713442802
+   },
+   "inner_iterations": 37,
+   "cmfd_iterations": 55,
+   "cmfd_detail": {
+    "shifted": 55,
+    "fgmres": 3478,
+    "group_solves": 6956
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "drift_relaxation_switches": 0,
+   "sweep_engine": "fused",
+   "directions": 256,
+   "region_flux": {
+    "core": [
+     0.00483655119779979,
+     0.0008695086111521875
+    ],
+    "channel": [
+     0.001225055646241576,
+     0.00024967768690074826
+    ],
+    "reflector": [
+     0.0006195106710395836,
+     0.0009215631121298307
+    ]
+   },
+   "pool": {
+    "total_bytes": 96496128,
+    "used_bytes": 26125312
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -1.5460315969508365,
+     0.034354316239748606
+    ],
+    "reflector": [
+     4.808179979289728,
+     4.84579816487829
+    ],
+    "channel": [
+     0.02903945795509344,
+     1.478494106953443
+    ]
+   },
+   "warm": false
+  },
+  {
+   "k": 0.9500573487954099,
+   "dk_pcm": -1234.2651204590104,
+   "converged": true,
+   "outers": 10,
+   "sweeps": 117,
+   "setup_s": 0.010521463118493557,
+   "solve_s": 7.400999835692346,
+   "solver_solve_s": 7.400973307900131,
+   "timings": {
+    "planes": 0.48599978908896446,
+    "current_sweeps": 0.011640245094895363,
+    "cmfd_assembly": 0.04064497072249651,
+    "cmfd_power": 6.111044208519161,
+    "axial_leakage": 0.0002464866265654564,
+    "nodal": 0.1991830551996827,
+    "diffusion_start": 0.5423777084797621
+   },
+   "inner_iterations": 37,
+   "cmfd_iterations": 55,
+   "cmfd_detail": {
+    "shifted": 55,
+    "fgmres": 3478,
+    "group_solves": 6956
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "drift_relaxation_switches": 0,
+   "sweep_engine": "fused",
+   "directions": 256,
+   "region_flux": {
+    "core": [
+     0.004836551197799788,
+     0.0008695086111521874
+    ],
+    "channel": [
+     0.0012250556462415749,
+     0.0002496776869007479
+    ],
+    "reflector": [
+     0.000619510671039583,
+     0.00092156311212983
+    ]
+   },
+   "pool": {
+    "total_bytes": 96496128,
+    "used_bytes": 26125312
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -1.5460315969508809,
+     0.0343543162397264
+    ],
+    "reflector": [
+     4.80817997928964,
+     4.845798164878201
+    ],
+    "channel": [
+     0.02903945795500462,
+     1.4784941069532875
+    ]
+   },
+   "warm": false
+  },
+  {
+   "k": 0.9500573487954105,
+   "dk_pcm": -1234.265120458955,
+   "converged": true,
+   "outers": 10,
+   "sweeps": 117,
+   "setup_s": 0.010262462310492992,
+   "solve_s": 7.246494872495532,
+   "solver_solve_s": 7.24646741617471,
+   "timings": {
+    "planes": 0.4753110697492957,
+    "current_sweeps": 0.011499703861773014,
+    "cmfd_assembly": 0.040401970967650414,
+    "cmfd_power": 5.975081991404295,
+    "axial_leakage": 0.0002478603273630142,
+    "nodal": 0.19796488713473082,
+    "diffusion_start": 0.5362832425162196
+   },
+   "inner_iterations": 37,
+   "cmfd_iterations": 55,
+   "cmfd_detail": {
+    "shifted": 55,
+    "fgmres": 3478,
+    "group_solves": 6956
+   },
+   "cmfd_retries": 0,
+   "cmfd_fallbacks": 0,
+   "drift_relaxation_switches": 0,
+   "sweep_engine": "fused",
+   "directions": 256,
+   "region_flux": {
+    "core": [
+     0.004836551197799792,
+     0.0008695086111521877
+    ],
+    "channel": [
+     0.001225055646241572,
+     0.00024967768690074745
+    ],
+    "reflector": [
+     0.0006195106710395826,
+     0.0009215631121298294
+    ]
+   },
+   "pool": {
+    "total_bytes": 96496128,
+    "used_bytes": 26125312
+   },
+   "region_flux_error_pct": {
+    "core": [
+     -1.5460315969508032,
+     0.03435431623977081
+    ],
+    "reflector": [
+     4.808179979289551,
+     4.845798164878157
+    ],
+    "channel": [
+     0.029039457954760373,
+     1.47849410695311
+    ]
+   },
+   "warm": false
+  }
+ ],
+ "status": "ok",
+ "provenance": "copied: 2026-12-27T19:07:04+01:00 on gpu003, job 1397684_2\nbase commit cce7debd8e867d37224b710ccff0b5dc49a9b9f4 + OUT/src/garnet (see /data/user/poncet_m/GARNET/results/code-review-2026-12-15/takeda/cartesian/runs/takeda-cart1/PROVENANCE.txt)\ncart_2d1d.py sha256 25db78e80f631f32b1c8ed0df0c480e61caefb981be40cad901f1f3c4dd8e765\n",
+ "garnet_file": "/tmp/garnet-takeda-cart-1397687-2/garnet/__init__.py",
+ "build_s": 0.0006504757329821587,
+ "grid_shape": [
+  40,
+  40,
+  5
+ ],
+ "cells": 8000,
+ "radial_bc": [
+  [
+   "reflective",
+   "vacuum"
+  ],
+  [
+   "reflective",
+   "vacuum"
+  ]
+ ],
+ "axial_bc": [
+  "reflective",
+  "vacuum"
+ ],
+ "k_ref": 0.9624,
+ "wall_s": 35.78031811863184,
+ "max_rss_mb": 504.0,
+ "k": 0.9500573487954105,
+ "dk_pcm": -1234.265120458955,
+ "outers": 10,
+ "sweeps": 117,
+ "solve_min_s": 7.246494872495532,
+ "solve_median_s": 7.400999835692346,
+ "setup_median_s": 0.010521463118493557,
+ "k_spread": 5.551115123125783e-16,
+ "pool_end": {
+  "total_bytes": 96496128,
+  "used_bytes": 3554304
+ },
+ "nvidia_smi_after": "name, driver_version, memory.total [MiB], memory.used [MiB], utilization.gpu [%], clocks.current.sm [MHz], power.draw [W]\nNVIDIA GH200 120GB, 595.91.07, 97871 MiB, 736 MiB, 25 %, 1980 MHz, 129.17 W\n",
+ "finished": "2026-12-27T19:07:40"
+}

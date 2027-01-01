@@ -102,9 +102,9 @@ Densities may increase or decrease; interpolation uses shape-preserving PCHIP
 and rejects extrapolation. Omit `pressure_bar` when it is unknown or not relevant;
 a supplied pressure must be positive finite and is provenance only. This class
 does not calculate an equation of state. `BenchmarkModeratorPath` remains the
-historical 155-bar PRATIC wrapper with unchanged default knots and positional
+historical 155-bar wrapper with unchanged default knots and positional
 argument order. Migrate other fluids or pressures to `TabulatedModeratorPath`;
-no PRATIC geometry, material names or two-group energy structure is required.
+no particular geometry, material names or two-group energy structure is required.
 Use `evaluate_temperatures(Tf, Tm, path, configuration=..., family=...)` to
 evaluate it without treating moderator temperature as another independent
 axis. Record the same `moderator_path_id` on every source state. `save(path)`
@@ -331,7 +331,7 @@ prediction = evaluate_rod_occupancy(
 ```
 
 The example assumes caller-provided `geometry` and `rod_library`; it is not a
-PRATIC geometry prescription. The provider receives immutable conditions and
+geometry prescription. The provider receives immutable conditions and
 ordered region IDs. It must return a mapping with exactly those IDs and finite
 real scalar fractions in `[0, 1]`. Booleans, arrays and missing/extra keys are
 rejected. Target occupancy must lie between the two endpoint occupancies in

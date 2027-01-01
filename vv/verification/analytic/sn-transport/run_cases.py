@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parents[3]))
 import vvtools as vv  # noqa: E402
 
 from garnet import (DiffusionEigenSolver, Grid, HybridSNDiffusionSolver, Material,  # noqa: E402
-                    SNTransportSolver, SP3EigenSolver, k_infinite, quadrature_2d)
+                    SNTransportSolver, SP3UEigenSolver, k_infinite, quadrature_2d)
 from garnet.benchmarks.sood import PROBLEMS, sood_material  # noqa: E402
 from garnet.hybrid_tri_sn import HybridTriSNDiffusionSolver  # noqa: E402
 from garnet.sphere_sn import SphereSNSolver  # noqa: E402
@@ -252,7 +252,7 @@ absA = Material(diffusion=[0.9], sigma_a=[0.20], nu_sigma_f=[0.0], sigma_s=[[0.0
 mm = np.zeros((n, n, 1), int)
 mm[16:24, 16:24, 0] = 1
 out = {}
-for lab, cls in (("diffusion", DiffusionEigenSolver), ("SP3", SP3EigenSolver)):
+for lab, cls in (("diffusion", DiffusionEigenSolver), ("SP3", SP3UEigenSolver)):
     out[lab] = cls(g, [fuelA, absA], material_map=mm, bc=BC3, device="cpu").solve(
         tol_k=1e-9, tol_source=1e-8).k_eff
 for nq in ((2, 8), (4, 16)):

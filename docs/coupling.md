@@ -14,20 +14,50 @@ machinery rather than physics.
 
 ## Model-level entry points
 
+There are two routes to a neutronics/thermal calculation, and which one
+applies depends on the neutron method:
+
+| Route | Neutron methods | Entry points | Sections |
+|---|---|---|---|
+| One-call internal coupling | diffusion only | `configure_thermal` + `coupled_steady` / `coupled_transient` (full or quasi-static) | 1-4 and 7; 5-6 check it against the same iteration through preCICE |
+| Steppers under a coupling host | every transient method: diffusion, SP_N/SDP_N, S_N, 2D/1D | `stepper(method=..., with_inputs=True)` with a conduction stepper, driven by preCICE, MOOSE or a rollback loop | 8 |
+
+The one-call route runs the diffusion eigen and transient solvers only:
+`coupled_steady` and `coupled_transient` take `method=` (default
+`"diffusion"`), and any other method raises `garnet.Unsupported` with the
+capability registry's reason ([capability
+tables](_generated/capabilities.md), features `coupled_steady`,
+`coupled_transient`, `coupled_quasistatic`;
+[refusals](model_api.md#refusals-garnetunsupported)). An SP_N/SDP_N, S_N or 2D/1D
+transient gets thermal feedback through the second route: its stepper reads
+a temperature input through `materials_at(t, inputs)`, and
+`ConductionTransientStepper` (transient) or `ConductionStepper` (steady,
+with `EigenStepper` on the neutron side) solves the conduction, both under
+the same `PreciceAdapter`, `MooseExternalApp` or `RollbackController`
+(section 8). `MeshModel` has neither route: its `stepper`,
+`configure_thermal` and `coupled_*` methods raise `garnet.Unsupported`.
+
 `Model`, `CylindricalModel` and `TriReactor` (and so a built `HexLattice`)
 expose the internal coupling directly:
 
 - `configure_thermal(thermal_materials, *, total_power, feedback=None, ...)`
   attaches the conduction and feedback data. It takes named
   `{material_name: ThermalMaterial}` and `{material_name: FeedbackSpec}`
-  mappings and returns the model.
-- `coupled_steady(device="auto", context_kwargs=None, **solve_kwargs)` solves
-  the self-consistent steady state (section 4).
-- `coupled_transient(t_end, dt, ...)` runs the coupled transient, and
-  `coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))` its quasi-static
-  form (section 7); the former `quasistatic_transient()` was removed.
+  mappings (or an existing feedback object such as a `TabulatedFeedback`)
+  and returns the model.
+- `coupled_steady(device="auto", context_kwargs=None, method="diffusion",
+  **solve_kwargs)` solves the self-consistent steady state (section 4).
+- `coupled_transient(t_end, dt, ..., method="diffusion")` runs the coupled
+  transient, and
+  `coupled_transient(..., time=TimeControl(quasistatic=QuasiStatic(shape_dt=...)))`
+  its quasi-static form (section 7); the former `quasistatic_transient()` was
+  removed.
 - `coupling_context(**overrides)` returns the low-level `CouplingContext`
   that these methods build.
+
+A model corrected by SPH-DF (`out.model` of `sph()`) carries its boundary
+factors into every coupled solve: the context's eigen solver and the
+transient steps apply them.
 
 The [model API](model_api.md#thermal-coupling) shows the full calls, and
 `examples/diffusion_workflow.py` and `examples/custom_tri_reactor.py` run them.
@@ -36,13 +66,24 @@ The rest of this document uses `CouplingContext` directly.
 For external coupling (section 8) the same models give the time-rollback
 pieces without hand-built solvers:
 
-- `stepper(t_end, dt, materials_at=..., method="diffusion" | "sp3" | ... | "sn",
-  time=TimeControl(...), **solve_options)` returns the checkpointable stepper
-  of `transient()` (`DiffusionTransientStepper`, `SDPNTransientStepper` or
-  `SNTransientStepper`), initialized at t = 0: `advance(width)`,
-  `save_state()` / `restore_state()`, `state_to_bytes()` /
+- `stepper(t_end, dt, materials_at=..., method="diffusion" | "sp3" | ... |
+  "sn" | "sn-2d1d", time=TimeControl(...), with_inputs=False,
+  **solve_options)` returns the checkpointable stepper of `transient()`
+  (`DiffusionTransientStepper`, `SDPNTransientStepper`, `SNTransientStepper`
+  or `SN2D1DTransientStepper`; a transport stepper under adaptive BDF comes
+  wrapped in `AdaptiveWindowStepper`), initialized at t = 0:
+  `advance(width)`, `save_state()` / `restore_state()`, `state_to_bytes()` /
   `state_from_bytes()`, `result()`. Stepping it with fixed widths gives
-  `transient()`'s result bit for bit.
+  `transient()`'s result bit for bit. With `with_inputs=True` the callback is
+  `materials_at(t, inputs)`, `inputs` being the fields the adapters set
+  (`set_input`). A graded start is refused: the host chooses the widths.
+- `transient(on_step=...)`: `on_step(t, flux, power)` runs after each
+  accepted step, never at t = 0, with private copies of the flux in the
+  grid layout (a callback may keep or modify them without touching the
+  march; Cartesian S_N passes `(nx, ny, 1)` per group). The steppers call
+  the observer their solver carries under the same contract.
+  `coupled_transient`'s `on_step(t, flux, power, temperature)` differs: it
+  passes the device arrays without copying, read-only.
 - `precice_participant(participant, stepper, mesh=..., reads=..., writes=...)`
   and `moose_app(stepper, fields_in=..., fields_out=...)` wrap the stepper in
   `PreciceAdapter` / `MooseExternalApp` on the model's active cells
@@ -92,6 +133,26 @@ The sink is also what makes the problem well posed. With an adiabatic outer
 boundary and no sink, a steady state with an internal source does not exist;
 `ConductionSolver` detects that case and says so rather than handing a singular
 system to CG.
+
+### Input rules
+
+`ThermalMaterial(conductivity, sink_coeff=0.0, sink_temperature=0.0,
+heat_capacity=0.0)` keeps defaults that are wrong for some uses, so the
+coupling refuses them where they matter:
+
+- `sink_temperature` must be given wherever `sink_coeff > 0`: a
+  `CouplingContext` (and so `configure_thermal` followed by any coupled
+  call) refuses `sink_coeff > 0` with `sink_temperature <= 0`, which would pull
+  those cells toward 0 K.
+- `heat_capacity` must be positive in every power-producing cell of a coupled
+  transient, full or quasi-static: left at 0 the cell would follow the steady
+  conduction balance at every exchange, with no thermal inertia. Cells that
+  make no power may keep 0, and steady coupling never reads it.
+- `ConductionSolver` takes a Cartesian/r-z `Grid` or a `TriGrid`, and an
+  `op_cls` only if it is that grid's operator or a subclass of it. A
+  `MeshGrid` is refused with a `TypeError` (its operator already carries the
+  cell volumes, so the conduction would count them twice): conduction on
+  unstructured meshes is not implemented.
 
 ### No new discretization
 
@@ -180,6 +241,13 @@ falls back to `nu_sigma_f` only when no material carries `kappaFission`, and
 > `kappa_fission`, so every homogenized HP-MR core silently fell back to
 > nu-weighting; and `Material.kappa_fission` was never converted to an array in
 > `__post_init__`, unlike every other cross section.
+>
+> Since 2026-12-16 `volume_homogenize` also prepares each library
+> constituent for diffusion before blending (`griffin_xs.prepare_material`:
+> net absorption, then the out-scatter transport correction) and blends chi
+> by fission production, so the HP-MR builders hand the conduction and the
+> power edit prepared data by default. The raw library data stay available
+> with `transport_correction=None, absorption="library"`.
 
 ---
 
@@ -211,9 +279,37 @@ on frozen geometry — a standard reduction of a fuel-density coefficient, but
 not core expansion, and it should not be reported as one.
 `hpmr_feedback(expansion_pcm_per_K=..., fuel_density_worth_pcm=W)` converts a
 reactivity coefficient to `beta_exp = -alpha / W` through the core's measured
-fuel-density worth `W = d rho / d ln N` (1952 pcm on the 2-group set, 7500 pcm
-on the 11-group set, refine 3). `W` is required whenever `expansion_pcm_per_K`
+fuel-density worth `W = d rho / d ln N`
+(`garnet.benchmarks.hpmr_thermal.FUEL_DENSITY_WORTH_PCM`: 1952 pcm on the
+2-group set and 7596 pcm on the 11-group set, refine 3, drums out). The
+11-group value is measured on the data prepared for diffusion, the default
+since 2026-12-16; the same procedure on the raw library data gives 7500 pcm,
+the value quoted until then. `W` is required whenever `expansion_pcm_per_K`
 is given; the old call without it raises.
+
+**Tabulated branches.** `garnet.feedback.TabulatedFeedback` replaces the
+analytic laws by the library's own temperature branches: absorption,
+production, total, group transfer and diffusion coefficient are read at
+each tabulation node and interpolated linearly in T, as ratios to the node
+the solver's own data were tabulated at (`reference`, checked against the
+node count at construction). `chi` does not move; a `chi` table is accepted
+and never read. Outside the nodes each table is extrapolated from its end
+interval with the law of the field (`garnet.feedback.EXTRAPOLATION`):
+absorption, production, total and 1/D linear in sqrt(T), the Doppler law;
+the group transfer linear in T and floored at zero. An extrapolated
+absorption, total or diffusion coefficient that would change sign raises.
+The first time a cell of the tabulated material leaves the nodes, one
+`RuntimeWarning` per feedback object gives the range and the extreme
+temperature. Until 2026-12-16 the tables were clamped to the end nodes
+instead, so the HP-MR Doppler feedback stopped growing above 1200 K, which is
+non-conservative for a hot excursion.
+`hpmr_tabulated_feedback()` builds it for the HP-MR fuel from the vendored
+600-1200 K branches. On the refine-3 core with the prepared data the Doppler
+coefficient is -3.6 pcm/K averaged over 600-1200 K, -4.03 pcm/K across
+600-700 K easing to -3.37 across 1000-1200 K (-3.5, -3.98 and -3.30 on the
+raw library data). Past the table, on the refine-2 core, the extrapolated
+branches give k 315 pcm below the former clamp at 1300 K and 922 pcm below
+at 1500 K (about -3.1 pcm/K).
 
 **Mixed cells.** Each material's change is evaluated under its *own* law —
 its own `c_D`, `T_ref`, `beta_exp` and cross sections — and the changes are
@@ -230,9 +326,22 @@ mixed cell with differing laws and no material list is refused.
 **Power follows the feedback.** The power edit weights by `kappa*Sigma_f` from
 the static tables, which no feedback law touches; but expansion and tabulated
 branches move `Sigma_f` (the HP-MR fuel's `nu*Sigma_f` changes 1.7–2.5%
-between 600 and 1200 K). The coupled drivers scale `kappa*Sigma_f` by the same
-per-cell, per-group ratio the feedback applied to `nu*Sigma_f` (`kappa/nu` is
-a nuclide property, ~constant in temperature).
+between 600 and 1200 K). Every coupled power edit scales `kappa*Sigma_f` by
+the same per-cell, per-group ratio the feedback applied to `nu*Sigma_f`
+(`kappa/nu` is a nuclide property, ~constant in temperature):
+
+- the steady state, on the evaluated temperature;
+- the full coupled transient, refreshed whenever the temperature moves and
+  built from the state the neutronics solves: when `problem_at(t)` returns
+  other materials, map or volume mix (object identity, the transient's own
+  rebuild test), `kappa*Sigma_f` is rebuilt from that state, so a
+  perturbation of the fissile data moves the heat deposition;
+- the quasi-static coupled transient (since 2026-12-15), whose unit power
+  shape applies the feedback's ratio taken from the shape operator's own
+  fields, so a null quasi-static transient under density feedback holds the
+  coupled steady state. Before, the quasi-static edit used the unscaled
+  `kappa*Sigma_f` (the 2026-12-15 code review measured a null transient
+  drifting by 0.63 % in power and 3.6 K).
 
 ### Where it plugs in
 
@@ -253,9 +362,12 @@ Two things to know:
   rebuild the solver — measured at 12 ms against a 530 ms solve on the 2-group
   HP-MR at refine 6, and a smaller share again on the 11-group core. Not worth
   a second, incremental code path to keep bit-consistent with the first.
-- `TransientSolver` rebuilds its fields only when `problem_at(t)` returns
-  different *objects*, so a state-dependent hook would silently freeze at
-  `t = 0`. Coupled kinetics needs that trigger widened first.
+- `TransientSolver` rebuilds its fields only when `problem_at(t)` or
+  `xs_update_at(t)` returns different *objects*. The coupled transient hands
+  it the same hook object until the temperature actually moves, so the
+  operators are rebuilt once per thermal exchange, not once per neutron
+  step; a hook that changed its result without a new object would freeze at
+  `t = 0`.
 
 ---
 
@@ -288,9 +400,17 @@ evaluated state: `temperature` is the field the cross sections were evaluated
 at, and `k_eff`, `flux` and `power_density` belong to exactly that field.
 `thermal.temperature` is its conduction response `G(T)`, within `tol * span`.
 
-`criticality_search` raises unless `|k - target| < tol` at the angle it
-returns — including when the secant stalls on a flat (coarse-mesh staircase)
-stretch of the worth curve.
+`criticality_search(rebuild, ctx_kwargs, bracket=(0.0, 180.0))` needs
+`k - target` to change sign across the bracket (a `ValueError` otherwise)
+and keeps a sign-changing
+bracket that every evaluation shrinks: a secant step inside it, and a
+bisection where the secant would leave it or is undefined (a flat
+stretch), so a kinked or non-monotone worth curve still converges to the
+bracketed root. It raises unless `|k - target| < tol` at the angle it
+returns, with the best `k` and the final bracket in the message — including
+on a coarse-mesh staircase, where the bracket closes on a jump that never
+meets `tol`. `HexLattice.critical_angle(coupled=True)` answers the same
+question without a hand-written `rebuild`.
 
 ### Convergence tolerance has a floor
 
@@ -384,9 +504,18 @@ Run:
 
 ```bash
 pytest tests/verification/test_conduction.py tests/verification/test_feedback.py \
-       tests/verification/test_power_density.py tests/verification/test_coupling.py
+       tests/verification/test_power_density.py tests/verification/test_coupling.py \
+       tests/verification/test_coupling_convergence.py \
+       tests/verification/test_review_coupling_quick.py
 conda run -n garnet-precice python -m pytest tests/benchmarks/test_coupled_precice.py
 ```
+
+`test_review_coupling_quick.py` holds the 2026-12-15 review's coupling
+fixes: the quasi-static and full-transient power edits following the
+feedback and `problem_at`, the heat-capacity and sink-temperature refusals,
+the bracketing `criticality_search` and the `ConductionSolver` grid check.
+`test_feedback.py` also checks the tabulated feedback's extrapolation laws
+against the raw tables.
 
 **Conduction against closed form.** The sinked equation has an exact hyperbolic
 solution on a slab, `T(x) = T_sink + q/h + A cosh(x/L_d)` with
@@ -440,13 +569,20 @@ CG's stopping decision.
 
 ## 7. Coupled transients and GPU cost controls
 
-`coupled_transient` uses `TransientSolver.on_step` as the exchange seam. Flux,
+`coupled_transient` marches the diffusion `TransientSolver` (the model
+method refuses any other `method=`; section "Model-level entry points" gives
+the transport route) and uses its `on_step` as the exchange seam. Flux,
 precursors, cross sections, temperature and accumulated power remain on the
 solve device; temperature advances every `dt_thermal`. For fixed scalar
 neutron widths this must be an integer multiple of `dt`. Adaptive BDF lands
 exactly on thermal exchanges. Explicit nonuniform neutron schedules are also
 accepted when every exchange is already a schedule endpoint. A final partial
-thermal window advances with its actual width.
+thermal window advances with its actual width. Every power-producing cell
+needs a positive `heat_capacity` (section 1, input rules). Through the model,
+`coupled_transient(..., time=TimeControl(...))` sets the neutron march as
+`transient_kwargs` does below. It takes no `event_times`: abrupt control
+frames are marked with `bdf_restart_times` in `transient_kwargs`, as in the
+second example.
 
 The production-oriented coupled defaults differ deliberately from the
 verification defaults of the individual solvers:
@@ -551,6 +687,18 @@ solves from the time loop. `problem_at(0)` must be physically identical to the
 base `ctx`, and callers should return cached objects between real state changes
 to avoid redundant operator rebuilds.
 
+The power edit applies the feedback's `nu*Sigma_f` ratio to
+`kappa*Sigma_f` (section 3), and the heat-capacity rule of section 1 holds
+here too. `problem_at(t)` may return `(materials, material_map)`, the four
+arrays with the volume mix, or a fifth element `bcf`: per-group boundary
+coefficients that reach the initial eigen solve, the shape solves and the
+IQS corrector steps alike. This is how an SPH-DF model's boundary factors
+travel; the coupled steady state then needs `ctx.solver_cls` carrying the
+same factors (`functools.partial(TriDiffusionEigenSolver, bcf=...)`, which
+the model API builds), and the transport shape families refuse a `bcf`.
+Every quasi-static result records `time_scheme`, `time_orders`,
+`step_iterations` and `step_widths` of its amplitude march.
+
 `fixed_shape_coupled_transient` performs no shape correction and is not an
 appropriate approximation for a large drum or rod movement.
 `quasistatic_coupled_transient` defaults to a time-dependent IQS macro
@@ -602,7 +750,12 @@ always refreshes the adjoint regardless of either setting. Results expose
 
 ## 8. Time rollback for external coupling (preCICE, MOOSE)
 
-Sections 5 and 7 couple GARNET's *diffusion* solvers. The first planned
+Sections 5 and 7 couple GARNET's *diffusion* solvers. This section is the
+route for every transient method, and the only thermal-coupling route for
+SP_N/SDP_N, S_N and 2D/1D: a model's `stepper(method=..., with_inputs=True)`
+reads the partner's temperature through `materials_at(t, inputs)`, and
+`ConductionTransientStepper` (or, for a steady state, `EigenStepper` with
+`ConductionStepper`) is the thermal partner. The first planned
 external coupling is the **S_N transient** with a CFD/LES code (NekRS, through
 Cardinal), and two hosts are kept open for it: preCICE, and MOOSE with GARNET
 as a MultiApp sub-application. Both need one thing that a monolithic
@@ -649,10 +802,12 @@ negative control misses by a factor 2 in power).
 
 Exactness: advancing, restoring and advancing again is **bit-identical** to
 never having taken the discarded steps, for in-memory and serialized
-checkpoints, on engines that are rebuilt on a material change. The 2-D levels
-engine updates its sweep tables in place, and a table refreshed in place
-differs from a freshly built one in round-off, so there the identity holds to
-~1e-13 when the discarded iteration changed the materials. Forcing a rebuild
+checkpoints, on engines that are rebuilt on a material change. The levels
+engine updates its sweep tables in place; on 2-D SCB a table refreshed in
+place differs from a freshly built one in round-off (closed-form 3 x 3
+inverses), so there the identity holds to ~1e-13 when the discarded iteration
+changed the materials (on prisms the refresh repeats the build, bit for
+bit). Forcing a rebuild
 on every restore would buy the last bits with a sweep-schedule rebuild per
 coupling iteration.
 
@@ -664,13 +819,25 @@ every step. The default output is `fission_rate_density()` (the fission
 source per cell, P(0) = 1); absolute power normalization is a scale on the
 adapters (`write_scale`, `out_scale`).
 
-Step widths: a host may change dt (MOOSE cut-backs, preCICE window ends).
-Backward Euler accepts any width. BDF needs `variable_dt=True`
-(variable-coefficient BDF; second order measured on a non-uniform width
-pattern, error ratio 4.1 on halving). Off by default, because the fixed-width
-tables and the variable formula agree only to round-off and the default keeps
-`solve` bit-identical to its history. The theta-method has no variable-width
-form here and refuses a width change.
+Step widths: a host may change dt (MOOSE cut-backs, preCICE window ends,
+rollback retries). Every scheme accepts any width (since 2026-12-16; before,
+only backward Euler did). BDF keeps its exact coefficient table while the
+widths its order reaches back over are equal, so a constant-width march is
+bit for bit what it was, and takes the variable-coefficient formula
+(`BDF.prepare_step`) on the steps whose history holds another width; the
+theta-method and Crank-Nicolson rescale their carried explicit half to the
+new width. `variable_dt=True` forces the variable formula on every step
+(second order measured on a non-uniform width pattern, error ratio 4.1 on
+halving); it differs from the table at equal widths only in round-off, for
+BDF3 and higher. A checkpoint written before 2026-12-16 holds no width
+history: restored, it continues at its own width and raises on a change.
+
+Step ends: the stepper has `exact_targets = True`, so `garnet.time_march`
+passes the schedule's step end (`advance(dt, to=t)`) and the step ends
+exactly there, on an event or a window end, instead of at a float sum of
+widths. `on_step` is called after each accepted step only, never at t = 0,
+with a private copy of the flux in the grid layout ((nx, ny, 1) per group on
+Cartesian S_N), so a callback cannot disturb the march or its BDF history.
 
 ### The generic layer: `RollbackController`
 
@@ -696,6 +863,25 @@ from one problem still map exactly. Sub-cycling: the solver takes steps of at
 most `max_step` inside a window (preCICE's `get_max_time_step_size` bounds
 them from above). The existing steady preCICE example keeps working
 unchanged; it has no state to roll back.
+
+Face reads (a flow code on GARNET's mesh, the coupled velocity of
+[precursor_drift.md](precursor_drift.md#coupled-to-a-flow-code-on-the-same-mesh)):
+`face_reads={data: input}` on a second mesh `face_mesh` that GARNET provides
+with the vertices of a `FaceFieldMap` (default: every face of
+`model.face_geometry()`). The configuration maps the flow code's face mesh
+onto it with `nearest-neighbor`, which copies values between coincident
+points. `host_face_mesh` names the flow code's mesh, also received with
+`api-access="true"`. The adapter sets its access region before `initialize`,
+and after it checks that the received coordinates coincide one to one with
+GARNET's face centres (`FaceFieldMap.check_coincident`, refused otherwise).
+This closes the gap noted in section 5: a drifted mesh is refused instead of
+mapped to wrong faces. Vector data are projected on GARNET's normals, which
+needs no orientation; names in `face_unsigned` (a density) are copied
+without sign. preCICE 3.5's just-in-time mapping (`map_and_read_data` on the
+received mesh) works but is experimental API (it needs
+`<precice-configuration experimental="true">`), so the adapter does not use
+it. `tests/benchmarks/test_precice_face_velocity.py` runs both sides through
+real preCICE.
 
 ### MOOSE: `MooseExternalApp`
 
@@ -728,9 +914,15 @@ replay.
 precursors. Map its velocity variables to stepper inputs with
 `fields_in={"vel_x": "velocity_x", ...}`, then build the stepper with
 `precursor_flow=coupled_flow(grid, ("velocity_x", "velocity_y", "velocity_z"),
-loop=ExternalLoop(...))` and `with_inputs=True` (diffusion with fixed or
-adaptive steps, SP_N/SDP_N, Cartesian S_N). The backup bytes include the
-loop's delay line. See
+loop=ExternalLoop(...))` and `with_inputs=True` (diffusion, SP_N/SDP_N,
+S_N and 2D/1D, where the model takes them: the `precursor_flow` rows of the
+[capability tables](_generated/capabilities.md)). The backup bytes include the
+loop's delay line. Variables on another vertex set go through `maps={MOOSE
+variable: map}`: a cell field in MOOSE's element order with
+`garnet.coupling.match_cells`, or a face field with `match_faces`
+(`unsigned=` for a face density). A face field needs the C++ wrapper, which
+passes the face centres, normals and areas once and a flat face vector per
+step: MOOSE transfers carry no face data. See
 [precursor_drift.md](precursor_drift.md).
 
 ### Steady state: pseudo-time steppers (`garnet.steady_steppers`)
@@ -808,8 +1000,14 @@ The same protocol for the other kinetics solvers, on a shared skeleton
 traces, checkpoint keys):
 
 - `SDPNTransientStepper` (`garnet/spn_stepper.py`): SPN / SDPN, including SP1
-  = P1 / diffusion kinetics; `TransientSDPNSolver.solve` delegates to it
-  (bit-identical on 20 configurations); any backward-Euler width.
+  = P1 / diffusion kinetics and `"sdp1"`; `TransientSDPNSolver.solve`
+  delegates to it (bit-identical on 20 configurations); any width under
+  every scheme (BDF variable coefficients, theta rescaled), exact step ends
+  (`exact_targets`), the volume mix of drum cores included (since
+  2026-12-16).
+- `SN2D1DTransientStepper` (`garnet/sn2d1d_stepper.py`): the 2D/1D
+  transient, on the S_N stepper's march, with its flux, fission rate density
+  and result in the grid layout.
 - `DiffusionTransientStepper` (`garnet/diffusion_stepper.py`): the full
   diffusion `TransientSolver`. Its 1700-line `solve` runs its march as
   closures over one shared state -- `step_once` (one pass of the former
@@ -818,9 +1016,10 @@ traces, checkpoint keys):
   `set_target` / `set_horizon` -- and `solve` itself loops over `step_once`,
   so the stepper and `solve` are one code path (a 44-configuration snapshot
   of every feature stayed bit-identical through the refactor).
-  - fixed steps: every time scheme (BE, BDF at any width, theta /
-    Crank-Nicolson at constant width, FTM / FTM2 / FTM-BDF2), both step
-    solvers (fixed point; monolithic with implicit feedback);
+  - fixed steps: every time scheme at any width (BE, BDF with variable
+    coefficients, theta / Crank-Nicolson with the carried half rescaled
+    since 2026-12-16, FTM / FTM2 / FTM-BDF2), both step solvers (fixed
+    point; monolithic with implicit feedback);
   - adaptive BDF / adaptive FTM (with the coupled run's horizon `t_end`):
     `advance(dt)` is a coupling window; the controller picks the steps
     inside it (rejections included) and lands on the window end, which it
@@ -836,7 +1035,16 @@ traces, checkpoint keys):
     restart. The better long-term remedy is time-continuous coupling data
     (waveform interpolation of the partner field inside the window), which
     needs time-dependent stepper inputs -- not done.
-- Steady: `EigenStepper` (S_N, diffusion, SPN eigen solvers alike).
+- Adaptive transport steppers: `AdaptiveWindowStepper`
+  (`garnet/time_march.py`) puts an SP_N/SDP_N, S_N or 2D/1D stepper under
+  the adaptive BDF controller, one coupling window per `advance(dt)`, with
+  the same window restarts and checkpointed controller state; the model's
+  `stepper(time=TimeControl(adaptive=AdaptiveBDF(...)))` returns it. Its
+  `advance` takes no exact step end, so it declares `exact_targets = False`
+  itself rather than forwarding the inner stepper's `True` (which made
+  `garnet.time_march.march` call `advance(dt, to=...)` on it).
+- Steady: `EigenStepper` (S_N, diffusion, SPN eigen solvers alike;
+  `SNEigenStepper` is the same class under its first name).
 
 Coupling tests for all three methods (S_N on the triangular toy, diffusion
 and SP3 on a Cartesian variant with the fuel block off-centre): the steady
@@ -878,12 +1086,6 @@ host-serialized bytes).
 - **The MOOSE wrapper** (C++ `ExternalProblem`, Python embedding, transfers
   to MOOSE variables). Not possible without MOOSE/Cardinal at hand. The
   Python contract above is what it will call.
-- **A real preCICE run of the transient.** The steady coupling runs through
-  real preCICE (above); the transient adapter is tested against a fake
-  participant that implements the serial-implicit protocol. The
-  conda-forge pyprecice environment of section 5 should run it unchanged,
-  with a transient configuration (several windows, `max-iterations`,
-  acceleration on Temperature).
 - **Feedback for NekRS.** The temperature -> cross-section provider is the
   user's (`set_problem`). For the heat-pipe microreactor it should come
   from the tabulated cross sections of section 3. Density feedback from the
@@ -892,10 +1094,12 @@ host-serialized bytes).
 - **Absolute power.** Outputs are the relative fission source times a
   scale. A `kappa * Sigma_f`-weighted, volume-normalized power density
   (section 2) on the S_N cell layout is the next output to add.
-- **Other solvers.** The diffusion, SP_N/SDP_N and S_N transients are
-  `Steppable` (section "Diffusion and SPN transients"; from a model:
-  `stepper()`); the 2D/1D solver and the `sdp1` transient are not yet. The
-  protocol is solver-agnostic.
+- **Unstructured meshes.** Every transient method of the structured and
+  triangular models is `Steppable` (section "Diffusion and SPN transients";
+  from a model: `stepper()`, `"sdp1"` and `"sn-2d1d"` included), but
+  `MeshModel` has no stepper (`MeshModel.stepper()` raises
+  `garnet.Unsupported`) and `ConductionSolver` does not run on a
+  `MeshGrid`. The protocol is solver-agnostic.
 - **Checkpoint cost.** The angular flux psi (groups x directions x cells
   or SCB corners, 8 B each) dominates. Measured (arrays shared between the
   iterate and the scheme history counted once,

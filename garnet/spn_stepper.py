@@ -30,6 +30,15 @@ Psi = U^n, and reduces to the former loop operation for operation. BDF
 coefficients come from :meth:`BDF.prepare_step` on every step (variable
 widths), as in the diffusion transient; the theta-method rescales its carried
 explicit half to a new width (:meth:`ThetaMethod.prepare_step`).
+
+The step's shared parts live in :mod:`garnet._step_kernel` (refactor Stage
+2, 2026-12-16): the precursor elimination weights, the delayed source and
+the precursor update (:class:`~garnet._step_kernel.StepSource`), and the
+within-step fixed point with every safeguard of the S_N loop
+(:class:`~garnet._step_kernel.FixedPointDriver`, driven through
+:class:`_SDPNStepAdapter`). What stays here: the moment-block operators, the
+time source per moment row, the P0 row balance functional and the BDF width
+preparation.
 """
 
 from __future__ import annotations
@@ -40,8 +49,24 @@ import numpy as np
 
 from ._kinetics import DelayedEmission
 from .backend import synchronize
+from .capabilities import refuse
 from .kinetics_stepper import KineticsStepper
+from ._step_kernel import FixedPointDriver
+from .problem_state import normalize_problem
 from .timescheme import TimeScheme
+
+
+def problem_arrays(spec):
+    """``(materials, material_map, mix_material, mix_weight)`` of what a
+    ``problem_at(t)`` returned: two arrays, or four with the per-cell volume
+    mix (a drum's absorber arc, :class:`~garnet.HexLattice`), as for the
+    diffusion transient. A fifth entry (diffusion's boundary-condition
+    factors) must be None: the SP_N/SDP_N step has no bcf.
+
+    Until 2026-12-16 the model wrapper passed two arrays only and refused
+    the mix, so every drum core (review 1.1) was out of reach of the SP_N/SDP_N
+    transients although the steady solvers (Fields) take the mix."""
+    return normalize_problem(spec, bcf="none", who="SP_N/SDP_N").arrays
 
 
 class SDPNTransientStepper(KineticsStepper):
@@ -49,8 +74,11 @@ class SDPNTransientStepper(KineticsStepper):
 
     solver : a :class:`~garnet.transient.TransientSDPNSolver` (or SPN / SDP3
         subclass) -- grid, kinetics, order, boundary conditions, linear solver.
-    tol_step, max_sweeps, anderson_depth, steady_kwargs, verbose : as for
-        :meth:`TransientSDPNSolver.solve`.
+    tol_step, max_sweeps, anderson_depth, steady_kwargs, verbose,
+    scatter_subsweeps, rebalance : as for :meth:`TransientSDPNSolver.solve`
+        (``rebalance``: the whole-core rebalance of every iterate, on by
+        default -- None -- with or without moving fuel since 2026-12-26;
+        False turns it off).
     time_scheme, time_weight : the scheme, as for
         :func:`~garnet.timescheme.make_time_scheme` ("backward-euler",
         "bdf1".."bdf6", "crank-nicolson", "theta" with ``time_weight``).
@@ -59,16 +87,23 @@ class SDPNTransientStepper(KineticsStepper):
 
     # k0 checkpointed: see SNTransientStepper._MARCH_KEYS
     _MARCH_KEYS = ("_U", "_S", "_S_prev", "_C_hist", "_scheme", "_restart_pending", "k0")
+    #: garnet.time_march.march passes the schedule's step ends (``advance(h,
+    #: to=t)``), as to the diffusion stepper: the step ends exactly there, and
+    #: problem_at is evaluated there (review 2.1, 2026-12-16)
+    exact_targets = True
 
     def __init__(self, solver, *, tol_step: float = 1e-6, max_sweeps: int = 200,
                  anderson_depth: int = 5, steady_kwargs: dict | None = None,
                  verbose: bool = False, time_scheme: str = "backward-euler",
-                 time_weight: float | None = None, initial_steady=None):
+                 time_weight: float | None = None, initial_steady=None,
+                 scatter_subsweeps: int | None = None, rebalance: bool | None = None):
         from .timescheme import FrequencyTransform, ThetaMethod, make_time_scheme
         super().__init__(solver)
         self.tol_step = tol_step
         self.max_sweeps = max_sweeps
         self.anderson_depth = anderson_depth
+        self.scatter_subsweeps = scatter_subsweeps
+        self.rebalance = None if rebalance is None else bool(rebalance)
         self.steady_kwargs = steady_kwargs
         # a converged steady result of the same discretization (``solver``: its
         # eigen solver, ``raw``: its result; a garnet ModelResult has both):
@@ -80,8 +115,9 @@ class SDPNTransientStepper(KineticsStepper):
         self.inner_total = 0                 # all work, rolled-back steps included
         scheme = make_time_scheme(time_scheme, time_weight)
         if isinstance(scheme, FrequencyTransform):
-            raise NotImplementedError(
-                f"{scheme.name} is not available for the SP_N/SDP_N transient yet")
+            refuse(getattr(solver, "grid", None), getattr(solver, "_capability_method", None),
+                   "scheme_ftm",
+                   otherwise=f"{scheme.name} is not available for the SP_N/SDP_N transient yet")
         self._scheme = scheme
         self._theta = isinstance(scheme, ThetaMethod)
         self._history_limit = int(getattr(scheme, "max_order", 1))
@@ -133,8 +169,9 @@ class SDPNTransientStepper(KineticsStepper):
         from .transient import _masked_fields
         s, xp, G, M = self.solver, self.xp, self.G, self.M
         kin = s.kinetics
-        mats, mmap = self._raw_problem(self._t + 1e-6 * h)
-        fields = _masked_fields(xp, s.grid, mats, mmap, s.dtype, s.active)
+        mats, mmap, mix, mix_w = problem_arrays(self._raw_problem(self._t + 1e-6 * h))
+        fields = _masked_fields(xp, s.grid, mats, mmap, s.dtype, s.active,
+                                mix_material=mix, mix_weight=mix_w)
         shift = [1.0 / (float(kin.velocities[g]) * h) for g in range(G)]
         ops, _ = s._build_ops(xp, fields, shift, G)
         weight = getattr(ops[0], "rhs_weight", None)
@@ -242,26 +279,26 @@ class SDPNTransientStepper(KineticsStepper):
         precursors). ``dt``: build the step operators for this width now (as
         the former fixed-step loop did); otherwise the first advance does."""
         from .solver import SDPNEigenSolver
-        from .transient import _volume_weights
         s, xp, kin = self.solver, self.xp, self.solver.kinetics
-        beta, lam = self.beta, self.lam
+        beta = self.beta
         synchronize(xp)
         self._t_start = time.perf_counter()
-        mats, mmap = self._raw_problem(0.0)
-        if hasattr(s, "_initial_eigen_solver"):     # TransientSDP1Solver's SDP1 block
-            eig = s._initial_eigen_solver(mats, mmap)
-        else:
-            eig_cls = type(f"_SDPN{s.order}Eig", (SDPNEigenSolver,),
-                           {"_order": s.order, "_coeffs": s._coeffs,
-                            "_g_coeffs": s._g_coeffs})
-            # The steady state seeds the marching state, so it must live in the
-            # same (possibly symmetrized) moment basis as the transient operators.
-            eig = eig_cls(s.grid, mats, mmap, bc=s.bc,
-                          device="cpu" if xp is np else "gpu", dtype=s.dtype,
-                          active=s.active, mask_bc=s.mask_bc,
-                          symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum)
+        prob = problem_arrays(self._raw_problem(0.0))
+        mats, mmap, mix, weight = prob
+        eig_cls = type(f"_SDPN{s.order}Eig", (SDPNEigenSolver,),
+                       {"_order": s.order, "_coeffs": s._coeffs,
+                        "_g_coeffs": s._g_coeffs,
+                        # TriGroupOperator on a triangular lattice
+                        "_moment_op_cls": getattr(s, "_op_cls", None)})
+        # The steady state seeds the marching state, so it must live in the
+        # same (possibly symmetrized) moment basis as the transient operators.
+        eig = eig_cls(s.grid, mats, mmap, bc=s.bc,
+                      device="cpu" if xp is np else "gpu", dtype=s.dtype,
+                      active=s.active, mask_bc=s.mask_bc,
+                      symmetrize=s._symmetrize, marshak_vacuum=s.marshak_vacuum,
+                      mix_material=mix, mix_weight=weight)
         G = self.G = eig.n_groups
-        M = self.M = s.order + 1
+        self.M = s.order + 1
         if len(kin.velocities) != G:
             raise ValueError("kinetics.velocities must have one entry per group")
         drift = self._drift
@@ -278,15 +315,35 @@ class SDPNTransientStepper(KineticsStepper):
                 DRIFT_STEADY_TOLERANCE if moving else dict(tol_k=1e-8, tol_source=1e-7))))
         if not steady.converged:
             raise RuntimeError(f"initial steady state did not converge: {steady}")
+        self._seed(eig, prob, [x.copy() for x in eig.state], steady.k_eff, steady, dt)
+        # no on_step here: it sees accepted steps only, never the initial
+        # state, as the diffusion transient (docs/transient_api.md; until
+        # 2026-12-16 this stepper also called it at t = 0)
+
+    def _seed(self, eig, prob, state, k0, steady, dt, precursors=None):
+        """Start the march at t = 0 from the eigen solver ``eig`` of the
+        problem ``prob`` (its fields and moment weights), the moment state
+        ``state`` (G, M, *grid; scaled in place), the critical adjustment
+        ``k0`` and the steady result ``steady`` reported for the march:
+        normalize to P(0) = 1, then the precursors -- at equilibrium (moving
+        fuel: the drifting equilibrium), or ``precursors`` (I, *grid) scaled
+        with the flux -- the scheme, the operators for the first width ``dt``
+        (None: the first :meth:`advance` builds them) and the clock. Returns
+        the scale. :meth:`initialize` and the IQS corrector's started
+        stepper (``garnet._qs_shapes.started_sdpn_stepper``) share it
+        (refactor Stage 2; the corrector carried a copy). ``self.G`` and
+        ``self.M`` are set by the caller."""
+        from .transient import _volume_weights
+        s, xp, kin = self.solver, self.xp, self.solver.kinetics
+        beta, lam, G = self.beta, self.lam, self.G
+        drift = self._drift
         self.steady = steady
-        self.k0 = k0 = steady.k_eff
+        self.k0 = k0
         self._vol_w = _volume_weights(s.grid, xp, s.dtype)
 
         fields = eig.fields
-        weights = getattr(s, "_moment_weights", None)   # (SDP1: its operator has none)
-        if weights is None:
-            weights = (eig.ops[0].phi0_weights, eig.ops[0].src_weights,
-                       eig.ops[0].time_weights)
+        weights = (eig.ops[0].phi0_weights, eig.ops[0].src_weights,
+                   eig.ops[0].time_weights)
         self._w_phi = weights[0]                       # phi0 = w_phi . U
         self._w_src = weights[1]                       # isotropic source row weights
         tw = self._tw = weights[2]                     # exact time matrix / theta
@@ -299,15 +356,17 @@ class SDPNTransientStepper(KineticsStepper):
                                        np.array(self._w_phi, dtype=float))
         self._p0_src = float(self._p0_row @ np.array(self._w_src, dtype=float))
 
-        state = [x.copy() for x in eig.state]          # (M, *grid) per group
-        phi0 = [self._phi0_of(state[g]) for g in range(G)]
+        phi0 = [self._phi0_of(state[g]) for g in range(G)]     # state: (M, *grid) per group
         S = fields.fission_source(phi0) / k0
         scale = 1.0 / self._total_power(S)            # P(0) = 1
         for g in range(G):
             state[g] *= scale
         S = S * scale
         self._U, self._S, self._S_prev = state, S, S
-        if drift is not None and drift.moving(0.0):
+        if precursors is not None:
+            self._C_hist = [[xp.asarray(precursors[i], dtype=s.dtype) * scale
+                             for i in range(kin.n_families)]]
+        elif drift is not None and drift.moving(0.0):
             self._C_hist = [drift.initial([float(b) for b in beta], S)]
         else:
             self._C_hist = [[(beta[i] / lam[i]) * S for i in range(kin.n_families)]]
@@ -317,17 +376,15 @@ class SDPNTransientStepper(KineticsStepper):
         self._restart_pending = False
 
         # Precursor elimination with the delayed spectrum, as in
-        # TransientSDP1Solver / TransientSolver (chi is the total spectrum).
+        # TransientSolver (chi is the total spectrum).
         self._delayed = DelayedEmission(kin, G)
-        self._fields, self._ops_prob, self._ops_key = fields, (mats, mmap), None
+        self._fields, self._ops_prob, self._ops_key = fields, prob, None
         if dt is not None:
             self._scheme.prepare_step(1, float(dt))
             self._build(float(dt), 1, self._scheme)
         self._start_clock(dt)
         self._times, self._power, self._step_its = [0.0], [1.0], []
-        on_step = getattr(s, "on_step", None)
-        if on_step is not None:
-            on_step(0.0, self.flux, 1.0)
+        return scale
 
     @staticmethod
     def _adopt_steady(eig, initial):
@@ -350,15 +407,6 @@ class SDPNTransientStepper(KineticsStepper):
         xp = eig.xp
         if getattr(given, "xp", xp) is not xp:
             raise ValueError("initial_steady was solved on another device")
-        weights = getattr(eig.ops[0], "phi0_weights", None)
-        if (getattr(given.ops[0], "phi0_weights", None) is None and weights is not None
-                and len(weights) == 2 and len(given.state[0]) == 2):
-            # The model's steady "sp3" is the dedicated SP3 block, state
-            # (Phi1, phi2) with phi0 = Phi1 - 2 phi2; the SP3 transient is the
-            # U-form of order 1 (phi0 = w . U). Map by phi0 (U = (Phi1, -2/w1
-            # phi2)) and accept it only if it solves the transient's own
-            # eigen equation at t = 0.
-            return SDPNTransientStepper._adopt_converted(eig, given, raw, float(weights[1]))
         for g in range(eig.n_groups):
             u = given.state[g]
             try:
@@ -372,36 +420,6 @@ class SDPNTransientStepper(KineticsStepper):
                 raise ValueError("initial_steady is another discretization or problem: "
                                  "its operator differs from the transient's at t = 0")
         return given, raw
-
-    @staticmethod
-    def _adopt_converted(eig, given, raw, w1):
-        """The two-moment steady state of ``given`` mapped into ``eig``'s
-        U-form, checked to solve ``eig``'s eigen equation: per group and row,
-        A U = w_src (chi F phi0 / k + in-scatter) to 1e-6 of A U."""
-        xp, G = eig.xp, eig.n_groups
-        k = float(raw.k_eff)
-        state = [xp.stack([u[0], (-2.0 / w1) * u[1]]) for u in given.state]
-        op0 = eig.ops[0]
-        w_phi, w_src = op0.phi0_weights, op0.src_weights
-        weight = getattr(op0, "rhs_weight", None)
-        phi0 = [w_phi[0] * u[0] + w_phi[1] * u[1] for u in state]
-        source = eig.fields.fission_source(phi0) / k
-        for g in range(G):
-            q = eig.fields.chi[g] * source
-            for gf in range(G):
-                sg = eig.fields.sigma_s[gf][g]
-                if gf != g and sg is not None:
-                    q = q + sg * phi0[gf]
-            if weight is not None:
-                q = q * weight
-            applied = eig.ops[g].apply(state[g])
-            scale = float(xp.max(xp.abs(applied))) or 1.0
-            for i in range(2):
-                if float(xp.max(xp.abs(applied[i] - w_src[i] * q))) > 1e-6 * scale:
-                    raise ValueError("initial_steady is another discretization or problem: "
-                                     "its operator differs from the transient's at t = 0")
-        eig.state = state
-        return eig, raw
 
     # ---- helpers ---------------------------------------------------------------
     def _total_power(self, src):
@@ -433,10 +451,10 @@ class SDPNTransientStepper(KineticsStepper):
         precursor elimination weights."""
         s, kin, G = self.solver, self.solver.kinetics, self.G
         a0 = scheme.a0(n)
-        self._removed = [float(b) for b in
-                         scheme.precursor_bcoef(n, self.beta, self.lam, dt)]
-        self._w_fis = self._delayed.fission_weights(self._removed, self._fields.chi)
-        self._w_tot = sum(self._w_fis)
+        # the elimination weights (garnet._step_kernel.StepSource, shared with
+        # the S_N stepper), cached with the operators by (dt, a0)
+        self._removed, self._w_fis = self._step_source().weights(scheme, n, dt,
+                                                                 self._fields.chi)
         # a0 * (1/(v dt)), as the S_N stepper and the former loop (a0 = 1)
         self._inv_vdt = [a0 * (1.0 / (kin.velocities[g] * dt)) for g in range(G)]
         self._ops, self._preconds = s._build_ops(self.xp, self._fields, self._inv_vdt, G)
@@ -449,19 +467,21 @@ class SDPNTransientStepper(KineticsStepper):
         (after a rollback they may hold a discarded step's materials)."""
         from .transient import _masked_fields
         s = self.solver
-        mats, mmap = prob
-        if mats is not self._ops_prob[0] or mmap is not self._ops_prob[1]:
-            self._fields = _masked_fields(self.xp, s.grid, mats, mmap, s.dtype, s.active)
-            self._ops_prob = (mats, mmap)
+        prob = problem_arrays(prob)
+        # identity of all four arrays, as the diffusion transient: a drum
+        # rotation changes only the mix weight (a new array), not the materials
+        if any(a is not b for a, b in zip(prob, self._ops_prob)):
+            mats, mmap, mix, weight = prob
+            self._fields = _masked_fields(self.xp, s.grid, mats, mmap, s.dtype, s.active,
+                                          mix_material=mix, mix_weight=weight)
+            self._ops_prob = prob
             self._build(dt, n, scheme)
         elif self._ops_key != (dt, scheme.a0(n)):
             self._build(dt, n, scheme)
 
     # ---- one step ------------------------------------------------------------------
     def _step(self, t, n, dt):
-        from .transient import (_amplitude_error, _amplitude_tolerance, _anderson_mix,
-                                _step_not_converged,
-                                _step_inner_floor)
+        from .transient import _UPSCATTER_SUBSWEEPS, _amplitude_tolerance, _step_inner_floor
         xp, kin, G, M = self.xp, self.solver.kinetics, self.G, self.M
         beta, lam = self.beta, self.lam
         tol_step = self.tol_step
@@ -474,34 +494,20 @@ class SDPNTransientStepper(KineticsStepper):
         if reseed:
             self._reseed_theta(dt)
         fields, ops, preconds = self._fields, self._ops, self._preconds
-        w_fis, w_tot, src_w, inv_vdt = self._w_fis, self._w_tot, self._src_w, self._inv_vdt
-        tw, w_src, p0_row, p0_src = self._tw, self._w_src, self._p0_row, self._p0_src
-        phi0_of = self._phi0_of
+        w_fis, src_w, inv_vdt = self._w_fis, self._src_w, self._inv_vdt
+        tw, p0_row, p0_src = self._tw, self._p0_row, self._p0_src
         state, S = self._U, self._S
 
         # The carried moment state Psi (backward Euler: U^n), fixed in the step.
         carried = scheme.carried(n)
-        drift = self._drift
-        drift_now = drift is not None and drift.needed(t, self._theta)
-        if drift_now:
-            # D(S) = lambda C(S) - (beta - bcoef) S, as in the diffusion step:
-            # D(0) here, the whole D(S) at every sweep
-            if self._theta:
-                drift.prepare_step(t, None, dt, self._C_hist[0], beta, self._removed,
-                                   self._src_w, theta=scheme.w,
-                                   previous=(self._S_prev, beta))
-            else:
-                from .timescheme import BDF
-                history = (scheme._history(self._C_hist, n) if isinstance(scheme, BDF)
-                           else scheme._history(self._C_hist))
-                drift.prepare_step(t, scheme.a0(n), dt, history, beta, self._removed,
-                                   self._src_w)
-            dsrc = drift.delayed(None, fields.chi, self._delayed)
-            w_tot = w_tot + drift.emission_weight
-        else:
-            dsrc = self._delayed.project(
-                scheme.precursor_decayed(n, self._C_hist, self._S_prev, beta, lam, dt),
-                fields.chi)
+        # The delayed source and the total emission weight (moving fuel: its
+        # linear part included), garnet._step_kernel.StepSource; the drift
+        # weighs its sources with the operator's (r-z) source weight
+        source = self._step_source()
+        source.begin(t, n, dt, scheme, self._C_hist, self._S_prev, fields.chi,
+                     removed=self._removed, w_fis=w_fis, theta_method=self._theta,
+                     rhs_weight=self._src_w)
+        dsrc, w_tot = source.dsrc, source.w_tot
         # Exact time source a0 theta * time_weights . Psi per moment row
         # (inv_vdt holds a0 theta), metric-weighted on r-z grids like the
         # operator's time term and q.
@@ -541,90 +547,50 @@ class SDPNTransientStepper(KineticsStepper):
         rtol_floor = _step_inner_floor(
             fixed_total, emission_total, tol_step, amplitude_tol)
 
-        change = 1.0
-        amplitude = np.inf
-        confirming = False
-        anderson_used = False
-        hist: list = []
-        for sweep in range(1, self.max_sweeps + 1):
-            rtol = (rtol_floor if sweep == 1
-                    else min(1e-6, max(1e-3 * change, rtol_floor)))
-            if drift_now:
-                dsrc = drift.delayed(S, fields.chi, self._delayed)
-            phi0 = [phi0_of(state[g]) for g in range(G)]
-            for g in range(G):
-                # Isotropic external source into phi0 (fission + delayed +
-                # in-scatter), distributed over the moment rows by the
-                # first column of c^(1); each row also carries its exact
-                # backward-Euler time source theta * time_weights . U_old.
-                q = w_fis[g] * S + dsrc[g]
-                for gf in range(G):
-                    sg = fields.sigma_s[gf][g]
-                    if gf != g and sg is not None:
-                        q += sg * phi0[gf]
-                if src_w is not None:
-                    q = q * src_w
-                rhs = xp.empty_like(state[g])
-                for i in range(M):
-                    rhs[i] = w_src[i] * q
-                    if tsrc[g][i] is not None:
-                        rhs[i] += tsrc[g][i]
-                state[g], n_it = self.solver._linsolve(
-                    ops[g].apply, rhs, state[g], ops[g].inv_diag, xp,
-                    rtol=rtol, precond=preconds[g])
-                self.inner_total += n_it
-                phi0[g] = phi0_of(state[g])
-            G_S = fields.fission_source(phi0) / self.k0
-            delta = G_S - S
-            change = float(xp.sqrt(xp.sum(delta * delta) / xp.sum(G_S**2)))
-            w_delta = float(xp.sum(w_tot * delta * rs))
-            amplitude = _amplitude_error(fixed_total, w_delta)
-            if drift_now and fixed_total > 0.0 and fixed_total - w_delta > 0.0:
-                # whole-core rebalance, as the diffusion step with drift: the
-                # lagged transport slows the amplitude mode
-                f = min(max(fixed_total / (fixed_total - w_delta), 0.5), 2.0)
-                G_S = G_S * f
-                for g in range(G):
-                    state[g] *= f
-                delta = G_S - S
-            if change < tol_step and amplitude < amplitude_tol:
-                if anderson_used and not confirming:
-                    # Confirm with a clean Picard sweep, as in
-                    # TransientSolver.solve: the Anderson iterates make
-                    # W(delta) change sign, and a sweep landing on the
-                    # zero crossing passed both tests while the step was
-                    # unconverged (SDP3 bl20, dt 1 ms, tol_step 1e-8:
-                    # W(delta)/Fx +3.7e-8, -4.2e-10, then -1.7e-8 on the
-                    # next sweep; power error 2.7e-7 instead of 2.6e-8).
-                    # A failed confirmation keeps the Anderson history,
-                    # as in TransientSolver.solve (study 2026-12-05).
-                    # Ported from main ed10404 (TransientSDPNSolver.solve).
-                    confirming = True
-                    S = G_S
-                    continue
-                S = G_S
-                break
-            confirming = False
-            hist.append((S, G_S))
-            hist = hist[-self.anderson_depth:]
-            S = G_S
-            if len(hist) >= 2:
-                S = _anderson_mix(hist, S, xp)
-                anderson_used = True
-        else:
-            raise _step_not_converged(t, self.max_sweeps, change, amplitude, amplitude_tol,
-                                      tol_step, fixed_total, emission_total, S.dtype)
+        # Gauss-Seidel passes over the groups per sweep, as in
+        # TransientSolver.solve: with upscatter one ordered pass leaves the
+        # sweep a function of the incoming flux iterate, not of S alone, and
+        # Anderson on S loses its acceleration (11-group HP-MR, SP1, dt
+        # 0.1 s: not converged to 1e-8 in 4000 sweeps with one pass)
+        has_upscatter = any(fields.sigma_s[gf][g] is not None
+                            for g in range(G) for gf in range(g + 1, G))
+        n_sub = (int(self.scatter_subsweeps) if self.scatter_subsweeps
+                 else (_UPSCATTER_SUBSWEEPS if has_upscatter else 1))
+        # The rebalance (whole-core balance of every iterate): on by default
+        # (rebalance None), with or without moving fuel, and never when
+        # rebalance=False -- unlike the S_N stepper, where moving fuel forces
+        # it on. Until 2026-12-26 the default was moving fuel only, as the
+        # diffusion step (the lagged transport slows the amplitude mode); the
+        # 11-group HP-MR SP3/SDP3 drum transients and the coupled SP3 stepper
+        # (GPU review, dt 10 ms) then stopped at 200 sweeps with an amplitude
+        # error of 5e-5 / 2e-4 against a target of ~3.8e-7, and converge in
+        # 25-54 sweeps a step rebalanced (maintainer decision 2026-12-26).
+        # Where the rebalance does not apply (a prompt-supercritical step:
+        # Anderson over the clamped, rebalanced iterates stalled) it falls
+        # back to the plain step if anderson_depth > 1, whether it is on by
+        # default or by rebalance=True; under plain Picard (anderson_depth 1)
+        # it stays on and the step warns once (maintainer rule, 2026-12-26).
+        rebalancing = True if self.rebalance is None else self.rebalance
+        # The fixed point on the end-of-step fission source
+        # (garnet._step_kernel.FixedPointDriver, shared with the S_N stepper
+        # since 2026-12-16) with every safeguard of the S_N loop, which the
+        # SP_N loop lacked: Anderson's restart on a growing change, and with
+        # anderson_depth 1 the 2-cycle switch to Anderson(2) and the rebalance
+        # relaxation (refactor Stage 2, steps 7-8).
+        adapter = _SDPNStepAdapter(self, fields, ops, preconds, w_fis, w_tot, rs, tsrc,
+                                   n_sub)
+        driver = FixedPointDriver(self, tol_step=tol_step, max_sweeps=self.max_sweeps,
+                                  anderson_depth=self.anderson_depth)
+        S, sweep = driver.solve(t, S, adapter, source, fixed_total=fixed_total,
+                                emission_total=emission_total, amplitude_tol=amplitude_tol,
+                                rtol_floor=rtol_floor, rebalancing=rebalancing,
+                                rebalance_fallback=rebalancing and self.anderson_depth > 1,
+                                rebalance_warning=rebalancing and self.anderson_depth <= 1)
 
         # Precursors with the step index the flux solve used (same a0), then
         # the carried state.
-        if drift_now:
-            C = drift.update(S)
-            drift.commit(t)
-        else:
-            C = scheme.precursor_update(n, self._C_hist, S, self._S_prev, beta, lam, dt)
-            if drift is not None:            # a field at rest: the local path
-                drift.commit_static(t, C)
-        self._C_hist = [C] + self._C_hist[:self._history_limit - 1]
+        self._C_hist = source.finish(t, n, dt, scheme, self._C_hist, S, self._S_prev,
+                                     self._history_limit)
         self._S_prev = S
         self._S = S
         scheme.push([u.copy() for u in state])
@@ -633,6 +599,7 @@ class SDPNTransientStepper(KineticsStepper):
     def _after_step(self, t, P, sweep, step_t0):
         on_step = getattr(self.solver, "on_step", None)
         if on_step is not None:
+            # self.flux forms phi0 = w . U anew: private arrays, (*grid) each
             on_step(t, self.flux, P)
         if self.verbose:
             print(f"  t = {t:8.4f} s   P/P0 = {P:.5f}   ({sweep} sweeps)")
@@ -653,3 +620,65 @@ class SDPNTransientStepper(KineticsStepper):
             # the per-step record every method's result carries (T7, 2026-12-11)
             **self._march_record(), **self._drift_traces(),
         )
+
+
+class _SDPNStepAdapter:
+    """One SP_N/SDP_N step's side of the shared
+    :class:`~garnet._step_kernel.FixedPointDriver`: a sweep is ``n_sub``
+    Gauss-Seidel passes over the groups, each group's moment block solved
+    with the isotropic source distributed over the moment rows and the exact
+    time source ``a0 theta T . Psi`` per row; the balance functional the P0
+    combination of the moment rows (``rs``); no coarse step. Built per step;
+    holds the step's operators and sources."""
+
+    def __init__(self, stepper, fields, ops, preconds, w_fis, w_tot, rs, tsrc, n_sub):
+        self.stepper, self.xp = stepper, stepper.xp
+        self.fields, self.ops, self.preconds = fields, ops, preconds
+        self.w_fis, self.w_tot, self.rs, self.tsrc, self.n_sub = w_fis, w_tot, rs, tsrc, n_sub
+
+    def sweep(self, S, dsrc, rtol):
+        """Every group with the fission source S; the moment state U is
+        updated in place (the iterate). Returns G(S) = nuSigma_f phi0 / k0."""
+        st, xp, G, M = self.stepper, self.xp, self.stepper.G, self.stepper.M
+        fields, ops, preconds, tsrc = self.fields, self.ops, self.preconds, self.tsrc
+        w_fis, src_w, w_src = self.w_fis, st._src_w, st._w_src
+        state, phi0_of = st._U, st._phi0_of
+        phi0 = [phi0_of(state[g]) for g in range(G)]
+        for _ in range(self.n_sub):
+            for g in range(G):
+                # Isotropic external source into phi0 (fission + delayed +
+                # in-scatter), distributed over the moment rows by the
+                # first column of c^(1); each row also carries its exact
+                # backward-Euler time source theta * time_weights . U_old.
+                q = w_fis[g] * S + dsrc[g]
+                for gf in range(G):
+                    sg = fields.sigma_s[gf][g]
+                    if gf != g and sg is not None:
+                        q += sg * phi0[gf]
+                if src_w is not None:
+                    q = q * src_w
+                rhs = xp.empty_like(state[g])
+                for i in range(M):
+                    rhs[i] = w_src[i] * q
+                    if tsrc[g][i] is not None:
+                        rhs[i] += tsrc[g][i]
+                state[g], n_it = st.solver._linsolve(
+                    ops[g].apply, rhs, state[g], ops[g].inv_diag, xp,
+                    rtol=rtol, precond=preconds[g])
+                st.inner_total += n_it
+                phi0[g] = phi0_of(state[g])
+        return fields.fission_source(phi0) / st.k0
+
+    def emission(self, x):
+        return float(self.xp.sum(self.w_tot * x * self.rs))
+
+    def rescale(self, factor):
+        state = self.stepper._U
+        for g in range(self.stepper.G):
+            state[g] *= factor
+
+    def coarse(self, G_S, change):
+        return None
+
+    def trace(self, sweep, change, amplitude, t0):
+        pass

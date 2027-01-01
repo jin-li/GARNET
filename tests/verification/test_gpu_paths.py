@@ -12,6 +12,9 @@ executes them. Each test compares the GPU result with an independent path:
   iterate, same iteration count, one capture reused by a second solve;
 * GMRES with two-pass classical Gram-Schmidt (CGS2) on the device against
   modified Gram-Schmidt on the host, across restarts;
+* the Arnoldi projection (kernels.basis_project: the dense product on CUDA,
+  a chunked kernel on ROCm) against the host product, and FGMRES with a
+  workspace on the device against the host, across restarts;
 * the transient triangular S_N on the level-scheduled sweep with CUDA graphs
   (tests/verification/test_transient_tri_sn_levels.py) against the CPU LU
   engine (5 steps of a nu*Sigma_f step, 2.8e-13), and its P2 steady state
@@ -78,6 +81,52 @@ def test_gpu_fused_sdpn_block_matches_unfused_and_cpu(cuda):
         np.testing.assert_allclose(fused, unfused, rtol=0, atol=1e-13 * scale)
         np.testing.assert_allclose(fused, reference, rtol=0, atol=1e-13 * scale)
     assert op._stacked_coupling is not None and op._stacked_coupling_t is not None
+
+
+def _marshak_operator(xp, lattice, seed=13):
+    """An SDP3 block with the coupled Marshak vacuum (non-symmetric K), on a
+    Cartesian grid with a vacuum mask or on a triangular lattice of prisms."""
+    from garnet.spn import _SDPN_G
+    from garnet.tri import TriGrid, TriGroupOperator
+    rng = np.random.default_rng(seed)
+    if lattice == "cartesian":
+        grid, op_cls = Grid(shape=(9, 7, 5), size=(9.0, 7.0, 5.0)), None
+        bc = (("reflective", "vacuum"), ("vacuum", "reflective"), "reflective")
+    else:
+        grid, op_cls = TriGrid((5, 6, 2, 4), 2.0, 8.0), TriGroupOperator
+        bc = "vacuum"
+    act = np.ones(grid.shape, bool)
+    act.flat[rng.choice(act.size, size=act.size // 10, replace=False)] = False
+    D1, st, rem = (0.5 + rng.random(grid.shape), 1.0 + rng.random(grid.shape),
+                   0.1 + 0.3 * rng.random(grid.shape))
+    op = SDPNGroupOperator(xp, grid, xp.asarray(D1), xp.asarray(st), xp.asarray(rem),
+                           order=3, bc=bc, active=xp.asarray(act), mask_bc="vacuum",
+                           op_cls=op_cls, boundary_g=_SDPN_G[3])
+    return grid, op, rng
+
+
+@pytest.mark.parametrize("lattice", ["cartesian", "triangular"])
+def test_gpu_fused_block_carries_the_marshak_term(cuda, lattice):
+    """The fused stack carries the coupled Marshak term (2026-12-15: folded
+    in instead of a per-apply gather / batched product / scatter): equal to
+    the unfused GPU path and to the CPU, forward and transposed. Broken on
+    purpose (the term left out of the stack): off by O(1)."""
+    cp = cuda
+    grid, op, rng = _marshak_operator(cp, lattice)
+    _, cpu_op, _ = _marshak_operator(np, lattice)
+    assert op.marshak is not None and not op.symmetric
+    u = rng.random((op.M,) + grid.shape)
+    for name in ("apply", "apply_transpose"):
+        fused = cp.asnumpy(getattr(op, name)(cp.asarray(u)))
+        previous = kernels.set_fused(False)
+        try:
+            unfused = cp.asnumpy(getattr(op, name)(cp.asarray(u)))
+        finally:
+            kernels.set_fused(previous)
+        reference = getattr(cpu_op, name)(u)
+        scale = np.abs(reference).max()
+        np.testing.assert_allclose(fused, unfused, rtol=0, atol=1e-13 * scale)
+        np.testing.assert_allclose(fused, reference, rtol=0, atol=1e-13 * scale)
 
 
 def test_gpu_sdp3_forward_and_adjoint_match_cpu(cuda):
@@ -155,6 +204,69 @@ def test_gpu_gmres_cgs2_matches_host_mgs(cuda):
     assert abs(device_it - host_it) <= 1
     np.testing.assert_allclose(cp.asnumpy(device), host, rtol=1e-9)
     np.testing.assert_allclose(A @ cp.asnumpy(device), b, rtol=0,
+                               atol=1e-10 * np.linalg.norm(b))
+
+
+@pytest.mark.parametrize("shape", [(1,), (255,), (256,), (257,), (3, 1700)])
+def test_gpu_basis_projection_matches_the_host_product(cuda, shape):
+    """kernels.basis_project (the dense product on CUDA, the chunked kernel on
+    ROCm) and the chunked kernel itself against the host product, for vectors
+    shorter than, equal to and longer than one chunk, and for some and all of
+    the basis vectors.
+
+    Chunked kernel broken on purpose (Radeon 8060S, 2026-12-11; the tolerance
+    is 1e-12 of the largest product): the last, partial chunk dropped misses
+    by 6e+0 at (257,) and by 2e-1 at (3, 1700), and not at all at the other
+    three lengths; the last basis vector skipped misses by 8e-1 to 1e+2;
+    reading the next basis vector by 2e+0 to 1e+2; ``w`` read one entry late
+    by 3e+0 to 9e+1 at every length above one. The correct kernel agrees to
+    9e-15 or better."""
+    cp = cuda
+    assert kernels.PROJECT_CHUNK == 256                   # the lengths above straddle it
+    rng = np.random.default_rng(5)
+    basis = rng.uniform(-1.0, 1.0, (8,) + shape)
+    w = rng.uniform(-1.0, 1.0, shape)
+    basis_d, w_d = cp.asarray(basis), cp.asarray(w)
+    for n in (1, 3, 8):
+        host = basis[:n].reshape(n, -1) @ w.reshape(-1)
+        scale = np.abs(host).max()
+        for project in (kernels.basis_project, kernels._basis_project_chunked):
+            got = cp.asnumpy(project(cp, basis_d, w_d, n))
+            assert got.shape == (n,)
+            np.testing.assert_allclose(got, host, rtol=0, atol=1e-12 * scale)
+
+
+def test_gpu_fgmres_workspace_matches_host(cuda):
+    """FGMRES with a workspace on the device (batched CGS2 projections through
+    kernels.basis_project) against the host (modified Gram-Schmidt), across
+    restarts: same iteration count within one, same solution.
+
+    Projection kernel broken on purpose (2026-12-11; the host needs 14
+    iterations): the last basis vector skipped, 108 iterations; the next
+    basis vector read, 66; ``w`` read one entry late, stopped at the cap of
+    400 with the solution 2e-4 off. Dropping the last partial chunk costs
+    only two iterations (16) and leaves the solution right to 9e-12: the
+    kernel test above is the one that catches it by a margin."""
+    from garnet.linalg import FGMRESWorkspace, fgmres
+    cp = cuda
+    rng = np.random.default_rng(4)
+    shape = (2, 300)
+    n = shape[0] * shape[1]
+    A = rng.random((n, n)) - 0.5
+    A += np.diag(np.abs(A).sum(axis=1) * 0.3 + 1.0)   # non-normal, needs restarts
+    b = rng.random(shape)
+    inv_diag = (1.0 / np.diag(A)).reshape(shape)
+    kw = dict(rtol=1e-11, restart=5, maxiter=400)
+    host, host_it = fgmres(lambda x: (A @ x.reshape(-1)).reshape(shape), b, np.zeros(shape),
+                           inv_diag, np, workspace=FGMRESWorkspace.like(b, restart=5), **kw)
+    A_d, b_d = cp.asarray(A), cp.asarray(b)
+    device, device_it = fgmres(lambda x: (A_d @ x.reshape(-1)).reshape(shape), b_d,
+                               cp.zeros(shape), cp.asarray(inv_diag), cp,
+                               workspace=FGMRESWorkspace.like(b_d, restart=5), **kw)
+    assert 5 < host_it < 400                          # at least one restart, converged
+    assert abs(device_it - host_it) <= 1
+    np.testing.assert_allclose(cp.asnumpy(device), host, rtol=1e-9)
+    np.testing.assert_allclose(A @ cp.asnumpy(device).reshape(-1), b.reshape(-1), rtol=0,
                                atol=1e-10 * np.linalg.norm(b))
 
 

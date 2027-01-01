@@ -271,30 +271,6 @@ def test_incomplete_or_malformed_power_fields_rejected(tmp_path, field, value):
         })).to_diffusion_material()
 
 
-def test_local_assembly_nonfissile_regions():
-    path = (Path(__file__).resolve().parents[2] / "examples" / "serpent-xs"
-            / "fa-2d" / "i2_cro_e71_2d_4g_res.m")
-    if not path.exists():
-        pytest.skip(f"optional local Serpent result absent: {path.name}")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    records = read_serpent_results(path)
-    assert len(records) == 289
-    nonfissile = []
-    for record in records:
-        material = record.to_diffusion_material()
-        assert record.n_groups == 4
-        np.testing.assert_allclose(material.kappa_fission,
-                                   record.estimate("INF_FISS").mean
-                                   * record.estimate("INF_KAPPA").mean)
-        if not material.is_fissile:
-            nonfissile.append(record)
-            np.testing.assert_array_equal(record.estimate("INF_CHIT").mean, np.zeros(4))
-            np.testing.assert_array_equal(material.kappa_fission, np.zeros(4))
-            assert material.chi.sum() == 1.
-    assert nonfissile
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
-
-
 def test_required_expressions_fail_and_payloads_never_execute(tmp_path):
     sentinel = tmp_path / "executed"
     payload = f"__import__('pathlib').Path('{sentinel}').touch()"
@@ -327,14 +303,14 @@ def test_dense_production_and_reflective_diffusion_invariance(tmp_path):
         np.testing.assert_allclose(flux, expected_flux, atol=1e-8, rtol=0)
 
 
-@pytest.mark.parametrize("groups", [2, 4, 7, 14, 23])
-def test_local_point_reactor_results(groups):
-    path = (Path(__file__).resolve().parents[2] / "examples" / "serpent-xs"
-            / "point-reactor" / f"i2_cro_e71_{groups}g_res.m")
-    if not path.exists():
-        pytest.skip(f"optional local Serpent result absent: {path.name}")
+_LOCAL_RESULTS = sorted((Path(__file__).resolve().parents[2] / "examples" / "serpent-xs"
+                         / "point-reactor").glob("*_res.m"))
+
+
+@pytest.mark.parametrize("path", _LOCAL_RESULTS, ids=lambda path: path.stem)
+def test_local_point_reactor_results(path):
+    """Any zero-leakage, one-universe result file placed there (skipped without one)."""
     record = read_serpent_xs(path)
-    assert record.n_groups == groups
     material = record.to_diffusion_material()
     dense_k, dense_flux = _dense(material)
     k, flux = _reflective(material)

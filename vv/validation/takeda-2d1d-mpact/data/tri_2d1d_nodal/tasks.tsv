@@ -1,0 +1,8 @@
+0	c2-n20-dz5-sp3	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 20 --dz 5 --repeat 3 --budget 1800
+1	c2-n20-dz5-diffusion	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 20 --dz 5 --set axial_solver=diffusion --repeat 3 --budget 1800
+2	c2-n20-dz5-diffusion-bicgstab	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 20 --dz 5 --set axial_solver=diffusion --cmfd group_solve=bicgstab --repeat 3 --budget 1800
+3	c2-n10-dz5-diffusion	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 10 --dz 5 --set axial_solver=diffusion --repeat 3 --budget 1800
+4	c2-n10-dz5-sp3	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 10 --dz 5 --repeat 3 --budget 1800
+5	c2-n10-dz2.5-diffusion	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 10 --dz 2.5 --set axial_solver=diffusion --repeat 3 --budget 1800
+6	c2-n10-dz2.5-sp3	aa49e127eca500d673eaaea649c83767966d2125	--case 2 --n 10 --dz 2.5 --repeat 3 --budget 1800
+7	c1-n10-dz5-diffusion	aa49e127eca500d673eaaea649c83767966d2125	--case 1 --n 10 --dz 5 --set axial_solver=diffusion --repeat 3 --budget 1800

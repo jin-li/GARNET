@@ -182,8 +182,12 @@ def test_event_and_callback_option_conflicts_are_explicit():
     core = cartesian()
     with pytest.raises(ValueError, match="not both"):
         core.transient(0.1, 0.01, event_times=[0.05], bdf_restart_times=[0.05])
-    with pytest.raises(NotImplementedError, match="BDF"):
-        core.transient(0.1, 0.01, event_times=[0.05], time=TimeControl(scheme="crank-nicolson"))
+    # Crank-Nicolson takes events since 2026-12-16 (it was refused with
+    # "BDF"): on the grid and off it, the event is an exact step end.
+    for event in (0.05, 0.055):
+        result = core.transient(0.1, 0.01, event_times=[event], device="cpu",
+                                time=TimeControl(scheme="crank-nicolson"))
+        assert event in [float(t) for t in result.times]
     with pytest.raises(ValueError, match="only one"):
         core.transient(0.1, 0.01, materials_at=lambda _t: {}, state_at=lambda _t: core)
     with pytest.raises(TypeError, match="on_step must be callable"):
