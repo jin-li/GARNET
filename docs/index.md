@@ -25,6 +25,7 @@ _generated/capabilities
 transient_api
 time_integration
 coupling
+th_coupling
 precursor_drift
 mesh_solvers
 sn_2d1d_solver
